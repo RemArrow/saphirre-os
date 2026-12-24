@@ -50,13 +50,17 @@ case $what in
     built_with="$(inside 'pacman -Q' | sha256sum)"
     [[ "$(cat "$WORK/facet/built-with" 2>/dev/null)" == "$built_with" ]] || rm -rf "${WORK:?}/facet"
     mkdir -p "$WORK/facet" "$WORK/ccache"; echo "$built_with" > "$WORK/facet/built-with"
-    # The same options as Arch's package, plus the tests, so that what we test is what we ship. One processor stays free.
+    # The same options as Arch's package, plus the tests, so that what we test is what we ship. One processor stays free,
+    # and as much memory as spare_the_rest leaves to others.
     inside 'cd /work/facet; export CCACHE_DIR=/work/ccache CCACHE_MAXSIZE=4G CARGO_HOME=/work/cargo-home
       . /etc/makepkg.conf; export CFLAGS CXXFLAGS LDFLAGS
       [[ -f build.ninja ]] || cmake -G Ninja -S /src/facet -B . -DCMAKE_BUILD_TYPE=None \
         -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_LINKER_TYPE=MOLD \
         -DCMAKE_INSTALL_PREFIX=/usr -DKDE_INSTALL_LIBEXECDIR=lib -DBUILD_TESTING=ON
-      exec nice -n 10 ninja -j $(( $(nproc) > 1 ? $(nproc) - 1 : 1 )) "$@"' "$@" ;;
+      # Some files take 1.3 GB to compile.
+      read -r _ memory _ < /proc/meminfo
+      jobs=$(( memory * 4 / 13000000 )); (( jobs < $(nproc) )) || jobs=$(( $(nproc) - 1 )); (( jobs > 0 )) || jobs=1
+      exec nice -n 10 ninja -j "$jobs" "$@"' "$@" ;;
   test)
     [[ -d "$WORK/facet-root" ]] || "$0" stage # some tests load files from where they get installed
     # Some tests change the files they read, others need an X server or start one of their own. Windows that fade away

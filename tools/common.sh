@@ -18,6 +18,14 @@ one_at_a_time() {
   exec 9< "$MAIN/$1.lock"; flock -n 9 || { msg "Waiting for another build or test"; flock 9; }
   export SAPHIRRE_LOCKED=1
 }
+# spare_the_rest "$0" "$@": all builds together may take 40 % of the memory, and if there is none left, they are the first to
+# go. Without this, the kernel ends programs of whoever works on this computer.
+spare_the_rest() {
+  echo 1000 > /proc/self/oom_score_adj || true
+  grep -q saphirre.slice /proc/self/cgroup && return
+  systemctl --user set-property --runtime saphirre.slice MemoryMax="${SAPHIRRE_MEMORY:-40%}" 2>/dev/null || return 0
+  exec systemd-run --user --scope --quiet --collect --slice=saphirre.slice "$@"
+}
 die() { printf '\e[1;31merror:\e[0m %s\n' "$*" >&2; exit 1; }
 
 # pacman_conf [EXTRA] > file

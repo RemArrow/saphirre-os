@@ -52,7 +52,8 @@ class VM:
             args += ["-drive", f"if=none,id=stick,file={iso},format=raw,readonly=on",
                      "-device", "usb-storage,drive=stick,removable=on,bootindex=0"]
         self._wait_for_memory(memory)
-        self.proc = subprocess.Popen(args, stdout=self.log, stderr=self.log)
+        # If this computer runs out of memory, the machine goes before anyone's programs do. See tools/common.sh.
+        self.proc = subprocess.Popen(["choom", "-n", "900", "--", *args], stdout=self.log, stderr=self.log)
         VM.current = self
         VM.starting.close()
         atexit.register(self.close)  # whatever happens, leave no virtual machine behind
