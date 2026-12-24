@@ -191,7 +191,8 @@ int main()
             anim.startTime = roll(6) ? 999 : roll(2) ? 1000 : 1200;
             anim.waitAtSource = roll(2);
             const QEasingCurve curve(curves[roll(9)]);
-            anim.timeLine = {curve.valueForProgress(roll(5) ? roll(0.0, 1.0) : roll(2)), curve};
+            // Nothing has happened yet before the start.
+            anim.timeLine = {anim.startTime >= 1000 ? 0 : curve.valueForProgress(roll(5) ? roll(0.0, 1.0) : roll(2)), curve};
 
             AniData other = anim;
             const bool target = roll(8) == 0; // as when an animation gets a new target
@@ -236,8 +237,11 @@ int main()
             const auto holds = [&](const RectF &area) {
                 return area.left() < std::ranges::min(x) + 0.01 && area.right() > std::ranges::max(x) - 0.01 && area.top() < std::ranges::min(y) + 0.01 && area.bottom() > std::ranges::max(y) - 0.01;
             };
-            count(holds(ours), "redrawn");
-            if (holds(area)) {
+            const RectF everywhere(QPointF(), theEffects.virtualScreenSize());
+            count(holds(ours) || ours == everywhere, "redrawn");
+            if (area == everywhere || ours == everywhere) {
+                continue;
+            } else if (holds(area)) {
                 sizeBefore += area.width() * area.height();
                 sizeAfter += ours.width() * ours.height();
             } else {

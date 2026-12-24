@@ -595,6 +595,9 @@ static Facet::Running running(const AniData &anim)
             result.lowest = std::min(result.lowest, value);
             result.highest = std::max(result.highest, value);
         }
+        // The highest point may be between two of these.
+        result.lowest -= result.lowest < 0 ? 0.002 : 0;
+        result.highest += result.highest > 1 ? 0.002 : 0;
     }
     return result;
 }
@@ -609,7 +612,8 @@ void AnimationEffect::updateLayerRepaints()
         }
         std::vector<Facet::Running> visible;
         for (const AniData &anim : data) {
-            if (anim.startTime <= clock() || anim.waitAtSource) {
+            // Before the start, it may already be where it starts from.
+            if (anim.startTime <= clock() || (anim.waitAtSource && anim.attribute != Generic)) {
                 visible.push_back(running(anim));
             }
         }
