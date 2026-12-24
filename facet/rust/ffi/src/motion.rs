@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use facet_effects::shake::Detector;
+use facet_effects::slide::{self, Path};
+use facet_effects::spring::{Spring, State};
 use facet_effects::time::{Clock, Timeline};
 use facet_effects::zoom::{self, Neighbours, Place, Push, Tracking};
 use facet_geometry::{Point, Rect};
@@ -52,3 +54,12 @@ extern "C" fn facet_zoom_aim(push: &mut Push, zoom: f64, pointer: &Place, size: 
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_zoom_push(push: &mut Push, at: &Place, screen: &Rect<i32>, neighbours: &Neighbours) -> Place { push.push(*at, screen, *neighbours) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_spring_advance(spring: &Spring, last: &mut [State; 2], part: &mut f64, milliseconds: i64) { spring.advance(last, part, milliseconds); }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_slide_shortest(path: &Path, grid: &Place) -> Path { path.shortest(*grid) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_slide_within(place: &Point, grid: &Place, around: bool) -> Point { slide::within(*place, *grid, around) }

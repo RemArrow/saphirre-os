@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 pub mod expo;
 pub mod shake;
+pub mod slide;
+pub mod spring;
 #[cfg(test)]
 mod tests;
 pub mod time;

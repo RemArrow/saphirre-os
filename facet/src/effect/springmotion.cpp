@@ -5,6 +5,7 @@
 */
 
 #include "effect/springmotion.h"
+#include "facet/motion.h"
 
 #include <cmath>
 
@@ -97,45 +98,6 @@ void SpringMotion::setAnchor(qreal anchor)
     m_anchor = anchor;
 }
 
-SpringMotion::Slope SpringMotion::evaluate(const State &state, qreal dt, const Slope &slope)
-{
-    const State next{
-        .position = state.position + slope.dp * dt,
-        .velocity = state.velocity + slope.dv * dt,
-    };
-
-    // The math here follows from the mass-spring-damper model equation.
-    const qreal springForce = (m_anchor - next.position) * m_springConstant;
-    const qreal dampingForce = -next.velocity * m_dampingCoefficient;
-    const qreal acceleration = springForce + dampingForce;
-
-    return Slope{
-        .dp = next.velocity,
-        .dv = acceleration,
-    };
-}
-
-SpringMotion::State SpringMotion::integrate(const State &state, qreal dt)
-{
-    // Use Runge-Kutta method (RK4) to integrate the mass-spring-damper equation.
-    const Slope initial{
-        .dp = 0,
-        .dv = 0,
-    };
-    const Slope k1 = evaluate(state, 0.0, initial);
-    const Slope k2 = evaluate(state, 0.5 * dt, k1);
-    const Slope k3 = evaluate(state, 0.5 * dt, k2);
-    const Slope k4 = evaluate(state, dt, k3);
-
-    const qreal dpdt = 1.0 / 6.0 * (k1.dp + 2 * k2.dp + 2 * k3.dp + k4.dp);
-    const qreal dvdt = 1.0 / 6.0 * (k1.dv + 2 * k2.dv + 2 * k3.dv + k4.dv);
-
-    return State{
-        .position = state.position + dpdt * dt,
-        .velocity = state.velocity + dvdt * dt,
-    };
-}
-
 void SpringMotion::advance(std::chrono::milliseconds delta)
 {
     if (!isMoving()) {
@@ -152,13 +114,11 @@ void SpringMotion::advance(std::chrono::milliseconds delta)
         return;
     }
 
-    // If the delta interval is not multiple of m_timestep precisely, the previous and
-    // the next samples will be linearly interpolated to get current position and velocity.
-    const qreal steps = (delta.count() / 1000.0) / m_timestep;
-    for (m_t += steps; m_t > 1.0; m_t -= 1.0) {
-        m_prev = m_next;
-        m_next = integrate(m_next, m_timestep);
-    }
+    const Facet::Spring spring{m_timestep, m_anchor, m_springConstant, m_dampingCoefficient};
+    Facet::SpringState last[]{{m_prev.position, m_prev.velocity}, {m_next.position, m_next.velocity}};
+    Facet::facet_spring_advance(spring, last, m_t, delta.count());
+    m_prev = {last[0].position, last[0].velocity};
+    m_next = {last[1].position, last[1].velocity};
 }
 
 } // namespace KWin

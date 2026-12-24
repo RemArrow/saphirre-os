@@ -1,4 +1,4 @@
-// Runs animations, shakes the pointer and moves the magnifier with KWin's original code and with ours.
+// Runs animations and springs, changes the desktop, shakes the pointer and moves the magnifier with KWin's original code and with ours.
 // See tests/facet/compare.sh.
 //
 // Not compared: a zoom that ends a tiny bit above 1 while something pushes it. The original then looks for a point so far
@@ -9,6 +9,7 @@
 #include "compare.h"
 
 #include "core/rect.h"
+#include "effect/springmotion.h"
 #include "effect/timeline.h"
 #include "facet/motion.h"
 #include "input_event.h"
@@ -16,6 +17,7 @@
 // Both have the same names, so the original is declared here in a namespace of its own.
 #define KWin Original
 #include "input_event.h"
+#include "original/effect/springmotion.h"
 #include "original/effect/timeline.h"
 #include "original/shakedetector.h"
 #undef KWin
@@ -129,14 +131,29 @@ struct ScreenPrePaintData
 struct FakeClock
 {
     std::chrono::milliseconds tick(int time) const { return std::chrono::milliseconds(time); }
+    void reset() { }
 };
 struct Output
 {
     Rect rect;
     Rect geometry() const { return rect; }
 };
+struct VirtualDesktop
+{
+    QPoint coords;
+};
+struct EffectWindow;
 struct Effects
 {
+    QPoint grid;
+    VirtualDesktop *now = nullptr;
+    bool around = false;
+    int desktopGridWidth() const { return grid.x(); }
+    int desktopGridHeight() const { return grid.y(); }
+    QPoint desktopGridCoords(VirtualDesktop *desktop) const { return desktop->coords; }
+    VirtualDesktop *currentDesktop(const Output *) const { return now; }
+    bool optionRollOverDesktops() const { return around; }
+    void addRepaint(const Rect &) const { }
     QList<Output *> screens;
     QSize size;
     QSize virtualScreenSize() const { return size; }
@@ -162,13 +179,70 @@ static Effects world, *const effects = &world;
 
 namespace Before
 {
+using Original::SpringMotion;
+#include "slide.inc"
+#include "slide-old.inc"
 #include "zoom.inc"
 #include "zoom-old.inc"
 }
 namespace After
 {
+using KWin::SpringMotion;
+#include "slide.inc"
+#include "slide-new.inc"
 #include "zoom.inc"
 #include "zoom-new.inc"
+}
+
+// Returns how many of the slides went around the edge.
+static int slides()
+{
+    int around = 0;
+    const Output screen{Rect(0, 0, 1920, 1080)};
+    for (int round = 0; round < 60000; ++round) {
+        world.grid = QPoint(1 + roll(6), 1 + roll(4));
+        world.around = roll(2);
+        world.size = roll(2) ? QSize(1920, 1080) : QSize(1 + roll(8000), 1 + roll(4000));
+        std::vector<VirtualDesktop> desktops;
+        for (int i = 0; i < world.grid.x() * world.grid.y(); ++i) {
+            desktops.push_back({QPoint(i % world.grid.x(), i / world.grid.x())});
+        }
+        world.now = &desktops[roll(desktops.size())];
+        // Slack and tight, and no animations at all.
+        const double strength = roll(10) ? roll(1.0, 2000.0) : INFINITY, damping = roll(3) ? 1.1 : roll(0.0, 2.0);
+        Before::SlideEffectScreen before{.m_motionX = {strength, damping}, .m_motionY = {strength, damping}, .m_screen = &screen};
+        After::SlideEffectScreen after{.m_motionX = {strength, damping}, .m_motionY = {strength, damping}, .m_screen = &screen};
+        const auto each = [&](auto &&work) {
+            work(before);
+            work(after);
+        };
+        for (int step = 0; step < 40; ++step) {
+            const int choice = roll(20);
+            VirtualDesktop *const other = &desktops[roll(desktops.size())];
+            // Fingers move in small steps, but sometimes far past the edge, or exactly to a desktop.
+            const QPointF offset = roll(5) ? QPointF(roll(-1.0, 1.0), roll(-1.0, 1.0)) : roll(2) ? QPointF(roll(-20.0, 20.0), roll(-20.0, 20.0)) : QPointF(roll(9) - 4, roll(9) - 4);
+            const std::chrono::milliseconds time(roll(12) ? roll(40) : roll(600));
+            const double speed = roll(-3000.0, 3000.0), epsilon = roll(0.0, 3.0);
+            each([&](auto &slide) {
+                switch (choice) {
+                case 0: case 1: slide.desktopChanged(world.now, other, nullptr); break;
+                case 2: case 3: slide.desktopChanging(world.now, offset, nullptr); break;
+                case 4: slide.desktopChangingCancelled(); break;
+                case 5: slide.m_motionX.setVelocity(speed); break;
+                case 6: slide.m_motionY.setEpsilon(epsilon); break;
+                default:
+                    slide.m_motionX.advance(time);
+                    slide.m_motionY.advance(time);
+                }
+            });
+            if (choice < 2) {
+                around += before.m_startPos.x() >= world.grid.x() || before.m_endPos.x() >= world.grid.x();
+                world.now = other;
+            }
+            count(before.state() == after.state(), "slide");
+        }
+    }
+    return around;
 }
 
 static std::array<int, 5> zooms()
@@ -245,8 +319,9 @@ int main()
     timelines();
     const int shaken = shakes();
     const auto moved = zooms();
-    printf("2400000 steps of animations, 2400000 of the pointer (%d shakes), 2400000 of the magnifier (moved %d %d %d %d %d times): %d differ\n\n",
-           shaken, moved[0], moved[1], moved[2], moved[3], moved[4], differences);
+    const int around = slides();
+    printf("2400000 steps of animations, 2400000 of slides (%d around the edge), 2400000 of the pointer (%d shakes), 2400000 of the magnifier (moved %d %d %d %d %d times): %d differ\n\n",
+           around, shaken, moved[0], moved[1], moved[2], moved[3], moved[4], differences);
 
     printTimesHeader();
     Original::TimeLine lineBefore(1h);
@@ -254,6 +329,17 @@ int main()
     std::chrono::nanoseconds now = 0ns;
     printTimes("one frame of an animation", nanoseconds([&] { lineBefore.advance(now += 7ms, 144000); keep(lineBefore.value()); }),
                nanoseconds([&] { lineAfter.advance(now += 7ms, 144000); keep(lineAfter.value()); }));
+    // Pulled back out each time, so that it never rests.
+    Original::SpringMotion springBefore;
+    KWin::SpringMotion springAfter;
+    const auto pull = [](auto &spring) {
+        spring.advance(7ms);
+        if (!spring.isMoving()) {
+            spring.setAnchor(1000 - spring.anchor());
+        }
+        keep(spring.position());
+    };
+    printTimes("one frame of a spring", nanoseconds([&] { pull(springBefore); }), nanoseconds([&] { pull(springAfter); }));
     Original::ShakeDetector shakeBefore;
     KWin::ShakeDetector shakeAfter;
     std::chrono::microseconds time = 0us;

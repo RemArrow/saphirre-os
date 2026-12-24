@@ -14,6 +14,7 @@
 #include "core/output.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/motion.h"
 
 // KConfigSkeleton
 #include "slideconfig.h"
@@ -274,7 +275,7 @@ bool SlideEffectScreen::paintWindow(const RenderTarget &renderTarget, const Rend
     const int gridWidth = effects->desktopGridWidth();
     const int gridHeight = effects->desktopGridHeight();
 
-    QPointF drawPosition = forcePositivePosition(m_paintCtx.position);
+    QPointF drawPosition = Facet::facet_slide_within(m_paintCtx.position, QPoint(gridWidth, gridHeight), true);
     drawPosition = m_paintCtx.wrap ? constrainToDrawableRange(drawPosition) : drawPosition;
 
     // If we're wrapping, draw the desktop in the second position.
@@ -345,17 +346,6 @@ void SlideEffectScreen::postPaintScreen()
 /*
  * Negative desktop positions aren't allowed.
  */
-QPointF SlideEffectScreen::forcePositivePosition(QPointF p) const
-{
-    if (p.x() < 0) {
-        p.setX(p.x() + std::ceil(-p.x() / effects->desktopGridWidth()) * effects->desktopGridWidth());
-    }
-    if (p.y() < 0) {
-        p.setY(p.y() + std::ceil(-p.y() / effects->desktopGridHeight()) * effects->desktopGridHeight());
-    }
-    return p;
-}
-
 bool SlideEffectScreen::shouldElevate(const EffectWindow *w) const
 {
     // Static docks(i.e. this effect doesn't slide docks) should be elevated
@@ -378,11 +368,12 @@ void SlideEffectScreen::startAnimation(const QPointF &oldPos, VirtualDesktop *cu
     m_state = State::ActiveAnimation;
     m_movingWindow = movingWindow;
 
-    m_startPos = oldPos;
-    m_endPos = effects->desktopGridCoords(current);
+    Facet::SlidePath path{oldPos, effects->desktopGridCoords(current)};
     if (effects->optionRollOverDesktops()) {
-        optimizePath();
+        path = Facet::facet_slide_shortest(path, QPoint(effects->desktopGridWidth(), effects->desktopGridHeight()));
     }
+    m_startPos = path.start;
+    m_endPos = path.end;
 
     const QSize virtualSpaceSize = effects->virtualScreenSize();
     m_motionX.setAnchor(m_endPos.x() * virtualSpaceSize.width());
@@ -513,14 +504,8 @@ void SlideEffectScreen::desktopChanging(VirtualDesktop *old, QPointF desktopOffs
 
     // Find desktop position based on animationDelta
     QPoint gridPos = effects->desktopGridCoords(old);
-    m_gesturePos.setX(gridPos.x() + desktopOffset.x());
-    m_gesturePos.setY(gridPos.y() + desktopOffset.y());
-
-    if (effects->optionRollOverDesktops()) {
-        m_gesturePos = forcePositivePosition(m_gesturePos);
-    } else {
-        m_gesturePos = moveInsideDesktopGrid(m_gesturePos);
-    }
+    const QPoint grid(effects->desktopGridWidth(), effects->desktopGridHeight());
+    m_gesturePos = Facet::facet_slide_within(gridPos + desktopOffset, grid, effects->optionRollOverDesktops());
 
     effects->addRepaint(m_screen->geometry());
 }
@@ -541,23 +526,6 @@ void SlideEffectScreen::desktopChangingCancelled()
     if (m_state == State::ActiveGesture) {
         startAnimation(m_gesturePos, effects->currentDesktop(m_screen), nullptr);
     }
-}
-
-QPointF SlideEffectScreen::moveInsideDesktopGrid(QPointF p)
-{
-    if (p.x() < 0) {
-        p.setX(0);
-    }
-    if (p.y() < 0) {
-        p.setY(0);
-    }
-    if (p.x() > effects->desktopGridWidth() - 1) {
-        p.setX(effects->desktopGridWidth() - 1);
-    }
-    if (p.y() > effects->desktopGridHeight() - 1) {
-        p.setY(effects->desktopGridHeight() - 1);
-    }
-    return p;
 }
 
 void SlideEffect::windowAdded(EffectWindow *w)
@@ -605,65 +573,6 @@ void SlideEffectScreen::windowDeleted(EffectWindow *w)
     }
     m_elevatedWindows.removeAll(w);
     m_windowData.remove(w);
-}
-
-/*
- * Find the fastest path between two desktops.
- * This function decides when it's better to wrap around the grid or not.
- * Only call if wrapping is enabled.
- */
-void SlideEffectScreen::optimizePath()
-{
-    int w = effects->desktopGridWidth();
-    int h = effects->desktopGridHeight();
-
-    // Keep coordinates as low as possible
-    if (m_startPos.x() >= w && m_endPos.x() >= w) {
-        m_startPos.setX(fmod(m_startPos.x(), w));
-        m_endPos.setX(fmod(m_endPos.x(), w));
-    }
-    if (m_startPos.y() >= h && m_endPos.y() >= h) {
-        m_startPos.setY(fmod(m_startPos.y(), h));
-        m_endPos.setY(fmod(m_endPos.y(), h));
-    }
-
-    // Is there is a shorter possible route?
-    // If the x distance to be traveled is more than half the grid width, it's faster to wrap.
-    // To avoid negative coordinates, take the lower coordinate and raise.
-    if (std::abs((m_startPos.x() - m_endPos.x())) > w / 2.0) {
-        if (m_startPos.x() < m_endPos.x()) {
-            while (m_startPos.x() < m_endPos.x()) {
-                m_startPos.setX(m_startPos.x() + w);
-            }
-        } else {
-            while (m_endPos.x() < m_startPos.x()) {
-                m_endPos.setX(m_endPos.x() + w);
-            }
-        }
-        // Keep coordinates as low as possible
-        if (m_startPos.x() >= w && m_endPos.x() >= w) {
-            m_startPos.setX(fmod(m_startPos.x(), w));
-            m_endPos.setX(fmod(m_endPos.x(), w));
-        }
-    }
-
-    // Same for y
-    if (std::abs((m_endPos.y() - m_startPos.y())) > (double)h / (double)2) {
-        if (m_startPos.y() < m_endPos.y()) {
-            while (m_startPos.y() < m_endPos.y()) {
-                m_startPos.setY(m_startPos.y() + h);
-            }
-        } else {
-            while (m_endPos.y() < m_startPos.y()) {
-                m_endPos.setY(m_endPos.y() + h);
-            }
-        }
-        // Keep coordinates as low as possible
-        if (m_startPos.y() >= h && m_endPos.y() >= h) {
-            m_startPos.setY(fmod(m_startPos.y(), h));
-            m_endPos.setY(fmod(m_endPos.y(), h));
-        }
-    }
 }
 
 /*

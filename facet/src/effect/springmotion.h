@@ -81,15 +81,6 @@ private:
         qreal velocity;
     };
 
-    struct Slope
-    {
-        qreal dp;
-        qreal dv;
-    };
-
-    State integrate(const State &state, qreal dt);
-    Slope evaluate(const State &state, qreal dt, const Slope &slope);
-
     State m_prev;
     State m_next;
     qreal m_t;

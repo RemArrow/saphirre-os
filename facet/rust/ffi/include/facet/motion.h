@@ -2,7 +2,7 @@
     SPDX-FileCopyrightText: 2026 The Saphirre OS authors
     SPDX-License-Identifier: GPL-3.0-or-later
 
-    The time of animations, a shaken pointer and the magnifier, as rust/ffi/src/motion.rs offers it. Both files must say
+    The time of animations, springs, slides, a shaken pointer and the magnifier, as rust/ffi/src/motion.rs offers it. Both files must say
     the same. Times are in milliseconds, except those of frames (nanoseconds) and of the pointer (microseconds).
 */
 #pragma once
@@ -45,6 +45,23 @@ struct Push
     QPoint fixed;
     QPoint movement;
 };
+struct Spring
+{
+    double step;
+    double anchor;
+    double strength;
+    double damping;
+};
+struct SpringState
+{
+    double position;
+    double velocity;
+};
+struct SlidePath
+{
+    QPointF start;
+    QPointF end;
+};
 
 extern "C" {
 int64_t facet_clock_tick(Clock &clock, int64_t now, uint32_t refreshRate);
@@ -65,5 +82,11 @@ double facet_zoom_step(double zoom, double target, double source, int time, int6
 QPoint facet_zoom_translation(int tracking, double zoom, const QPoint &point, const QSize &size);
 QPoint facet_zoom_aim(Push &push, double zoom, const QPoint &pointer, const QSize &size);
 QPoint facet_zoom_push(Push &push, const QPoint &at, const Rect &screen, const Neighbours &neighbours);
+
+// last points to two.
+void facet_spring_advance(const Spring &spring, SpringState *last, double &part, int64_t milliseconds);
+// The grid says how many desktops there are in both directions.
+SlidePath facet_slide_shortest(const SlidePath &path, const QPoint &grid);
+QPointF facet_slide_within(const QPointF &place, const QPoint &grid, bool around);
 }
 }
