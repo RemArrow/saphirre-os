@@ -5,7 +5,7 @@
 #   tests/facet/compare.sh region [ROUNDS]    one of them
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/common.sh"
-pieces="region color pipeline transform cursor timing gestures placement snapping stacking displays quads wobble areas policy expo"
+pieces=$(cd "$ROOT/tests/facet" && printf '%s\n' *.cpp | sed 's/\.cpp$//')
 ours="${OURS:-$ROOT/facet/src}"
 export TARGET=target-facet
 one_at_a_time light
