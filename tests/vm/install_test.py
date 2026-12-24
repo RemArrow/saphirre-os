@@ -7,10 +7,11 @@
 """
 import json, re, sys, time, traceback
 from pathlib import Path
-from vm import OUT, VM, Timeout, latest_iso, new_disk
+from vm import OUT, ROOT, VM, Timeout, latest_iso, new_disk
 
 USER, PASSWORD, DISK_PASSWORD = "sam", "correct horse", "battery staple"
 UEFI_ENTRY = r"efibootmgr | grep -c '^Boot.*Saphirre OS'"
+OUR_KEY = (ROOT / "packages/saphirre-keyring/saphirre-trusted").read_text().split(":")[0]
 SHOTS = OUT / "vm-shots"
 DISKS = OUT / "vm-disks"
 
@@ -129,7 +130,7 @@ def check_system(vm, scenario):
         "microcode in the boot image": ("for i in /boot/initramfs-*.img; do grep -acE 'kernel/x86/microcode/(GenuineIntel|AuthenticAMD).bin' $i | sed 's/[1-9][0-9]*/yes/'; done | sort -u", "yes"),
         "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),
         "own boot entry": (UEFI_ENTRY if scenario != "bios" else "echo 1", "1"),
-        "our key": ("LC_ALL=C pacman-key --list-keys 'Saphirre OS packages' 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
+        "our key": (f"LC_ALL=C pacman-key --list-keys {OUR_KEY} 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "bios":
