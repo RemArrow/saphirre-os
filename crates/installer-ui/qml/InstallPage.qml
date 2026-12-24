@@ -15,6 +15,9 @@ Page {
     readonly property bool idle: engine.state !== "running" && engine.state !== "done"
     readonly property bool confirmed: sure.checked
     ready: idle && confirmed
+    // The tick was for what was on screen then, not for another disk.
+    readonly property string target: [disk?.id, mode, rootPart].join("|")
+    onTargetChanged: sure.checked = false
     title: ({ running: qsTr("Installing Saphirre"), done: qsTr("Saphirre is installed"), failed: qsTr("The install didn't finish") })[engine.state]
            ?? qsTr("Ready to install")
     intro: ({ running: qsTr("You can keep using this session. Don't turn the computer off."),

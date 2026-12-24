@@ -1,6 +1,6 @@
 //! Rebuild the boot menu. Runs after every pacman transaction.
 use anyhow::Result;
-use saphirre_system::{boot, is_installed, require_root, snapshot};
+use saphirre_system::{boot, is_installed, require_root, run, snapshot};
 
 fn main() -> Result<()> {
     let force = std::env::args().any(|a| a == "--force");
@@ -12,6 +12,10 @@ fn main() -> Result<()> {
     if snapshot::booted().is_some() || (!force && !snapshot::running_is_current()) {
         return Ok(());
     }
+    let _lock = snapshot::lock()?;
     boot::refresh_loader()?;
-    boot::write_menu(std::path::Path::new("/"), &snapshot::list()?)
+    boot::write_menu(std::path::Path::new("/"), &snapshot::list()?)?;
+    // Kernels and everything else pacman just wrote there.
+    run("sync", &["-f", boot::ESP])?;
+    Ok(())
 }

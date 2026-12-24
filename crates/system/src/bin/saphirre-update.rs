@@ -38,6 +38,9 @@ fn main() -> Result<()> {
     if snapshot::booted().is_some() {
         bail!("you are running a snapshot; restore it and restart before updating");
     }
+    if Path::new("/var/lib/pacman/db.lck").exists() {
+        bail!("another program is installing or updating packages; try again when it is done");
+    }
     let mut pacman = Command::new("pacman");
     pacman.arg("-Syu");
     if args.iter().any(|a| a == "--noconfirm") {
@@ -51,7 +54,7 @@ fn main() -> Result<()> {
         pacman.env(snapshot::DONE_ENV, "1");
         write_atomic(Path::new(channel::MIRRORLIST), channel::mirrorlist(&latest).as_bytes())?;
     }
-    if !pacman.status()?.success() {
+    if !pacman.status().is_ok_and(|s| s.success()) {
         if newer {
             write_atomic(Path::new(channel::MIRRORLIST), list.as_bytes())?;
             forget_package_lists();

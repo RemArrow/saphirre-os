@@ -39,6 +39,9 @@ pub struct Disk {
     pub removable: bool,
     pub partitions: Vec<Partition>,
     pub largest_free: Option<Region>,
+    /// The kernel's counter for this disk. Another disk under the same name has another number.
+    #[serde(skip)]
+    pub seq: String,
     /// Why this disk can't be used, or empty.
     pub blocked: String,
 }
@@ -127,12 +130,13 @@ pub fn list() -> Result<Vec<Disk>> {
         .split_whitespace()
         .find_map(|w| w.strip_prefix("saphirre.live=").map(str::to_string));
     let free = |path: &str| run("parted", &["-m", "-s", path, "unit", "B", "print", "free"]).unwrap_or_default();
-    // Counts up for every disk the kernel sees, so a swapped disk never matches.
-    let seq = |path: &str| {
-        let name = path.trim_start_matches("/dev/");
-        std::fs::read_to_string(format!("/sys/class/block/{name}/diskseq")).unwrap_or_default().trim().to_string()
-    };
-    parse(&json, live.as_deref(), free, seq)
+    parse(&json, live.as_deref(), free, diskseq)
+}
+
+/// Counts up for every disk the kernel sees, so a swapped disk never matches.
+pub fn diskseq(path: &str) -> String {
+    let name = path.trim_start_matches("/dev/");
+    std::fs::read_to_string(format!("/sys/class/block/{name}/diskseq")).unwrap_or_default().trim().to_string()
 }
 
 fn parse(json: &str, live: Option<&str>, free: impl Fn(&str) -> String, seq: impl Fn(&str) -> String) -> Result<Vec<Disk>> {
@@ -148,8 +152,8 @@ fn parse(json: &str, live: Option<&str>, free: impl Fn(&str) -> String, seq: imp
         if live.is_some_and(|l| d.has_label(l)) {
             continue; // the USB stick we are running from
         }
-        let diskseq = seq(&d.path);
-        let blocked = if diskseq.is_empty() {
+        let number = seq(&d.path);
+        let blocked = if number.is_empty() {
             "This disk can't be identified reliably"
         } else if d.ro {
             "This disk is read-only"
@@ -164,7 +168,7 @@ fn parse(json: &str, live: Option<&str>, free: impl Fn(&str) -> String, seq: imp
             id: [&d.serial, &d.wwn, &d.ptuuid]
                 .iter()
                 .map(|v| v.as_deref().unwrap_or("-").trim())
-                .chain([d.size.to_string().as_str(), &diskseq])
+                .chain([d.size.to_string().as_str(), &number])
                 .collect::<Vec<_>>()
                 .join("|"),
             model: d.model.as_deref().unwrap_or("Disk").trim().to_string(),
@@ -185,6 +189,7 @@ fn parse(json: &str, live: Option<&str>, free: impl Fn(&str) -> String, seq: imp
                 .collect(),
             largest_free: parse_free(&free(&d.path)).into_iter().max_by_key(|r| r.size),
             blocked: blocked.into(),
+            seq: number,
             path: d.path,
         });
     }
@@ -246,6 +251,7 @@ mod tests {
         Disk {
             path: "/dev/sda".into(), id: "i".into(), model: "m".into(), size: 500 * GIB, table: table.into(),
             removable: false, partitions: vec![], largest_free: free, blocked: String::new(),
+            seq: String::new(),
         }
     }
 

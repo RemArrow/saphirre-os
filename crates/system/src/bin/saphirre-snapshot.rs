@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
-use saphirre_system::{boot, is_installed, require_root, snapshot};
-use std::path::Path;
+use saphirre_system::{is_installed, require_root, snapshot};
 
 const HELP: &str = "\
 saphirre-snapshot: save and restore the system
@@ -23,8 +22,10 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         // Called by pacman before every transaction.
         Some("pacman-hook") => {
-            // In a running snapshot nothing lasts, so there is nothing to protect.
-            if !is_installed() || snapshot::booted().is_some() || std::env::var_os(snapshot::DONE_ENV).is_some() {
+            if snapshot::booted().is_some() {
+                bail!("you are running a snapshot, so changes to packages would be lost at the next restart. To keep this snapshot: saphirre-snapshot restore ID");
+            }
+            if !is_installed() || std::env::var_os(snapshot::DONE_ENV).is_some() {
                 return Ok(());
             }
             let s = snapshot::create("before package changes", true)?;
@@ -55,9 +56,6 @@ fn main() -> Result<()> {
         Some("delete") => {
             require_root()?;
             snapshot::delete(id(args.get(1))?)?;
-            if snapshot::running_is_current() {
-                boot::write_menu(Path::new("/"), &snapshot::list()?)?;
-            }
         }
         None | Some("help" | "-h" | "--help") => println!("{HELP}"),
         Some(other) => bail!("unknown command {other}\n\n{HELP}"),

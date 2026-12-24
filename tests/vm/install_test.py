@@ -161,6 +161,9 @@ def snapshot_round_trip(vm_args, vm, scenario):
     assert f"saphirre.snapshot={number}" in vm.run("cat /proc/cmdline"), "did not start the newest snapshot"
     assert vm.run("cat /etc/marker") == "before"
     vm.run("test -x /usr/bin/kwin_wayland; test ! -e /usr/bin/tree; touch /etc/can-write")
+    # Nothing in here may touch the installed system's boot files.
+    refused = vm.run("pacman -S --noconfirm tree 2>&1; touch /boot/x 2>&1", 60, check=False)
+    assert "running a snapshot" in refused and vm.run("ls /boot/x /usr/bin/tree 2>/dev/null", check=False) == "", refused
     out = vm.run(f"saphirre-snapshot restore {number}", 120)
     say(vm.name, out.splitlines()[-1])
     # The desktop side has to work in a snapshot too, on its throwaway overlay.
@@ -226,6 +229,12 @@ def check_installed(name, args):
         vm.shot(SHOTS / f"{name}-2-login.png")
         vm = snapshot_round_trip(args, vm, name)
         say(name, "snapshot saved, booted and restored")
+        # Cut the power the moment pacman is done: closing the VM writes nothing to disk.
+        vm.run("pacman -R --noconfirm tree", 120)
+        vm.close()
+        vm = VM(**args)
+        boot_installed(vm, name)
+        say(name, "starts after a power cut")
         bad += check_system(vm, name)
         if name == "alongside":
             start_windows(args)

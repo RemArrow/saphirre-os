@@ -137,9 +137,11 @@ fn partition(c: &Config, d: &disk::Disk) -> Result<Devices> {
             bail!("{} is too small to be the boot partition; it needs at least 1 GB", m.esp);
         }
         check_shared_esp(&m.esp)?;
+        same_disk(d)?;
         return Ok(Devices { root: m.root.clone(), esp: m.esp.clone(), bios: None });
     }
     let ids = NewIds { bios: new_uuid()?, esp: new_uuid()?, root: new_uuid()? };
+    same_disk(d)?;
     if c.mode == Mode::Erase {
         for p in &d.partitions {
             run("wipefs", &["-a", &p.path])?;
@@ -162,13 +164,21 @@ fn partition(c: &Config, d: &disk::Disk) -> Result<Devices> {
     })
 }
 
+/// Looking at all disks takes a moment. Make sure this one wasn't swapped since.
+fn same_disk(d: &disk::Disk) -> Result<()> {
+    if disk::diskseq(&d.path) != d.seq {
+        bail!("{} was disconnected. Nothing was changed; go back and pick a disk again.", d.path);
+    }
+    Ok(())
+}
+
 /// A boot partition that another system uses must have room, and must not hold
 /// files that ours would replace. Checked before anything is formatted.
 fn check_shared_esp(esp: &str) -> Result<()> {
     let at = "/run/saphirre-esp-check";
     fs::create_dir_all(at)?;
     run("mount", &["-o", "ro", esp, at])?;
-    let clash = ["vmlinuz-linux-zen", "vmlinuz-linux-lts", "initramfs-linux-zen.img", "initramfs-linux-lts.img", "amd-ucode.img", "intel-ucode.img", "snapshots", "EFI/saphirre"]
+    let clash = ["vmlinuz-linux-zen", "vmlinuz-linux-lts", "initramfs-linux-zen.img", "initramfs-linux-lts.img", "amd-ucode.img", "intel-ucode.img", "saphirre-boot.png", "saphirre-boot.new", "saphirre-boot.old", "snapshots", "EFI/saphirre"]
         .into_iter()
         .find(|f| Path::new(at).join(f).exists());
     let free = run("df", &["--output=avail", "-B1", at]);
@@ -424,6 +434,8 @@ pub fn install(c: &Config) -> Result<()> {
     if c.encryption.is_some() && Path::new("/dev/mapper").join(CRYPT).exists() {
         bail!("An encrypted Saphirre disk is already open. Close it first: cryptsetup close {CRYPT}");
     }
+    // Names are checked against this list; without it a clash would go unnoticed.
+    fs::metadata("/run/saphirre/core/etc/passwd").context("the live system is incomplete")?;
     let disk = find_disk(c)?;
     let mut opened = false;
     let titles = [

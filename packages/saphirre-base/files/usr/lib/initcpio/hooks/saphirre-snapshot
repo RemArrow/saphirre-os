@@ -16,6 +16,8 @@ run_latehook() {
     fi
     # Snapshots are taken while pacman holds its lock.
     rm -f /new_root/var/lib/pacman/db.lck
+    # The kernels in /boot belong to the installed system, not to this snapshot.
+    sed -i 's|^\([^#[:space:]]*[[:space:]]\{1,\}/boot[[:space:]]\{1,\}[^[:space:]]\{1,\}[[:space:]]\{1,\}[^[:space:]]\{1,\}\)|\1,ro|' /new_root/etc/fstab
     # The overlay is the root now, so the fstab line for / must not be applied.
     sed -i '/^[^#[:space:]]*[[:space:]]\{1,\}\/[[:space:]]/d' /new_root/etc/fstab
 }

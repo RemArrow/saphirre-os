@@ -1,5 +1,5 @@
 //! Generates Limine's menu and keeps the bootloader files on the ESP current.
-use crate::{run, snapshot::Snapshot, write_atomic};
+use crate::{commit_on_fat, replace_on_fat, run, snapshot::Snapshot, stage};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
@@ -87,7 +87,7 @@ fn entry(out: &mut String, depth: usize, title: &str, kernel: &str, initrd: &str
 /// Names of other systems the firmware can start, from efibootmgr's list. Firmware
 /// keeps entries of systems that are long gone, so `exists` checks the partition.
 pub fn other_systems(efibootmgr: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    let mut found: Vec<(String, String)> = Vec::new();
     for line in efibootmgr.lines() {
         // Boot0001* Windows Boot Manager<TAB>HD(1,GPT,partuuid,0x800,0x64000)/\EFI\...
         let Some((title, target)) = line.split_once('\t') else { continue };
@@ -105,11 +105,15 @@ pub fn other_systems(efibootmgr: &str, exists: impl Fn(&str) -> bool) -> Vec<Str
         let name = name.trim();
         // The menu file is line based and uses "/" and "$" for its own purposes.
         let printable = !name.is_empty() && !name.contains(|c: char| c.is_control() || "/${}".contains(c));
-        if is_entry && !ours && !removable && printable && !names.iter().any(|n| n == name) && exists(partuuid) {
-            names.push(name.to_string());
+        let place = format!("{partuuid} {file}");
+        if is_entry && !ours && !removable && printable && exists(partuuid) && !found.iter().any(|f| f.1 == place) {
+            found.push((name.to_string(), place));
         }
     }
-    names
+    // Limine finds the entry by its name. When two systems share one, leave both to
+    // the firmware's own menu instead of starting the wrong one.
+    let count = |name: &str| found.iter().filter(|f| f.0 == name).count();
+    found.iter().filter(|f| count(&f.0) == 1).map(|f| f.0.clone()).collect()
 }
 
 /// The whole menu. Pure, so it can be tested without a bootloader.
@@ -164,17 +168,46 @@ pub fn write_menu(root: &Path, snapshots: &[Snapshot]) -> Result<()> {
     if kernels.is_empty() {
         bail!("no bootable kernel found in {ESP}; leaving the boot menu unchanged");
     }
+    install_menu(|colors, others| render(&cmdline(root).unwrap_or_default(), colors, &kernels, snapshots, others))
+}
+
+/// The menu while `snap` is being restored. For a moment the system and its boot
+/// files don't match, so the first entry starts the snapshot itself, which is
+/// complete whatever happens. The restore can simply be run again from there.
+pub fn write_restore_menu(snap: &Snapshot, snapshots: &[Snapshot]) -> Result<()> {
+    install_menu(|colors, others| render_restore(snap, colors, snapshots, others))
+}
+
+fn render_restore(snap: &Snapshot, colors: &str, snapshots: &[Snapshot], others: &[String]) -> String {
+    let menu = render("", colors, &[], snapshots, others);
+    let k = &snap.kernels[0];
+    let mut first = String::new();
+    entry(
+        &mut first,
+        1,
+        &format!("Saphirre OS (snapshot {}, restore not finished)", snap.id),
+        &format!("/snapshots/{}", k.vmlinuz),
+        &format!("/snapshots/{}", k.initramfs),
+        &snapshot_cmdline(&snap.cmdline, snap.id),
+    );
+    let at = menu.find("\n/").map_or(menu.len(), |i| i + 1);
+    format!("{}{first}{}", &menu[..at], &menu[at..])
+}
+
+fn install_menu(render: impl Fn(&str, &[String]) -> String) -> Result<()> {
     let colors = fs::read_to_string(COLORS).unwrap_or_default();
     let firmware = if Path::new("/sys/firmware/efi").exists() { run("efibootmgr", &[]).unwrap_or_default() } else { String::new() };
     let others = other_systems(&firmware, |id| Path::new("/dev/disk/by-partuuid").join(id.to_lowercase()).exists());
-    let menu = render(&cmdline(root)?, &colors, &kernels, snapshots, &others);
+    let menu = render(&colors, &others);
     let esp = Path::new(ESP);
     // Limine first looks next to its own EFI file, so this can't be confused
     // with another system's configuration.
-    fs::create_dir_all(esp.join("EFI/saphirre"))?;
-    write_atomic(&esp.join("EFI/saphirre/limine.conf"), menu.as_bytes())?;
-    if !Path::new(SHARED_ESP).exists() {
-        write_atomic(&esp.join("limine.conf"), menu.as_bytes())?;
+    // It goes on to the next place when a file is missing, and these are replaced one
+    // after the other, so a power cut always leaves a complete one to find.
+    let places: &[&str] = if Path::new(SHARED_ESP).exists() { &["EFI/saphirre"] } else { &["EFI/saphirre", "limine", ""] };
+    for dir in places {
+        fs::create_dir_all(esp.join(dir))?;
+        replace_on_fat(&esp.join(dir).join("limine.conf"), menu.as_bytes())?;
     }
     Ok(())
 }
@@ -185,7 +218,7 @@ fn copy_if_changed(from: &Path, to: &Path) -> Result<()> {
         return Ok(());
     }
     fs::create_dir_all(to.parent().unwrap())?;
-    write_atomic(to, &new)
+    replace_on_fat(to, &new)
 }
 
 /// Disk and partition number for a PARTUUID, looked up now: names like /dev/sda
@@ -222,9 +255,11 @@ pub fn refresh_loader() -> Result<()> {
             if format!("/dev/{}", esp_disk.trim()) != disk {
                 bail!("the BIOS boot partition and /boot are on different disks; not touching either");
             }
+            // The two parts must match, so get everything slow done first. Put in place last:
+            // if installing fails, the difference makes the next run try again.
+            let staged = stage(&sys, &new)?;
             run("limine", &["bios-install", &disk, &number])?;
-            // Written last: if the step above fails, the difference makes the next run try again.
-            write_atomic(&sys, &new)?;
+            commit_on_fat(&staged, &sys)?;
         }
     }
     Ok(())
@@ -270,6 +305,10 @@ mod tests {
             &[snap(1, "2026-12-01 10:00"), snap(2, "2026-12-08 10:00")],
             &[],
         );
+        let restoring = render_restore(&snap(2, "2026-12-08 10:00"), "x", &[snap(2, "2026-12-08 10:00")], &["Windows".into()]);
+        let first = restoring.find("\n/Saphirre OS (snapshot 2, restore not finished)").unwrap();
+        assert!(first < restoring.find("\n/Snapshots").unwrap() && restoring.starts_with("# Generated"));
+        assert_eq!(restoring.matches("saphirre.snapshot=2").count(), 2);
         let pos = |s: &str| menu.find(s).unwrap_or_else(|| panic!("missing {s} in\n{menu}"));
         assert!(pos("/Saphirre OS\n") < pos("/Saphirre OS (backup kernel)"));
         assert!(pos("(backup kernel)") < pos("/Snapshots"));
@@ -302,7 +341,8 @@ mod tests {
             Boot0005  Setup\tFvFile(721c8b66)\n\
             Boot0006* USB HDD\tVenMsg(bc7838d2,33e8)\n\
             Boot0007* Bad\u{1}name\tHD(1,GPT,AAAA,0x800,0x64000)/\\EFI\\x.efi\n\
-            Boot0008* Windows Boot Manager\tHD(1,GPT,AAAA,0x800,0x64000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n";
+            Boot0008* Fedora\tHD(1,GPT,AAAA,0x800,0x64000)/\\EFI\\fedora\\shimx64.efi\n\
+            Boot0009* Fedora\tHD(1,GPT,cccc,0x800,0x64000)/\\EFI\\fedora\\shimx64.efi\n";
         let others = other_systems(firmware, |id| id != "gone");
         assert_eq!(others, ["Windows Boot Manager"]);
         let menu = render("quiet", "", &[], &[], &others);
