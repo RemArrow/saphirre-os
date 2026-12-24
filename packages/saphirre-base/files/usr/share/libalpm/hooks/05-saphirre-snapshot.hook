@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Saving a snapshot to go back to...
+When = PreTransaction
+Exec = /usr/bin/saphirre-snapshot pacman-hook
+AbortOnFail

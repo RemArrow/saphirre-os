@@ -1,0 +1,24 @@
+#!/usr/bin/ash
+# core.sfs is the system that gets installed; live.sfs holds the live extras.
+# Both are stacked under a memory-backed layer.
+run_hook() {
+    [ -n "$(getarg saphirre.live)" ] && mount_handler=saphirre_live_mount
+}
+saphirre_live_mount() {
+    local newroot="$1" d=/run/saphirre label dev
+    label="$(getarg saphirre.live)"
+    dev="/dev/disk/by-label/$label"
+    msg ":: Looking for the Saphirre disk..."
+    if ! poll_device "$dev" 30; then
+        err "Can't find the Saphirre USB stick or disc ($label)."
+        echo "Try another USB port, or write the image to the stick again."
+        launch_interactive_shell
+    fi
+    mkdir -p $d/iso $d/core $d/live $d/mem
+    mount -t iso9660 -o ro "$dev" $d/iso || launch_interactive_shell
+    mount -t squashfs -o loop,ro $d/iso/saphirre/core.sfs $d/core || launch_interactive_shell
+    mount -t squashfs -o loop,ro $d/iso/saphirre/live.sfs $d/live || launch_interactive_shell
+    mount -t tmpfs -o mode=0755,size=60% tmpfs $d/mem
+    mkdir -p $d/mem/upper $d/mem/work
+    mount -t overlay -o lowerdir=$d/live:$d/core,upperdir=$d/mem/upper,workdir=$d/mem/work overlay "$newroot" || launch_interactive_shell
+}

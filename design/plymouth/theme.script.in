@@ -1,0 +1,70 @@
+# Built by design/generate.py
+Window.SetBackgroundTopColor(@base@);
+Window.SetBackgroundBottomColor(@base@);
+cx = Window.GetWidth() / 2;
+cy = Window.GetHeight() / 2;
+mark = Sprite(Image("logo.png").Scale(112, 112));
+mark.SetPosition(cx - 56, cy - 108, 1);
+track = Sprite(Image("track.png"));
+track.SetPosition(cx - 140, cy + 40, 1);
+blue = Image("fill.png");
+bar = Sprite();
+bar.SetPosition(cx - 140, cy + 40, 2);
+prompt = Sprite();
+answer = Sprite();
+message = Sprite();
+
+fun progress(time, fraction) {
+    width = Math.Int(280 * Math.Clamp(fraction, 0, 1));
+    if (width > 0)
+        bar.SetImage(blue.Scale(width, 4));
+}
+
+fun show(sprite, image, y) {
+    limit = Window.GetWidth() - 40;
+    if (image.GetWidth() > limit)
+        image = image.Scale(limit, Math.Int(image.GetHeight() * limit / image.GetWidth()));
+    sprite.SetImage(image);
+    sprite.SetPosition(cx - image.GetWidth() / 2, cy + y, 3);
+    sprite.SetOpacity(1);
+}
+
+fun normal() {
+    prompt.SetOpacity(0);
+    answer.SetOpacity(0);
+    track.SetOpacity(1);
+    bar.SetOpacity(1);
+}
+
+fun question(label, value) {
+    track.SetOpacity(0);
+    bar.SetOpacity(0);
+    show(prompt, Image.Text(label, @text@), 24);
+    show(answer, Image.Text(value + "_", @focus@), 58);
+}
+
+fun password(label, count) {
+    if (label == NULL || label == "")
+        label = "Unlock disk";
+    mask = "";
+    for (i = 0; i < Math.Min(count, 48); i++)
+        mask += "*";
+    question(label, mask);
+}
+
+fun notify(text) {
+    if (text != NULL && text != "")
+        show(message, Image.Text(text, @text@), 108);
+    else
+        message.SetOpacity(0);
+}
+
+Plymouth.SetBootProgressFunction(progress);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetMessageFunction(notify);
+fun hide_message(text) {
+    message.SetOpacity(0);
+}
+Plymouth.SetHideMessageFunction(hide_message);

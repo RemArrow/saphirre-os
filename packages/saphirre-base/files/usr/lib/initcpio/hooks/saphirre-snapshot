@@ -1,0 +1,19 @@
+#!/usr/bin/ash
+# A snapshot is read-only. Put a memory-backed layer on top so the desktop can
+# run normally; everything written to the system is gone after a restart.
+run_latehook() {
+    local id s=/run/saphirre-snapshot
+    id="$(getarg saphirre.snapshot)"
+    [ -n "$id" ] || return 0
+    mkdir -p $s/lower $s/mem
+    mount --move /new_root $s/lower
+    mount -t tmpfs -o mode=0755,size=50% tmpfs $s/mem
+    mkdir -p $s/mem/upper $s/mem/work
+    if ! mount -t overlay -o lowerdir=$s/lower,upperdir=$s/mem/upper,workdir=$s/mem/work overlay /new_root; then
+        err "could not start snapshot $id"
+        mount --move $s/lower /new_root
+        return 1
+    fi
+    # The overlay is the root now, so the fstab line for / must not be applied.
+    sed -i '/^[^#[:space:]]*[[:space:]]\{1,\}\/[[:space:]]/d' /new_root/etc/fstab
+}

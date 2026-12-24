@@ -1,0 +1,62 @@
+use anyhow::{Context, Result, bail};
+use saphirre_system::{boot, is_installed, require_root, snapshot};
+
+const HELP: &str = "\
+saphirre-snapshot: save and restore the system
+
+  list                 show snapshots
+  create [REASON]      save the system as it is now
+  restore ID           go back to a snapshot at the next restart
+  delete ID            remove a snapshot
+
+Snapshots cover the system, not your files in /home.";
+
+fn id(arg: Option<&String>) -> Result<u32> {
+    arg.context("which snapshot? See: saphirre-snapshot list")?
+        .parse()
+        .context("the snapshot ID must be a number")
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        // Called by pacman before every transaction.
+        Some("pacman-hook") => {
+            if !is_installed() || snapshot::booted().is_some() {
+                return Ok(());
+            }
+            let s = snapshot::create("before package changes", true)?;
+            println!("Saved snapshot {}", s.id);
+        }
+        Some("list") => {
+            let all = snapshot::list()?;
+            if all.is_empty() {
+                println!("No snapshots yet.");
+            }
+            for s in all {
+                println!("{:>4}  {}  {}", s.id, s.created, s.reason);
+            }
+        }
+        Some("create") => {
+            require_root()?;
+            let reason = if args.len() > 1 { args[1..].join(" ") } else { "made by hand".into() };
+            let s = snapshot::create(&reason, false)?;
+            boot::write_menu(&snapshot::list()?)?;
+            println!("Saved snapshot {}", s.id);
+        }
+        Some("restore") => {
+            require_root()?;
+            let id = id(args.get(1))?;
+            let old = snapshot::restore(id)?;
+            println!("Snapshot {id} will be used after you restart.\nThe system you were using is kept as {old}.");
+        }
+        Some("delete") => {
+            require_root()?;
+            snapshot::delete(id(args.get(1))?)?;
+            boot::write_menu(&snapshot::list()?)?;
+        }
+        None | Some("help" | "-h" | "--help") => println!("{HELP}"),
+        Some(other) => bail!("unknown command {other}\n\n{HELP}"),
+    }
+    Ok(())
+}

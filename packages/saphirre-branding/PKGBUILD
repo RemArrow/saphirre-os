@@ -1,0 +1,47 @@
+pkgname=saphirre-branding
+pkgver=1.0
+pkgrel=1
+pkgdesc="Saphirre OS artwork, boot themes and Qt Quick controls"
+arch=('any')
+license=('GPL-3.0-or-later')
+depends=('qt6-declarative>=6.5' 'qt6-svg' 'noto-fonts' 'hicolor-icon-theme')
+optdepends=('plymouth: graphical boot splash' 'limine: boot menu artwork')
+source=()
+
+package() {
+    local repo="$startdir/../.."
+    local design="$repo/design"
+    local share="$pkgdir/usr/share"
+    local icons="$share/icons/hicolor"
+    local module="$repo/qml/Saphirre/Ui"
+
+    install -Dm644 "$design/logo/saphirre.svg" -t "$icons/scalable/apps"
+    install -Dm644 "$design/logo/saphirre-symbolic.svg" -t "$icons/symbolic/apps"
+    install -Dm644 "$design/logo/"*.svg -t "$share/saphirre/logo"
+    install -Dm644 "$design/tokens.json" -t "$share/saphirre"
+    install -Dm644 "$design/limine/"{background.png,colors.conf} -t "$share/saphirre/limine"
+    install -Dm644 "$design/plymouth/saphirre/"{*.png,saphirre.plymouth,saphirre.script} \
+        -t "$share/plymouth/themes/saphirre"
+    install -Dm644 "$module/"{qmldir,*.qml} -t "$pkgdir/usr/lib/qt6/qml/Saphirre/Ui"
+
+    local variant name wallpaper
+    for variant in dark light strata; do
+        case "$variant" in
+            dark)   name=Saphirre ;;
+            light)  name=SaphirreLight ;;
+            strata) name=SaphirreStrata ;;
+        esac
+        wallpaper="$share/wallpapers/$name"
+        install -Dm644 "$design/wallpapers/$variant.png" "$wallpaper/contents/images/3840x2160.png"
+        cat > "$wallpaper/metadata.json" <<JSON
+{
+    "KPlugin": {
+        "Id": "$name",
+        "Name": "Saphirre ${variant^}",
+        "License": "GPL-3.0-or-later",
+        "Authors": [{"Name": "Saphirre OS"}]
+    }
+}
+JSON
+    done
+}

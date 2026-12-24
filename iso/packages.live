@@ -1,0 +1,4 @@
+# Only in the live session; never copied to an installed system.
+gptfdisk
+parted
+arch-install-scripts

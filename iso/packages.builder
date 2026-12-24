@@ -1,0 +1,16 @@
+# Tools needed to build Saphirre
+base-devel
+arch-install-scripts
+squashfs-tools
+libisoburn
+mtools
+dosfstools
+limine
+rust
+cmake
+ninja
+qt6-base
+qt6-declarative
+qt6-svg
+clang
+git

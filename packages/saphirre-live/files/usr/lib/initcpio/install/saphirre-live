@@ -1,0 +1,7 @@
+#!/bin/bash
+build() {
+    map add_module loop squashfs overlay isofs vfat nls_cp437 nls_iso8859-1 cdrom sr_mod sd_mod uas usb_storage virtio_blk virtio_scsi virtio_pci ahci nvme
+    add_binary losetup
+    add_runscript
+}
+help() { echo "Boots the Saphirre live system."; }

@@ -1,0 +1,17 @@
+[package]
+name = "saphirre-installer"
+description = "Installer engine for Saphirre OS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "saphirre-install"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+saphirre-system = { path = "../system" }

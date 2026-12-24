@@ -1,0 +1,8 @@
+NAME="Saphirre OS"
+PRETTY_NAME="Saphirre OS"
+ID=saphirre
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;63;124;255"
+HOME_URL="https://github.com/RemArrow/saphirre-os"
+LOGO=saphirre

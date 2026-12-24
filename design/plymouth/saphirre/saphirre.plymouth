@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Saphirre
+Description=Split sapphire on midnight blue
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/saphirre
+ScriptFile=/usr/share/plymouth/themes/saphirre/saphirre.script

@@ -1,0 +1,7 @@
+enable NetworkManager.service
+enable bluetooth.service
+enable plasmalogin.service
+enable power-profiles-daemon.service
+enable systemd-timesyncd.service
+enable systemd-resolved.service
+enable fstrim.timer

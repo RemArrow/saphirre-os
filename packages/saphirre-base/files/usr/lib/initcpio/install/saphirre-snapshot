@@ -1,0 +1,6 @@
+#!/bin/bash
+build() {
+    add_module overlay
+    add_runscript
+}
+help() { echo "Boots a Saphirre snapshot read-only, with changes kept in memory."; }
