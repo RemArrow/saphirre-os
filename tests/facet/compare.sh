@@ -5,7 +5,7 @@
 #   tests/facet/compare.sh region [ROUNDS]    one of them
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/common.sh"
-pieces="region color pipeline transform cursor timing gestures placement snapping stacking displays quads wobble areas policy"
+pieces="region color pipeline transform cursor timing gestures placement snapping stacking displays quads wobble areas policy expo"
 ours="${OURS:-$ROOT/facet/src}"
 export TARGET=target-facet
 one_at_a_time light
@@ -117,6 +117,11 @@ case $name in
     sed -n '/^WindowQuad WindowQuad::makeSubQuad/,/^void RenderGeometry::copy/{/^void RenderGeometry/!p}' "$ROOT/facet/src/scene/itemgeometry.cpp" > "$out/quads-new.inc"
     printf '#include "facet/quads.h"\nnamespace KWin {\n#include "quads-new.inc"\n}\n' > "$out/quads-new.cpp"
     here=quads-new.cpp ;;
+  expo)
+    git -C "$ROOT" archive "$original:facet/src/plugins/private" expolayout.cpp expolayout.h | tar -x -C "$out/original"
+    sed -n '/^struct ExpoLayer$/,$p' "$out/original/expolayout.h" > "$out/layers.inc"
+    sed -n '/^    QList<RectF> layout(/,/^Q_SIGNALS:/{/^Q_SIGNALS:/!p}; /^    qreal m_searchTolerance/,/^};/{/^};/!p}' "$out/original/expolayout.h" > "$out/layout.inc"
+    sed -n '/^static void moveToFit/,/^#include "moc_/{/^#include/!p}' "$out/original/expolayout.cpp" > "$out/expo-old.inc" ;;
   areas)
     git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
     sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"

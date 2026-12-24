@@ -17,8 +17,6 @@ namespace KWin
 {
 
 class ExpoCell;
-struct ExpoLayer;
-struct LayeredPacking;
 
 /**
  * @brief Adapts the algorithm from [0] to layout the windows intelligently.
@@ -114,52 +112,6 @@ public:
 protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void updatePolish() override;
-
-    /**
-     * @brief Layout the windows with @param windowSizes into @param area.
-     *
-     * This is the main entry point for the layout algorithm.
-     */
-    QList<RectF> layout(const RectF &area, const QList<RectF> &windowSizes);
-
-    /**
-     * @brief First clip @param windowSizes to be between @param minSize and
-     * @param maxSize. Then add @param margins to each window size, and @return
-     * the adjusted window sizes.
-     */
-    QList<RectF> adjustSizes(const QSizeF &minSize, const QSizeF &maxSize, const QMarginsF &margins, const QList<RectF> &windowSizes);
-
-    /**
-     * @brief Use binary search to find a good packing of the @param windowSizes
-     * into @param area such that the resulting packing has similar aspect ratio
-     * (height/width) to @param area.
-     *
-     * The binary search is performed on the logarithm of the width of the
-     * possible packings, and the search is terminated when the width of the
-     * packing is within @param tol of the ideal width.
-     *
-     * We try to find a packing such that the total widths of windows in each
-     * layer are close to @param idealWidthRatio times the maximum width of the
-     * packing.
-     *
-     * In the case of identical window heights, we also try to minimize vertical
-     * movement based on the @param centers of the windows.
-     *
-     * Run time is O(n log n log log (totalWidth / maxWidth))
-     * Since we clip the window size, this is just O(n log n log log n)
-     */
-    LayeredPacking
-    findGoodPacking(const RectF &area, const QList<RectF> &windowSizes, const QList<QPointF> &centers, qreal idealWidthRatio, qreal tol);
-
-    /**
-     * @brief LogicalOutput the final window layouts from the packing.
-     *
-     * Geven @param windowSizes, scale @param packing to fit @param area,
-     * remove previously added @param margins, add padding and align,
-     * and @return the final layout.
-     * In each layer, sort the windows by x coordinates of the @param centers.
-     */
-    QList<RectF> refineAndApplyPacking(const RectF &area, const QMarginsF &margins, const LayeredPacking &packing, const QList<RectF> &windowSizes, const QList<QPointF> &centers);
 
 Q_SIGNALS:
     void placementModeChanged();
@@ -288,69 +240,6 @@ private:
     QPointer<QQuickItem> m_contentItem;
     qreal m_partialActivationFactor = 1.0;
     bool m_shouldLayout = true;
-};
-
-/**
- * @brief Each Layer is a horizontal strip of windows with a maximum width and
- * height.
- */
-struct ExpoLayer
-{
-    qreal maxWidth;
-    qreal maxHeight;
-    /**
-     * @brief The remaining width available to new windows in this layer.
-     * width() + remainingWidth() == maxWidth
-     */
-    qreal remainingWidth;
-
-    /**
-     * @brief The indices of windows in this layer.
-     */
-    QList<size_t> ids;
-
-    /**
-     * @brief Initializes a new layer with the given maximum width and populates
-     * it with the given windows.
-     *
-     * @param maxWidth The maximum width of the layer.
-     * @param windowSizes The sizes of all the windows. Must be sorted in
-     * ascending order by height.
-     * @param windowIds Ids of the windows.
-     * @param startPos windowIds[startPos] is the first window in this layer.
-     * @param endPos windowIds[endPos-1] is the last window in this layer.
-     */
-    ExpoLayer(qreal maxWidth, const QList<RectF> &windowSizes, const QList<size_t> &windowIds, size_t startPos, size_t endPos);
-
-    /**
-     * @brief The total width of all the windows in this layer.
-     *
-     */
-    qreal width() const;
-};
-
-/**
- * @brief A LayeredPacking is a packing of windows into layers, which are
- * horizontal strips of windows.
- */
-struct LayeredPacking
-{
-    qreal maxWidth;
-    qreal width;
-    qreal height;
-    QList<ExpoLayer> layers;
-
-    /**
-     * @brief Construct a new LayeredPacking object from a list of windows
-     * sorted by height in descending order.
-     *
-     * @param maxWidth The maximum width of the packing.
-     * @param windowSizes must be sorted by height in ascending order
-     * @param ids Ids of the windows
-     * @param layerStartPos Array of indices into ids that indicate the start
-     * of a new layer. Must start with 0 and end with ids.size().
-     */
-    LayeredPacking(qreal maxWidth, const QList<RectF> &windowSizes, const QList<size_t> &ids, const QList<size_t> &layerStartPos);
 };
 
 }

@@ -6,6 +6,7 @@ mod area;
 mod color;
 mod cursor;
 mod displays;
+mod effects;
 mod gestures;
 mod placement;
 mod pipeline;

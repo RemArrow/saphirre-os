@@ -17,10 +17,13 @@ target_sources(effectsplugin PRIVATE
 
 target_link_libraries(effectsplugin PRIVATE
     kwin
+    facet
     Qt6::Quick
     Qt6::Qml
     KF6::I18n
 )
+
+target_link_options(effectsplugin PRIVATE "LINKER:--exclude-libs,libfacet.a")
 
 ecm_finalize_qml_module(effectsplugin DESTINATION ${KDE_INSTALL_QMLDIR})
 
