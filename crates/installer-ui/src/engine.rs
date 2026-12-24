@@ -76,8 +76,10 @@ fn engine_command(action: &str) -> Command {
             c
         }
         Err(_) => {
+            // Closing the lid must not put the computer to sleep halfway through.
             let mut c = Command::new("sudo");
-            c.args(["-n", "saphirre-install", action]);
+            c.args(["-n", "systemd-inhibit", "--what=sleep:handle-lid-switch", "--who=Saphirre OS", "--why=Installing"]);
+            c.args(["saphirre-install", action]);
             c
         }
     }

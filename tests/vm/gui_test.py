@@ -75,14 +75,18 @@ def main():
         time.sleep(0.5)
         gui.button("confirmed", DANGER)
         started = time.time()
-        while time.time() - started < (2400 if bundles else 420):
+        while time.time() - started < (1200 if bundles else 420):
             time.sleep(5)
             picture = vm.shot(SHOTS / f"{NAME}-look.png")
+            assert Image.open(picture).convert("RGB").resize((1, 1)).getpixel((0, 0))[2] > 15, "the screen went dark during the install"
             if find(picture, ACCENT) or find(picture, DANGER):
                 break
         gui.shot("finished")
         done = vm.run("ls /run/saphirre-target; findmnt /run/saphirre-target; journalctl -b --no-pager | grep -i 'saphirre-install.*error' | tail -3", check=False)
         say(NAME, f"installer stopped after {time.time() - started:.0f}s {done}")
+        if bundles:
+            print(vm.run('''mount -o ro,subvol=@ $(blkid -t TYPE=btrfs -o device | head -1) /mnt && cd /mnt &&
+                ls usr/bin/{steam,lutris,wine,rustup,podman,go,node,nvim,gamescope}; head -c 300 etc/saphirre/bundles.json; ls var/lib/pacman/local | wc -l; cd /; umount /mnt''', 30, check=False))
     with VM(**args) as vm:
         gui = Gui(vm)
         gui.n = 20
