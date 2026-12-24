@@ -9,12 +9,14 @@ dependencies = [
  "facet-color",
  "facet-cursor",
  "facet-displays",
+ "facet-edges",
  "facet-effects",
  "facet-geometry",
  "facet-input",
  "facet-keys",
  "facet-placement",
  "facet-policy",
+ "facet-shell",
  "facet-tiles",
  "facet-timing",
 ]
@@ -30,6 +32,13 @@ version = "0.1.0"
 [[package]]
 name = "facet-displays"
 version = "0.1.0"
+
+[[package]]
+name = "facet-edges"
+version = "0.1.0"
+dependencies = [
+ "facet-geometry",
+]
 
 [[package]]
 name = "facet-effects"
@@ -60,6 +69,13 @@ dependencies = [
 [[package]]
 name = "facet-policy"
 version = "0.1.0"
+
+[[package]]
+name = "facet-shell"
+version = "0.1.0"
+dependencies = [
+ "facet-geometry",
+]
 
 [[package]]
 name = "facet-tiles"

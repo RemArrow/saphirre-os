@@ -6,6 +6,7 @@
 
 #include "layershellv1integration.h"
 #include "core/output.h"
+#include "facet/shell.h"
 #include "layershellv1window.h"
 #include "wayland/display.h"
 #include "wayland/layershell_v1.h"
@@ -17,7 +18,6 @@ namespace KWin
 {
 
 static const Qt::Edges AnchorHorizontal = Qt::LeftEdge | Qt::RightEdge;
-static const Qt::Edges AnchorVertical = Qt::TopEdge | Qt::BottomEdge;
 
 LayerShellV1Integration::LayerShellV1Integration(QObject *parent)
     : WaylandShellIntegration(parent)
@@ -76,58 +76,15 @@ static void rearrangeLayer(const QList<LayerShellV1Window *> &windows, Rect *wor
             continue;
         }
 
-        RectF bounds;
-        if (shellSurface->exclusiveZone() < 0) {
-            bounds = window->desiredOutput()->geometry();
-        } else {
-            bounds = *workArea;
-        }
-
-        RectF geometry(QPointF(0, 0), shellSurface->desiredSize());
-        const QMarginsF margins = shellSurface->margins();
-
-        if ((shellSurface->anchor() & AnchorHorizontal) && geometry.width() == 0) {
-            geometry.setLeft(bounds.left());
-            geometry.setRight(bounds.right());
-        } else if (shellSurface->anchor() & Qt::LeftEdge) {
-            geometry.moveLeft(bounds.left());
-        } else if (shellSurface->anchor() & Qt::RightEdge) {
-            geometry.moveRight(bounds.right());
-        } else {
-            geometry.moveHorizontalCenter(bounds.horizontalCenter());
-        }
-
-        if ((shellSurface->anchor() & AnchorVertical) && geometry.height() == 0) {
-            geometry.setTop(bounds.top());
-            geometry.setBottom(bounds.bottom());
-        } else if (shellSurface->anchor() & Qt::TopEdge) {
-            geometry.moveTop(bounds.top());
-        } else if (shellSurface->anchor() & Qt::BottomEdge) {
-            geometry.moveBottom(bounds.bottom());
-        } else {
-            geometry.moveVerticalCenter(bounds.verticalCenter());
-        }
-
-        if ((shellSurface->anchor() & AnchorHorizontal) == AnchorHorizontal) {
-            geometry.adjust(margins.left(), 0, -margins.right(), 0);
-        } else if (shellSurface->anchor() & Qt::LeftEdge) {
-            geometry.translate(margins.left(), 0);
-        } else if (shellSurface->anchor() & Qt::RightEdge) {
-            geometry.translate(-margins.right(), 0);
-        }
-
-        if ((shellSurface->anchor() & AnchorVertical) == AnchorVertical) {
-            geometry.adjust(0, margins.top(), 0, -margins.bottom());
-        } else if (shellSurface->anchor() & Qt::TopEdge) {
-            geometry.translate(0, margins.top());
-        } else if (shellSurface->anchor() & Qt::BottomEdge) {
-            geometry.translate(0, -margins.bottom());
-        }
-
-        // Move the window's bottom if its virtual keyboard is overlapping it
-        if (shellSurface->exclusiveZone() >= 0 && !window->virtualKeyboardGeometry().isEmpty() && geometry.bottom() > window->virtualKeyboardGeometry().top()) {
-            geometry.setBottom(window->virtualKeyboardGeometry().top());
-        }
+        const Facet::LayerPanel panel{
+            .size = shellSurface->desiredSize(),
+            .margins = shellSurface->margins(),
+            .anchor = uint32_t(shellSurface->anchor().toInt()),
+            .zone = shellSurface->exclusiveZone(),
+            .edge = uint32_t(shellSurface->exclusiveEdge()),
+            .keyboard = window->virtualKeyboardGeometry(),
+        };
+        const RectF geometry = Facet::facet_panel_place(panel, window->desiredOutput()->geometry(), *workArea);
 
         window->updateLayer();
 
@@ -136,24 +93,6 @@ static void rearrangeLayer(const QList<LayerShellV1Window *> &windows, Rect *wor
         } else {
             qCWarning(KWIN_CORE) << "Closing a layer shell window due to invalid geometry";
             window->closeWindow();
-            continue;
-        }
-
-        if (exclusive && shellSurface->exclusiveZone() > 0) {
-            switch (shellSurface->exclusiveEdge()) {
-            case Qt::LeftEdge:
-                workArea->adjust(margins.left() + shellSurface->exclusiveZone(), 0, 0, 0);
-                break;
-            case Qt::RightEdge:
-                workArea->adjust(0, 0, -margins.right() - shellSurface->exclusiveZone(), 0);
-                break;
-            case Qt::TopEdge:
-                workArea->adjust(0, margins.top() + shellSurface->exclusiveZone(), 0, 0);
-                break;
-            case Qt::BottomEdge:
-                workArea->adjust(0, 0, 0, -margins.bottom() - shellSurface->exclusiveZone());
-                break;
-            }
         }
     }
 }

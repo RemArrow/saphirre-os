@@ -16,6 +16,7 @@ doctest = false
 facet-color = { path = "../color" }
 facet-cursor = { path = "../cursor" }
 facet-displays = { path = "../displays" }
+facet-edges = { path = "../edges" }
 facet-effects = { path = "../effects" }
 facet-geometry = { path = "../geometry" }
 facet-input = { path = "../input" }
@@ -23,6 +24,7 @@ facet-keys = { path = "../keys" }
 facet-placement = { path = "../placement" }
 facet-tiles = { path = "../tiles" }
 facet-policy = { path = "../policy" }
+facet-shell = { path = "../shell" }
 facet-timing = { path = "../timing" }
 
 [lints]

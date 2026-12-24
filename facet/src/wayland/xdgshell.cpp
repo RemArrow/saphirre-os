@@ -8,6 +8,7 @@
 #include "xdgshell_p.h"
 
 #include "display.h"
+#include "facet/shell.h"
 #include "output.h"
 #include "seat.h"
 #include "utils/gravity.h"
@@ -1166,175 +1167,21 @@ bool XdgPositioner::isReactive() const
     return d->isReactive;
 }
 
-static QPointF popupOffset(const RectF &anchorRect, const Qt::Edges anchorEdge, const Qt::Edges gravity, const QSizeF popupSize)
-{
-    QPointF anchorPoint;
-    switch (anchorEdge & (Qt::LeftEdge | Qt::RightEdge)) {
-    case Qt::LeftEdge:
-        anchorPoint.setX(anchorRect.x());
-        break;
-    case Qt::RightEdge:
-        anchorPoint.setX(anchorRect.x() + anchorRect.width());
-        break;
-    default:
-        anchorPoint.setX(qRound(anchorRect.x() + anchorRect.width() / 2.0));
-    }
-    switch (anchorEdge & (Qt::TopEdge | Qt::BottomEdge)) {
-    case Qt::TopEdge:
-        anchorPoint.setY(anchorRect.y());
-        break;
-    case Qt::BottomEdge:
-        anchorPoint.setY(anchorRect.y() + anchorRect.height());
-        break;
-    default:
-        anchorPoint.setY(qRound(anchorRect.y() + anchorRect.height() / 2.0));
-    }
-
-    // calculate where the top left point of the popup will end up with the applied gravity
-    // gravity indicates direction. i.e if gravitating towards the top the popup's bottom edge
-    // will next to the anchor point
-    QPointF popupPosAdjust;
-    switch (gravity & (Qt::LeftEdge | Qt::RightEdge)) {
-    case Qt::LeftEdge:
-        popupPosAdjust.setX(-popupSize.width());
-        break;
-    case Qt::RightEdge:
-        popupPosAdjust.setX(0);
-        break;
-    default:
-        popupPosAdjust.setX(qRound(-popupSize.width() / 2.0));
-    }
-    switch (gravity & (Qt::TopEdge | Qt::BottomEdge)) {
-    case Qt::TopEdge:
-        popupPosAdjust.setY(-popupSize.height());
-        break;
-    case Qt::BottomEdge:
-        popupPosAdjust.setY(0);
-        break;
-    default:
-        popupPosAdjust.setY(qRound(-popupSize.height() / 2.0));
-    }
-
-    return anchorPoint + popupPosAdjust;
-}
-
 RectF XdgPositioner::placement(const RectF &bounds) const
 {
-    // returns if a target is within the supplied bounds, optional edges argument states which side to check
-    auto inBounds = [bounds](const RectF &target, Qt::Edges edges = Qt::LeftEdge | Qt::RightEdge | Qt::TopEdge | Qt::BottomEdge) -> bool {
-        if (edges & Qt::LeftEdge && target.left() < bounds.left()) {
-            return false;
-        }
-        if (edges & Qt::TopEdge && target.top() < bounds.top()) {
-            return false;
-        }
-        if (edges & Qt::RightEdge && target.right() > bounds.right()) {
-            // normal Rect::right issue cancels out
-            return false;
-        }
-        if (edges & Qt::BottomEdge && target.bottom() > bounds.bottom()) {
-            return false;
-        }
-        return true;
+    const Facet::Positioner positioner{
+        .rect = d->anchorRect,
+        .offset = d->offset,
+        .size = d->size,
+        .parentScale = m_parentScale,
+        .popupScale = m_popupScale,
+        .anchor = uint32_t(d->anchorEdges.toInt()),
+        .gravity = uint32_t(d->gravityEdges.toInt()),
+        .flip = uint32_t(d->flipConstraintAdjustments.toInt()),
+        .slide = uint32_t(d->slideConstraintAdjustments.toInt()),
+        .resize = uint32_t(d->resizeConstraintAdjustments.toInt()),
     };
-
-    const RectF anchorRect = d->anchorRect.scaled(1.0 / m_parentScale);
-    const QPointF offset = QPointF(d->offset) / m_parentScale;
-    const QSizeF size = QSizeF(d->size) / m_popupScale;
-
-    RectF popupRect(popupOffset(anchorRect, d->anchorEdges, d->gravityEdges, size) + offset, size);
-
-    // if that fits, we don't need to do anything
-    if (inBounds(popupRect)) {
-        return popupRect;
-    }
-    // otherwise apply constraint adjustment per axis in order XDG Shell Popup states
-
-    if (d->flipConstraintAdjustments & Qt::Horizontal) {
-        if (!inBounds(popupRect, Qt::LeftEdge | Qt::RightEdge)) {
-            // flip both edges (if either bit is set, XOR both)
-            auto flippedAnchorEdge = d->anchorEdges;
-            if (flippedAnchorEdge & (Qt::LeftEdge | Qt::RightEdge)) {
-                flippedAnchorEdge ^= (Qt::LeftEdge | Qt::RightEdge);
-            }
-            auto flippedGravity = d->gravityEdges;
-            if (flippedGravity & (Qt::LeftEdge | Qt::RightEdge)) {
-                flippedGravity ^= (Qt::LeftEdge | Qt::RightEdge);
-            }
-            auto flippedPopupRect = RectF(popupOffset(anchorRect, flippedAnchorEdge, flippedGravity, size) + offset, size);
-
-            // if it still doesn't fit we should continue with the unflipped version
-            if (inBounds(flippedPopupRect, Qt::LeftEdge | Qt::RightEdge)) {
-                popupRect.moveLeft(flippedPopupRect.left());
-            }
-        }
-    }
-    if (d->slideConstraintAdjustments & Qt::Horizontal) {
-        if (!inBounds(popupRect, Qt::LeftEdge)) {
-            popupRect.moveLeft(bounds.left());
-        }
-        if (!inBounds(popupRect, Qt::RightEdge)) {
-            popupRect.moveRight(bounds.right());
-        }
-    }
-    if (d->resizeConstraintAdjustments & Qt::Horizontal) {
-        RectF unconstrainedRect = popupRect;
-
-        if (!inBounds(unconstrainedRect, Qt::LeftEdge)) {
-            unconstrainedRect.setLeft(bounds.left());
-        }
-        if (!inBounds(unconstrainedRect, Qt::RightEdge)) {
-            unconstrainedRect.setRight(bounds.right());
-        }
-
-        if (unconstrainedRect.isValid()) {
-            popupRect = unconstrainedRect;
-        }
-    }
-
-    if (d->flipConstraintAdjustments & Qt::Vertical) {
-        if (!inBounds(popupRect, Qt::TopEdge | Qt::BottomEdge)) {
-            // flip both edges (if either bit is set, XOR both)
-            auto flippedAnchorEdge = d->anchorEdges;
-            if (flippedAnchorEdge & (Qt::TopEdge | Qt::BottomEdge)) {
-                flippedAnchorEdge ^= (Qt::TopEdge | Qt::BottomEdge);
-            }
-            auto flippedGravity = d->gravityEdges;
-            if (flippedGravity & (Qt::TopEdge | Qt::BottomEdge)) {
-                flippedGravity ^= (Qt::TopEdge | Qt::BottomEdge);
-            }
-            auto flippedPopupRect = RectF(popupOffset(anchorRect, flippedAnchorEdge, flippedGravity, size) + offset, size);
-
-            // if it still doesn't fit we should continue with the unflipped version
-            if (inBounds(flippedPopupRect, Qt::TopEdge | Qt::BottomEdge)) {
-                popupRect.moveTop(flippedPopupRect.top());
-            }
-        }
-    }
-    if (d->slideConstraintAdjustments & Qt::Vertical) {
-        if (!inBounds(popupRect, Qt::TopEdge)) {
-            popupRect.moveTop(bounds.top());
-        }
-        if (!inBounds(popupRect, Qt::BottomEdge)) {
-            popupRect.moveBottom(bounds.bottom());
-        }
-    }
-    if (d->resizeConstraintAdjustments & Qt::Vertical) {
-        RectF unconstrainedRect = popupRect;
-
-        if (!inBounds(unconstrainedRect, Qt::TopEdge)) {
-            unconstrainedRect.setTop(bounds.top());
-        }
-        if (!inBounds(unconstrainedRect, Qt::BottomEdge)) {
-            unconstrainedRect.setBottom(bounds.bottom());
-        }
-
-        if (unconstrainedRect.isValid()) {
-            popupRect = unconstrainedRect;
-        }
-    }
-
-    return popupRect;
+    return Facet::facet_popup_place(positioner, bounds);
 }
 
 XdgPositioner XdgPositioner::get(::wl_resource *resource)

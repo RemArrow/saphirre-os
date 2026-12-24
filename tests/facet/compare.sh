@@ -9,6 +9,7 @@ pieces=$(cd "$ROOT/tests/facet" && printf '%s\n' *.cpp | sed 's/\.cpp$//')
 ours="${OURS:-$ROOT/facet/src}"
 export TARGET=target-facet
 one_at_a_time light
+ulimit -c 0 # a crash here is a finding, but nobody reads the dump
 if [[ $# == 0 ]]; then
   "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
   mkdir -p "$ROOT/out"
@@ -154,6 +155,27 @@ case $name in
     done
     # Ours has what the timers do in its constructor.
     sed -i 's/^    void movePointer(bool repeat);/&\n    void delayTriggered() { m_repeatTimer.start(); movePointer(false); }\n    void repeatTriggered() { movePointer(true); }/' "$out/accesskeys-new.inc" ;;
+  edges)
+    old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" show "$original:facet/src/screenedge.cpp" > "$out/original/screenedge.cpp"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      functions=$(printf '/^%s/,/^}/p;' 'static bool is[LRTB][a-z]*Screen' 'void Edge::setGeometry' 'bool Edge::\(triggersFor\|check(\|canActivate\)' 'void Edge::markAsTriggered' \
+        'void Edge::\(start\|stop\|update\)Approaching' 'void Edge::\(switchDesktop\|pushCursorBack\)' 'void ScreenEdges::\(recreateEdges\|create\|handlePointerMotion\)' \
+        'std::unique_ptr<Edge> ScreenEdges::createEdge' 'bool ScreenEdges::createEdgeForClient')
+      sed -n "/^static const int DISTANCE_RESET/p; $functions" "$from/screenedge.cpp" | sed 's/^ *QObject::connect(QCoreApplication::eventDispatcher.*unblockPush.*/unblock = unblockPush;/
+        /connect(edge.get(), &Edge::approaching/d; /connect(client, &Window::closed/,/^    });/d; s/KWin:://g' > "$out/edges-$side.inc"
+    done
+    for direction in Horizontal Vertical; do echo "void create${direction}Edge(ElectricBorder border, const Rect &screen, const Rect &fullArea, LogicalOutput *output);"; done > "$out/edges-members-old.inc"
+    echo 'std::unique_ptr<Edge> createEdge(ElectricBorder border, int x, int y, int width, int height, LogicalOutput *output, bool createAction = true);' >> "$out/edges-members-old.inc"
+    echo 'std::unique_ptr<Edge> createEdge(ElectricBorder border, const Rect &geometry, LogicalOutput *output, bool createAction = true);' > "$out/edges-members-new.inc" ;;
+  shell)
+    git -C "$ROOT" archive "$original:facet/src" wayland/xdgshell.cpp layershellv1integration.cpp inputpanelv1window.cpp | tar -x -C "$out/original"
+    sed -n '/^class XdgPositionerData/,/^};/p' "$ours/wayland/xdgshell_p.h" > "$out/positioner-data.inc"
+    functions='/^static QPointF popupOffset/,/^}/p; /^RectF XdgPositioner::placement/,/^}/p; /^static const Qt::Edges Anchor/p; /^static void rearrangeLayer/,/^}/p
+      /^void InputPanelV1Window::resetPosition/,/^}/p'
+    sed -n "$functions" "$out"/original/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-old.inc"
+    sed -n "$functions" "$ours"/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-new.inc" ;;
   areas)
     git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
     sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"

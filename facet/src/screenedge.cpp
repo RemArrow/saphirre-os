@@ -23,6 +23,7 @@
 #include "core/output.h"
 #include "cursor.h"
 #include "effect/effecthandler.h"
+#include "facet/edges.h"
 #include "gestures.h"
 #include "main.h"
 #include "pointer_input.h"
@@ -49,9 +50,6 @@ using namespace std::chrono_literals;
 
 namespace KWin
 {
-
-// Mouse should not move more than this many pixels
-static const int DISTANCE_RESET = 30;
 
 TouchCallback::TouchCallback(QAction *touchUpAction, TouchCallback::CallbackFunction progressCallback)
     : m_touchUpAction(touchUpAction)
@@ -282,55 +280,35 @@ bool Edge::activatesForTouchGesture() const
 
 bool Edge::triggersFor(const QPoint &cursorPos) const
 {
-    if (isBlocked()) {
-        return false;
-    }
-    if (!activatesForPointer()) {
-        return false;
-    }
-    if (!m_geometry.contains(cursorPos)) {
-        return false;
-    }
-    if (isLeft() && cursorPos.x() != m_geometry.x()) {
-        return false;
-    }
-    if (isRight() && cursorPos.x() != (m_geometry.x() + m_geometry.width() - 1)) {
-        return false;
-    }
-    if (isTop() && cursorPos.y() != m_geometry.y()) {
-        return false;
-    }
-    if (isBottom() && cursorPos.y() != (m_geometry.y() + m_geometry.height() - 1)) {
-        return false;
-    }
-    return true;
+    return !isBlocked() && activatesForPointer() && Facet::facet_edge_hit(m_border, m_geometry, cursorPos);
 }
 
 bool Edge::check(const QPoint &cursorPos, const std::chrono::microseconds &triggerTime, bool forceNoPushBack)
 {
-    if (!triggersFor(cursorPos)) {
-        if ((cursorPos - m_triggeredPoint).manhattanLength() > DISTANCE_RESET) {
-            m_lastReset.reset();
-        }
-        return false;
-    }
-    if (m_lastTrigger.has_value() && // still in cooldown
-        (triggerTime - m_lastTrigger.value()) < edges()->reActivationThreshold() - edges()->timeThreshold()) {
-        // Reset the time, so the user has to actually keep the mouse still for this long to retrigger
-        m_lastTrigger = triggerTime;
-        return false;
-    }
-    // no pushback so we have to activate at once
-    bool directActivate = forceNoPushBack || edges()->cursorPushBackDistance().isEmpty();
-    if (directActivate || canActivate(cursorPos, triggerTime)) {
-        markAsTriggered(cursorPos, triggerTime);
-        handle(cursorPos);
-        return true;
-    } else {
+    const Facet::EdgePatience patience{
+        .delay = std::chrono::microseconds(edges()->timeThreshold()).count(),
+        .cooldown = std::chrono::microseconds(edges()->reActivationThreshold()).count(),
+    };
+    // Effects are compiled against this class, so its members stay as they are and only visit Rust.
+    Facet::EdgeAttempt attempt{
+        .triggered = m_lastTrigger.value_or(0us).count(),
+        .started = m_lastReset.value_or(0us).count(),
+        .last = m_triggeredPoint,
+        .hasTriggered = m_lastTrigger.has_value(),
+        .hasStarted = m_lastReset.has_value(),
+    };
+    const bool directActivate = forceNoPushBack || edges()->cursorPushBackDistance().isEmpty();
+    const auto contact = Facet::facet_edge_check(attempt, m_border, m_geometry, cursorPos, triggerTime.count(), !isBlocked() && activatesForPointer(), directActivate, patience);
+    m_lastTrigger = attempt.hasTriggered ? std::optional(std::chrono::microseconds(attempt.triggered)) : std::nullopt;
+    m_lastReset = attempt.hasStarted ? std::optional(std::chrono::microseconds(attempt.started)) : std::nullopt;
+    m_triggeredPoint = attempt.last;
+
+    if (contact == Facet::EdgeContact::Push) {
         pushCursorBack(cursorPos);
-        m_triggeredPoint = cursorPos;
+    } else if (contact == Facet::EdgeContact::Trigger) {
+        handle(cursorPos);
     }
-    return false;
+    return contact == Facet::EdgeContact::Trigger;
 }
 
 void Edge::markAsTriggered(const QPoint &cursorPos, const std::chrono::microseconds &triggerTime)
@@ -338,29 +316,6 @@ void Edge::markAsTriggered(const QPoint &cursorPos, const std::chrono::microseco
     m_lastTrigger = triggerTime;
     m_lastReset.reset();
     m_triggeredPoint = cursorPos;
-}
-
-bool Edge::canActivate(const QPoint &cursorPos, const std::chrono::microseconds &triggerTime)
-{
-    // we check whether either the timer has explicitly been invalidated (successful trigger) or is
-    // bigger than the reactivation threshold (activation "aborted", usually due to moving away the cursor
-    // from the corner after successful activation)
-    // either condition means that "this is the first event in a new attempt"
-    if (!m_lastReset.has_value() || (triggerTime - m_lastReset.value()) > edges()->reActivationThreshold()) {
-        m_lastReset = triggerTime;
-        return false;
-    }
-    if (m_lastTrigger.has_value() && (triggerTime - m_lastTrigger.value()) < edges()->reActivationThreshold() - edges()->timeThreshold()) {
-        return false;
-    }
-    if ((triggerTime - m_lastReset.value()) < edges()->timeThreshold()) {
-        return false;
-    }
-    // does the check on position make any sense at all?
-    if ((cursorPos - m_triggeredPoint).manhattanLength() > DISTANCE_RESET) {
-        return false;
-    }
-    return true;
 }
 
 void Edge::handle(const QPoint &cursorPos)
@@ -470,37 +425,11 @@ void Edge::handleTouchCallback()
 
 void Edge::switchDesktop(const QPoint &cursorPos)
 {
-    QPoint pos(cursorPos);
     VirtualDesktopManager *vds = VirtualDesktopManager::self();
     VirtualDesktop *oldDesktop = vds->currentDesktop(m_output);
-    VirtualDesktop *desktop = oldDesktop;
-    const int OFFSET = 2;
-    if (isLeft()) {
-        const VirtualDesktop *interimDesktop = desktop;
-        desktop = vds->toLeft(desktop, vds->isNavigationWrappingAround());
-        if (desktop != interimDesktop) {
-            pos.setX(workspace()->geometry().width() - 1 - OFFSET);
-        }
-    } else if (isRight()) {
-        const VirtualDesktop *interimDesktop = desktop;
-        desktop = vds->toRight(desktop, vds->isNavigationWrappingAround());
-        if (desktop != interimDesktop) {
-            pos.setX(OFFSET);
-        }
-    }
-    if (isTop()) {
-        const VirtualDesktop *interimDesktop = desktop;
-        desktop = vds->above(desktop, vds->isNavigationWrappingAround());
-        if (desktop != interimDesktop) {
-            pos.setY(workspace()->geometry().height() - 1 - OFFSET);
-        }
-    } else if (isBottom()) {
-        const VirtualDesktop *interimDesktop = desktop;
-        desktop = vds->below(desktop, vds->isNavigationWrappingAround());
-        if (desktop != interimDesktop) {
-            pos.setY(OFFSET);
-        }
-    }
+    const bool wrap = vds->isNavigationWrappingAround();
+    VirtualDesktop *beside = isLeft() ? vds->toLeft(oldDesktop, wrap) : isRight() ? vds->toRight(oldDesktop, wrap) : oldDesktop;
+    VirtualDesktop *desktop = isTop() ? vds->above(beside, wrap) : isBottom() ? vds->below(beside, wrap) : beside;
     if (Window *c = Workspace::self()->moveResizeWindow()) {
         const QList<VirtualDesktop *> desktops{desktop};
         if (c->rules()->checkDesktops(desktops) != desktops) {
@@ -511,7 +440,8 @@ void Edge::switchDesktop(const QPoint &cursorPos)
     vds->setCurrent(desktop, m_output);
     if (vds->currentDesktop(m_output) != oldDesktop) {
         m_pushBackBlocked = true;
-        input()->pointer()->warp(pos);
+        const Rect area = workspace()->geometry();
+        input()->pointer()->warp(Facet::facet_edge_warp(m_border, cursorPos, QPoint(area.width(), area.height()), beside != oldDesktop, desktop != beside));
         auto unblockPush = [this] {
             m_pushBackBlocked = false;
         };
@@ -529,21 +459,7 @@ void Edge::pushCursorBack(const QPoint &cursorPos)
         return;
     }
 
-    int x = cursorPos.x();
-    int y = cursorPos.y();
-    if (isLeft()) {
-        x += distance.width();
-    }
-    if (isRight()) {
-        x -= distance.width();
-    }
-    if (isTop()) {
-        y += distance.height();
-    }
-    if (isBottom()) {
-        y -= distance.height();
-    }
-    input()->pointer()->warp(QPoint(x, y));
+    input()->pointer()->warp(Facet::facet_edge_push(m_border, cursorPos, QPoint(distance.width(), distance.height())));
 }
 
 void Edge::setGeometry(const Rect &geometry)
@@ -552,34 +468,7 @@ void Edge::setGeometry(const Rect &geometry)
         return;
     }
     m_geometry = geometry;
-    int x = m_geometry.x();
-    int y = m_geometry.y();
-    int width = m_geometry.width();
-    int height = m_geometry.height();
-    const int offset = m_edges->cornerOffset();
-    if (isCorner()) {
-        if (isRight()) {
-            x = x + width - offset;
-        }
-        if (isBottom()) {
-            y = y + height - offset;
-        }
-        width = offset;
-        height = offset;
-    } else {
-        if (isLeft()) {
-            width = offset;
-        } else if (isRight()) {
-            x = x + width - offset;
-            width = offset;
-        } else if (isTop()) {
-            height = offset;
-        } else if (isBottom()) {
-            y = y + height - offset;
-            height = offset;
-        }
-    }
-    m_approachGeometry = Rect(x, y, width, height);
+    m_approachGeometry = Facet::facet_edge_strip(m_border, m_geometry, m_edges->cornerOffset());
 
     if (isScreenEdge()) {
         m_gesture->setGeometry(m_geometry);
@@ -637,48 +526,12 @@ void Edge::stopApproaching()
 
 void Edge::updateApproaching(const QPointF &point)
 {
-    if (RectF(approachGeometry()).contains(point)) {
-        int factor = 0;
-        const int edgeDistance = m_edges->cornerOffset();
-        auto cornerDistance = [=](const QPointF &corner) {
-            return std::max(std::abs(corner.x() - point.x()), std::abs(corner.y() - point.y()));
-        };
-        constexpr double factorScale = 256;
-        switch (border()) {
-        case ElectricTopLeft:
-            factor = (cornerDistance(approachGeometry().topLeft()) * factorScale) / edgeDistance;
-            break;
-        case ElectricTopRight:
-            factor = (cornerDistance(approachGeometry().topRight()) * factorScale) / edgeDistance;
-            break;
-        case ElectricBottomRight:
-            factor = (cornerDistance(approachGeometry().bottomRight()) * factorScale) / edgeDistance;
-            break;
-        case ElectricBottomLeft:
-            factor = (cornerDistance(approachGeometry().bottomLeft()) * factorScale) / edgeDistance;
-            break;
-        case ElectricTop:
-            factor = (std::abs(point.y() - approachGeometry().y()) * factorScale) / edgeDistance;
-            break;
-        case ElectricRight:
-            factor = (std::abs(point.x() - approachGeometry().right()) * factorScale) / edgeDistance;
-            break;
-        case ElectricBottom:
-            factor = (std::abs(point.y() - approachGeometry().bottom()) * factorScale) / edgeDistance;
-            break;
-        case ElectricLeft:
-            factor = (std::abs(point.x() - approachGeometry().x()) * factorScale) / edgeDistance;
-            break;
-        default:
-            break;
-        }
-        factor = factorScale - factor;
-        if (m_lastApproachingFactor != factor) {
-            m_lastApproachingFactor = factor;
-            Q_EMIT approaching(border(), m_lastApproachingFactor / factorScale, m_approachGeometry);
-        }
-    } else {
+    const int factor = Facet::facet_edge_progress(m_border, m_approachGeometry, point.x(), point.y(), m_edges->cornerOffset());
+    if (factor < 0) {
         stopApproaching();
+    } else if (m_lastApproachingFactor != factor) {
+        m_lastApproachingFactor = factor;
+        Q_EMIT approaching(border(), m_lastApproachingFactor / 256.0, m_approachGeometry);
     }
 }
 
@@ -939,114 +792,6 @@ void ScreenEdges::updateLayout()
     }
 }
 
-static bool isLeftScreen(const Rect &screen, const Rect &fullArea)
-{
-    const auto outputs = workspace()->outputs();
-    if (outputs.count() == 1) {
-        return true;
-    }
-    if (screen.left() == fullArea.left()) {
-        return true;
-    }
-    // If any other screen has a right edge against our left edge, then this screen is not a left screen
-    for (const LogicalOutput *output : outputs) {
-        const Rect otherGeo = output->geometry();
-        if (otherGeo == screen) {
-            // that's our screen to test
-            continue;
-        }
-        if (screen.x() == otherGeo.x() + otherGeo.width()
-            && screen.y() < otherGeo.y() + otherGeo.height()
-            && screen.y() + screen.height() > otherGeo.y()) {
-            // There is a screen to the left
-            return false;
-        }
-    }
-    // No screen exists to the left, so this is a left screen
-    return true;
-}
-
-static bool isRightScreen(const Rect &screen, const Rect &fullArea)
-{
-    const auto outputs = workspace()->outputs();
-    if (outputs.count() == 1) {
-        return true;
-    }
-    if (screen.right() == fullArea.right()) {
-        return true;
-    }
-    // If any other screen has any left edge against any of our right edge, then this screen is not a right screen
-    for (const LogicalOutput *output : outputs) {
-        const Rect otherGeo = output->geometry();
-        if (otherGeo == screen) {
-            // that's our screen to test
-            continue;
-        }
-        if (screen.x() + screen.width() == otherGeo.x()
-            && screen.y() < otherGeo.y() + otherGeo.height()
-            && screen.y() + screen.height() > otherGeo.y()) {
-            // There is a screen to the right
-            return false;
-        }
-    }
-    // No screen exists to the right, so this is a right screen
-    return true;
-}
-
-static bool isTopScreen(const Rect &screen, const Rect &fullArea)
-{
-    const auto outputs = workspace()->outputs();
-    if (outputs.count() == 1) {
-        return true;
-    }
-    if (screen.top() == fullArea.top()) {
-        return true;
-    }
-    // If any other screen has any bottom edge against any of our top edge, then this screen is not a top screen
-    for (const LogicalOutput *output : outputs) {
-        const Rect otherGeo = output->geometry();
-        if (otherGeo == screen) {
-            // that's our screen to test
-            continue;
-        }
-        if (screen.y() == otherGeo.y() + otherGeo.height()
-            && screen.x() < otherGeo.x() + otherGeo.width()
-            && screen.x() + screen.width() > otherGeo.x()) {
-            // There is a screen to the top
-            return false;
-        }
-    }
-    // No screen exists to the top, so this is a top screen
-    return true;
-}
-
-static bool isBottomScreen(const Rect &screen, const Rect &fullArea)
-{
-    const auto outputs = workspace()->outputs();
-    if (outputs.count() == 1) {
-        return true;
-    }
-    if (screen.bottom() == fullArea.bottom()) {
-        return true;
-    }
-    // If any other screen has any top edge against any of our bottom edge, then this screen is not a bottom screen
-    for (const LogicalOutput *output : outputs) {
-        const Rect otherGeo = output->geometry();
-        if (otherGeo == screen) {
-            // that's our screen to test
-            continue;
-        }
-        if (screen.y() + screen.height() == otherGeo.y()
-            && screen.x() < otherGeo.x() + otherGeo.width()
-            && screen.x() + screen.width() > otherGeo.x()) {
-            // There is a screen to the bottom
-            return false;
-        }
-    }
-    // No screen exists to the bottom, so this is a bottom screen
-    return true;
-}
-
 bool ScreenEdges::remainActiveOnFullscreen() const
 {
     return m_remainActiveOnFullscreen;
@@ -1060,34 +805,27 @@ void ScreenEdges::recreateEdges()
     Region processedRegion;
 
     const auto outputs = workspace()->outputs();
+    QList<Rect> geometries;
+    for (LogicalOutput *output : outputs) {
+        geometries.append(output->geometry());
+    }
     for (LogicalOutput *output : outputs) {
         const Region screen = Region(output->geometry()).subtracted(processedRegion);
         processedRegion += screen;
         for (const Rect &screenPart : screen.rects()) {
-            if (isLeftScreen(screenPart, fullArea)) {
-                // left most screen
-                createVerticalEdge(ElectricLeft, screenPart, fullArea, output);
-            }
-            if (isRightScreen(screenPart, fullArea)) {
-                // right most screen
-                createVerticalEdge(ElectricRight, screenPart, fullArea, output);
-            }
-            if (isTopScreen(screenPart, fullArea)) {
-                // top most screen
-                createHorizontalEdge(ElectricTop, screenPart, fullArea, output);
-            }
-            if (isBottomScreen(screenPart, fullArea)) {
-                // bottom most screen
-                createHorizontalEdge(ElectricBottom, screenPart, fullArea, output);
+            const Facet::EdgeScreen part{screenPart, fullArea, m_cornerOffset, m_touchTarget, isAllScreenCorners()};
+            for (ElectricBorder border : {ElectricLeft, ElectricRight, ElectricTop, ElectricBottom}) {
+                const auto found = Facet::facet_edges_side(part, border, geometries.constData(), geometries.size());
+                for (const auto &[edge, geometry] : std::span(found.parts, found.len)) {
+                    m_edges.push_back(createEdge(ElectricBorder(edge), geometry, output));
+                }
             }
         }
 
         if (isAllScreenCorners()) {
-            const Rect geo = output->geometry();
-            m_edges.push_back(createEdge(ElectricTopLeft, geo.x(), geo.y(), m_touchTarget, m_touchTarget, output));
-            m_edges.push_back(createEdge(ElectricTopRight, geo.x() + geo.width() - m_touchTarget, geo.y(), m_touchTarget, m_touchTarget, output));
-            m_edges.push_back(createEdge(ElectricBottomLeft, geo.x(), geo.y() + geo.height() - m_touchTarget, m_touchTarget, m_touchTarget, output));
-            m_edges.push_back(createEdge(ElectricBottomRight, geo.x() + geo.width() - m_touchTarget, geo.y() + geo.height() - m_touchTarget, m_touchTarget, m_touchTarget, output));
+            for (ElectricBorder corner : {ElectricTopLeft, ElectricTopRight, ElectricBottomLeft, ElectricBottomRight}) {
+                m_edges.push_back(createEdge(corner, Facet::facet_edge_strip(corner, output->geometry(), m_touchTarget), output));
+            }
         }
     }
     auto split = std::partition(oldEdges.begin(), oldEdges.end(), [](const auto &edge) {
@@ -1117,77 +855,15 @@ void ScreenEdges::recreateEdges()
     }
 }
 
-void ScreenEdges::createVerticalEdge(ElectricBorder border, const Rect &screen, const Rect &fullArea, LogicalOutput *output)
-{
-    if (border != ElectricRight && border != KWin::ElectricLeft) {
-        return;
-    }
-    int y = screen.y();
-    int height = screen.height();
-    const int x = (border == ElectricLeft) ? screen.left() : screen.right() - m_touchTarget;
-    if (!isAllScreenCorners() && isTopScreen(screen, fullArea)) {
-        // also top most screen
-        height -= m_cornerOffset;
-        y += m_cornerOffset;
-        // create top left/right edge
-        const ElectricBorder edge = (border == ElectricLeft) ? ElectricTopLeft : ElectricTopRight;
-        m_edges.push_back(createEdge(edge, x, screen.y(), m_touchTarget, m_touchTarget, output));
-    }
-    if (!isAllScreenCorners() && isBottomScreen(screen, fullArea)) {
-        // also bottom most screen
-        height -= m_cornerOffset;
-        // create bottom left/right edge
-        const ElectricBorder edge = (border == ElectricLeft) ? ElectricBottomLeft : ElectricBottomRight;
-        m_edges.push_back(createEdge(edge, x, screen.y() + screen.height() - m_touchTarget, m_touchTarget, m_touchTarget, output));
-    }
-    if (height <= m_cornerOffset) {
-        // An overlap with another output is near complete. We ignore this border.
-        return;
-    }
-    if (isAllScreenCorners()) {
-        height -= 2 * m_cornerOffset;
-        y += m_cornerOffset;
-    }
-    m_edges.push_back(createEdge(border, x, y, m_touchTarget, height, output));
-}
-
-void ScreenEdges::createHorizontalEdge(ElectricBorder border, const Rect &screen, const Rect &fullArea, LogicalOutput *output)
-{
-    if (border != ElectricTop && border != ElectricBottom) {
-        return;
-    }
-    int x = screen.x();
-    int width = screen.width();
-    if (!isAllScreenCorners() && isLeftScreen(screen, fullArea)) {
-        // also left most - adjust only x and width
-        x += m_cornerOffset;
-        width -= m_cornerOffset;
-    }
-    if (!isAllScreenCorners() && isRightScreen(screen, fullArea)) {
-        // also right most edge
-        width -= m_cornerOffset;
-    }
-    if (width <= m_cornerOffset) {
-        // An overlap with another output is near complete. We ignore this border.
-        return;
-    }
-    if (isAllScreenCorners()) {
-        width -= 2 * m_cornerOffset;
-        x += m_cornerOffset;
-    }
-    const int y = (border == ElectricTop) ? screen.top() : screen.bottom() - m_touchTarget;
-    m_edges.push_back(createEdge(border, x, y, width, m_touchTarget, output));
-}
-
-std::unique_ptr<Edge> ScreenEdges::createEdge(ElectricBorder border, int x, int y, int width, int height, LogicalOutput *output, bool createAction)
+std::unique_ptr<Edge> ScreenEdges::createEdge(ElectricBorder border, const Rect &geometry, LogicalOutput *output, bool createAction)
 {
     std::unique_ptr<Edge> edge = std::make_unique<Edge>(this);
     // Edges can not have negative size.
-    Q_ASSERT(width >= 0);
-    Q_ASSERT(height >= 0);
+    Q_ASSERT(geometry.width() >= 0);
+    Q_ASSERT(geometry.height() >= 0);
 
     edge->setBorder(border);
-    edge->setGeometry(Rect(x, y, width, height));
+    edge->setGeometry(geometry);
     edge->setOutput(output);
     if (createAction) {
         const ElectricBorderAction action = actionForEdge(edge.get());
@@ -1339,45 +1015,13 @@ bool ScreenEdges::createEdgeForClient(Window *client, ElectricBorder border)
         return false;
     }
 
-    int y = 0;
-    int x = 0;
-    int width = 0;
-    int height = 0;
-
     LogicalOutput *output = client->output();
-    const Rect geo = client->frameGeometry().toRect();
-
-    const Rect screen = output->geometry();
-    switch (border) {
-    case ElectricTop:
-        y = screen.y();
-        x = geo.x();
-        height = 1;
-        width = geo.width();
-        break;
-    case ElectricBottom:
-        y = screen.y() + screen.height() - 1;
-        x = geo.x();
-        height = 1;
-        width = geo.width();
-        break;
-    case ElectricLeft:
-        x = screen.x();
-        y = geo.y();
-        width = 1;
-        height = geo.height();
-        break;
-    case ElectricRight:
-        x = screen.x() + screen.width() - 1;
-        y = geo.y();
-        width = 1;
-        height = geo.height();
-        break;
-    default:
+    Rect geometry;
+    if (!Facet::facet_edge_panel(border, output->geometry(), client->frameGeometry(), geometry)) {
         return false;
     }
 
-    const auto &edge = m_edges.emplace_back(createEdge(border, x, y, width, height, output, false));
+    const auto &edge = m_edges.emplace_back(createEdge(border, geometry, output, false));
     edge->setClient(client);
     edge->reserve();
     connect(client, &Window::closed, edge.get(), [this, client]() {

@@ -1,0 +1,13 @@
+[package]
+name = "facet-shell"
+description = "Popups, panels and the on-screen keyboard: where they go"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+facet-geometry = { path = "../geometry" }
+
+[lints]
+workspace = true

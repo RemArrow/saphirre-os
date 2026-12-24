@@ -10,6 +10,7 @@
 #include "inputpanelv1window.h"
 #include "core/output.h"
 #include "core/pixelgrid.h"
+#include "facet/shell.h"
 #include "inputmethod.h"
 #include "wayland/output.h"
 #include "wayland/seat.h"
@@ -112,18 +113,7 @@ void InputPanelV1Window::resetPosition()
             availableArea = workspace()->clientArea(MaximizeArea, this, activeOutput);
         }
 
-        RectF geo = m_windowGeometry;
-
-        // if it fits, align within available area
-        if (geo.width() < availableArea.width()) {
-            geo.moveHorizontalCenter(availableArea.horizontalCenter());
-        } else { // otherwise align to be centred within the screen
-            const RectF outputArea = activeOutput->geometry();
-            geo.moveHorizontalCenter(outputArea.horizontalCenter());
-        }
-
-        geo.moveBottom(availableArea.bottom());
-
+        const RectF geo = Facet::facet_keyboard_place(m_windowGeometry, availableArea, RectF(activeOutput->geometry()));
         moveResize(snapToPixels(geo, targetScale()));
     } break;
     case Mode::Overlay: {
@@ -132,34 +122,7 @@ void InputPanelV1Window::resetPosition()
 
         m_windowGeometry = RectF(QPointF(0, 0), surface()->size());
 
-        RectF popupRect(cursorRectangle.left(),
-                        cursorRectangle.top() + cursorRectangle.height(),
-                        m_windowGeometry.width(),
-                        m_windowGeometry.height());
-        if (popupRect.left() < screen.left()) {
-            popupRect.moveLeft(screen.left());
-        }
-        if (popupRect.right() > screen.right()) {
-            popupRect.moveRight(screen.right());
-        }
-        if (popupRect.top() < screen.top() || popupRect.bottom() > screen.bottom()) {
-            const RectF flippedPopupRect(cursorRectangle.left(),
-                                         cursorRectangle.top() - m_windowGeometry.height(),
-                                         m_windowGeometry.width(),
-                                         m_windowGeometry.height());
-
-            // if it still doesn't fit we should continue with the unflipped version
-            if (flippedPopupRect.top() >= screen.top() && flippedPopupRect.bottom() <= screen.bottom()) {
-                popupRect.moveTop(flippedPopupRect.top());
-            }
-        }
-        if (popupRect.top() < screen.top()) {
-            popupRect.moveTop(screen.top());
-        }
-        if (popupRect.bottom() > screen.bottom()) {
-            popupRect.moveBottom(screen.bottom());
-        }
-
+        const RectF popupRect = Facet::facet_suggestions_place(m_windowGeometry.size(), cursorRectangle, screen);
         moveResize(snapToPixels(popupRect, targetScale()));
 
     } break;
