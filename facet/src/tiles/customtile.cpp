@@ -10,6 +10,7 @@
 #include "customtile.h"
 #include "core/output.h"
 #include "effect/globals.h"
+#include "facet/tiles.h"
 #include "tilemanager.h"
 #include "window.h"
 
@@ -17,6 +18,11 @@
 
 namespace KWin
 {
+
+static Facet::TileLayout layoutOf(const CustomTile *tile)
+{
+    return tile ? Facet::TileLayout{tile->relativeGeometry(), int(tile->layoutDirection()), tile->childCount()} : Facet::TileLayout{};
+}
 
 QDebug operator<<(QDebug debug, const CustomTile *tile)
 {
@@ -54,121 +60,46 @@ CustomTile *CustomTile::createChildAt(const RectF &relativeGeometry, LayoutDirec
 
 void CustomTile::setRelativeGeometry(const RectF &geom)
 {
-    if (relativeGeometry() == geom) {
-        return;
-    }
-
-    RectF finalGeom = geom.intersected(RectF(0, 0, 1, 1));
-    finalGeom.setWidth(std::max(finalGeom.width(), minimumSize().width()));
-    finalGeom.setHeight(std::max(finalGeom.height(), minimumSize().height()));
-    // We couldn't set the minimum size and still remain in boundaries, do nothing
-    if (finalGeom.right() > 1 || finalGeom.bottom() > 1) {
-        return;
-    }
-
     auto *parentT = static_cast<CustomTile *>(parentTile());
+    auto resize = Facet::facet_tile_begin(relativeGeometry(), geom, minimumSize(), layoutOf(parentT), m_geometryLock);
+    if (!resize.allowed) {
+        return;
+    }
 
-    if (!m_geometryLock && parentT && parentT->layoutDirection() != LayoutDirection::Floating) {
+    if (resize.neighbours) {
         QScopedValueRollback<bool> geometryLock(m_geometryLock, true);
-        if (finalGeom.left() != relativeGeometry().left()) {
-            Tile *tile = nextTileAt(Qt::LeftEdge);
-            if (tile) {
-                RectF tileGeom = tile->relativeGeometry();
-                tileGeom.setRight(finalGeom.left());
-                if (tileGeom.width() <= tile->minimumSize().width()) {
-                    return;
-                }
-                tile->setRelativeGeometry(tileGeom);
-                // The other tile geometry may not be what we set due to size constraints
-                finalGeom.setLeft(tile->relativeGeometry().right());
-            } else {
-                // We are at the left border of the screen, we are always at 0
-                finalGeom.setLeft(0);
+        for (int edge = 0; (edge = Facet::facet_tile_next(resize, relativeGeometry(), edge));) {
+            Tile *tile = nextTileAt(Qt::Edge(edge));
+            if (!tile) {
+                Facet::facet_tile_accept(resize, edge, nullptr);
+                continue;
             }
-        }
-        if (finalGeom.top() != relativeGeometry().top()) {
-            auto *tile = nextTileAt(Qt::TopEdge);
-            if (tile) {
-                auto tileGeom = tile->relativeGeometry();
-                tileGeom.setBottom(finalGeom.top());
-                if (tileGeom.height() <= tile->minimumSize().height()) {
-                    return;
-                }
-                tile->setRelativeGeometry(tileGeom);
-                finalGeom.setTop(tile->relativeGeometry().bottom());
-            } else {
-                // We are at the top border of the screen, we are always at 0
-                finalGeom.setTop(0);
+            RectF tileGeom = tile->relativeGeometry();
+            if (!Facet::facet_tile_offer(resize, edge, tileGeom, tile->minimumSize())) {
+                return;
             }
+            tile->setRelativeGeometry(tileGeom);
+            // Its geometry may not be what we asked for, because of its own limits
+            tileGeom = tile->relativeGeometry();
+            Facet::facet_tile_accept(resize, edge, &tileGeom);
         }
-        if (finalGeom.right() != relativeGeometry().right()) {
-            auto *tile = nextTileAt(Qt::RightEdge);
-            if (tile) {
-                auto tileGeom = tile->relativeGeometry();
-                tileGeom.setLeft(finalGeom.right());
-                if (tileGeom.width() <= tile->minimumSize().width()) {
-                    return;
-                }
-                tile->setRelativeGeometry(tileGeom);
-                finalGeom.setRight(tile->relativeGeometry().left());
-            } else {
-                // We are at the right border of the screen, we are always at 1
-                finalGeom.setRight(1);
-            }
-        }
-        if (finalGeom.bottom() != relativeGeometry().bottom()) {
-            auto *tile = nextTileAt(Qt::BottomEdge);
-            if (tile) {
-                auto tileGeom = tile->relativeGeometry();
-                tileGeom.setTop(finalGeom.bottom());
-                if (tileGeom.height() <= tile->minimumSize().height()) {
-                    return;
-                }
-                tile->setRelativeGeometry(tileGeom);
-                finalGeom.setBottom(tile->relativeGeometry().top());
-            } else {
-                // We are at the bottom border of the screen, we are always at 1
-                finalGeom.setBottom(1);
-            }
-        }
-    } else if (parentT && parentT->layoutDirection() == LayoutDirection::Floating) {
-        finalGeom = geom.intersected(parentT->relativeGeometry());
     }
 
+    // Resize all the children to fit in the new size, and make sure that the first and the last fill it
+    const RectF finalGeom = resize.rect;
+    const int direction = int(layoutDirection());
     const auto childrenT = childTiles();
-
-    // Resize all the children to fit in new size
     for (auto t : childrenT) {
-        auto childGeom = t->relativeGeometry();
-        childGeom = childGeom.intersected(finalGeom);
-        if (layoutDirection() == LayoutDirection::Horizontal) {
-            childGeom.setTop(finalGeom.top());
-            childGeom.setBottom(finalGeom.bottom());
-        } else if (layoutDirection() == LayoutDirection::Vertical) {
-            childGeom.setLeft(finalGeom.left());
-            childGeom.setRight(finalGeom.right());
-        }
-
-        t->setRelativeGeometry(childGeom);
+        t->setRelativeGeometry(Facet::facet_tile_fit(t->relativeGeometry(), finalGeom, direction));
     }
-
     if (!childrenT.isEmpty()) {
-        auto childGeom = childrenT.first()->relativeGeometry();
-        if (layoutDirection() == LayoutDirection::Horizontal) {
-            childGeom.setLeft(finalGeom.left());
-        } else if (layoutDirection() == LayoutDirection::Vertical) {
-            childGeom.setTop(finalGeom.top());
+        for (bool first : {true, false}) {
+            Tile *child = first ? childrenT.first() : childrenT.last();
+            RectF childGeom = child->relativeGeometry();
+            if (Facet::facet_tile_stretch(childGeom, finalGeom, direction, first, m_geometryLock)) {
+                child->setRelativeGeometry(childGeom);
+            }
         }
-        childrenT.first()->setRelativeGeometry(childGeom);
-    }
-
-    // Make sure the last child item fills the area
-    // TODO: ensure all children don't go below minimum size/resize all children
-    if (!m_geometryLock && !childrenT.isEmpty() && layoutDirection() != LayoutDirection::Floating) {
-        auto childGeom = childrenT.last()->relativeGeometry();
-        childGeom.setRight(finalGeom.right());
-        childGeom.setBottom(finalGeom.bottom());
-        childrenT.last()->setRelativeGeometry(childGeom);
     }
 
     Tile::setRelativeGeometry(finalGeom);
@@ -180,92 +111,40 @@ void CustomTile::setRelativeGeometry(const RectF &geom)
 
 bool CustomTile::supportsResizeGravity(KWin::Gravity gravity)
 {
-    if (layoutDirection() == LayoutDirection::Floating) {
-        return gravity != Gravity::Center;
-    }
-
-    return Tile::supportsResizeGravity(gravity);
+    return Facet::facet_tile_supports(relativeGeometry(), gravity, isRoot(), int(layoutDirection()));
 }
 
 QList<CustomTile *> CustomTile::split(KWin::Tile::LayoutDirection newDirection)
 {
     auto *parentT = static_cast<CustomTile *>(parentTile());
+    const RectF last = childTiles().isEmpty() ? relativeGeometry() : childTiles().last()->relativeGeometry();
+    const auto plan = Facet::facet_tile_split(relativeGeometry(), layoutOf(parentT), last, int(newDirection));
 
-    QList<CustomTile *> splitTiles;
-
-    // If we are m_rootLayoutTile always create children, not siblings
-    if (parentT && (parentT->childCount() < 2 || parentT->layoutDirection() == newDirection)) {
+    setLayoutDirection(newDirection);
+    if (plan.sibling) {
         // Add a new cell to the current layout
-        setLayoutDirection(newDirection);
         parentT->setLayoutDirection(newDirection);
-        RectF newGeo;
-        if (newDirection == LayoutDirection::Floating) {
-            newGeo = RectF(relativeGeometry().left() + 0.1, relativeGeometry().top() + 0.1, 0.3, 0.2);
-            newGeo.setLeft(std::max(newGeo.left(), parentT->relativeGeometry().left()));
-            newGeo.setTop(std::max(newGeo.top(), parentT->relativeGeometry().top()));
-            newGeo.setRight(std::min(newGeo.right(), parentT->relativeGeometry().right()));
-            newGeo.setBottom(std::min(newGeo.bottom(), parentT->relativeGeometry().bottom()));
-        } else if (newDirection == LayoutDirection::Horizontal) {
-            newGeo = relativeGeometry();
-            newGeo.setWidth(relativeGeometry().width() / 2);
-            Tile::setRelativeGeometry(newGeo);
-            newGeo.moveLeft(newGeo.x() + newGeo.width());
-        } else if (newDirection == LayoutDirection::Vertical) {
-            newGeo = relativeGeometry();
-            newGeo.setHeight(relativeGeometry().height() / 2);
-            Tile::setRelativeGeometry(newGeo);
-            newGeo.moveTop(newGeo.y() + newGeo.height());
+        if (plan.pair) {
+            Tile::setRelativeGeometry(plan.first);
         }
-
-        splitTiles << this;
-        splitTiles << parentT->createChildAt(newGeo, layoutDirection(), row() + 1);
-    } else {
-        // Do a new layout and put tiles inside
-        setLayoutDirection(newDirection);
-        auto newGeo = relativeGeometry();
-        if (newDirection == LayoutDirection::Floating) {
-            // Do a new layout with one floating tile inside
-            auto startGeom = relativeGeometry();
-            if (!childTiles().isEmpty()) {
-                startGeom = childTiles().last()->relativeGeometry();
-            }
-            newGeo = RectF(startGeom.left() + 0.05, startGeom.top() + 0.05, 0.3, 0.25);
-            newGeo.setLeft(std::max(newGeo.left(), relativeGeometry().left()));
-            newGeo.setTop(std::max(newGeo.top(), relativeGeometry().top()));
-            newGeo.setRight(std::min(newGeo.right(), relativeGeometry().right()));
-            newGeo.setBottom(std::min(newGeo.bottom(), relativeGeometry().bottom()));
-            splitTiles << createChildAt(newGeo, newDirection, childCount());
-        } else if (newDirection == LayoutDirection::Horizontal) {
-            // Do a new layout with 2 cells inside this one
-            newGeo.setWidth(relativeGeometry().width() / 2);
-            splitTiles << createChildAt(newGeo, newDirection, childCount());
-            newGeo.moveLeft(newGeo.x() + newGeo.width());
-            splitTiles << createChildAt(newGeo, newDirection, childCount());
-        } else if (newDirection == LayoutDirection::Vertical) {
-            // Do a new layout with 2 cells inside this one
-            newGeo.setHeight(relativeGeometry().height() / 2);
-            splitTiles << createChildAt(newGeo, newDirection, childCount());
-            newGeo.moveTop(newGeo.y() + newGeo.height());
-            splitTiles << createChildAt(newGeo, newDirection, childCount());
-        }
+        return {this, parentT->createChildAt(plan.second, layoutDirection(), row() + 1)};
     }
-
+    // Do a new layout and put one floating tile or two cells inside
+    QList<CustomTile *> splitTiles;
+    if (plan.pair) {
+        splitTiles << createChildAt(plan.first, newDirection, childCount());
+    }
+    splitTiles << createChildAt(plan.second, newDirection, childCount());
     return splitTiles;
 }
 
 void CustomTile::moveByPixels(const QPointF &delta)
 {
-    const auto parent = static_cast<CustomTile *>(parentTile());
-    if (!parent || parent->layoutDirection() != LayoutDirection::Floating) {
-        return;
+    RectF geom = relativeGeometry();
+    const int direction = layoutOf(static_cast<CustomTile *>(parentTile())).direction;
+    if (Facet::facet_tile_move(geom, direction, QSizeF(manager()->output()->geometry().size()), delta.x(), delta.y())) {
+        setRelativeGeometry(geom);
     }
-
-    const auto outGeom = manager()->output()->geometry();
-    const auto relativeMove = QPointF(delta.x() / outGeom.width(), delta.y() / outGeom.height());
-    auto geom = relativeGeometry();
-    geom.moveTo(geom.topLeft() + relativeMove);
-
-    setRelativeGeometry(geom);
 }
 
 void CustomTile::remove()
@@ -285,41 +164,18 @@ void CustomTile::remove()
     model->endRemoveTile();
     manager()->tileRemoved(this);
 
-    if (parentT->layoutDirection() == LayoutDirection::Horizontal) {
-        if (prev && next) {
-            auto geom = prev->relativeGeometry();
-            geom.setRight(relativeGeometry().center().x());
-            prev->setRelativeGeometry(geom);
-            geom = next->relativeGeometry();
-            geom.setLeft(relativeGeometry().center().x());
-            next->setRelativeGeometry(geom);
-        } else if (prev) {
-            auto geom = prev->relativeGeometry();
-            geom.setRight(relativeGeometry().right());
-            prev->setRelativeGeometry(geom);
-        } else if (next) {
-            auto geom = next->relativeGeometry();
-            geom.setLeft(relativeGeometry().left());
-            next->setRelativeGeometry(geom);
+    // The neighbours fill the hole, each half of it if there are two
+    const auto grow = [&](Tile *tile, bool before) {
+        if (!tile) {
+            return;
         }
-    } else if (parentT->layoutDirection() == LayoutDirection::Vertical) {
-        if (prev && next) {
-            auto geom = prev->relativeGeometry();
-            geom.setBottom(relativeGeometry().center().y());
-            prev->setRelativeGeometry(geom);
-            geom = next->relativeGeometry();
-            geom.setTop(relativeGeometry().center().y());
-            next->setRelativeGeometry(geom);
-        } else if (prev) {
-            auto geom = prev->relativeGeometry();
-            geom.setBottom(relativeGeometry().bottom());
-            prev->setRelativeGeometry(geom);
-        } else if (next) {
-            auto geom = next->relativeGeometry();
-            geom.setTop(relativeGeometry().top());
-            next->setRelativeGeometry(geom);
+        RectF geom = tile->relativeGeometry();
+        if (Facet::facet_tile_fill(relativeGeometry(), int(parentT->layoutDirection()), before, prev && next, geom)) {
+            tile->setRelativeGeometry(geom);
         }
-    }
+    };
+    grow(prev, true);
+    grow(next, false);
 
     // On linear layouts remove the last one and promote the layout as leaf
     if (!parentT->isRoot() && parentT->childCount() == 1 && parentT->layoutDirection() != Tile::LayoutDirection::Floating) {
@@ -342,63 +198,13 @@ void CustomTile::remove()
 
 CustomTile *CustomTile::nextTileAt(Qt::Edge edge) const
 {
-    auto *parentT = static_cast<CustomTile *>(parentTile());
-
     // TODO: implement geometry base searching for floating?
+    auto *parentT = static_cast<CustomTile *>(parentTile());
     if (!parentT) {
         return nullptr;
     }
-
-    Tile *sibling = nullptr;
-
-    const int index = row();
-    int layoutRows;
-    int layoutColumns;
-    switch (parentT->layoutDirection()) {
-    case LayoutDirection::Vertical:
-        layoutRows = std::max(1, parentT->childCount());
-        layoutColumns = 1;
-        break;
-    case LayoutDirection::Horizontal:
-    default:
-        layoutColumns = std::max(1, parentT->childCount());
-        layoutRows = 1;
-        break;
-    }
-    int row = index / layoutColumns;
-    int column = index % layoutColumns;
-
-    switch (edge) {
-    case Qt::LeftEdge:
-        if (column > 0) {
-            sibling = previousSibling();
-        }
-        break;
-    case Qt::TopEdge:
-        if (row > 0) {
-            sibling = parentT->childTiles()[layoutColumns * (row - 1) + column];
-        }
-        break;
-    case Qt::RightEdge:
-        if (column < layoutColumns - 1) {
-            sibling = nextSibling();
-        }
-        break;
-    case Qt::BottomEdge:
-        if (row < layoutRows - 1) {
-            const int newIndex = layoutColumns * (row + 1) + column;
-            if (newIndex < parentT->childCount()) {
-                sibling = parentT->childTiles()[newIndex];
-            }
-        }
-        break;
-    }
-
-    if (sibling) {
-        return static_cast<CustomTile *>(sibling);
-    } else {
-        return parentT->nextTileAt(edge);
-    }
+    const int index = Facet::facet_tile_neighbour(row(), parentT->childCount(), int(parentT->layoutDirection()), edge);
+    return index < 0 ? parentT->nextTileAt(edge) : static_cast<CustomTile *>(parentT->childTile(index));
 }
 
 CustomTile *CustomTile::nextNonLayoutTileAt(Qt::Edge edge) const
@@ -458,26 +264,13 @@ TileModel *RootTile::model() const
 Tile *RootTile::pick(const QPointF &point) const
 {
     const auto tiles = descendants();
-    qreal minimumDistance = std::numeric_limits<qreal>::max();
-    Tile *ret = nullptr;
-
-    for (auto *t : tiles) {
-        if (!t->isLayout()) {
-            const auto r = t->absoluteGeometry();
-            // It's possible for tiles to overlap, so take the one which center is nearer to mouse pos
-            qreal distance = (r.center() - point).manhattanLength();
-            if (!r.contains(point)) {
-                // This gives a strong preference for tiles that contain the point
-                // still base on distance though as floating tiles can overlap
-                distance += m_tiling->output()->geometryF().width();
-            }
-            if (distance < minimumDistance) {
-                minimumDistance = distance;
-                ret = t;
-            }
-        }
+    QList<Facet::TileCandidate> candidates;
+    candidates.reserve(tiles.size());
+    for (const Tile *tile : tiles) {
+        candidates.append({tile->absoluteGeometry(), tile->isLayout()});
     }
-    return ret;
+    const auto index = Facet::facet_tile_pick(candidates.constData(), candidates.size(), point.x(), point.y(), m_tiling->output()->geometryF().width());
+    return index < 0 ? nullptr : tiles[index];
 }
 
 Tile *RootTile::pick(qreal x, qreal y) const

@@ -122,6 +122,22 @@ case $name in
     sed -n '/^struct ExpoLayer$/,$p' "$out/original/expolayout.h" > "$out/layers.inc"
     sed -n '/^    QList<RectF> layout(/,/^Q_SIGNALS:/{/^Q_SIGNALS:/!p}; /^    qreal m_searchTolerance/,/^};/{/^};/!p}' "$out/original/expolayout.h" > "$out/layout.inc"
     sed -n '/^static void moveToFit/,/^#include "moc_/{/^#include/!p}' "$out/original/expolayout.cpp" > "$out/expo-old.inc" ;;
+  tiles)
+    new=utils/gravity.cpp
+    git -C "$ROOT" archive "$original:facet/src/tiles" | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/tiles"; [[ $side == new ]] || from="$out/original"
+      { for function in 'bool Tile::supportsResizeGravity' 'void Tile::set\(GeometryFrom\|RelativeGeometry\)' 'RectF Tile::\(absolute\|window\)Geometry' 'Qt::Edges Tile::anchors' 'void Tile::resize'; do
+          sed -n "/^$function/,/^}/p" "$from/tile.cpp"
+        done
+        for function in 'static Facet::TileLayout' 'void CustomTile::setRelativeGeometry' 'bool CustomTile::supports' 'QList<CustomTile \*> CustomTile::split' 'void CustomTile::moveByPixels' \
+          'CustomTile \*CustomTile::nextTileAt' 'Tile \*RootTile::pick(const' 'void CustomTile::remove'; do
+          sed -n "/^$function/,/^}/p" "$from/customtile.cpp"
+        done
+        sed -n '/^QuickRootTile::QuickRootTile/,/^} .. namespace/{/^} .. /!p}' "$from/quicktile.cpp"; } |
+        sed 's/KWin::Tile/Tile/g; s/LogicalOutput/Output/g; s/(TileManager \*tiling, VirtualDesktop \*desktop)/(TileManager *tiling)/; /^    \(m_desktop = desktop\|setParent(tiling)\);/d; /^QuickRootTile::~/,/^}/d' > "$out/tiles-$side.inc"
+    done
+    sed -n '/^    void relayoutToFit/,/^};/{/^};/!p}' "$ours/tiles/quicktile.h" > "$out/quick-members.inc" ;;
   areas)
     git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
     sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"
@@ -134,7 +150,7 @@ case $name in
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
 "$ROOT/tools/ns.sh" bash -euc 'name="$1" old="$2" new="$3" here="$4"; shift 4; cd "/work/compare/$name"
-  flags="-O2 -fPIC -I. -I/src/facet/src -I/src/facet/src/core -I/src/facet/rust/ffi/include $(pkg-config --cflags Qt6Gui Qt6Qml libdrm)"
+  flags="-O2 -fPIC -I. -I/src/tests/facet -I/src/facet/src -I/src/facet/src/core -I/src/facet/rust/ffi/include $(pkg-config --cflags Qt6Gui Qt6Qml libdrm)"
   jobs=() count=0
   start() {
     local compiler="g++ -std=c++23"; [[ ${*: -1} == *.c ]] && compiler=gcc

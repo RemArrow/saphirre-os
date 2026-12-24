@@ -13,10 +13,16 @@
 #include "utils/common.h"
 #include <kwin_export.h>
 
+#include <array>
+
 namespace KWin
 {
 
 class VirtualDesktop;
+namespace Facet
+{
+struct QuickSplits;
+}
 
 class KWIN_EXPORT QuickRootTile : public Tile
 {
@@ -38,21 +44,14 @@ public:
     Tile *tileForWindow(Window *window) const;
 
 private:
-    void relayoutToFit(Tile *tile);
+    void relayoutToFit(int index);
+    void applySplits(const Facet::QuickSplits &splits);
+    void setSplit(bool horizontal, qreal split);
     void tryReset();
 
-    Tile *m_resizedTile = nullptr;
-
-    Tile *m_leftVerticalTile = nullptr;
-    Tile *m_rightVerticalTile = nullptr;
-
-    Tile *m_topHorizontalTile = nullptr;
-    Tile *m_bottomHorizontalTile = nullptr;
-
-    Tile *m_topLeftTile = nullptr;
-    Tile *m_topRightTile = nullptr;
-    Tile *m_bottomLeftTile = nullptr;
-    Tile *m_bottomRightTile = nullptr;
+    bool m_relayouting = false;
+    // Left, right, top, bottom, top left, top right, bottom left, bottom right
+    std::array<Tile *, 8> m_tiles = {};
 };
 
 } // namespace KWin

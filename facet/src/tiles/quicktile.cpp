@@ -8,6 +8,7 @@
 */
 
 #include "quicktile.h"
+#include "facet/tiles.h"
 #include "tilemanager.h"
 #include "virtualdesktops.h"
 
@@ -23,227 +24,100 @@ QuickRootTile::QuickRootTile(TileManager *tiling, VirtualDesktop *desktop)
     setRelativeGeometry(RectF(0, 0, 1, 1));
     setQuickTileMode(QuickTileFlag::None);
 
-    auto createTile = [this](const RectF &geometry, QuickTileMode tileMode) {
+    for (int i = 0; i < int(m_tiles.size()); ++i) {
+        RectF geometry;
+        const int mode = Facet::facet_quick_initial(i, geometry);
         Tile *tile = createChildAt<Tile>(geometry, childCount());
         tile->setPadding(0.0);
-        tile->setQuickTileMode(tileMode);
+        tile->setQuickTileMode(QuickTileMode(mode));
+        m_tiles[i] = tile;
 
-        connect(tile, &Tile::relativeGeometryChanged, this, [this, tile]() {
-            relayoutToFit(tile);
+        connect(tile, &Tile::relativeGeometryChanged, this, [this, i]() {
+            relayoutToFit(i);
         });
         connect(tile, &Tile::windowRemoved, this, &QuickRootTile::tryReset);
-
-        return tile;
-    };
-
-    m_leftVerticalTile = createTile(RectF(0, 0, 0.5, 1), QuickTileFlag::Left);
-    m_rightVerticalTile = createTile(RectF(0.5, 0, 0.5, 1), QuickTileFlag::Right);
-    m_topHorizontalTile = createTile(RectF(0, 0, 1, 0.5), QuickTileFlag::Top);
-    m_bottomHorizontalTile = createTile(RectF(0, 0.5, 1, 0.5), QuickTileFlag::Bottom);
-
-    m_topLeftTile = createTile(RectF(0, 0, 0.5, 0.5), QuickTileFlag::Top | QuickTileFlag::Left);
-    m_topRightTile = createTile(RectF(0.5, 0, 0.5, 0.5), QuickTileFlag::Top | QuickTileFlag::Right);
-    m_bottomLeftTile = createTile(RectF(0, 0.5, 0.5, 0.5), QuickTileFlag::Bottom | QuickTileFlag::Left);
-    m_bottomRightTile = createTile(RectF(0.5, 0.5, 0.5, 0.5), QuickTileFlag::Bottom | QuickTileFlag::Right);
+    }
 }
 
 QuickRootTile::~QuickRootTile()
 {
 }
 
-void QuickRootTile::relayoutToFit(Tile *tile)
+void QuickRootTile::relayoutToFit(int index)
 {
-    if (m_resizedTile) {
+    if (m_relayouting) {
         return;
     }
+    m_relayouting = true;
+    applySplits(Facet::facet_quick_relayout(index, m_tiles[index]->relativeGeometry()));
+    m_relayouting = false;
+}
 
-    m_resizedTile = tile;
-
-    const RectF geometry = tile->relativeGeometry();
-
-    if (m_topHorizontalTile == tile) {
-        setVerticalSplit(geometry.bottom());
-    } else if (m_bottomHorizontalTile == tile) {
-        setVerticalSplit(geometry.top());
-    } else if (m_leftVerticalTile == tile) {
-        setHorizontalSplit(geometry.right());
-    } else if (m_rightVerticalTile == tile) {
-        setHorizontalSplit(geometry.left());
-    } else if (m_topLeftTile == tile) {
-        setHorizontalSplit(geometry.right());
-        setVerticalSplit(geometry.bottom());
-    } else if (m_topRightTile == tile) {
-        setHorizontalSplit(geometry.left());
-        setVerticalSplit(geometry.bottom());
-    } else if (m_bottomRightTile == tile) {
-        setHorizontalSplit(geometry.left());
-        setVerticalSplit(geometry.top());
-    } else if (m_bottomLeftTile == tile) {
-        setHorizontalSplit(geometry.right());
-        setVerticalSplit(geometry.top());
+void QuickRootTile::applySplits(const Facet::QuickSplits &splits)
+{
+    if (splits.horizontal) {
+        setHorizontalSplit(splits.x);
     }
-
-    m_resizedTile = nullptr;
+    if (splits.vertical) {
+        setVerticalSplit(splits.y);
+    }
 }
 
 Tile *QuickRootTile::tileForMode(QuickTileMode mode)
 {
-    switch (mode) {
-    case QuickTileMode(QuickTileFlag::Left):
-        return m_leftVerticalTile;
-    case QuickTileMode(QuickTileFlag::Right):
-        return m_rightVerticalTile;
-    case QuickTileMode(QuickTileFlag::Top):
-        return m_topHorizontalTile;
-    case QuickTileMode(QuickTileFlag::Bottom):
-        return m_bottomHorizontalTile;
-    case QuickTileMode(QuickTileFlag::Left | QuickTileFlag::Top):
-        return m_topLeftTile;
-    case QuickTileMode(QuickTileFlag::Right | QuickTileFlag::Top):
-        return m_topRightTile;
-    case QuickTileMode(QuickTileFlag::Left | QuickTileFlag::Bottom):
-        return m_bottomLeftTile;
-    case QuickTileMode(QuickTileFlag::Right | QuickTileFlag::Bottom):
-        return m_bottomRightTile;
-    default:
-        return nullptr;
-    }
+    const int index = Facet::facet_quick_for_mode(mode.toInt());
+    return index < 0 ? nullptr : m_tiles[index];
 }
 
 Tile *QuickRootTile::tileForBorder(ElectricBorder border)
 {
-    switch (border) {
-    case ElectricTop:
-        return m_topHorizontalTile;
-    case ElectricTopRight:
-        return m_topRightTile;
-    case ElectricRight:
-        return m_rightVerticalTile;
-    case ElectricBottomRight:
-        return m_bottomRightTile;
-    case ElectricBottom:
-        return m_bottomHorizontalTile;
-    case ElectricBottomLeft:
-        return m_bottomLeftTile;
-    case ElectricLeft:
-        return m_leftVerticalTile;
-    case ElectricTopLeft:
-        return m_topLeftTile;
-    case ElectricNone:
-    default:
-        return nullptr;
-    }
+    const int index = Facet::facet_quick_for_border(border);
+    return index < 0 ? nullptr : m_tiles[index];
 }
 
 qreal QuickRootTile::horizontalSplit() const
 {
-    return m_leftVerticalTile->relativeGeometry().right();
+    return m_tiles[0]->relativeGeometry().right(); // the left one
 }
 
 void QuickRootTile::setHorizontalSplit(qreal split)
 {
-    const QSizeF minSize = minimumSize(); // minimum size is the same for all tiles
-    const qreal effectiveSplit = std::clamp(split, minSize.width(), 1.0 - minSize.width());
+    setSplit(true, split);
+}
 
-    auto geom = m_leftVerticalTile->relativeGeometry();
-    geom.setRight(effectiveSplit);
-    m_leftVerticalTile->setRelativeGeometry(geom);
-
-    geom = m_rightVerticalTile->relativeGeometry();
-    geom.setLeft(effectiveSplit);
-    m_rightVerticalTile->setRelativeGeometry(geom);
-
-    geom = m_topLeftTile->relativeGeometry();
-    geom.setRight(effectiveSplit);
-    m_topLeftTile->setRelativeGeometry(geom);
-
-    geom = m_topRightTile->relativeGeometry();
-    geom.setLeft(effectiveSplit);
-    m_topRightTile->setRelativeGeometry(geom);
-
-    geom = m_bottomLeftTile->relativeGeometry();
-    geom.setRight(effectiveSplit);
-    m_bottomLeftTile->setRelativeGeometry(geom);
-
-    geom = m_bottomRightTile->relativeGeometry();
-    geom.setLeft(effectiveSplit);
-    m_bottomRightTile->setRelativeGeometry(geom);
+void QuickRootTile::setSplit(bool horizontal, qreal split)
+{
+    const qreal effectiveSplit = Facet::facet_quick_limit(split, minimumSize(), horizontal); // minimum size is the same for all tiles
+    for (int i = 0; i < int(m_tiles.size()); ++i) {
+        RectF geom = m_tiles[i]->relativeGeometry();
+        if (Facet::facet_quick_adjust(i, geom, horizontal, effectiveSplit)) {
+            m_tiles[i]->setRelativeGeometry(geom);
+        }
+    }
 }
 
 qreal QuickRootTile::verticalSplit() const
 {
-    return m_topHorizontalTile->relativeGeometry().bottom();
+    return m_tiles[2]->relativeGeometry().bottom(); // the top one
 }
 
 void QuickRootTile::setVerticalSplit(qreal split)
 {
-    const QSizeF minSize = minimumSize(); // minimum size is the same for all tiles
-    const qreal effectiveSplit = std::clamp(split, minSize.height(), 1.0 - minSize.height());
-
-    auto geom = m_topHorizontalTile->relativeGeometry();
-    geom.setBottom(effectiveSplit);
-    m_topHorizontalTile->setRelativeGeometry(geom);
-
-    geom = m_bottomHorizontalTile->relativeGeometry();
-    geom.setTop(effectiveSplit);
-    m_bottomHorizontalTile->setRelativeGeometry(geom);
-
-    geom = m_topLeftTile->relativeGeometry();
-    geom.setBottom(effectiveSplit);
-    m_topLeftTile->setRelativeGeometry(geom);
-
-    geom = m_topRightTile->relativeGeometry();
-    geom.setBottom(effectiveSplit);
-    m_topRightTile->setRelativeGeometry(geom);
-
-    geom = m_bottomLeftTile->relativeGeometry();
-    geom.setTop(effectiveSplit);
-    m_bottomLeftTile->setRelativeGeometry(geom);
-
-    geom = m_bottomRightTile->relativeGeometry();
-    geom.setTop(effectiveSplit);
-    m_bottomRightTile->setRelativeGeometry(geom);
+    setSplit(false, split);
 }
 
 void QuickRootTile::tryReset()
 {
-    if (!m_topLeftTile->windows().isEmpty()) {
-        return;
+    uint32_t occupied = 0;
+    for (size_t i = 0; i < m_tiles.size(); ++i) {
+        occupied |= uint32_t(!m_tiles[i]->windows().isEmpty()) << i;
     }
-
-    if (!m_topRightTile->windows().isEmpty()) {
-        return;
-    }
-
-    if (!m_bottomLeftTile->windows().isEmpty()) {
-        return;
-    }
-
-    if (!m_bottomRightTile->windows().isEmpty()) {
-        return;
-    }
-
-    if (m_leftVerticalTile->windows().isEmpty() && m_rightVerticalTile->windows().isEmpty()) {
-        setHorizontalSplit(0.5);
-    }
-
-    if (m_topHorizontalTile->windows().isEmpty() && m_bottomHorizontalTile->windows().isEmpty()) {
-        setVerticalSplit(0.5);
-    }
+    applySplits(Facet::facet_quick_reset(occupied));
 }
 
 Tile *QuickRootTile::tileForWindow(Window *window) const
 {
-    Tile *allTiles[] = {m_leftVerticalTile,
-                        m_rightVerticalTile,
-                        m_topHorizontalTile,
-                        m_bottomHorizontalTile,
-                        m_topLeftTile,
-                        m_topRightTile,
-                        m_bottomLeftTile,
-                        m_bottomRightTile};
-
-    for (Tile *tile : allTiles) {
+    for (Tile *tile : m_tiles) {
         if (tile->windows().contains(window)) {
             return tile;
         }

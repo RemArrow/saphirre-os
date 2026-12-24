@@ -14,6 +14,7 @@ mod policy;
 mod quads;
 mod region;
 mod stack;
+mod tiles;
 mod timing;
 mod transform;
 mod wobble;

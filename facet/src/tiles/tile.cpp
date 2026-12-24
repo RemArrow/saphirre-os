@@ -10,14 +10,13 @@
 #include "tile.h"
 #include "core/output.h"
 #include "effect/globals.h"
+#include "facet/tiles.h"
 #include "tilemanager.h"
 #include "virtualdesktops.h"
 #include "window.h"
 #include "workspace.h"
 
 #include <QJSEngine>
-
-#include <cmath>
 
 namespace KWin
 {
@@ -82,54 +81,22 @@ bool Tile::isActive() const
 
 bool Tile::supportsResizeGravity(Gravity gravity)
 {
-    if (!m_parentTile) {
-        return false;
-    }
-
-    switch (gravity) {
-    case Gravity::Left:
-        return m_relativeGeometry.left() > 0.0;
-    case Gravity::Top:
-        return m_relativeGeometry.top() > 0.0;
-    case Gravity::Right:
-        return m_relativeGeometry.right() < 1.0;
-    case Gravity::Bottom:
-        return m_relativeGeometry.bottom() < 1.0;
-    case Gravity::TopLeft:
-        return m_relativeGeometry.top() > 0.0 && m_relativeGeometry.left() > 0.0;
-    case Gravity::TopRight:
-        return m_relativeGeometry.top() > 0.0 && m_relativeGeometry.right() < 1.0;
-    case Gravity::BottomLeft:
-        return m_relativeGeometry.bottom() < 1.0 && m_relativeGeometry.left() > 0.0;
-    case Gravity::BottomRight:
-        return m_relativeGeometry.bottom() < 1.0 && m_relativeGeometry.right() < 1.0;
-    case Gravity::Center:
-    default:
-        return false;
-    }
+    return Facet::facet_tile_supports(m_relativeGeometry, gravity, !m_parentTile, -1);
 }
 
 void Tile::setGeometryFromWindow(const RectF &geom)
 {
-    setGeometryFromAbsolute(geom + QMarginsF(m_padding, m_padding, m_padding, m_padding));
+    setRelativeGeometry(Facet::facet_tile_relative(geom, m_tiling->output()->geometryF(), m_padding));
 }
 
 void Tile::setGeometryFromAbsolute(const RectF &geom)
 {
-    const RectF outGeom = m_tiling->output()->geometryF();
-    const RectF relGeom((geom.x() - outGeom.x()) / outGeom.width(),
-                        (geom.y() - outGeom.y()) / outGeom.height(),
-                        geom.width() / outGeom.width(),
-                        geom.height() / outGeom.height());
-
-    setRelativeGeometry(relGeom);
+    setRelativeGeometry(Facet::facet_tile_relative(geom, m_tiling->output()->geometryF(), 0));
 }
 
 void Tile::setRelativeGeometry(const RectF &geom)
 {
-    RectF constrainedGeom = geom;
-    constrainedGeom.setWidth(std::max(constrainedGeom.width(), m_minimumSize.width()));
-    constrainedGeom.setHeight(std::max(constrainedGeom.height(), m_minimumSize.height()));
+    const RectF constrainedGeom = Facet::facet_tile_constrain(geom, m_minimumSize);
 
     if (m_relativeGeometry == constrainedGeom) {
         return;
@@ -156,33 +123,19 @@ RectF Tile::relativeGeometry() const
 
 RectF Tile::absoluteGeometry() const
 {
-    const RectF geom = workspace()->clientArea(MaximizeArea, m_tiling->output());
-    return RectF(std::round(geom.x() + m_relativeGeometry.x() * geom.width()),
-                 std::round(geom.y() + m_relativeGeometry.y() * geom.height()),
-                 std::round(m_relativeGeometry.width() * geom.width()),
-                 std::round(m_relativeGeometry.height() * geom.height()));
+    return Facet::facet_tile_absolute(m_relativeGeometry, workspace()->clientArea(MaximizeArea, m_tiling->output()), false);
 }
 
 RectF Tile::absoluteGeometryInScreen() const
 {
-    const RectF geom = workspace()->clientArea(MaximizeArea, m_tiling->output());
-    return RectF(std::round(m_relativeGeometry.x() * geom.width()),
-                 std::round(m_relativeGeometry.y() * geom.height()),
-                 std::round(m_relativeGeometry.width() * geom.width()),
-                 std::round(m_relativeGeometry.height() * geom.height()));
+    return Facet::facet_tile_absolute(m_relativeGeometry, workspace()->clientArea(MaximizeArea, m_tiling->output()), true);
 }
 
 RectF Tile::windowGeometry() const
 {
-    // Apply half padding between tiles and full against the screen edges
-    QMarginsF effectiveMargins;
-    effectiveMargins.setLeft(m_relativeGeometry.left() > 0.0 ? m_padding / 2.0 : m_padding);
-    effectiveMargins.setTop(m_relativeGeometry.top() > 0.0 ? m_padding / 2.0 : m_padding);
-    effectiveMargins.setRight(m_relativeGeometry.right() < 1.0 ? m_padding / 2.0 : m_padding);
-    effectiveMargins.setBottom(m_relativeGeometry.bottom() < 1.0 ? m_padding / 2.0 : m_padding);
-
-    const auto geom = absoluteGeometry();
-    return geom.intersected(m_tiling->output()->geometryF()) - effectiveMargins;
+    // Half the padding between tiles, all of it at the edges of the screen
+    LogicalOutput *output = m_tiling->output();
+    return Facet::facet_tile_window(m_relativeGeometry, workspace()->clientArea(MaximizeArea, output), output->geometryF(), m_padding);
 }
 
 RectF Tile::maximizedWindowGeometry() const
@@ -193,24 +146,7 @@ RectF Tile::maximizedWindowGeometry() const
 
 Qt::Edges Tile::anchors() const
 {
-    if (m_padding > 0) {
-        return Qt::Edges();
-    }
-    Qt::Edges anchors = Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge;
-
-    if (!qFuzzyCompare(m_relativeGeometry.left(), 0)) {
-        anchors &= ~Qt::LeftEdge;
-    }
-    if (!qFuzzyCompare(m_relativeGeometry.top(), 0)) {
-        anchors &= ~Qt::TopEdge;
-    }
-    if (!qFuzzyCompare(m_relativeGeometry.right(), 1)) {
-        anchors &= ~Qt::RightEdge;
-    }
-    if (!qFuzzyCompare(m_relativeGeometry.bottom(), 1)) {
-        anchors &= ~Qt::BottomEdge;
-    }
-    return anchors;
+    return Qt::Edges(Facet::facet_tile_anchors(m_relativeGeometry, m_padding));
 }
 
 bool Tile::isRoot() const
@@ -306,42 +242,7 @@ void Tile::resizeFromGravity(Gravity gravity, int x_root, int y_root)
     if (!m_parentTile) {
         return;
     }
-
-    const RectF outGeom = m_tiling->output()->geometryF();
-    const QPointF relativePos = QPointF((x_root - outGeom.x()) / outGeom.width(), (y_root - outGeom.y()) / outGeom.height());
-    RectF newGeom = m_relativeGeometry;
-
-    switch (gravity) {
-    case Gravity::TopLeft:
-        newGeom.setTopLeft(relativePos - QPointF(m_padding / outGeom.width(), m_padding / outGeom.height()));
-        break;
-    case Gravity::BottomRight:
-        newGeom.setBottomRight(relativePos + QPointF(m_padding / outGeom.width(), m_padding / outGeom.height()));
-        break;
-    case Gravity::BottomLeft:
-        newGeom.setBottomLeft(relativePos + QPointF(-m_padding / outGeom.width(), m_padding / outGeom.height()));
-        break;
-    case Gravity::TopRight:
-        newGeom.setTopRight(relativePos + QPointF(m_padding / outGeom.width(), -m_padding / outGeom.height()));
-        break;
-    case Gravity::Top:
-        newGeom.setTop(relativePos.y() - m_padding / outGeom.height());
-        break;
-    case Gravity::Bottom:
-        newGeom.setBottom(relativePos.y() + m_padding / outGeom.height());
-        break;
-    case Gravity::Left:
-        newGeom.setLeft(relativePos.x() - m_padding / outGeom.width());
-        break;
-    case Gravity::Right:
-        newGeom.setRight(relativePos.x() + m_padding / outGeom.width());
-        break;
-    case Gravity::Center:
-        Q_UNREACHABLE();
-        break;
-    }
-
-    setRelativeGeometry(newGeom);
+    setRelativeGeometry(Facet::facet_tile_drag(m_relativeGeometry, m_tiling->output()->geometryF(), m_padding, gravity, x_root, y_root));
 }
 
 void Tile::resizeByPixels(qreal delta, Qt::Edge edge)
@@ -349,33 +250,7 @@ void Tile::resizeByPixels(qreal delta, Qt::Edge edge)
     if (!m_parentTile) {
         return;
     }
-
-    const auto outGeom = m_tiling->output()->geometryF();
-    auto newGeom = m_relativeGeometry;
-
-    switch (edge) {
-    case Qt::LeftEdge: {
-        qreal relativeDelta = delta / outGeom.width();
-        newGeom.setLeft(newGeom.left() + relativeDelta);
-        break;
-    }
-    case Qt::TopEdge: {
-        qreal relativeDelta = delta / outGeom.height();
-        newGeom.setTop(newGeom.top() + relativeDelta);
-        break;
-    }
-    case Qt::RightEdge: {
-        qreal relativeDelta = delta / outGeom.width();
-        newGeom.setRight(newGeom.right() + relativeDelta);
-        break;
-    }
-    case Qt::BottomEdge: {
-        qreal relativeDelta = delta / outGeom.height();
-        newGeom.setBottom(newGeom.bottom() + relativeDelta);
-        break;
-    }
-    }
-    setRelativeGeometry(newGeom);
+    setRelativeGeometry(Facet::facet_tile_resize(m_relativeGeometry, m_tiling->output()->geometryF(), delta, edge));
 }
 
 bool Tile::manage(Window *window)
