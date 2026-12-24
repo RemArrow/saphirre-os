@@ -2,7 +2,7 @@
 
 An Arch-based desktop OS for development and gaming, built to be riced.
 
-**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. The desktop is Saphirre's own on KDE Plasma's engine; the window manager is still KDE's KWin.
+**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. The desktop is Saphirre's own on KDE Plasma's engine. The window manager, Facet, is KDE's KWin being ported to Rust piece by piece; most of it is still C++.
 
 ## What works
 
@@ -20,11 +20,12 @@ Secure Boot has to be off.
 
 ## Build it
 
-Needs any Linux with `unshare`, `curl`, `zstd`, about 25 GB of disk space, and subuids for your user. No root.
+Needs any Linux with `unshare`, `curl`, `zstd`, about 40 GB of disk space, and subuids for your user. No root.
 
 ```sh
 tools/setup-builder.sh      # once: an Arch build environment in .build/
-tools/build-packages.sh     # Saphirre's own packages
+tools/facet.sh deps         # once: what Facet needs to compile
+tools/build-packages.sh     # Saphirre's own packages. The first time compiles all of Facet, about an hour on a laptop
 tools/build-iso.sh          # out/saphirre-DATE-x86_64.iso   (--release: smaller, slower)
 ```
 
@@ -32,6 +33,8 @@ tools/build-iso.sh          # out/saphirre-DATE-x86_64.iso   (--release: smaller
 
 ```sh
 tools/check.sh                             # unit tests, lints, installer screens
+tools/facet.sh test                        # KWin's own tests, unchanged
+tests/facet/compare.sh                     # KWin's original code next to ours, on random input
 tools/check-packages.sh                    # do all bundles and drivers resolve on the pinned date?
 tools/preview.sh tests/shell/switch.sh     # the real desktop without a screen or a VM; pictures land in out/preview/
 tests/vm/all.sh                            # everything below, two machines at a time
@@ -48,6 +51,7 @@ The VM tests need KVM, QEMU, edk2-ovmf and about 4 GB of free memory each. Pictu
 
 - `docs/DESIGN.md`: what was decided and why
 - `iso/`: package lists and the pinned Arch date; `channel/stable`: the date updates move to
+- `facet/`: the window manager; `facet/rust` is what has been ported so far
 - `packages/`: Saphirre's own packages; `saphirre-shell` is the desktop, `saphirre-rices` and `saphirre-pip` are optional
 - `rices/`: the looks that come with the system
 - `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `rice`: turns a rice into themes and switches; `rices-ui`: its window; `installer`; `installer-ui`)

@@ -1,0 +1,87 @@
+# Maintainer: RemArrow
+# KWin with parts rewritten in Rust; the source is in facet/. The dependencies are those of Arch's kwin package.
+pkgname=saphirre-facet
+pkgver=6.8.4
+pkgrel=1
+pkgdesc="Saphirre's compositor: KWin, being ported to Rust"
+arch=(x86_64)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+# It uses parts of Qt that change with every minor version. Better no update than no desktop.
+_qt=$(pacman -Q qt6-base 2>/dev/null | sed 's/.* \([0-9]*\.[0-9]*\).*/\1/')
+depends=(
+  "qt6-base>=$_qt" "qt6-base<${_qt%.*}.$((${_qt#*.} + 1))"
+  aurorae
+  breeze
+  glibc
+  iio-sensor-proxy
+  plasma-activities
+  kauth
+  kcmutils
+  kcolorscheme
+  kconfig
+  kcoreaddons
+  kcrash
+  kdbusaddons
+  kdeclarative
+  kdecoration
+  kglobalaccel
+  kglobalacceld
+  kguiaddons
+  ki18n
+  kidletime
+  kirigami
+  kitemmodels
+  knewstuff
+  knighttime
+  knotifications
+  kpackage
+  kquickcharts
+  krunner
+  kscreenlocker
+  kservice
+  ksvg
+  kwayland
+  kwidgetsaddons
+  kwindowsystem
+  kxmlgui
+  lcms2
+  libcanberra
+  libdisplay-info
+  libdrm
+  libei
+  libepoxy
+  libevdev
+  libgcc
+  libinput
+  libpipewire
+  libqaccessibilityclient-qt6
+  libstdc++
+  libxcb
+  libxcvt
+  libxkbcommon
+  mesa
+  milou
+  pipewire-session-manager
+  libplasma
+  qt6-5compat
+  qt6-declarative
+  qt6-svg
+  qt6-tools
+  systemd-libs
+  vulkan-icd-loader
+  wayland
+  xcb-util-keysyms
+  xcb-util-wm
+)
+optdepends=('plasma-keyboard: virtual keyboard')
+provides=("kwin=$pkgver")
+conflicts=(kwin)
+replaces=(kwin)
+options=(!debug)
+
+package() {
+  cp -r --no-preserve=ownership /work/facet-root/. "$pkgdir"
+  # Lets it go first when the processor is busy.
+  setcap CAP_SYS_NICE=+ep "$pkgdir/usr/bin/kwin_wayland"
+}

@@ -10,7 +10,7 @@ Agreed 2026-12-23. Saphirre VROS (the headset project) is separate; nothing from
 | Base | Classic Arch, pacman, btrfs with a snapshot before each update, rollback from the boot menu |
 | Updates | Every system is pinned to a dated Arch archive snapshot. The date moves weekly after automated tests pass, with a fast lane for security fixes. Move to our own mirror if there are real users |
 | Boot | Limine; linux-zen, with linux-lts as backup |
-| Compositor | **Facet** (`saphirre-facet`): KWin 6.8.2 ported to Rust in place, piece by piece. KWin's C++ tests stay unchanged as the check. Upstream frozen except security and serious fixes |
+| Compositor | **Facet** (`saphirre-facet`): KWin 6.8.4 ported to Rust in place, piece by piece. KWin's C++ tests stay unchanged as the check. Upstream frozen except security and serious fixes |
 | Rust scope | Everything KDE makes (KWin, Plasma, Frameworks, core apps) ends up in Rust. Qt and QML stay |
 | Shell | Own cut-gem desktop and rice system on the ported Plasma engine. Every visible part is QML |
 | Windows | Floating, behaves like KDE |
@@ -53,10 +53,18 @@ Codex: visual design, QML styling, icons, wallpapers, boot splash, docs, simpler
 - The Rices window and Pip are optional packages. They lie on the installed system in `/usr/share/saphirre/packages`, so the installer and `saphirre-bundle` can add them without internet.
 - `tools/preview.sh` runs the real compositor and desktop from the last image build without a screen, so desktop changes can be tried in seconds. The VM tests remain the final word.
 
+## How Facet is put together
+- `facet/` is KWin's source. The commit "Import KWin 6.8.4, unchanged" is the original, so `git diff` from there shows everything we changed. 6.8.2 was agreed; 6.8.4 is what the pinned Arch date ships, with two more rounds of fixes.
+- `facet/rust` is a Cargo workspace without outside dependencies. The crates that decide something contain no unsafe code. `ffi` is the border: C functions, declared for C++ in `ffi/include/facet`. It becomes a static library inside `libkwin.so`, and inside `kwin_wayland` for the effects. Nobody else can call it.
+- A piece is ported by moving its logic to Rust and leaving the C++ class as a thin shell with the same functions. Everything around it, and KWin's own tests, stay as they are.
+- In Rust so far: regions, colors and brightness curves, turned displays, mouse pointer files, frame timing, gestures, window placement, snapping, which window is above which, keeping windows on screen, the pointer's barriers between displays, the default mode and scale of displays, the window parts that bending effects move, and the physics of wobbly windows. That replaces about 6,700 of KWin's 250,000 lines. The port goes on next to the later steps, piece by piece, and v1 will still contain C++.
+- Every piece is checked in three ways: its own unit tests, KWin's unchanged tests (`tools/facet.sh test`), and `tests/facet/compare.sh`, which runs the original C++ next to ours on random input. Where ours differs on purpose, the comparison says so at the top.
+- The package is `saphirre-facet`. It replaces Arch's `kwin` and installs the same files, except for two private headers whose contents are Rust now.
+
 ## Open before the public release
 - A signed package repository for Saphirre's own packages. Until then an installed system gets Arch updates, but not ours.
 - Updates for the optional packages in `/usr/share/saphirre/packages` also need that repository.
 - The update channel is a file in this repository, so `saphirre-update` can't reach it while the repository is private.
-- Compositor freeze: 6.8.2 was agreed, but the pinned Arch date ships KWin 6.8.4. Freeze Facet at what we ship.
+- Facet has to be rebuilt whenever the pinned Arch date moves to a new Qt or KDE Frameworks.
 - Shrinking existing partitions from the installer. Alongside installs need unallocated space for now.
 - Secure Boot.

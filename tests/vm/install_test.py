@@ -120,6 +120,7 @@ def check_system(vm, scenario):
         "running zen": ("uname -r | grep -c zen", "1"),
         "zram": ("swapon --noheadings --show=NAME", "/dev/zram0"),
         "desktop": ("systemctl is-active plasmalogin", "active"),
+        "compositor": ("pacman -Qqo /usr/bin/kwin_wayland; getcap /usr/bin/kwin_wayland | cut -d' ' -f2", "saphirre-facet\ncap_sys_nice=ep"),
         "package files intact": ("pacman -Qkq 2>/dev/null | head -5", ""),
         "microcode in the boot image": ("for i in /boot/initramfs-*.img; do grep -acE 'kernel/x86/microcode/(GenuineIntel|AuthenticAMD).bin' $i | sed 's/[1-9][0-9]*/yes/'; done | sort -u", "yes"),
         "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),

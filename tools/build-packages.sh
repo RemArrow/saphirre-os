@@ -7,6 +7,11 @@ names=("$@"); [[ ${#names[@]} -gt 0 ]] || names=($(ls "$ROOT/packages"))
 mkdir -p "$WORK/repo"
 msg "Compiling Rust"
 "$ROOT/tools/cargo.sh" build --release --workspace
+if [[ " ${names[*]} " == *" saphirre-facet "* ]]; then
+  msg "Compiling Facet (the first time takes about an hour)"
+  "$ROOT/tools/facet.sh" build > "$OUT/build-facet.log" 2>&1 || { grep -E "error|FAILED" "$OUT/build-facet.log" | head -20; die "Facet failed; full log in out/build-facet.log"; }
+  "$ROOT/tools/facet.sh" stage
+fi
 for n in "${names[@]}"; do
   [[ -f "$ROOT/packages/$n/PKGBUILD" ]] || { msg "Skipping $n: no PKGBUILD yet"; continue; }
   # Other people's software only changes with its version number.

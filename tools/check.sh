@@ -8,15 +8,18 @@ declare -A pids
 start() { local n=$1; shift; "$@" > "$logs/$n" 2>&1 & pids[$n]=$!; }
 scripts() {
   local f bad=0
-  while read -r f; do bash -n "$f" || bad=1; done < <(git ls-files '*.sh' 'packages/*/PKGBUILD'; ls packages/*/files/usr/lib/initcpio/install/*)
+  while read -r f; do bash -n "$f" || bad=1; done < <(git ls-files '*.sh' 'packages/*/PKGBUILD' ':!facet'; ls packages/*/files/usr/lib/initcpio/install/*)
   for f in packages/*/files/usr/lib/initcpio/hooks/*; do sh -n "$f" || bad=1; done
-  while read -r f; do python3 -m json.tool "$f" >/dev/null || bad=1; done < <(git ls-files '*.json')
+  while read -r f; do python3 -m json.tool "$f" >/dev/null || bad=1; done < <(git ls-files '*.json' ':!facet')
   return $bad
 }
 # Half the processors each, and their own folders, so that they don't wait for each other.
 half=$(( ($(nproc) + 1) / 2 ))
 start tests "$ROOT/tools/cargo.sh" test --workspace -j $half
 TARGET=target-lint start clippy "$ROOT/tools/cargo.sh" clippy --workspace --all-targets -j $half -- -D warnings
+# KWin's own tests take longer, see tools/facet.sh.
+TARGET=target-facet start facet-tests "$ROOT/tools/cargo.sh" test --manifest-path facet/rust/Cargo.toml -j $half
+TARGET=target-facet-lint start facet-clippy "$ROOT/tools/cargo.sh" clippy --manifest-path facet/rust/Cargo.toml --all-targets -j $half -- -D warnings
 rices() { # Every rice we ship is valid and readable, and can be turned into themes.
   local r rice="$WORK/target/release/saphirre-rice" bad=0
   "$ROOT/tools/cargo.sh" build --release -p saphirre-rice || return 1
