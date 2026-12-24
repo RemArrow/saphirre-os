@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Saphirre OS" }],
+        "Category": "Application Launchers",
+        "Description": "Find and start applications, files and settings",
+        "Icon": "saphirre-symbolic",
+        "Id": "org.saphirre.launcher",
+        "License": "GPL-3.0-or-later",
+        "Name": "Saphirre Launcher"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-MainScript": "ui/main.qml",
+    "X-Plasma-Provides": ["org.kde.plasma.launchermenu"]
+}

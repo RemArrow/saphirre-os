@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="icon" type="String"><default>saphirre-symbolic</default></entry>
+    <entry name="label" type="String"><default></default></entry>
+    <entry name="startWithAll" type="Bool"><default>false</default></entry>
+    <entry name="columns" type="Int"><default>5</default><min>3</min><max>8</max></entry>
+    <entry name="rows" type="Int"><default>4</default><min>3</min><max>7</max></entry>
+    <entry name="pinned" type="StringList">
+      <default>applications:firefox.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:org.kde.kate.desktop,applications:steam.desktop,applications:systemsettings.desktop,applications:org.kde.spectacle.desktop,applications:org.kde.gwenview.desktop</default>
+    </entry>
+    <entry name="pinnedSetUp" type="Bool"><default>false</default></entry>
+  </group>
+</kcfg>

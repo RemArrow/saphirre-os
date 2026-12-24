@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/Shell",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Saphirre OS"
+            }
+        ],
+        "Description": "The Saphirre desktop. Parts that are not here come from org.kde.plasma.desktop.",
+        "Id": "org.saphirre.desktop",
+        "License": "GPL-3.0-or-later",
+        "Name": "Saphirre Desktop"
+    },
+    "X-Plasma-FallbackPackage": "org.kde.plasma.desktop",
+    "X-Plasma-APIVersion": "2"
+}

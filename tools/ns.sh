@@ -18,6 +18,6 @@ exec unshare --map-auto --map-root-user --mount --pid --fork --kill-child bash -
   mount --rbind "$WORK" "$BUILDER/work"
   mount --bind "$CACHE/pkg" "$BUILDER/var/cache/pacman/pkg"
   mount --bind /etc/resolv.conf "$BUILDER/etc/resolv.conf"
-  exec env -i HOME=/root TERM="${TERM:-dumb}" LANG=C.UTF-8 PATH=/usr/bin SAPHIRRE_WORK=/work \
+  exec env -i ${STYLE:+STYLE="$STYLE"} HOME=/root TERM="${TERM:-dumb}" LANG=C.UTF-8 PATH=/usr/bin SAPHIRRE_WORK=/work \
     chroot "$BUILDER" "$@"
 ' ns "$@"

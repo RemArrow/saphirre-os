@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Put the whole Saphirre desktop into DEST. Used by the package and by tools/preview.sh.
+#   install.sh DEST [SAPHIRRE-RICE]
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; src="$here/../.."
+dest="$1"; rice="${2:-$src/.build/target/release/saphirre-rice}"
+share="$dest/usr/share"; qml="$dest/usr/lib/qt6/qml/Saphirre"
+put() { # FROM TO: a folder's contents
+  mkdir -p "$2"; cp -rT --no-preserve=ownership "$1" "$2"
+}
+install -Dm755 "$rice" "$dest/usr/bin/saphirre-rice"
+put "$src/qml/Saphirre/Desktop" "$qml/Desktop"
+put "$here/shell" "$share/plasma/shells/org.saphirre.desktop"
+put "$here/switcher" "$share/kwin/tabbox/org.saphirre.switcher"
+for a in "$here"/applets/*/; do put "$a" "$share/plasma/plasmoids/$(basename "$a")"; done
+for r in "$src"/rices/*/; do put "$r" "$share/saphirre/rices/$(basename "$r")"; done
+"$rice" build "$src/rices" "$share"
+"$rice" defaults "$src/rices/saphirre" "$dest/etc/xdg"
+put "$here/xdg" "$dest/etc/xdg"
+install -Dm644 "$here/plasmalogin.conf" "$dest/usr/lib/plasmalogin/defaults.conf"
+find "$share/plasma" "$share/saphirre/rices" "$share/kwin/tabbox/org.saphirre.switcher" "$dest/etc/xdg/menus/applications-merged" "$qml" \( -type d -exec chmod 755 {} + \) -o \( -type f -exec chmod 644 {} + \)

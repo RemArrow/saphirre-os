@@ -1,0 +1,27 @@
+format = 1
+kind = "theme"
+name = "Saphirre"
+author = "Saphirre OS"
+description = "Cut sapphire on near-black blue. The default."
+license = "GPL-3.0-or-later"
+mode = "dark"
+
+[colors]
+base = "#080f1d"
+surface = "#101b2e"
+raised = "#1a2940"
+line = "#405370"
+text = "#f4f8ff"
+muted = "#b0bfd6"
+accent = "#2061e8"
+accent-text = "#ffffff"
+focus = "#85baff"
+selected = "#142e55"
+danger = "#ff979d"
+warning = "#ffca75"
+ok = "#67dfb5"
+
+[wallpaper]
+installed = "Saphirre"
+
+[[panel]]

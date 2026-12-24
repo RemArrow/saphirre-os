@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "KWin/WindowSwitcher",
+    "KPlugin": {
+        "Authors": [{"Name": "Saphirre OS"}, {"Name": "Chris Holland"}, {"Name": "Nate Graham"}],
+        "Description": "Live window previews in a grid that fits the screen",
+        "Icon": "preferences-system-windows-switcher-thumbnail-grid",
+        "Id": "org.saphirre.switcher",
+        "License": "GPL-2.0-or-later",
+        "Name": "Saphirre"
+    },
+    "X-Plasma-API": "declarativeappletscript"
+}

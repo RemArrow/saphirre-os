@@ -1,0 +1,151 @@
+use crate::apply::Places;
+use crate::model::{Panel, Rice};
+use crate::{share, theme};
+use flate2::{Compression, write::GzEncoder};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+const GOOD: &str = include_str!("../../../rices/saphirre/rice.toml");
+
+/// A folder that goes away again.
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Temp {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("saphirre-rice-test-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+        fs::create_dir(&dir).unwrap();
+        Temp(dir)
+    }
+    fn places(&self) -> Places { Places { data: self.0.join("data"), config: self.0.join("config"), state: self.0.join("state") } }
+    fn rice(&self, id: &str, text: &str) -> PathBuf {
+        let dir = self.0.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rice.toml"), text).unwrap();
+        dir
+    }
+    /// A .rice file with these entries: (path, kind, contents).
+    fn archive(&self, entries: &[(&str, tar::EntryType, &[u8])]) -> PathBuf {
+        let path = self.0.join("test.rice");
+        let mut tar = tar::Builder::new(GzEncoder::new(File::create(&path).unwrap(), Compression::fast()));
+        for (name, kind, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            // Written by hand: the library refuses to make the dangerous ones.
+            h.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.set_entry_type(*kind);
+            h.set_mode(0o4777);
+            h.set_size(data.len() as u64);
+            if kind.is_symlink() || kind.is_hard_link() { h.set_link_name("/etc/passwd").unwrap(); }
+            h.set_cksum();
+            tar.append(&h, *data).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        path
+    }
+}
+impl Drop for Temp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+fn refused(dir: &Path) -> String { format!("{:#}", Rice::load(dir).expect_err("this should have been refused")) }
+
+#[test]
+fn a_theme_can_only_hold_harmless_things() {
+    let t = Temp::new();
+    let with = |from: &str, to: &str| { assert!(GOOD.contains(from), "{from}"); GOOD.replacen(from, to, 1) };
+    assert!(Rice::load(&t.rice("good", GOOD)).is_ok());
+    for (what, text) in [
+        ("format", with("format = 1", "format = 2")),
+        ("unknown key", format!("run = \"sh\"\n{GOOD}")),
+        ("line break in a name", with("name = \"Saphirre\"", "name = \"a\\nb\"")),
+        ("section in a name", with("name = \"Saphirre\"", "name = \"[Desktop]\"")),
+        ("path as wallpaper", with("installed = \"Saphirre\"", "installed = \"../../secret\"")),
+        ("file outside", with("installed = \"Saphirre\"", "file = \"../x.png\"")),
+        ("missing file", with("installed = \"Saphirre\"", "file = \"x.png\"")),
+        ("widget by plugin id", format!("{GOOD}\n[[panel]]\nstart = [\"org.evil.widget\"]\n")),
+        ("widget with code", format!("{GOOD}\n[[panel]]\nstart = [\"\\\"]; evil(); [\\\"\"]\n")),
+        ("giant panel", format!("{GOOD}\n[[panel]]\nsize = 4000\n")),
+    ] {
+        let dir = t.rice("bad", &text);
+        assert!(Rice::load(&dir).is_err(), "{what} was accepted");
+    }
+    let dir = t.rice("extra", GOOD);
+    fs::create_dir(dir.join("widgets")).unwrap();
+    assert!(refused(&dir).contains("widgets doesn't belong"));
+    fs::remove_dir(dir.join("widgets")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("preview.png")).unwrap();
+    assert!(refused(&dir).contains("preview.png doesn't belong"));
+    assert!(refused(&t.rice("Not An Id", GOOD)).contains("folder name"));
+}
+
+#[test]
+fn shared_rices_come_back_the_same() {
+    let t = Temp::new();
+    let p = t.places();
+    let file = t.0.join("mine.rice");
+    share::export(&Rice::load(&t.rice("mine", GOOD)).unwrap(), &file).unwrap();
+    let rice = share::install(&p, &file, false).unwrap();
+    assert_eq!((rice.id.as_str(), fs::read_to_string(rice.dir.join("rice.toml")).unwrap().as_str()), ("mine", GOOD));
+    assert!(share::install(&p, &file, false).is_err(), "an existing rice was overwritten without asking");
+    share::install(&p, &file, true).unwrap();
+    assert_eq!(fs::read_dir(p.rices()).unwrap().count(), 1, "something was left behind");
+}
+
+#[test]
+fn dangerous_archives_are_refused_and_leave_nothing() {
+    use tar::EntryType as E;
+    let t = Temp::new();
+    let p = t.places();
+    let good = GOOD.as_bytes();
+    let cases: &[(&str, &[(&str, E, &[u8])])] = &[
+        ("climbing out", &[("x/rice.toml", E::Regular, good), ("x/../../../out", E::Regular, b"!")]),
+        ("absolute path", &[("/tmp/out", E::Regular, b"!")]),
+        ("symlink", &[("x/rice.toml", E::Regular, good), ("x/preview.png", E::Symlink, b"")]),
+        ("hard link", &[("x/rice.toml", E::Regular, good), ("x/preview.png", E::Link, b"")]),
+        ("device", &[("x/rice.toml", E::Regular, good), ("x/preview.png", E::Char, b"")]),
+        ("two rices", &[("x/rice.toml", E::Regular, good), ("y/rice.toml", E::Regular, good)]),
+        ("same file twice", &[("x/rice.toml", E::Regular, good), ("x/rice.toml", E::Regular, good)]),
+        ("program in a theme", &[("x/rice.toml", E::Regular, good), ("x/widgets/a/main.qml", E::Regular, b"")]),
+        ("no rice", &[("x/README.md", E::Regular, b"")]),
+        ("empty", &[]),
+    ];
+    for (what, entries) in cases {
+        assert!(share::install(&p, &t.archive(entries), false).is_err(), "{what} was accepted");
+        assert_eq!(fs::read_dir(p.rices()).unwrap().count(), 0, "{what} left something behind");
+    }
+    assert!(!t.0.join("out").exists() && !Path::new("/tmp/out").exists());
+    // Permissions in the archive, such as setuid, don't come along.
+    let rice = share::install(&p, &t.archive(&[("x/rice.toml", E::Regular, good)]), false).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(rice.dir.join("rice.toml")).unwrap().permissions().mode() & 0o7111, 0);
+}
+
+#[test]
+fn new_rices_start_as_a_copy() {
+    let t = Temp::new();
+    let p = t.places();
+    let from = Rice::load(&t.rice("base", GOOD)).unwrap();
+    let dir = share::start(&p, &from, "my-own").unwrap();
+    assert_eq!(Rice::load(&dir).unwrap().m.name, "my-own");
+    assert!(share::start(&p, &from, "my-own").is_err() && share::start(&p, &from, "../x").is_err());
+}
+
+#[test]
+fn hard_to_read_colors_are_reported() {
+    let t = Temp::new();
+    assert_eq!(Rice::load(&t.rice("good", GOOD)).unwrap().weak_contrast(), Vec::<String>::new());
+    let line = GOOD.lines().find(|l| l.starts_with("text ") || l.starts_with("text=")).unwrap();
+    let bad = Rice::load(&t.rice("bad", &GOOD.replacen(line, "text = \"#22304a\"", 1))).unwrap();
+    assert!(bad.weak_contrast()[0].starts_with("text on"), "{:?}", bad.weak_contrast());
+}
+
+#[test]
+fn panels_place_the_right_widgets() {
+    let script = theme::panel_script(&[Panel::default()], Some(&[Panel { end: vec!["trash".into()], ..Panel::default() }]));
+    let line = script.lines().find(|l| l.starts_with("var wanted")).unwrap();
+    let at = |s: &str| line.find(s).unwrap_or_else(|| panic!("{s} is missing: {line}"));
+    assert!(at("org.saphirre.launcher") < at("panelspacer") && at("panelspacer") < at("org.saphirre.tasks"));
+    assert!(at("org.saphirre.tasks") < at("systemtray") && at("systemtray") < at("digitalclock"));
+    // The trash can was part of the rice before. A pager would be the user's own.
+    let known = script.split("known = ").nth(1).unwrap().split(']').next().unwrap();
+    assert!(known.contains("plasma.trash") && !known.contains("plasma.pager"), "{known}");
+    assert!(!script.contains('@'), "a placeholder was not filled in");
+}

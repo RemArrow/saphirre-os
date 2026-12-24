@@ -1,0 +1,38 @@
+format = 1
+kind = "theme"
+name = "Ruby"
+author = "Saphirre OS"
+description = "A brilliant set in oxblood with copper highlights."
+license = "GPL-3.0-or-later"
+mode = "dark"
+
+[colors]
+base = "#15090e"
+surface = "#251117"
+raised = "#391b23"
+line = "#77404a"
+text = "#fff5ef"
+muted = "#e7b8a7"
+accent = "#f4495d"
+accent-text = "#210508"
+focus = "#ffa681"
+selected = "#542029"
+danger = "#ff9bb2"
+warning = "#ffd68d"
+ok = "#96e3ba"
+
+[wallpaper]
+file = "wallpaper.png"
+
+[shape]
+corner = "cut"
+size = 14
+
+[window]
+title-align = "left"
+title-height = 36
+
+[[panel]]
+size = 48
+start = ["launcher", "desktops"]
+end = ["media", "tray", "clock"]

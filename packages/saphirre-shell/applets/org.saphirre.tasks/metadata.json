@@ -1,0 +1,15 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Saphirre OS" }],
+        "Category": "Windows and Tasks",
+        "Description": "Pinned apps and open windows",
+        "Icon": "preferences-system-windows",
+        "Id": "org.saphirre.tasks",
+        "License": "GPL-3.0-or-later",
+        "Name": "Saphirre Tasks"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-MainScript": "ui/main.qml",
+    "X-Plasma-Provides": ["org.kde.plasma.multitasking"]
+}

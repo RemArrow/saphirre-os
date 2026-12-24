@@ -1,0 +1,107 @@
+//! One file per rice, for sharing: a .rice file is a compressed tar archive of its folder.
+use crate::apply::Places;
+use crate::model::{Rice, valid_id};
+use anyhow::{Context, Result, ensure};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path};
+use tar::EntryType;
+
+const MOST_BYTES: u64 = 200 << 20;
+const MOST_FILES: usize = 2000;
+
+pub fn export(rice: &Rice, to: &Path) -> Result<()> {
+    let mut tar = tar::Builder::new(GzEncoder::new(File::create_new(to).with_context(|| format!("could not create {}", to.display()))?, Compression::default()));
+    // Links would point somewhere else on another computer.
+    tar.follow_symlinks(false);
+    tar.append_dir_all(&rice.id, &rice.dir)?;
+    tar.into_inner()?.finish()?.sync_all()?;
+    Ok(())
+}
+
+/// Unpack a .rice file or copy a folder into the user's rices. Nothing is applied. Returns the checked rice.
+pub fn install(p: &Places, from: &Path, replace: bool) -> Result<Rice> {
+    let root = p.rices();
+    fs::create_dir_all(&root)?;
+    let staging = root.join(format!(".new-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir(&staging)?;
+    let result = (|| {
+        let id = if from.is_dir() { copy(from, &staging)? } else { unpack(from, &staging)? };
+        // Loading checks the contents before it can be seen by anything else.
+        Rice::load(&staging.join(&id))?;
+        let to = root.join(&id);
+        if to.exists() {
+            ensure!(replace, "you already have a rice called {id}; use --replace to overwrite it");
+            fs::rename(&to, staging.join(".old"))?;
+        }
+        fs::rename(staging.join(&id), &to)?;
+        Rice::load(&to)
+    })();
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+fn copy(from: &Path, staging: &Path) -> Result<String> {
+    let id = Rice::load(&from.canonicalize()?)?.id;
+    fn walk(from: &Path, to: &Path) -> Result<()> {
+        fs::create_dir(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            let kind = e.file_type()?;
+            ensure!(kind.is_dir() || kind.is_file(), "{} is not a normal file", e.path().display());
+            if kind.is_dir() { walk(&e.path(), &to.join(e.file_name()))?; } else { fs::copy(e.path(), to.join(e.file_name()))?; }
+        }
+        Ok(())
+    }
+    walk(from, &staging.join(&id))?;
+    Ok(id)
+}
+
+fn unpack(from: &Path, staging: &Path) -> Result<String> {
+    let file = File::open(from).with_context(|| format!("could not open {}", from.display()))?;
+    let mut tar = tar::Archive::new(GzDecoder::new(file).take(MOST_BYTES + (MOST_FILES as u64) * 1024));
+    let (mut id, mut bytes, mut files) = (None::<String>, 0, 0);
+    for entry in tar.entries().context("this is not a .rice file")? {
+        let mut entry = entry.context("this .rice file is damaged")?;
+        let path = entry.path()?.into_owned();
+        let mut parts = path.components();
+        let Some(Component::Normal(top)) = parts.next() else { anyhow::bail!("{} is not allowed in a rice", path.display()) };
+        ensure!(parts.all(|c| matches!(c, Component::Normal(_))), "{} is not allowed in a rice", path.display());
+        let top = top.to_str().filter(|t| valid_id(t)).context("the folder in this file can't be a rice id")?;
+        ensure!(id.get_or_insert_with(|| top.to_string()) == top, "this file contains more than one rice");
+        files += 1;
+        bytes += entry.size();
+        ensure!(bytes <= MOST_BYTES && files <= MOST_FILES, "this rice is too big");
+        let to = staging.join(&path);
+        match entry.header().entry_type() {
+            EntryType::Directory => fs::create_dir_all(&to)?,
+            EntryType::Regular => {
+                fs::create_dir_all(to.parent().context("no folder")?)?;
+                // Copied by hand, so that no permissions, owners or links come along.
+                std::io::copy(&mut entry, &mut File::create_new(&to)?)?;
+            }
+            _ => anyhow::bail!("{} is not a normal file", path.display()),
+        }
+    }
+    id.context("this .rice file is empty")
+}
+
+/// A new rice of the user's own, copied from another one.
+pub fn start(p: &Places, from: &Rice, id: &str) -> Result<std::path::PathBuf> {
+    ensure!(valid_id(id), "a rice's name uses lowercase letters, digits and dashes");
+    let to = p.rices().join(id);
+    ensure!(!to.exists(), "you already have a rice called {id}");
+    let text = fs::read_to_string(from.dir.join("rice.toml"))?;
+    let mut done = false;
+    let text: String = text.lines().map(|l| {
+        if !done && l.starts_with("name") { done = true; return format!("name = \"{id}\"\n"); }
+        format!("{l}\n")
+    }).collect();
+    fs::create_dir_all(&to)?;
+    if let Some(f) = &from.m.wallpaper.file { fs::copy(from.dir.join(f), to.join(f))?; }
+    fs::write(to.join("rice.toml"), text)?;
+    Rice::load(&to)?;
+    Ok(to)
+}

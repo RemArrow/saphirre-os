@@ -1,0 +1,30 @@
+format = 1
+kind = "theme"
+name = "Saphirre Light"
+author = "Saphirre OS"
+description = "Blue sapphire on porcelain."
+license = "GPL-3.0-or-later"
+mode = "light"
+
+[colors]
+base = "#eaf0f9"
+surface = "#ffffff"
+raised = "#dce7f6"
+line = "#8698b2"
+text = "#0b1930"
+muted = "#40536d"
+accent = "#2061e8"
+accent-text = "#ffffff"
+focus = "#0847b8"
+selected = "#d6e6ff"
+danger = "#a51432"
+warning = "#794300"
+ok = "#006449"
+
+[icons]
+theme = "breeze"
+
+[wallpaper]
+installed = "SaphirreLight"
+
+[[panel]]

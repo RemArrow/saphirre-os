@@ -1,0 +1,35 @@
+format = 1
+kind = "theme"
+name = "Emerald"
+author = "Saphirre OS"
+description = "Jade hills at dawn with a floating dock."
+license = "GPL-3.0-or-later"
+mode = "dark"
+
+[colors]
+base = "#061916"
+surface = "#0b2722"
+raised = "#123b33"
+line = "#386c60"
+text = "#effff6"
+muted = "#a5cfc2"
+accent = "#51e6b2"
+accent-text = "#033026"
+focus = "#89ffdb"
+selected = "#164b40"
+danger = "#ffa9a3"
+warning = "#ffda89"
+ok = "#9ceca2"
+
+[wallpaper]
+file = "wallpaper.png"
+
+[shape]
+corner = "round"
+size = 18
+
+[[panel]]
+size = 52
+floating = true
+length = "fit"
+hide = "dodge"

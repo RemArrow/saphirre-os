@@ -1,0 +1,33 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN" "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<!-- Tools that come along with libraries. They can still be found by searching. -->
+<Menu>
+	<Name>Applications</Name>
+	<Menu>
+		<Name>Development</Name>
+		<Exclude>
+			<Filename>assistant.desktop</Filename>
+			<Filename>designer.desktop</Filename>
+			<Filename>linguist.desktop</Filename>
+			<Filename>qdbusviewer.desktop</Filename>
+		</Exclude>
+	</Menu>
+	<Menu>
+		<Name>Help</Name>
+		<Exclude><Filename>assistant.desktop</Filename></Exclude>
+	</Menu>
+	<Menu>
+		<Name>Multimedia</Name>
+		<Exclude>
+			<Filename>qv4l2.desktop</Filename>
+			<Filename>qvidcap.desktop</Filename>
+		</Exclude>
+	</Menu>
+	<Menu>
+		<Name>System</Name>
+		<Exclude><Filename>lstopo.desktop</Filename></Exclude>
+	</Menu>
+	<Menu>
+		<Name>Utilities</Name>
+		<Exclude><Filename>lstopo.desktop</Filename></Exclude>
+	</Menu>
+</Menu>

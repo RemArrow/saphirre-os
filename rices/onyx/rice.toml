@@ -1,0 +1,43 @@
+format = 1
+kind = "theme"
+name = "Onyx"
+author = "Saphirre OS"
+description = "Black planes, silver edges and a compact top bar."
+license = "GPL-3.0-or-later"
+mode = "dark"
+
+[colors]
+base = "#030303"
+surface = "#101010"
+raised = "#1d1d1d"
+line = "#515151"
+text = "#fafafa"
+muted = "#bbbbbb"
+accent = "#e3e3e3"
+accent-text = "#080808"
+focus = "#ffffff"
+selected = "#323232"
+danger = "#e9caca"
+warning = "#e4d9bf"
+ok = "#c5dece"
+
+[wallpaper]
+file = "wallpaper.png"
+
+[shape]
+corner = "square"
+size = 0
+
+[window]
+title-height = 28
+buttons-left = ["close", "minimize", "maximize"]
+buttons-right = ["menu"]
+
+[motion]
+speed = 0
+
+[[panel]]
+edge = "top"
+size = 36
+start = ["launcher", "menu"]
+end = ["desktops", "tray", "clock"]

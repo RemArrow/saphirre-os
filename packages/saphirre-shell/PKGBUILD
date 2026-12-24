@@ -1,0 +1,19 @@
+# Maintainer: RemArrow
+pkgname=saphirre-shell
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="The Saphirre desktop: launcher, task bar, lock screen, and rices that change the look of everything"
+arch=(x86_64)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(aurorae breeze breeze-icons dbus gcc-libs kconfig kpipewire kwin libplasma plasma-desktop plasma-integration plasma-workspace
+  qt6-tools saphirre-branding union dolphin firefox kate konsole)
+optdepends=('plasma-login-manager: login screen in the same look')
+conflicts=(saphirre-desktop-defaults)
+replaces=(saphirre-desktop-defaults)
+backup=(etc/xdg/{kcminputrc,kded6rc,kdeglobals,konsolerc,kscreenlockerrc,ksplashrc,kwinrc,plasmarc,plasmashellrc})
+options=(!debug)
+
+package() {
+  bash "$startdir/install.sh" "$pkgdir" /work/target/release/saphirre-rice
+}

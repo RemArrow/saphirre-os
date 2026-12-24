@@ -10,11 +10,19 @@ scripts() {
   local f bad=0
   while read -r f; do bash -n "$f" || bad=1; done < <(git ls-files '*.sh' 'packages/*/PKGBUILD'; ls packages/*/files/usr/lib/initcpio/install/*)
   for f in packages/*/files/usr/lib/initcpio/hooks/*; do sh -n "$f" || bad=1; done
-  for f in packages/saphirre-base/files/usr/share/saphirre/bundles/*.json design/tokens.json; do python3 -m json.tool "$f" >/dev/null || bad=1; done
+  while read -r f; do python3 -m json.tool "$f" >/dev/null || bad=1; done < <(git ls-files '*.json')
   return $bad
 }
 rust() { "$ROOT/tools/cargo.sh" test --workspace && "$ROOT/tools/cargo.sh" clippy --workspace --all-targets -- -D warnings; }
 start rust rust
+rices() { # Every rice we ship is valid and readable, and can be turned into themes.
+  local r rice="$WORK/target/release/saphirre-rice" bad=0
+  "$ROOT/tools/cargo.sh" build --release -p saphirre-rice || return 1
+  for r in rices/*/; do "$rice" check "$r" || bad=1; done
+  "$rice" build rices "$logs/rices" || bad=1
+  return $bad
+}
+start rices rices
 start scripts scripts
 start installer-screens "$ROOT/tests/installer-ui/run.sh"
 start design python3 design/tests/check_assets.py
