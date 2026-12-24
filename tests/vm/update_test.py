@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 """Update an installed system to a newer tested date, then go back.
 
-  tests/vm/update_test.py [DATE [DISK]]     default 2026/12/22 uefi
+  tests/vm/update_test.py [DATE]
 
-Uses the disk left by "install_test.py uefi" (or alongside), without changing it. Downloads real updates.
+Starts from the system that was published last, if tools/advance.sh kept one and it is older than this image, and updates
+it to the date of this image. Otherwise takes the disk left by "install_test.py uefi" and updates that to DATE, by default
+the newest one that Arch has. Neither disk is changed. Downloads real updates.
 """
 import io, os, shutil, subprocess, sys, tarfile, time
+from datetime import date
 from vm import ROOT, VM
 from install_test import DISKS, SHOTS, boot_installed, check_system, say, vm_args
 
-NEW = sys.argv[1] if len(sys.argv) > 1 else "2026/12/22"
-BASE = sys.argv[2] if len(sys.argv) > 2 else "uefi"
-OLD = "2026/12/16"
+sys.path.insert(0, str(ROOT / "tools"))
+import arch_snapshot as arch
+
+IMAGE = (ROOT / "iso/snapshot").read_text().strip()
+PUBLISHED = DISKS / "published.date"  # next to published.qcow2
+if len(sys.argv) < 2 and PUBLISHED.exists() and PUBLISHED.read_text().strip() < IMAGE:
+    BASE, OLD, NEW = "published", PUBLISHED.read_text().strip(), IMAGE
+else:
+    BASE, OLD = "uefi", IMAGE
+    NEW = sys.argv[1] if len(sys.argv) > 1 else arch.stamp(arch.newest(arch.parse_date(OLD), date.today())[1])
 DATE = "grep -o 'Snapshot: .*' /etc/pacman.d/saphirre-mirrorlist"
 
 
@@ -20,6 +30,10 @@ def channel(vm, text):
     vm.run(f"""mkdir -p /run/ch; echo '{text}' > /run/ch/stable; echo http://127.0.0.1:8099/stable > /etc/saphirre/channel
         pgrep -f 'http.server 8099' >/dev/null || (setsid python3 -m http.server 8099 --bind 127.0.0.1 -d /run/ch >/dev/null 2>&1 </dev/null &)
         for i in $(seq 20); do curl -fs http://127.0.0.1:8099/stable >/dev/null && break; sleep 0.3; done""", 20)
+
+
+def release(day):
+    return "packages-" + day.replace("/", ".")
 
 
 def releases():
@@ -52,11 +66,14 @@ def releases():
     subprocess.run(["gpgconf", "--homedir", box / "keys", "--kill", "gpg-agent"])
     shutil.copy(box / "keyring/saphirre.gpg", box / "served/key")
     # A date that Arch's archive does not have.
-    (box / "served/packages-2027.12.31").symlink_to("packages-" + NEW.replace("/", "."))
+    (box / "served/packages-2027.12.31").symlink_to(release(NEW))
     return box / "served"
 
 
 def main():
+    if NEW == OLD:
+        return say("update", f"SKIPPED: Arch has nothing newer than {OLD}, and no older system was published")
+    say("update", f"from {OLD} ({BASE}) to {NEW}")
     args = vm_args(BASE) | {"name": "update"}
     disk, efi_vars = DISKS / "update.qcow2", DISKS / "update-vars.fd"
     disk.unlink(missing_ok=True)
@@ -81,7 +98,7 @@ def main():
         # Our own packages must come along, or there may be no desktop afterwards.
         ours = "cat /etc/pacman.d/saphirre-packages; pacman -Q saphirre-keyring"
         channel(vm, NEW)
-        vm.run("sed -i 's|^Server.*|Server = http://127.0.0.1:9/packages-2026.12.16|' /etc/pacman.d/saphirre-packages")
+        vm.run(f"sed -i 's|^Server.*|Server = http://127.0.0.1:9/{release(OLD)}|' /etc/pacman.d/saphirre-packages")
         out = vm.run("saphirre-update --noconfirm 2>&1", 60, check=False)
         assert "Nothing was changed" in out and vm.run(DATE) == f"Snapshot: {OLD}", out
         # Without a new date, the rest goes on without them.
@@ -90,7 +107,7 @@ def main():
         assert "Going on with the others" in out and "nothing to do" in out, out
         say(vm.name, "our own packages missing: no new date, but updates still work")
         served = vm.serve(releases())
-        vm.run(f"sed -i 's|^Server.*|Server = {served}/packages-2026.12.16|' /etc/pacman.d/saphirre-packages")
+        vm.run(f"sed -i 's|^Server.*|Server = {served}/{release(OLD)}|' /etc/pacman.d/saphirre-packages")
         out = vm.run("pacman -Sy 2>&1", 120, check=False)
         assert "unknown trust" in out or "invalid" in out or "could not be looked up" in out or "missing required" in out, "took packages with a foreign key: " + out
         vm.run(f"curl -fsS {served}/key | pacman-key --add - && pacman-key --lsign-key 'Saphirre OS packages'", 60)
@@ -112,7 +129,7 @@ def main():
         out = vm.run("saphirre-update --noconfirm 2>&1", 1200, check=False)
         assert vm.run(DATE) == f"Snapshot: {NEW}", out[-2500:]
         assert "Up to date" in vm.run("saphirre-update --check")
-        assert "saphirre-keyring 99-1" in vm.run(ours) and "packages-" + NEW.replace("/", ".") in vm.run(ours), vm.run(ours)
+        assert "saphirre-keyring 99-1" in vm.run(ours) and release(NEW) in vm.run(ours), vm.run(ours)
         assert out.count("Saved snapshot") == 1, "made more than one snapshot"
         changed = vm.run("pacman -Q | sha256sum") != before.splitlines()[1]
         assert changed, "nothing was updated"
