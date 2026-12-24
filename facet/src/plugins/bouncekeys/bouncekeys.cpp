@@ -5,11 +5,13 @@
 */
 
 #include "bouncekeys.h"
+#include "facet/keys.h"
 #include "keyboard_input.h"
 
 BounceKeysFilter::BounceKeysFilter()
     : KWin::InputEventFilter(KWin::InputFilterOrder::BounceKeys)
     , m_configWatcher(KConfigWatcher::create(KSharedConfig::openConfig("kaccessrc")))
+    , m_keys(KWin::Facet::facet_bounce_new())
 {
     const QLatin1StringView groupName("Keyboard");
     connect(m_configWatcher.get(), &KConfigWatcher::configChanged, this, [this, groupName](const KConfigGroup &group) {
@@ -20,6 +22,11 @@ BounceKeysFilter::BounceKeysFilter()
     loadConfig(m_configWatcher->config()->group(groupName));
 }
 
+BounceKeysFilter::~BounceKeysFilter()
+{
+    KWin::Facet::facet_bounce_free(m_keys);
+}
+
 void BounceKeysFilter::loadConfig(const KConfigGroup &group)
 {
     KWin::input()->uninstallInputEventFilter(this);
@@ -27,40 +34,15 @@ void BounceKeysFilter::loadConfig(const KConfigGroup &group)
     if (group.readEntry<bool>("BounceKeys", false)) {
         KWin::input()->installInputEventFilter(this);
 
-        m_delay = std::chrono::milliseconds(group.readEntry<int>("BounceKeysDelay", 500));
+        m_delay = group.readEntry<int>("BounceKeysDelay", 500);
     } else {
-        m_lastEvent.clear();
+        KWin::Facet::facet_bounce_clear(m_keys);
     }
 }
 
 bool BounceKeysFilter::keyboardKey(KWin::KeyboardKeyEvent *event)
 {
-    switch (event->state) {
-    case KWin::KeyboardKeyState::Pressed:
-        if (auto it = m_lastEvent.find(event->key); it == m_lastEvent.end()) {
-            // first time is always good
-            m_lastEvent[event->key].lastReceived = event->timestamp;
-            m_lastEvent[event->key].rejected = false;
-            return false;
-        } else {
-            auto last = it->lastReceived;
-            it->lastReceived = event->timestamp;
-
-            it->rejected = event->timestamp - last < m_delay;
-            return it->rejected;
-        }
-    case KWin::KeyboardKeyState::Repeated:
-        if (auto it = m_lastEvent.find(event->key); it == m_lastEvent.end()) {
-            // should never happen normally, just let it through
-            return false;
-        } else {
-            return it->rejected;
-        }
-    case KWin::KeyboardKeyState::Released:
-        return false;
-    }
-
-    Q_UNREACHABLE();
+    return KWin::Facet::facet_bounce_filter(m_keys, event->key, event->state, event->timestamp.count(), m_delay);
 }
 
 #include "moc_bouncekeys.cpp"

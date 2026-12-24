@@ -8,6 +8,7 @@
 
 #include "plugin.h"
 
+#include "facet/keys.h"
 #include "input.h"
 #include "input_event.h"
 
@@ -24,23 +25,12 @@ public:
     bool keyboardKey(KeyboardKeyEvent *event) override;
     bool pointerButton(PointerButtonEvent *event) override;
 
-    enum class KeyState {
-        None,
-        Latched,
-        Locked,
-    };
-
 private:
     void loadConfig(const KConfigGroup &group);
-    void disableStickyKeys();
+    void apply(const Facet::StickyChanges &changes);
 
     KConfigWatcher::Ptr m_configWatcher;
-    QMap<Qt::Key, KeyState> m_modifierStates;
-    QSet<Qt::Key> m_pressedModifiers;
-    bool m_lockKeys = false;
-    bool m_showNotificationForLockedKeys = false;
-    bool m_disableOnTwoKeys = false;
-    bool m_ringBell = false;
+    Facet::StickyKeys m_keys;
 };
 
 }

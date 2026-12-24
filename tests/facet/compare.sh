@@ -138,6 +138,22 @@ case $name in
         sed 's/KWin::Tile/Tile/g; s/LogicalOutput/Output/g; s/(TileManager \*tiling, VirtualDesktop \*desktop)/(TileManager *tiling)/; /^    \(m_desktop = desktop\|setParent(tiling)\);/d; /^QuickRootTile::~/,/^}/d' > "$out/tiles-$side.inc"
     done
     sed -n '/^    void relayoutToFit/,/^};/{/^};/!p}' "$ours/tiles/quicktile.h" > "$out/quick-members.inc" ;;
+  accesskeys)
+    git -C "$ROOT" archive "$original:facet/src/plugins" bouncekeys slowkeys stickykeys mousekeys | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
+      for keys in Bounce Slow Sticky Mouse; do
+        file="$from/${keys,,}keys/${keys,,}keys"
+        sed -n '/^struct Modifier/,/^};/p; /^static const std::array<Modifier/,/^};/p; /^static Xkb::Modifier keyToModifier/,/^}/p' "$file.cpp"
+        # Everything is open to the test, and only the constructor that connects the settings is left out.
+        sed -n "/^class ${keys}KeysFilter/,/^};/p" "$file.h" | sed 's/^private:$/public:/; / m_configWatcher;/d; s/ override;/;/; /Q_OBJECT/d; s/ : public .*//; s/explicit \(.*\)();/\1();/'
+        sed -n "/^${keys}KeysFilter::${keys}KeysFilter()/,/^}/p" "$file.cpp" | sed '/InputEventFilter(/d; /m_configWatcher(/d; /KWin::Plugin()/d; /QLatin1StringView groupName/,/loadConfig(m_config/d
+          s/^    , m_keys/    : m_keys/; /setSingleShot/d; /connect(.*[^{]$/d; /connect(.*{$/,/^    });/d'
+        sed -n "/^${keys}KeysFilter::${keys}KeysFilter()/,/^}/d; /^static std::chrono::microseconds currentTime/,/^}/p; /^\([^ ].*\)\?${keys}KeysFilter::/,/^}/p" "$file.cpp"
+      done | sed 's/KWin:://g; s/std::chrono::steady_clock::now()/::now/g' > "$out/accesskeys-$side.inc"
+    done
+    # Ours has what the timers do in its constructor.
+    sed -i 's/^    void movePointer(bool repeat);/&\n    void delayTriggered() { m_repeatTimer.start(); movePointer(false); }\n    void repeatTriggered() { movePointer(true); }/' "$out/accesskeys-new.inc" ;;
   areas)
     git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
     sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"

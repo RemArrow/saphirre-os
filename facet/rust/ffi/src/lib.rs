@@ -8,6 +8,7 @@ mod cursor;
 mod displays;
 mod effects;
 mod gestures;
+mod keys;
 mod placement;
 mod pipeline;
 mod policy;

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "facet/keys.h"
 #include "input.h"
 #include "plugin.h"
 
@@ -18,24 +19,17 @@ class SlowKeysFilter : public Plugin, public InputEventFilter
 
 public:
     explicit SlowKeysFilter();
+    ~SlowKeysFilter() override;
 
     bool keyboardKey(KeyboardKeyEvent *event) override;
 
 private:
-    struct SlowKey
-    {
-        std::chrono::steady_clock::time_point pressTimestamp;
-        uint32_t sentCount = 0;
-    };
-
     void loadConfig(const KConfigGroup &group);
 
     KConfigWatcher::Ptr m_configWatcher;
-    std::chrono::milliseconds m_delay;
-    bool m_keysPressBeep = false;
-    bool m_keysAcceptBeep = false;
-    bool m_keysRejectBeep = false;
-    QHash<int, SlowKey> m_keys;
+    Facet::SlowKeys *const m_keys;
+    Facet::SlowBells m_bells;
+    int m_delay = 0;
 };
 
 }

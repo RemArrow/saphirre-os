@@ -14,4 +14,5 @@ target_sources(SlowKeysPlugin PRIVATE
     main.cpp
     slowkeys.cpp
 )
-target_link_libraries(SlowKeysPlugin PRIVATE kwin)
+target_link_libraries(SlowKeysPlugin PRIVATE kwin facet)
+target_link_options(SlowKeysPlugin PRIVATE "LINKER:--exclude-libs,libfacet.a")

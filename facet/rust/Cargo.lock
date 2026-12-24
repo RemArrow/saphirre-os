@@ -12,6 +12,7 @@ dependencies = [
  "facet-effects",
  "facet-geometry",
  "facet-input",
+ "facet-keys",
  "facet-placement",
  "facet-policy",
  "facet-tiles",
@@ -43,6 +44,10 @@ version = "0.1.0"
 
 [[package]]
 name = "facet-input"
+version = "0.1.0"
+
+[[package]]
+name = "facet-keys"
 version = "0.1.0"
 
 [[package]]

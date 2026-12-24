@@ -19,6 +19,7 @@ facet-displays = { path = "../displays" }
 facet-effects = { path = "../effects" }
 facet-geometry = { path = "../geometry" }
 facet-input = { path = "../input" }
+facet-keys = { path = "../keys" }
 facet-placement = { path = "../placement" }
 facet-tiles = { path = "../tiles" }
 facet-policy = { path = "../policy" }

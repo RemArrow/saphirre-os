@@ -22,15 +22,16 @@ namespace KWin
 struct Modifier
 {
     Qt::Key key;
+    Xkb::Modifier modifier;
     KLazyLocalizedString lockedText;
 };
 
 static const std::array<Modifier, 5> modifiers = {
-    Modifier{Qt::Key_Shift, kli18n("The Shift key has been locked and is now active for all of the following keypresses.")},
-    Modifier{Qt::Key_Control, kli18n("The Control key has been locked and is now active for all of the following keypresses.")},
-    Modifier{Qt::Key_Alt, kli18n("The Alt key has been locked and is now active for all of the following keypresses.")},
-    Modifier{Qt::Key_Meta, kli18n("The Meta key has been locked and is now active for all of the following keypresses.")},
-    Modifier{Qt::Key_AltGr, kli18n("The AltGr key has been locked and is now active for all of the following keypresses.")},
+    Modifier{Qt::Key_Shift, Xkb::Shift, kli18n("The Shift key has been locked and is now active for all of the following keypresses.")},
+    Modifier{Qt::Key_Control, Xkb::Control, kli18n("The Control key has been locked and is now active for all of the following keypresses.")},
+    Modifier{Qt::Key_Alt, Xkb::Mod1, kli18n("The Alt key has been locked and is now active for all of the following keypresses.")},
+    Modifier{Qt::Key_Meta, Xkb::Mod4, kli18n("The Meta key has been locked and is now active for all of the following keypresses.")},
+    Modifier{Qt::Key_AltGr, Xkb::Mod5, kli18n("The AltGr key has been locked and is now active for all of the following keypresses.")},
 };
 
 StickyKeysFilter::StickyKeysFilter()
@@ -44,178 +45,83 @@ StickyKeysFilter::StickyKeysFilter()
         }
     });
     loadConfig(m_configWatcher->config()->group(groupName));
-
-    for (const auto &modifier : modifiers) {
-        m_modifierStates[modifier.key] = KeyState::None;
-    }
-}
-
-static Xkb::Modifier keyToModifier(Qt::Key key)
-{
-    if (key == Qt::Key_Shift) {
-        return Xkb::Shift;
-    } else if (key == Qt::Key_Alt) {
-        return Xkb::Mod1;
-    } else if (key == Qt::Key_Control) {
-        return Xkb::Control;
-    } else if (key == Qt::Key_AltGr) {
-        return Xkb::Mod5;
-    } else if (key == Qt::Key_Meta) {
-        return Xkb::Mod4;
-    }
-
-    return Xkb::NoModifier;
 }
 
 void StickyKeysFilter::loadConfig(const KConfigGroup &group)
 {
     input()->uninstallInputEventFilter(this);
 
-    m_lockKeys = group.readEntry<bool>("StickyKeysLatch", true);
-    m_showNotificationForLockedKeys = group.readEntry<bool>("kNotifyModifiers", false);
-    m_disableOnTwoKeys = group.readEntry<bool>("StickyKeysAutoOff", false);
-    m_ringBell = group.readEntry<bool>("StickyKeysBeep", false);
-
-    bool changed = false;
-    if (!m_lockKeys) {
-        // locking keys is deactivated, unlock all locked keys
-        for (auto [key, state] : m_modifierStates.asKeyValueRange()) {
-            if (state == KeyState::Locked) {
-                state = KeyState::None;
-                input()->keyboard()->xkb()->setModifierLocked(keyToModifier(key), false);
-                changed = true;
-            }
-        }
-    }
-
-    if (group.readEntry<bool>("StickyKeys", false)) {
+    const Facet::StickyConfig config{
+        .lock = group.readEntry<bool>("StickyKeysLatch", true),
+        .notify = group.readEntry<bool>("kNotifyModifiers", false),
+        .autoOff = group.readEntry<bool>("StickyKeysAutoOff", false),
+        .bell = group.readEntry<bool>("StickyKeysBeep", false),
+    };
+    const bool enabled = group.readEntry<bool>("StickyKeys", false);
+    const auto changes = Facet::facet_sticky_configure(m_keys, config, enabled);
+    if (enabled) {
         input()->installInputEventFilter(this);
-    } else {
-        // sticky keys are deactivated, unlatch all latched/locked keys
-        for (auto [key, state] : m_modifierStates.asKeyValueRange()) {
-            if (state != KeyState::None) {
-                state = KeyState::None;
-                input()->keyboard()->xkb()->setModifierLatched(keyToModifier(key), false);
-                changed = true;
-            }
-        }
     }
-    if (changed) {
+    apply(changes);
+    if (changes.unlatch || changes.unlock) {
         input()->keyboard()->xkb()->forwardModifiers();
         Q_EMIT input()->keyboard()->xkb()->modifierStateChanged();
     }
 }
 
-bool StickyKeysFilter::keyboardKey(KeyboardKeyEvent *event)
+void StickyKeysFilter::apply(const Facet::StickyChanges &changes)
 {
-    const bool pressed = event->state == KeyboardKeyState::Repeated || event->state == KeyboardKeyState::Pressed;
-    bool changed = false;
-
-    if (auto modifierState = m_modifierStates.find(event->key); modifierState != m_modifierStates.end()) {
-        if (pressed) {
-            m_pressedModifiers << event->key;
-        } else if (m_pressedModifiers.remove(event->key)) {
-            if (m_ringBell) {
-                if (auto effect = effects->provides(Effect::SystemBell)) {
-                    effect->perform(Effect::SystemBell, {});
-                }
-            }
-
-            if (*modifierState == KeyState::None) {
-                *modifierState = KeyState::Latched;
-                input()->keyboard()->xkb()->setModifierLatched(keyToModifier(event->key), true);
-                changed = true;
-            } else if (*modifierState == KeyState::Latched && m_lockKeys) {
-                *modifierState = KeyState::Locked;
-                input()->keyboard()->xkb()->setModifierLatched(keyToModifier(event->key), false);
-                input()->keyboard()->xkb()->setModifierLocked(keyToModifier(event->key), true);
-                changed = true;
-
+    Xkb *xkb = input()->keyboard()->xkb();
+    for (const auto &[key, modifier, lockedText] : modifiers) {
+        if ((changes.latch | changes.unlatch) & modifier) {
+            xkb->setModifierLatched(modifier, changes.latch & modifier);
+        }
+        if ((changes.lock | changes.unlock) & modifier) {
+            xkb->setModifierLocked(modifier, changes.lock & modifier);
+        }
 #if KWIN_BUILD_NOTIFICATIONS
-                if (m_showNotificationForLockedKeys) {
-                    auto notification = new KNotification("modifierkey-locked");
-                    notification->setComponentName("kaccess");
-
-                    for (const auto &modifier : modifiers) {
-                        if (modifier.key == event->key) {
-                            notification->setText(modifier.lockedText.toString());
-                            break;
-                        }
-                    }
-
-                    notification->sendEvent();
-                }
+        if (changes.notify && (changes.lock & modifier)) {
+            auto notification = new KNotification("modifierkey-locked");
+            notification->setComponentName("kaccess");
+            notification->setText(lockedText.toString());
+            notification->sendEvent();
+        }
 #endif
-            } else if (*modifierState == KeyState::Locked) {
-                *modifierState = KeyState::None;
-                input()->keyboard()->xkb()->setModifierLocked(keyToModifier(event->key), false);
-                changed = true;
-            }
-        }
-    } else if (pressed) {
-        if (!m_pressedModifiers.isEmpty() && m_disableOnTwoKeys) {
-            disableStickyKeys();
-            changed = true;
-        }
-
-        // a non-modifier key was pressed, unlatch all unlocked modifiers
-        for (auto [key, state] : m_modifierStates.asKeyValueRange()) {
-            if (state == KeyState::Locked) {
-                continue;
-            }
-
-            state = KeyState::None;
-
-            input()->keyboard()->xkb()->setModifierLatched(keyToModifier(key), false);
-            changed = true;
-
-            // Avoid latching and locking modifiers when a normal key is pressed so shortcuts work as expected.
-            m_pressedModifiers.remove(key);
-        }
     }
-    if (changed) {
-        Q_EMIT input()->keyboard()->xkb()->modifierStateChanged();
-    }
-
-    return false;
 }
 
-void StickyKeysFilter::disableStickyKeys()
+bool StickyKeysFilter::keyboardKey(KeyboardKeyEvent *event)
 {
-    for (auto [key, state] : m_modifierStates.asKeyValueRange()) {
-        state = KeyState::None;
-        input()->keyboard()->xkb()->setModifierLatched(keyToModifier(key), false);
-        input()->keyboard()->xkb()->setModifierLocked(keyToModifier(key), false);
+    const auto it = std::ranges::find(modifiers, event->key, &Modifier::key);
+    const auto changes = Facet::facet_sticky_key(m_keys, it == modifiers.end() ? Xkb::NoModifier : it->modifier, event->state);
+    if (changes.bell) {
+        if (auto effect = effects->provides(Effect::SystemBell)) {
+            effect->perform(Effect::SystemBell, {});
+        }
     }
-
-    m_pressedModifiers.clear();
-
-    input()->uninstallInputEventFilter(this);
+    apply(changes);
+    if (changes.disable) {
+        input()->uninstallInputEventFilter(this);
+    }
+    if (changes.latch || changes.unlatch || changes.lock || changes.unlock) {
+        Q_EMIT input()->keyboard()->xkb()->modifierStateChanged();
+    }
+    return false;
 }
 
 bool StickyKeysFilter::pointerButton(PointerButtonEvent *event)
 {
-    if (event->state == PointerButtonState::Released) {
-        // unlatch all unlocked modifiers
-        for (auto [key, state] : m_modifierStates.asKeyValueRange()) {
-            if (state == KeyState::Locked) {
-                continue;
-            }
-
-            state = KeyState::None;
-
-            input()->keyboard()->xkb()->setModifierLatched(keyToModifier(key), false);
-
-            // We need to delay the modifier update until the client received the mouse event, otherwise
-            // the updated modifiers arrive before the mouse event and e.g. Ctrl+Click won't work
-            QTimer::singleShot(0, this, [] {
-                input()->keyboard()->xkb()->forwardModifiers();
-            });
-
-            m_pressedModifiers.remove(key);
-        }
+    if (event->state != PointerButtonState::Released) {
+        return false;
     }
-
+    if (const uint32_t unlatch = Facet::facet_sticky_unlatch(m_keys)) {
+        apply({.unlatch = unlatch});
+        // We need to delay the modifier update until the client received the mouse event, otherwise
+        // the updated modifiers arrive before the mouse event and e.g. Ctrl+Click won't work
+        QTimer::singleShot(0, this, [] {
+            input()->keyboard()->xkb()->forwardModifiers();
+        });
+    }
     return false;
 }
 

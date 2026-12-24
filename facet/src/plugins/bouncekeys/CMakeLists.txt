@@ -14,5 +14,6 @@ target_sources(BounceKeysPlugin PRIVATE
     main.cpp
     bouncekeys.cpp
 )
-target_link_libraries(BounceKeysPlugin PRIVATE kwin KF6::WindowSystem)
+target_link_libraries(BounceKeysPlugin PRIVATE kwin facet KF6::WindowSystem)
+target_link_options(BounceKeysPlugin PRIVATE "LINKER:--exclude-libs,libfacet.a")
 

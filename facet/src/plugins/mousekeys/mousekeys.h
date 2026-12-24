@@ -9,12 +9,10 @@
 #include "plugin.h"
 
 #include "core/inputdevice.h"
+#include "facet/keys.h"
 #include "input.h"
 #include "input_event.h"
 
-#include <linux/input-event-codes.h>
-
-#include <QKeySequence>
 #include <QTimer>
 
 class MouseKeysInputDevice : public KWin::InputDevice
@@ -49,24 +47,12 @@ public:
 
 private:
     void loadConfig(const KConfigGroup &group);
-    void delayTriggered();
-    void repeatTriggered();
-    QPointF currentDelta() const;
-    void movePointer(QPointF delta);
-    double deltaFactorForStep(int step) const;
+    void movePointer(bool repeat);
+    void clickPointer(KWin::PointerButtonState state);
 
     std::unique_ptr<MouseKeysInputDevice> m_inputDevice;
     KConfigWatcher::Ptr m_configWatcher;
-    QSet<quint32> m_heldKeys;
+    KWin::Facet::MouseKeys m_keys;
     QTimer m_delayTimer;
     QTimer m_repeatTimer;
-    int m_currentStep = 0;
-    int m_mouseButton = BTN_LEFT;
-
-    bool m_enabled = false;
-    int m_stepsToMax = 0;
-    int m_curve = 0;
-    int m_maxSpeed = 0;
-    int m_delay = 0;
-    int m_interval = 0;
 };

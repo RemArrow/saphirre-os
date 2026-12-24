@@ -11,25 +11,25 @@
 #include "input.h"
 #include "input_event.h"
 
+namespace KWin::Facet
+{
+struct BounceKeys;
+}
+
 class BounceKeysFilter : public KWin::Plugin, public KWin::InputEventFilter
 {
     Q_OBJECT
 
 public:
     explicit BounceKeysFilter();
+    ~BounceKeysFilter() override;
 
     bool keyboardKey(KWin::KeyboardKeyEvent *event) override;
 
 private:
-    struct BounceKeyInfo
-    {
-        std::chrono::microseconds lastReceived;
-        bool rejected;
-    };
-
     void loadConfig(const KConfigGroup &group);
 
     KConfigWatcher::Ptr m_configWatcher;
-    std::chrono::milliseconds m_delay;
-    QHash<int, BounceKeyInfo> m_lastEvent;
+    KWin::Facet::BounceKeys *const m_keys;
+    int m_delay = 0;
 };

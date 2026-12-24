@@ -14,5 +14,6 @@ target_sources(MouseKeysPlugin PRIVATE
     main.cpp
     mousekeys.cpp
 )
-target_link_libraries(MouseKeysPlugin PRIVATE kwin)
+target_link_libraries(MouseKeysPlugin PRIVATE kwin facet)
+target_link_options(MouseKeysPlugin PRIVATE "LINKER:--exclude-libs,libfacet.a")
 
