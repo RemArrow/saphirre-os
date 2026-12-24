@@ -54,7 +54,10 @@ PRELUDE='
     rm -rf $R/etc/pacman.d/hooks $R/var/lib/pacman/sync/{saphirre.*,download-*} $R/var/log/pacman.log
     umount -l $R/tmp $R/run $R/dev $R/sys $R/proc
   }
+  # The builder does not know our key, so our signed list only goes in after everything is installed.
+  signed() { local f; for f in /work/signed/*; do [[ ! -f $f ]] || install -m644 -t $R/var/lib/pacman/sync $f; done; }
   add() {
+    rm -f $R/var/lib/pacman/sync/saphirre.*
     pacman -r $R --config /work/pacman-iso.conf --cachedir /var/cache/pacman/pkg --gpgdir /etc/pacman.d/gnupg \
       --hookdir $R/etc/pacman.d/hooks -Sy --noconfirm --needed "$@"
   }
@@ -97,8 +100,7 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     : > $R/etc/machine-id
     echo saphirre > $R/etc/hostname
     rm -f $R/boot/initramfs-*.img $R/boot/vmlinuz-* $R/etc/mkinitcpio.d/*.preset
-    leave
-    for f in /work/signed/*; do [[ ! -f $f ]] || install -m644 -t $R/var/lib/pacman/sync $f; done'
+    leave; signed'
   msg "Compressing the core layer"
   "$ROOT/tools/ns.sh" bash -euc "
     rm -f /work/core.sfs
@@ -128,7 +130,7 @@ M
   # What is in the image, for docs/LICENSES.md.
   LC_ALL=C pacman -r $R --config /work/pacman-iso.conf -Qi | awk -F" +: " "
     \$1 == \"Name\" { n = \$2 } \$1 == \"Version\" { v = \$2 } \$1 == \"Licenses\" { printf \"%-40s %-34s %s\n\", n, v, \$2 }" > /work/packages.txt
-  leave
+  leave; signed
   umount -l /work/live/root
   mksquashfs /work/live/upper /work/iso/saphirre/live.sfs -comp zstd -Xcompression-level '"$LEVEL"' -noappend -quiet -no-progress'
 
