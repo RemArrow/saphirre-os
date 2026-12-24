@@ -4,5 +4,5 @@
   "detail": "Compilers, Python, Node, Rust, containers and Git tools",
   "default": true,
   "packages": ["base-devel", "clang", "lld", "gdb", "cmake", "ninja", "meson", "rustup", "go", "python", "python-pip", "python-pipx", "uv", "nodejs", "npm",
-    "jdk-openjdk", "podman", "podman-compose", "distrobox", "github-cli", "ripgrep", "fd", "jq", "neovim", "shellcheck"]
+    "jdk-openjdk", "podman", "podman-compose", "distrobox", "github-cli", "ripgrep", "fd", "jq", "neovim"]
 }
