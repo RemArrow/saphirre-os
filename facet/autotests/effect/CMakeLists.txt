@@ -16,5 +16,5 @@ kwineffects_unit_tests(
 
 add_executable(kwinglplatformtest kwinglplatformtest.cpp ../../src/opengl/glplatform.cpp ../../src/utils/version.cpp)
 add_test(NAME kwineffects-kwinglplatformtest COMMAND kwinglplatformtest)
-target_link_libraries(kwinglplatformtest Qt::Test Qt::Gui KF6::ConfigCore)
+target_link_libraries(kwinglplatformtest Qt::Test Qt::Gui KF6::ConfigCore facet)
 ecm_mark_as_test(kwinglplatformtest)

@@ -9,6 +9,7 @@ mod displays;
 mod edges;
 mod effects;
 mod gestures;
+mod gpu;
 mod keys;
 mod placement;
 mod pipeline;

@@ -197,6 +197,13 @@ case $name in
         sed -n '/^static RenderGeometry clipQuads/,/^}/p' "$from/scene/itemrenderer_opengl.cpp"
         sed -n '/^namespace KWin/,/^} .. namespace/p' "$from/scene/opengl/atlas.cpp" | sed '1,2d; $d'; } > "$out/scene-$side.inc"
     done ;;
+  gpu)
+    old="opengl/glplatform.cpp utils/version.cpp" new="opengl/glplatform.cpp utils/version.cpp"
+    git -C "$ROOT" archive "$original:facet/src" opengl/glplatform.cpp opengl/glplatform.h utils/version.cpp utils/version.h effect/globals.h | tar -x -C "$out/original"
+    sed -i 's/"\(effect\|utils\)\//"original\/\1\//' "$out/original/opengl/glplatform.h"
+    sed -i '/^Q_DECLARE_METATYPE(std::/d' "$out/original/effect/globals.h" # once is enough
+    # Here the original looks at a text that it has already given back.
+    sed -i 's/m_chipset = tokens.at(3).mid(1, -1);/const QByteArray kept = tokens.at(3).mid(1, -1); m_chipset = kept;/' "$out/original/opengl/glplatform.cpp" ;;
   *) die "nothing to compare for $name, only for: $pieces" ;;
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
