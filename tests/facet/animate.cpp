@@ -235,21 +235,24 @@ int main()
             const double x[]{place(window.expanded.left(), window.frame.left(), two.translation.x(), two.xScale()), place(window.expanded.right(), window.frame.left(), two.translation.x(), two.xScale())};
             const double y[]{place(window.expanded.top(), window.frame.top(), two.translation.y(), two.yScale()), place(window.expanded.bottom(), window.frame.top(), two.translation.y(), two.yScale())};
             const auto holds = [&](const RectF &area) {
-                return area.left() < std::ranges::min(x) + 0.01 && area.right() > std::ranges::max(x) - 0.01 && area.top() < std::ranges::min(y) + 0.01 && area.bottom() > std::ranges::max(y) - 0.01;
+                // The highest point of a curve is only known this well, which shows if a window flies a million pixels.
+                const double dx = 0.01 + 3e-4 * area.width(), dy = 0.01 + 3e-4 * area.height();
+                return area.left() < std::ranges::min(x) + dx && area.right() > std::ranges::max(x) - dx && area.top() < std::ranges::min(y) + dy && area.bottom() > std::ranges::max(y) - dy;
             };
             const RectF everywhere(QPointF(), theEffects.virtualScreenSize());
             count(holds(ours) || ours == everywhere, "redrawn");
             if (area == everywhere || ours == everywhere) {
                 continue;
             } else if (holds(area)) {
-                sizeBefore += area.width() * area.height();
-                sizeAfter += ours.width() * ours.height();
+                const RectF one = area.intersected(everywhere), two = ours.intersected(everywhere);
+                sizeBefore += one.width() * one.height();
+                sizeAfter += two.width() * two.height();
             } else {
                 missed++;
             }
         }
     }
-    printf("The area to redraw holds everything, and is %.1f %% as large as KWin's where that does, too. KWin's leaves something out %d times.\n", 100 * sizeAfter / sizeBefore, missed);
+    printf("The area to redraw holds everything, and is %.1f %% as large on the screens as KWin's where that does, too. KWin's leaves something out %d times.\n", 100 * sizeAfter / sizeBefore, missed);
     printf("1000000 windows: %d values completed, %d changed, %d clipped, %d redrawn, %d of them everywhere, %d with all others: %d differ\n\n", completed, moved, clipped, redrawn, screens, scenes, differences);
 
     printTimesHeader();

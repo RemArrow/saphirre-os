@@ -89,6 +89,8 @@ case $name in
       /^[a-z]* AnimationEffect::\(validate\|metaData\|setMetaData\|clipRect\|interpolated\|progress\|paintWindow\|updateLayerRepaints\)(/,/^}/p; /^Rect AnimationEffect::clipRect(/,/^}/p'
     sed -n "$functions" "$out/original/animationeffect.cpp" > "$out/animate-old.inc"
     sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/animate-new.inc" ;;
+  endings)
+    sed -n '/^bool AnimationEffect::cancel(/,/^}/p; /^void AnimationEffect::postPaintScreen(/,/^}/p; /^void AnimationEffect::_windowDeleted(/,/^}/p' "$ours/effect/animationeffect.cpp" > "$out/endings-new.inc" ;;
   lamp)
     itemgeometry
     new="core/rect.cpp core/region.cpp" here=quads-new.cpp

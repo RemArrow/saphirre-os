@@ -426,15 +426,14 @@ void AnimationEffect::postPaintScreen()
 
     for (auto entry = d->m_animations.begin(); entry != d->m_animations.end();) {
         bool invalidateLayerRect = false;
-        size_t animCounter = 0;
         EffectWindow *const window = entry->first;
         for (auto anim = entry->second.first.begin(); anim != entry->second.first.end();) {
             if (anim->isActive() || (anim->startTime > clock() && !anim->waitAtSource)) {
                 ++anim;
-                ++animCounter;
                 continue;
             }
-            d->m_justEndedAnimation = anim->id;
+            const quint64 ended = anim->id;
+            d->m_justEndedAnimation = ended;
             if (std::ranges::none_of(entry->second.first, [anim](const auto &other) {
                 return anim->id != other.id && (other.shader || other.attribute == AnimationEffect::CrossFadePrevious);
             })) {
@@ -450,9 +449,15 @@ void AnimationEffect::postPaintScreen()
                 entry = std::ranges::find_if(d->m_animations, [window](const auto &pair) {
                     return pair.first == window;
                 });
-                Q_ASSERT(entry != d->m_animations.end()); // usercode should not delete animations from animationEnded (not even possible atm.)
-                Q_ASSERT(animCounter < entry->second.first.size());
-                anim = entry->second.first.begin() + animCounter;
+                if (entry == d->m_animations.end()) {
+                    break; // the window is gone
+                }
+                // It may also have cancelled others, so this one isn't necessarily where it was.
+                anim = std::ranges::find(entry->second.first, ended, &AniData::id);
+                if (anim == entry->second.first.end()) {
+                    anim = entry->second.first.begin();
+                    continue;
+                }
             }
             // If it's a closed window, keep it alive for a little bit longer until we're done
             // updating m_animations. Otherwise our windowDeleted slot can access m_animations
@@ -462,6 +467,12 @@ void AnimationEffect::postPaintScreen()
             }
             anim = entry->second.first.erase(anim);
             invalidateLayerRect = damageDirty = true;
+        }
+        if (entry == d->m_animations.end()) {
+            // Nobody knows which ones were already looked at. Those that ended are no longer there, so this doesn't take long.
+            entry = d->m_animations.begin();
+            damageDirty = true;
+            continue;
         }
         if (entry->second.first.empty()) {
             disconnect(window, &EffectWindow::windowExpandedGeometryChanged,
@@ -661,6 +672,7 @@ void AnimationEffect::_windowClosed(EffectWindow *w)
 void AnimationEffect::_windowDeleted(EffectWindow *w)
 {
     d->m_animations.erase(w);
+    d->m_animationsTouched = true; // could be called from animationEnded
 }
 
 QString AnimationEffect::debug(const QString &parameter) const
