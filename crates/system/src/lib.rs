@@ -2,6 +2,7 @@
 pub mod boot;
 pub mod bundle;
 pub mod channel;
+pub mod packages;
 pub mod snapshot;
 
 use anyhow::{Context, Result, bail};

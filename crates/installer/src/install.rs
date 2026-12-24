@@ -28,7 +28,6 @@ pub enum Event<'a> {
     Step { index: usize, total: usize, title: &'a str },
     /// Progress of the current step, 0 to 1.
     Progress { value: f64 },
-    Log { text: &'a str },
     Warning { text: &'a str },
     Done,
     Error { text: &'a str },
@@ -403,9 +402,13 @@ fn install_bundles(c: &Config) -> Result<()> {
     args.extend(c.bundles.iter().map(String::as_str));
     if let Err(e) = chroot(&args) {
         // The system works without them, so don't throw away a good install.
-        emit(Event::Log { text: &format!("{e:#}") });
-        emit(Event::Warning { text: "The extra software could not be downloaded. After you restart, connect to the internet and run: saphirre-bundle" });
-        write("etc/saphirre/bundles-pending", &format!("{}\n", c.bundles.join(" ")))?;
+        eprintln!("{e:#}");
+        emit(Event::Warning {
+            text: &format!(
+                "The extra software could not be downloaded. After you restart, connect to the internet and run: sudo saphirre-bundle add --hardware {}",
+                c.bundles.join(" ")
+            ),
+        });
     }
     Ok(())
 }

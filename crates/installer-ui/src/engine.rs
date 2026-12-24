@@ -183,6 +183,7 @@ fn run(config: &str, on_event: impl Fn(Value)) -> Result<(), String> {
     let errors = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = stderr.read_to_string(&mut s);
+        eprint!("{s}"); // into the system log, for when someone needs help
         s
     });
     let (mut done, mut error) = (false, None);

@@ -1,7 +1,7 @@
 //! Move to the newest tested Arch snapshot and update.
 use anyhow::{Context, Result, bail};
-use saphirre_system::{channel, require_root, run, snapshot, write_atomic};
-use std::{fs, path::Path, process::Command};
+use saphirre_system::{channel, packages, require_root, run, snapshot, write_atomic};
+use std::{fs, path::Path};
 
 const CHANNEL_CONF: &str = "/etc/saphirre/channel";
 const SYNC_DB: &str = "/var/lib/pacman/sync";
@@ -41,25 +41,19 @@ fn main() -> Result<()> {
     if Path::new("/var/lib/pacman/db.lck").exists() {
         bail!("another program is installing or updating packages; try again when it is done");
     }
-    let mut pacman = Command::new("pacman");
-    pacman.arg("-Syu");
-    if args.iter().any(|a| a == "--noconfirm") {
-        pacman.arg("--noconfirm");
+    let noconfirm = args.iter().any(|a| a == "--noconfirm");
+    if !newer {
+        return packages::update_and_add(&[], noconfirm, None);
     }
-    if newer {
-        println!("Moving from {current} to {latest}");
-        // Before the date changes, so that going back also goes back to the old date.
-        let s = snapshot::create(&format!("before update to {latest}"), true)?;
-        println!("Saved snapshot {}", s.id);
-        pacman.env(snapshot::DONE_ENV, "1");
-        write_atomic(Path::new(channel::MIRRORLIST), channel::mirrorlist(&latest).as_bytes())?;
-    }
-    if !pacman.status().is_ok_and(|s| s.success()) {
-        if newer {
-            write_atomic(Path::new(channel::MIRRORLIST), list.as_bytes())?;
-            forget_package_lists();
-        }
-        bail!("the update did not finish");
+    println!("Moving from {current} to {latest}");
+    // Before the date changes, so that going back also goes back to the old date.
+    let s = snapshot::create(&format!("before update to {latest}"), true)?;
+    println!("Saved snapshot {}", s.id);
+    write_atomic(Path::new(channel::MIRRORLIST), channel::mirrorlist(&latest).as_bytes())?;
+    if let Err(e) = packages::update_and_add(&[], noconfirm, Some(snapshot::DONE_ENV)) {
+        write_atomic(Path::new(channel::MIRRORLIST), list.as_bytes())?;
+        forget_package_lists();
+        return Err(e.context("the update did not finish"));
     }
     Ok(())
 }
