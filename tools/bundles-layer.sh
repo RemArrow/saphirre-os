@@ -20,6 +20,8 @@ msg "Installing every software set (log: out/build-bundles.log)"
 import json,sys
 print(*dict.fromkeys(p for f in sys.argv[1:] for p in json.load(open(f))[\"packages\"]), sep=\"\n\")" /src/packages/saphirre-base/files/usr/share/saphirre/bundles/*.json)
   mapfile -t names <<< "$names"
+  # Signed with our key, which the build environment does not know.
+  rm -f $R/var/lib/pacman/sync/saphirre.*
   pacman -r $R --config /work/pacman-iso.conf --cachedir /var/cache/pacman/pkg --gpgdir /etc/pacman.d/gnupg -Sy --noconfirm --needed "${names[@]}"
 ' > "$OUT/build-bundles.log" 2>&1 || { tail -20 "$OUT/build-bundles.log"; die "the software sets did not install"; }
 echo "$key" > "$WORK/bundles.key"

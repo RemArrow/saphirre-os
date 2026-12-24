@@ -13,6 +13,8 @@ log="$OUT/check-nvidia.log"
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   # The same list as driver_packages() in crates/system/src/bundle.rs.
   mapfile -t l < <(grep -o "vec!\[\"nvidia[^]]*" /src/crates/system/src/bundle.rs | grep -o "\"[^\"]*\"" | tr -d "\"")
+  # Signed with our key, which the build environment does not know.
+  rm -f $R/var/lib/pacman/sync/saphirre.*
   pacman -r $R --config /work/pacman-iso.conf --cachedir /var/cache/pacman/pkg --gpgdir /etc/pacman.d/gnupg -Sy --noconfirm --needed "${l[@]}"
   bad=0
   for k in $R/usr/lib/modules/*/pkgbase; do
