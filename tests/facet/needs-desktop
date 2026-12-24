@@ -1,4 +1,4 @@
-# KWin tests that fail in this build environment with the unchanged KWin 6.8.4, too.
-# Both lock the screen. The lock screen needs a module of plasma-workspace, which would bring Arch's KWin with it.
-kwin-testLockScreen
-kwin-testPlasmaWindow
+# KWin tests that lock the screen. That needs parts of Plasma, which would bring Arch's KWin into the build environment,
+# so they run inside the system from the last image build instead.
+testLockScreen
+testPlasmaWindow

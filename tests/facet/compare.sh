@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Compares pieces of Facet that are now Rust with KWin's original C++: same results, and how fast each is. The original
+# comes from the commit that imported it.
+#   tests/facet/compare.sh                    all pieces, two at a time
+#   tests/facet/compare.sh region [ROUNDS]    one of them
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/common.sh"
+pieces="region color transform cursor timing gestures placement snapping stacking displays quads wobble areas"
+ours="${OURS:-$ROOT/facet/src}"
+export TARGET=target-facet
+if [[ $# == 0 ]]; then
+  "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
+  mkdir -p "$ROOT/out"
+  failed=0
+  # shellcheck disable=SC2086
+  printf '%s\n' $pieces | xargs -P 2 -I{} bash -c '"$0" {} > "$1/compare-{}.log" 2>&1 || { echo "FAIL {}"; exit 1; }' "$0" "$ROOT/out" || failed=1
+  for name in $pieces; do echo "== $name"; grep -E 'error:|differ|decode|convert|largest' "$ROOT/out/compare-$name.log" | head -50; done
+  exit $failed
+fi
+name="$1"; shift
+out="$WORK/compare/$name"
+rm -rf "$WORK/compare/${name:?}"
+mkdir -p "$out/original"
+original=$(git -C "$ROOT" log --format=%h -1 --grep='^Import KWin ')
+git -C "$ROOT" archive "$original:facet/src" core 3rdparty | tar -x -C "$out/original"
+sed -i 's|"core/|"original/core/|' "$out"/original/core/*
+echo '#define KWIN_EXPORT' > "$out/kwin_export.h"
+touch "$out/config-kwin.h"
+# The original and our source files that take part.
+old="" new="" here=""
+# The classes from scene/itemgeometry.h without everything that needs OpenGL.
+itemgeometry() {
+  mkdir -p "$out/scene"
+  sed -n '/^class KWIN_EXPORT WindowVertex/,/^};/p; /^class KWIN_EXPORT WindowQuad/,/^};/p; /^inline WindowVertex::WindowVertex()/,/^} .. namespace/{/^} .. /!p}' \
+    "$ROOT/facet/src/scene/itemgeometry.h" > "$out/quads-types.inc"
+  printf '#pragma once\n#include "core/rect.h"\n#include <QtCore>\nnamespace KWin {\n#include "quads-types.inc"\n}\n' > "$out/scene/itemgeometry.h"
+}
+case $name in
+  region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
+  color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
+  cursor) old="3rdparty/xcursor.c" ;;
+  timing)
+    old="core/renderjournal.cpp"
+    sed -n '/^void RenderLoopPrivate::scheduleRepaint(/,/^}/p' "$out/original/core/renderloop.cpp" |
+      sed 's/std::chrono::steady_clock::now().time_since_epoch()/now/' > "$out/scheduleRepaint.inc" ;;
+  transform)
+    old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp"
+    sed -n '/^class KWIN_EXPORT OutputTransform/,/^};/p' "$out/original/core/output.h" > "$out/OutputTransform.h"
+    functions='/^OutputTransform::Kind OutputTransform::kind/,/^LogicalOutput::LogicalOutput/{/^LogicalOutput/!p}'
+    sed -n "$functions" "$out/original/core/output.cpp" > "$out/OutputTransform-old.inc"
+    sed -n "$functions" "$ours/core/output.cpp" > "$out/OutputTransform-new.inc" ;;
+  gestures)
+    git -C "$ROOT" archive "$original:facet/src" gestures.cpp gestures.h effect/globals.h | tar -x -C "$out/original"
+    sed -i '/^Q_DECLARE_METATYPE(std::/d' "$out/original/effect/globals.h" # once is enough
+    command cp -f "$ours"/gestures.{cpp,h} "$out"
+    old=gestures.cpp here=gestures.cpp ;;
+  placement)
+    git -C "$ROOT" show "$original:facet/src/placement.cpp" > "$out/original/placement.cpp"
+    functions='/^std::optional<PlacementCommand> Placement::placeAtRandom/,/^}/p; /^static inline bool isIrrelevant/,/^QPointF Workspace::cascadeOffset/{/^QPointF/!p}
+      /^RectF Placement::cascadeIfCovering/,/^}/p; /^qreal Workspace::packPosition/,/^}/p'
+    sed -n "$functions" "$out/original/placement.cpp" > "$out/placement-old.inc"
+    sed -n "$functions" "$ours/placement.cpp" > "$out/placement-new.inc" ;;
+  snapping)
+    new=utils/gravity.cpp
+    git -C "$ROOT" show "$original:facet/src/workspace.cpp" > "$out/original/workspace.cpp"
+    functions='/^static bool canSnap/,/^RectF Workspace::adjustWindowSize/{/^RectF/!p}; /^RectF Workspace::adjustWindowSize/,/^}/p'
+    sed -n "$functions" "$out/original/workspace.cpp" > "$out/snapping-old.inc"
+    sed -n "$functions" "$ours/workspace.cpp" > "$out/snapping-new.inc" ;;
+  stacking)
+    for file in workspace layers; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    functions='/^void Workspace::constrain(/,/^}/p; /^void Workspace::unconstrain(/,/^}/p; /^void Workspace::removeFromStack(/,/^}/p
+      /^bool Workspace::areConstrained(/,/^}/p; /^QList<Window \*> Workspace::constrainedStackingOrder()/,/^}/p'
+    sed -n "$functions" "$out"/original/{workspace,layers}.cpp > "$out/stacking-old.inc"
+    sed -n "$functions" "$ours"/{workspace,layers}.cpp > "$out/stacking-new.inc" ;;
+  displays)
+    git -C "$ROOT" show "$original:facet/src/outputconfigurationstore.cpp" > "$out/original/outputconfigurationstore.cpp"
+    functions='/^static double mirrorScale(/,/^}/p; /^static QPoint calculateRenderOffset(/,/^}/p
+      /^std::shared_ptr<OutputMode> OutputConfigurationStore::chooseMode(/,/^}/p; /^double OutputConfigurationStore::chooseScale(/,/^}/p'
+    sed -n "$functions" "$out/original/outputconfigurationstore.cpp" > "$out/displays-old.inc"
+    sed -n "$functions" "$ours/outputconfigurationstore.cpp" > "$out/displays-new.inc" ;;
+  quads)
+    itemgeometry
+    git -C "$ROOT" show "$original:facet/src/scene/itemgeometry.cpp" > "$out/original/itemgeometry.cpp"
+    functions='/^WindowQuad WindowQuad::makeSubQuad/,/^void RenderGeometry::copy/{/^void RenderGeometry/!p}'
+    sed -n "$functions" "$out/original/itemgeometry.cpp" > "$out/quads-old.inc"
+    sed -n "$functions" "$ours/scene/itemgeometry.cpp" > "$out/quads-new.inc" ;;
+  wobble)
+    itemgeometry
+    git -C "$ROOT" archive "$original:facet/src/plugins/wobblywindows" wobblywindows.cpp wobblywindows.h | tar -x -C "$out/original"
+    sed -n '/^    struct Pair$/,/^    };/p; /^    enum WindowStatus/,/^    };/p; /^    void startMovedResized/,/^    bool m_moveWobble/{/m_moveWobble/!p}
+      /^    void initWobblyInfo/,/^    static void heightRing/p' "$out/original/wobblywindows.h" > "$out/wobble-types.inc"
+    echo '    void step(EffectWindow *w) { slotWindowStepUserMovedResized(w, w->frame); }
+      void slotWindowStepUserMovedResized(EffectWindow *w, const RectF &geometry);' >> "$out/wobble-types.inc"
+    sed -i 's/Region m_updateRegion;//' "$out/wobble-types.inc"
+    sed -n '/^void WobblyWindowsEffect::slotWindowStepUserMovedResized/,/^}/p
+      /^void WobblyWindowsEffect::startMovedResized/,/^bool WobblyWindowsEffect::isActive/{/isActive/!p}' "$out/original/wobblywindows.cpp" > "$out/wobble-old.inc"
+    sed -n '/^WindowQuad WindowQuad::makeSubQuad/,/^void RenderGeometry::copy/{/^void RenderGeometry/!p}' "$ROOT/facet/src/scene/itemgeometry.cpp" > "$out/quads-new.inc"
+    printf '#include "facet/quads.h"\nnamespace KWin {\n#include "quads-new.inc"\n}\n' > "$out/quads-new.cpp"
+    here=quads-new.cpp ;;
+  areas)
+    git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
+    sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"
+    functions='/^RectF Window::keepInArea(/,/^}/p; /^void Window::checkOffscreenPosition(/,/^}/p; /^RectF Window::moveToArea(/,/^}/p
+      /^static QPointF confineToBoundingBox/,/^}/p; /^PointerInputRedirection::EdgeBarrierType/,/^}/p
+      /^qreal PointerInputRedirection::edgeBarrier(/,/^}/p; /^QPointF PointerInputRedirection::applyEdgeBarrier(/,/^}/p'
+    sed -n "$functions" "$out"/original/{window,pointer_input}.cpp > "$out/areas-old.inc"
+    sed -n "$functions" "$ours"/{window,pointer_input}.cpp > "$out/areas-new.inc" ;;
+  *) die "nothing to compare for $name, only for: $pieces" ;;
+esac
+"$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
+"$ROOT/tools/ns.sh" bash -euc 'name="$1" old="$2" new="$3" here="$4"; shift 4; cd "/work/compare/$name"
+  flags="-O2 -fPIC -I. -I/src/facet/src -I/src/facet/src/core -I/src/facet/rust/ffi/include $(pkg-config --cflags Qt6Gui Qt6Qml libdrm)"
+  jobs=() count=0
+  start() {
+    local compiler="g++ -std=c++23"; [[ ${*: -1} == *.c ]] && compiler=gcc
+    count=$((count + 1)); $compiler $flags -o "part$count.o" -c "$@" & jobs+=($!)
+  }
+  if [[ $name == gestures ]]; then
+    /usr/lib/qt6/moc -DKWin=Original original/gestures.h -o original/moc_gestures.cpp
+    /usr/lib/qt6/moc gestures.h -o moc_gestures.cpp
+  fi
+  for file in $old; do start -DKWin=Original "original/$file"; done
+  for file in $new; do start "/src/facet/src/$file"; done
+  for file in $here; do start "$file"; done
+  start "/src/tests/facet/$name.cpp"
+  for job in "${jobs[@]}"; do wait "$job"; done
+  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml) -o compare
+  exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"
