@@ -126,6 +126,8 @@ def check_system(vm, scenario):
         "own boot entry": (UEFI_ENTRY if scenario != "bios" else "echo 1", "1"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
+    if scenario == "bios":
+        checks["extras without a network"] = ("pacman -Qq saphirre-rices saphirre-pip | wc -l; grep -c saphirre-pip /etc/saphirre/bundles.json", "2\n1")
     if scenario == "encrypted":
         checks["encrypted"] = ("lsblk -no TYPE $(findmnt -no SOURCE --nofsroot /)", "crypt")
     bad = []
@@ -192,7 +194,11 @@ def scenario(name, bundles=(), installed=False):
     args = vm_args(name)
     args["vars_file"].unlink(missing_ok=True)
     spare = new_disk(DISKS / f"{name}-spare.qcow2", "32G")
-    with VM(**(args | {"disks": [disk, spare]}), iso=latest_iso()) as vm:
+    # One of them without a network: what comes with the system has to install all the same.
+    offline = name == "bios"
+    if offline:
+        bundles = ("rices", "pip")
+    with VM(**(args | {"disks": [disk, spare]}), iso=latest_iso(), net=not offline) as vm:
         boot_live(vm)
         say(name, "live system is up")
         others = make_windows_like(vm) if name == "alongside" else None

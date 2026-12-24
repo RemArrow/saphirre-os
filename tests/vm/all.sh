@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Every VM test on the newest ISO, two machines at a time. Logs go to out/vm-NAME.log.
+# Every VM test on the newest ISO, two machines at a time. Logs go to out/test-NAME.log.
 #   tests/vm/all.sh [--bundles]     --bundles also downloads and installs Gaming and Development (several GB)
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 mkdir -p out; results="$(mktemp)"; trap 'rm -f "$results"' EXIT
 t() { # NAME COMMAND...
   local n=$1 from=$SECONDS r=ok; shift
-  "$@" > "out/vm-$n.log" 2>&1 || r=FAIL
+  "$@" > "out/test-$n.log" 2>&1 || r=FAIL
   printf '%-5s %-10s %4ss\n' $r "$n" $((SECONDS - from)) | tee -a "$results"
   [[ $r == ok ]]
 }
