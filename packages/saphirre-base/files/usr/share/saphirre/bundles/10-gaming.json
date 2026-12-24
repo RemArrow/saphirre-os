@@ -3,7 +3,7 @@
   "name": "Gaming",
   "detail": "Steam, Lutris, controller support and performance tools",
   "default": true,
-  "packages": ["steam", "lutris", "umu-launcher", "wine", "winetricks", "gamescope", "gamemode", "lib32-gamemode", "mangohud", "lib32-mangohud",
+  "packages": ["steam", "lutris", "umu-launcher", "wine", "wine-mono", "wine-gecko", "winetricks", "gamescope", "gamemode", "lib32-gamemode", "mangohud", "lib32-mangohud",
     "lib32-mesa", "lib32-vulkan-icd-loader", "lib32-vulkan-radeon", "lib32-vulkan-intel", "lib32-vulkan-nouveau", "lib32-pipewire", "lib32-gnutls",
     "ttf-liberation"],
   "groups": ["gamemode"]

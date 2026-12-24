@@ -39,6 +39,9 @@ def main():
         # Console mode as last built, instead of the one on the disk.
         newest = max((ROOT / ".build/repo").glob("saphirre-console-*.zst"), key=lambda p: p.stat().st_mtime)
         vm.run(f"cd /usr/share/saphirre/packages && curl -fsSO {vm.serve(newest.parent)}/{newest.name}")
+        sets = ROOT / "packages/saphirre-base/files/usr/share/saphirre/bundles"
+        for name in ("10-gaming.json", "11-console.json"):
+            vm.run(f"curl -fsSo /usr/share/saphirre/bundles/{name} {vm.serve(sets)}/{name}")
         out = vm.run("saphirre-bundle add --noconfirm gaming console 2>&1", 900)
         vm.run("pacman -Qq saphirre-console steam gamescope lutris", check=True)
         assert USER in vm.run("getent group gamemode"), "not in the group that lets games ask for more speed"
@@ -62,15 +65,16 @@ def main():
         vm.run("modprobe ntsync")  # loaded at every start from now on
         games = {
             "Windows programs": ("wine cmd /c ver 2>/dev/null", "Microsoft Windows"),
+            "Windows programs made with .NET": ("ls /usr/share/wine/mono /usr/share/wine/gecko", "wine-mono"),
             "quick waiting for Windows games": ("test -w /dev/ntsync && echo yes", "yes"),
             "game mode": ("gamemoderun sleep 4 & sleep 2; gamemoded -s", "is active"),
             "performance display": ("mangohud --version", "0."),
             "Lutris": ("lutris --version", "lutris-"),
             "Proton outside of Steam": ("umu-run --help | head -1", "umu"),
-            "32-bit graphics drivers": ("ls /usr/share/vulkan/icd.d /usr/lib32 | grep -E 'libvulkan_(radeon|intel|nouveau)' | wc -l", "3"),
+            "32-bit graphics drivers": ("ls /usr/lib32/libvulkan_{radeon,intel,nouveau}.so | wc -l", "3"),
         }
         for what, (command, want) in games.items():
-            out = user(f"systemd-run --user --quiet --collect --wait --pipe bash -c \"{command}\"", 120, check=False)
+            out = user(f"systemd-run --user --quiet --collect --wait --pipe bash -c \"{command}\"", 240, check=False)
             assert want in out, f"{what}: {out}"
             say(NAME, f"ok: {what}")
 

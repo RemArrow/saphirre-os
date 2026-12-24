@@ -1,5 +1,5 @@
 """Run Saphirre in a QEMU virtual machine and drive it: serial console, keyboard, mouse, screenshots."""
-import atexit, base64, gzip, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+import atexit, base64, fcntl, gzip, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +17,7 @@ class Timeout(Exception):
 
 class VM:
     current = None  # the one started last
+    lock = None
 
     def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True, vulkan=False):
         self.vulkan = vulkan
@@ -61,7 +62,11 @@ class VM:
 
     @staticmethod
     def _wait_for_memory(megabytes):
-        """Several tests may run at once; never push the computer into running out of memory."""
+        """Several tests may run at once, but not next to a big build (one_at_a_time in tools/common.sh)."""
+        if not VM.lock:
+            main = ROOT / ".build/main"  # see tools/worktree.sh
+            VM.lock = open((Path(main.read_text().strip()) if main.exists() else ROOT / ".build") / "heavy.lock", "a+")
+            fcntl.flock(VM.lock, fcntl.LOCK_SH)
         for _ in range(300):
             free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) // 1024
             if free > megabytes + 1000:
