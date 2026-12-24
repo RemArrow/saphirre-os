@@ -6,8 +6,9 @@
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
     SPDX-FileCopyrightText: 2022 Natalie Clarius <natalie_clarius@yahoo.de>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 // own
 #include "workspace.h"
@@ -24,6 +25,8 @@
 #include "cursor.h"
 #include "dbusinterface.h"
 #include "effect/effecthandler.h"
+#include "facet/placement.h"
+#include "facet/stack.h"
 #include "focuschain.h"
 #include "input.h"
 #include "internalwindow.h"
@@ -80,6 +83,7 @@
 #include <KConfig>
 #include <KConfigGroup>
 #include <KLocalizedString>
+#include <QVarLengthArray>
 #include <QCryptographicHash>
 #include <QDBusConnection>
 #include <QDBusPendingCall>
@@ -103,6 +107,7 @@ Workspace *Workspace::_self = nullptr;
 
 Workspace::Workspace()
     : QObject(nullptr)
+    , m_constraints(Facet::facet_constraints_new())
     // Unsorted
     , active_popup(nullptr)
     , m_activePopupWindow(nullptr)
@@ -762,69 +767,23 @@ void Workspace::setupWindowConnections(Window *window)
     });
 }
 
+void Workspace::ConstraintsDeleter::operator()(Facet::Constraints *constraints) const
+{
+    Facet::facet_constraints_free(constraints);
+}
+
 void Workspace::constrain(Window *below, Window *above)
 {
-    if (below == above) {
-        return;
+    if (Facet::facet_constraints_add(m_constraints.get(), reinterpret_cast<uintptr_t>(below), reinterpret_cast<uintptr_t>(above))) {
+        updateStackingOrder();
     }
-
-    QList<Constraint *> parents;
-    QList<Constraint *> children;
-    for (Constraint *constraint : std::as_const(m_constraints)) {
-        if (constraint->below == below && constraint->above == above) {
-            return;
-        }
-        if (constraint->below == above) {
-            children << constraint;
-        } else if (constraint->above == below) {
-            parents << constraint;
-        }
-    }
-
-    Constraint *constraint = new Constraint();
-    constraint->parents = parents;
-    constraint->below = below;
-    constraint->above = above;
-    constraint->children = children;
-    m_constraints << constraint;
-
-    for (Constraint *parent : std::as_const(parents)) {
-        parent->children << constraint;
-    }
-
-    for (Constraint *child : std::as_const(children)) {
-        child->parents << constraint;
-    }
-
-    updateStackingOrder();
 }
 
 void Workspace::unconstrain(Window *below, Window *above)
 {
-    Constraint *constraint = nullptr;
-    for (int i = 0; i < m_constraints.count(); ++i) {
-        if (m_constraints[i]->below == below && m_constraints[i]->above == above) {
-            constraint = m_constraints.takeAt(i);
-            break;
-        }
+    if (Facet::facet_constraints_remove(m_constraints.get(), reinterpret_cast<uintptr_t>(below), reinterpret_cast<uintptr_t>(above))) {
+        updateStackingOrder();
     }
-
-    if (!constraint) {
-        return;
-    }
-
-    const QList<Constraint *> parents = constraint->parents;
-    for (Constraint *parent : parents) {
-        parent->children.removeOne(constraint);
-    }
-
-    const QList<Constraint *> children = constraint->children;
-    for (Constraint *child : children) {
-        child->parents.removeOne(constraint);
-    }
-
-    delete constraint;
-    updateStackingOrder();
 }
 
 void Workspace::addToStack(Window *window)
@@ -843,25 +802,7 @@ void Workspace::removeFromStack(Window *window)
 {
     unconstrained_stacking_order.removeAll(window);
     stacking_order.removeAll(window);
-
-    for (int i = m_constraints.count() - 1; i >= 0; --i) {
-        Constraint *constraint = m_constraints[i];
-        const bool isBelow = (constraint->below == window);
-        const bool isAbove = (constraint->above == window);
-        if (!isBelow && !isAbove) {
-            continue;
-        }
-        if (isBelow) {
-            for (Constraint *child : std::as_const(constraint->children)) {
-                child->parents.removeOne(constraint);
-            }
-        } else {
-            for (Constraint *parent : std::as_const(constraint->parents)) {
-                parent->children.removeOne(constraint);
-            }
-        }
-        delete m_constraints.takeAt(i);
-    }
+    Facet::facet_constraints_forget(m_constraints.get(), reinterpret_cast<uintptr_t>(window));
 }
 
 #if KWIN_BUILD_X11
@@ -2706,6 +2647,27 @@ static bool canSnap(const Window *window, const Window *other)
     return !(other->isUnmanaged() || other->isDesktop() || other->isSplash() || other->isNotification() || other->isCriticalNotification() || other->isOnScreenDisplay() || other->isAppletPopup() || other->isDock());
 }
 
+static QVarLengthArray<RectF, 32> snapTargets(const Window *window, const QList<Window *> &windows)
+{
+    QVarLengthArray<RectF, 32> ret;
+    for (const Window *other : windows) {
+        if (canSnap(window, other)) {
+            ret.append(other->frameGeometry());
+        }
+    }
+    return ret;
+}
+
+static Facet::Zones snapZones()
+{
+    return Facet::Zones{
+        .border = double(options->borderSnapZone()),
+        .window = double(options->windowSnapZone()),
+        .center = double(options->centerSnapZone()),
+        .onlyBeyond = options->isSnapOnlyWhenOverlapping(),
+    };
+}
+
 /**
  * \a window is moved around to position \a pos. This gives the
  * workspace the opportunity to interveniate and to implement
@@ -2717,386 +2679,20 @@ static bool canSnap(const Window *window, const Window *other)
  */
 QPointF Workspace::adjustWindowPosition(const Window *window, QPointF pos, bool unrestricted, double snapAdjust) const
 {
-    QSizeF borderSnapZone(options->borderSnapZone(), options->borderSnapZone());
-    RectF maxRect;
-    int guideMaximized = MaximizeRestore;
-    if (window->maximizeMode() != MaximizeRestore) {
-        maxRect = clientArea(MaximizeArea, window, pos + window->rect().center());
-        if (window->maximizeMode() & MaximizeHorizontal) {
-            guideMaximized |= MaximizeHorizontal;
-            borderSnapZone.setWidth(std::max(borderSnapZone.width() + 2, maxRect.width() / 16));
-        }
-        if (window->maximizeMode() & MaximizeVertical) {
-            guideMaximized |= MaximizeVertical;
-            borderSnapZone.setHeight(std::max(borderSnapZone.height() + 2, maxRect.height() / 16));
-        }
-    }
-
-    if (options->windowSnapZone() || !borderSnapZone.isNull() || options->centerSnapZone()) {
-        const bool sOWO = options->isSnapOnlyWhenOverlapping();
-        const LogicalOutput *output = outputAt(pos + window->rect().center());
-        if (maxRect.isNull()) {
-            maxRect = clientArea(MaximizeArea, window, output);
-        }
-        const qreal xmin = maxRect.left();
-        const qreal xmax = maxRect.right(); // desk size
-        const qreal ymin = maxRect.top();
-        const qreal ymax = maxRect.bottom();
-
-        const qreal cx(pos.x());
-        const qreal cy(pos.y());
-        const qreal cw(window->width());
-        const qreal ch(window->height());
-        const qreal rx(cx + cw);
-        const qreal ry(cy + ch); // these don't change
-
-        qreal nx(cx), ny(cy); // buffers
-        qreal deltaX(xmax);
-        qreal deltaY(ymax); // minimum distance to other windows
-
-        qreal lx, ly, lrx, lry; // coords and size for the comparison window, l
-
-        // border snap
-        const qreal borderXSnapZone = borderSnapZone.width() * snapAdjust; // snap trigger
-        const qreal borderYSnapZone = borderSnapZone.height() * snapAdjust;
-        if (borderXSnapZone > 0 || borderYSnapZone > 0) {
-            if ((sOWO ? (cx < xmin) : true) && (std::abs(xmin - cx) < borderXSnapZone)) {
-                deltaX = xmin - cx;
-                nx = xmin;
-            }
-            if ((sOWO ? (rx > xmax) : true) && (std::abs(rx - xmax) < borderXSnapZone) && (std::abs(xmax - rx) < deltaX)) {
-                deltaX = rx - xmax;
-                nx = xmax - cw;
-            }
-
-            if ((sOWO ? (cy < ymin) : true) && (std::abs(ymin - cy) < borderYSnapZone)) {
-                deltaY = ymin - cy;
-                ny = ymin;
-            }
-            if ((sOWO ? (ry > ymax) : true) && (std::abs(ry - ymax) < borderYSnapZone) && (std::abs(ymax - ry) < deltaY)) {
-                deltaY = ry - ymax;
-                ny = ymax - ch;
-            }
-        }
-
-        // windows snap
-        const qreal windowSnapZone = options->windowSnapZone() * snapAdjust;
-        if (windowSnapZone > 0) {
-            for (auto l = m_windows.constBegin(); l != m_windows.constEnd(); ++l) {
-                if (!canSnap(window, (*l))) {
-                    continue;
-                }
-
-                lx = (*l)->x();
-                ly = (*l)->y();
-                lrx = lx + (*l)->width();
-                lry = ly + (*l)->height();
-
-                if (!(guideMaximized & MaximizeHorizontal) && (cy <= lry) && (ly <= ry)) {
-                    if ((sOWO ? (cx < lrx) : true) && (std::abs(lrx - cx) < windowSnapZone) && (std::abs(lrx - cx) < deltaX)) {
-                        deltaX = std::abs(lrx - cx);
-                        nx = lrx;
-                    }
-                    if ((sOWO ? (rx > lx) : true) && (std::abs(rx - lx) < windowSnapZone) && (std::abs(rx - lx) < deltaX)) {
-                        deltaX = std::abs(rx - lx);
-                        nx = lx - cw;
-                    }
-                }
-
-                if (!(guideMaximized & MaximizeVertical) && (cx <= lrx) && (lx <= rx)) {
-                    if ((sOWO ? (cy < lry) : true) && (std::abs(lry - cy) < windowSnapZone) && (std::abs(lry - cy) < deltaY)) {
-                        deltaY = std::abs(lry - cy);
-                        ny = lry;
-                    }
-                    // if ( (std::abs( ry-ly ) < snap) && (std::abs( ry - ly ) < deltaY ))
-                    if ((sOWO ? (ry > ly) : true) && (std::abs(ry - ly) < windowSnapZone) && (std::abs(ry - ly) < deltaY)) {
-                        deltaY = std::abs(ry - ly);
-                        ny = ly - ch;
-                    }
-                }
-
-                // Corner snapping
-                if (!(guideMaximized & MaximizeVertical) && (nx == lrx || nx + cw == lx)) {
-                    if ((sOWO ? (ry > lry) : true) && (std::abs(lry - ry) < windowSnapZone) && (std::abs(lry - ry) < deltaY)) {
-                        deltaY = std::abs(lry - ry);
-                        ny = lry - ch;
-                    }
-                    if ((sOWO ? (cy < ly) : true) && (std::abs(cy - ly) < windowSnapZone) && (std::abs(cy - ly) < deltaY)) {
-                        deltaY = std::abs(cy - ly);
-                        ny = ly;
-                    }
-                }
-                if (!(guideMaximized & MaximizeHorizontal) && (ny == lry || ny + ch == ly)) {
-                    if ((sOWO ? (rx > lrx) : true) && (std::abs(lrx - rx) < windowSnapZone) && (std::abs(lrx - rx) < deltaX)) {
-                        deltaX = std::abs(lrx - rx);
-                        nx = lrx - cw;
-                    }
-                    if ((sOWO ? (cx < lx) : true) && (std::abs(cx - lx) < windowSnapZone) && (std::abs(cx - lx) < deltaX)) {
-                        deltaX = std::abs(cx - lx);
-                        nx = lx;
-                    }
-                }
-            }
-        }
-
-        // center snap
-        const qreal centerSnapZone = options->centerSnapZone() * snapAdjust;
-        if (centerSnapZone > 0) {
-            qreal diffX = std::abs((xmin + xmax) / 2 - (cx + cw / 2));
-            qreal diffY = std::abs((ymin + ymax) / 2 - (cy + ch / 2));
-            if (diffX < centerSnapZone && diffY < centerSnapZone && diffX < deltaX && diffY < deltaY) {
-                // Snap to center of screen
-                nx = (xmin + xmax) / 2 - cw / 2;
-                ny = (ymin + ymax) / 2 - ch / 2;
-            } else if (options->borderSnapZone() > 0) {
-                // Enhance border snap
-                if ((nx == xmin || nx == xmax - cw) && diffY < centerSnapZone && diffY < deltaY) {
-                    // Snap to vertical center on screen edge
-                    ny = (ymin + ymax) / 2 - ch / 2;
-                } else if (((unrestricted ? ny == ymin : ny <= ymin) || ny == ymax - ch) && diffX < centerSnapZone && diffX < deltaX) {
-                    // Snap to horizontal center on screen edge
-                    nx = (xmin + xmax) / 2 - cw / 2;
-                }
-            }
-        }
-
-        pos = QPointF(nx, ny);
-    }
-    return pos;
+    const RectF area = clientArea(MaximizeArea, window, pos + window->rect().center());
+    const auto others = snapTargets(window, m_windows);
+    const bool maximizedX = window->maximizeMode() & MaximizeHorizontal;
+    const bool maximizedY = window->maximizeMode() & MaximizeVertical;
+    qreal x, y;
+    Facet::facet_snap_position(RectF(pos, window->size()), area, others.data(), others.size(), snapZones(), snapAdjust, maximizedX, maximizedY, unrestricted, x, y);
+    return QPointF(x, y);
 }
 
 RectF Workspace::adjustWindowSize(const Window *window, RectF moveResizeGeom, Gravity gravity) const
 {
-    // adapted from adjustWindowPosition on 29May2004
-    // this function is called when resizing a window and will modify
-    // the new dimensions to snap to other windows/borders if appropriate
-    if (options->windowSnapZone() || options->borderSnapZone()) { // || options->centerSnapZone )
-        const bool sOWO = options->isSnapOnlyWhenOverlapping();
-
-        const RectF maxRect = clientArea(MaximizeArea, window, moveResizeGeom.center());
-        const qreal xmin = maxRect.left();
-        const qreal xmax = maxRect.right(); // desk size
-        const qreal ymin = maxRect.top();
-        const qreal ymax = maxRect.bottom();
-
-        const qreal cx(moveResizeGeom.left());
-        const qreal cy(moveResizeGeom.top());
-        const qreal rx(moveResizeGeom.right());
-        const qreal ry(moveResizeGeom.bottom());
-
-        qreal newcx(cx), newcy(cy); // buffers
-        qreal newrx(rx), newry(ry);
-        qreal deltaX(xmax);
-        qreal deltaY(ymax); // minimum distance to other windows
-
-        qreal lx, ly, lrx, lry; // coords and size for the comparison window, l
-
-        // border snap
-        int snap = options->borderSnapZone(); // snap trigger
-        if (snap) {
-            deltaX = int(snap);
-            deltaY = int(snap);
-
-#define SNAP_BORDER_TOP                                                        \
-    if ((sOWO ? (newcy < ymin) : true) && (std::abs(ymin - newcy) < deltaY)) { \
-        deltaY = std::abs(ymin - newcy);                                       \
-        newcy = ymin;                                                          \
-    }
-
-#define SNAP_BORDER_BOTTOM                                                     \
-    if ((sOWO ? (newry > ymax) : true) && (std::abs(ymax - newry) < deltaY)) { \
-        deltaY = std::abs(ymax - newcy);                                       \
-        newry = ymax;                                                          \
-    }
-
-#define SNAP_BORDER_LEFT                                                       \
-    if ((sOWO ? (newcx < xmin) : true) && (std::abs(xmin - newcx) < deltaX)) { \
-        deltaX = std::abs(xmin - newcx);                                       \
-        newcx = xmin;                                                          \
-    }
-
-#define SNAP_BORDER_RIGHT                                                      \
-    if ((sOWO ? (newrx > xmax) : true) && (std::abs(xmax - newrx) < deltaX)) { \
-        deltaX = std::abs(xmax - newrx);                                       \
-        newrx = xmax;                                                          \
-    }
-            switch (gravity) {
-            case Gravity::BottomRight:
-                SNAP_BORDER_BOTTOM
-                SNAP_BORDER_RIGHT
-                break;
-            case Gravity::Right:
-                SNAP_BORDER_RIGHT
-                break;
-            case Gravity::Bottom:
-                SNAP_BORDER_BOTTOM
-                break;
-            case Gravity::TopLeft:
-                SNAP_BORDER_TOP
-                SNAP_BORDER_LEFT
-                break;
-            case Gravity::Left:
-                SNAP_BORDER_LEFT
-                break;
-            case Gravity::Top:
-                SNAP_BORDER_TOP
-                break;
-            case Gravity::TopRight:
-                SNAP_BORDER_TOP
-                SNAP_BORDER_RIGHT
-                break;
-            case Gravity::BottomLeft:
-                SNAP_BORDER_BOTTOM
-                SNAP_BORDER_LEFT
-                break;
-            default:
-                Q_UNREACHABLE();
-                break;
-            }
-        }
-
-        // windows snap
-        snap = options->windowSnapZone();
-        if (snap) {
-            deltaX = int(snap);
-            deltaY = int(snap);
-            for (auto l = m_windows.constBegin(); l != m_windows.constEnd(); ++l) {
-                if (canSnap(window, (*l))) {
-                    lx = (*l)->x();
-                    ly = (*l)->y();
-                    lrx = (*l)->x() + (*l)->width();
-                    lry = (*l)->y() + (*l)->height();
-
-#define WITHIN_HEIGHT ((newcy <= lry) && (ly <= newry))
-
-#define WITHIN_WIDTH ((cx <= lrx) && (lx <= rx))
-
-#define SNAP_WINDOW_TOP                        \
-    if ((sOWO ? (newcy < lry) : true)          \
-        && WITHIN_WIDTH                        \
-        && (std::abs(lry - newcy) < deltaY)) { \
-        deltaY = std::abs(lry - newcy);        \
-        newcy = lry;                           \
-    }
-
-#define SNAP_WINDOW_BOTTOM                    \
-    if ((sOWO ? (newry > ly) : true)          \
-        && WITHIN_WIDTH                       \
-        && (std::abs(ly - newry) < deltaY)) { \
-        deltaY = std::abs(ly - newry);        \
-        newry = ly;                           \
-    }
-
-#define SNAP_WINDOW_LEFT                       \
-    if ((sOWO ? (newcx < lrx) : true)          \
-        && WITHIN_HEIGHT                       \
-        && (std::abs(lrx - newcx) < deltaX)) { \
-        deltaX = std::abs(lrx - newcx);        \
-        newcx = lrx;                           \
-    }
-
-#define SNAP_WINDOW_RIGHT                     \
-    if ((sOWO ? (newrx > lx) : true)          \
-        && WITHIN_HEIGHT                      \
-        && (std::abs(lx - newrx) < deltaX)) { \
-        deltaX = std::abs(lx - newrx);        \
-        newrx = lx;                           \
-    }
-
-#define SNAP_WINDOW_C_TOP                   \
-    if ((sOWO ? (newcy < ly) : true)        \
-        && (newcx == lrx || newrx == lx)    \
-        && std::abs(ly - newcy) < deltaY) { \
-        deltaY = std::abs(ly - newcy);      \
-        newcy = ly;                         \
-    }
-
-#define SNAP_WINDOW_C_BOTTOM                 \
-    if ((sOWO ? (newry > lry) : true)        \
-        && (newcx == lrx || newrx == lx)     \
-        && std::abs(lry - newry) < deltaY) { \
-        deltaY = std::abs(lry - newry);      \
-        newry = lry;                         \
-    }
-
-#define SNAP_WINDOW_C_LEFT                  \
-    if ((sOWO ? (newcx < lx) : true)        \
-        && (newcy == lry || newry == ly)    \
-        && std::abs(lx - newcx) < deltaX) { \
-        deltaX = std::abs(lx - newcx);      \
-        newcx = lx;                         \
-    }
-
-#define SNAP_WINDOW_C_RIGHT                  \
-    if ((sOWO ? (newrx > lrx) : true)        \
-        && (newcy == lry || newry == ly)     \
-        && std::abs(lrx - newrx) < deltaX) { \
-        deltaX = std::abs(lrx - newrx);      \
-        newrx = lrx;                         \
-    }
-
-                    switch (gravity) {
-                    case Gravity::BottomRight:
-                        SNAP_WINDOW_BOTTOM
-                        SNAP_WINDOW_RIGHT
-                        SNAP_WINDOW_C_BOTTOM
-                        SNAP_WINDOW_C_RIGHT
-                        break;
-                    case Gravity::Right:
-                        SNAP_WINDOW_RIGHT
-                        SNAP_WINDOW_C_RIGHT
-                        break;
-                    case Gravity::Bottom:
-                        SNAP_WINDOW_BOTTOM
-                        SNAP_WINDOW_C_BOTTOM
-                        break;
-                    case Gravity::TopLeft:
-                        SNAP_WINDOW_TOP
-                        SNAP_WINDOW_LEFT
-                        SNAP_WINDOW_C_TOP
-                        SNAP_WINDOW_C_LEFT
-                        break;
-                    case Gravity::Left:
-                        SNAP_WINDOW_LEFT
-                        SNAP_WINDOW_C_LEFT
-                        break;
-                    case Gravity::Top:
-                        SNAP_WINDOW_TOP
-                        SNAP_WINDOW_C_TOP
-                        break;
-                    case Gravity::TopRight:
-                        SNAP_WINDOW_TOP
-                        SNAP_WINDOW_RIGHT
-                        SNAP_WINDOW_C_TOP
-                        SNAP_WINDOW_C_RIGHT
-                        break;
-                    case Gravity::BottomLeft:
-                        SNAP_WINDOW_BOTTOM
-                        SNAP_WINDOW_LEFT
-                        SNAP_WINDOW_C_BOTTOM
-                        SNAP_WINDOW_C_LEFT
-                        break;
-                    default:
-                        Q_UNREACHABLE();
-                        break;
-                    }
-                }
-            }
-        }
-
-        // center snap
-        // snap = options->centerSnapZone;
-        // if (snap)
-        //    {
-        //    // Don't resize snap to center as it interferes too much
-        //    // There are two ways of implementing this if wanted:
-        //    // 1) Snap only to the same points that the move snap does, and
-        //    // 2) Snap to the horizontal and vertical center lines of the screen
-        //    }
-
-        moveResizeGeom = RectF(QPointF(newcx, newcy), QPointF(newrx, newry));
-    }
-    return moveResizeGeom;
+    const RectF area = clientArea(MaximizeArea, window, moveResizeGeom.center());
+    const auto others = snapTargets(window, m_windows);
+    return Facet::facet_snap_size(moveResizeGeom, area, others.data(), others.size(), snapZones(), gravity);
 }
 
 /**

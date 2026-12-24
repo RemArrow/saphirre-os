@@ -1,0 +1,26 @@
+[package]
+name = "facet"
+description = "What the C++ side of Facet can call"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+# Nothing to test here that isn't tested in the crates behind it or by KWin's own tests.
+test = false
+doctest = false
+
+[dependencies]
+facet-color = { path = "../color" }
+facet-cursor = { path = "../cursor" }
+facet-displays = { path = "../displays" }
+facet-effects = { path = "../effects" }
+facet-geometry = { path = "../geometry" }
+facet-input = { path = "../input" }
+facet-placement = { path = "../placement" }
+facet-timing = { path = "../timing" }
+
+[lints]
+workspace = true

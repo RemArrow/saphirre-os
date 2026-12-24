@@ -6,8 +6,9 @@
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
     SPDX-FileCopyrightText: 2023 Harald Sitter <sitter@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "pointer_input.h"
 
@@ -65,9 +66,9 @@ static bool screenContainsPos(const QPointF &pos)
 
 static QPointF confineToBoundingBox(const QPointF &pos, const RectF &boundingBox)
 {
-    return QPointF(
-        std::clamp(pos.x(), boundingBox.left(), boundingBox.right() - 1.0),
-        std::clamp(pos.y(), boundingBox.top(), boundingBox.bottom() - 1.0));
+    double x = pos.x(), y = pos.y();
+    Facet::facet_pointer_confine(x, y, boundingBox);
+    return QPointF(x, y);
 }
 
 PointerInputRedirection::PointerInputRedirection(InputRedirection *parent)
@@ -794,10 +795,7 @@ PointerInputRedirection::EdgeBarrierType PointerInputRedirection::edgeBarrierTyp
 {
     constexpr qreal cornerThreshold = 15;
     const auto moveResizeWindow = workspace()->moveResizeWindow();
-    const bool onCorner = (pos - lastOutputGeometry.topLeft()).manhattanLength() <= cornerThreshold
-        || (pos - lastOutputGeometry.bottomLeft()).manhattanLength() <= cornerThreshold
-        || (pos - lastOutputGeometry.topRight()).manhattanLength() <= cornerThreshold
-        || (pos - lastOutputGeometry.bottomRight()).manhattanLength() <= cornerThreshold;
+    const bool onCorner = Facet::facet_pointer_near_corner(pos.x(), pos.y(), lastOutputGeometry, cornerThreshold);
     if (moveResizeWindow && moveResizeWindow->isInteractiveMove()) {
         return EdgeBarrierType::WindowMoveBarrier;
     } else if (moveResizeWindow && moveResizeWindow->isInteractiveResize()) {
@@ -830,54 +828,25 @@ qreal PointerInputRedirection::edgeBarrier(EdgeBarrierType type) const
     }
 }
 
-QPointF PointerInputRedirection::applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, std::chrono::microseconds time)
+QPointF PointerInputRedirection::applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, std::chrono::duration<double> elapsed)
 {
-    // edge barriers are counter-productive for absolute motion
-    if (relativeMotion.isNull()) {
-        m_movementInEdgeBarrier = QPointF();
-        return pos;
-    }
-    // optimization to avoid looping over all outputs
-    if (currentOutput->geometryF().contains(m_pos)) {
-        m_movementInEdgeBarrier = QPointF();
+    // edge barriers are counter-productive for absolute motion, and
+    // looping over all outputs isn't necessary while it stays on one
+    if (relativeMotion.isNull() || currentOutput->geometryF().contains(m_pos)) {
+        Facet::facet_barrier_release(m_barrier);
         return pos;
     }
     const LogicalOutput *lastOutput = workspace()->outputAt(m_pos);
-    QPointF newPos = confineToBoundingBox(pos, lastOutput->geometry());
-    const auto type = edgeBarrierType(newPos, lastOutput->geometry());
-    if (m_lastEdgeBarrierType != type) {
-        m_movementInEdgeBarrier = QPointF();
-    }
-    m_lastEdgeBarrierType = type;
-    const auto barrierWidth = edgeBarrier(type);
-    const qreal returnSpeed = barrierWidth / 10.0 /* px/s */ / 1000'000.0; // px/us
-    std::chrono::microseconds timeDiff(time - m_lastMoveTime);
-    qreal returnDistance = returnSpeed * timeDiff.count();
-
-    const auto euclideanLength = [](const QPointF &point) {
-        return std::sqrt(point.x() * point.x() + point.y() * point.y());
-    };
-    const auto shorten = [euclideanLength](const QPointF &point, const qreal distance) {
-        const qreal length = euclideanLength(point);
-        if (length <= distance) {
-            return QPointF();
-        }
-        return point * (1 - distance / length);
-    };
-
-    m_movementInEdgeBarrier += (pos - newPos);
-    m_movementInEdgeBarrier = shorten(m_movementInEdgeBarrier, returnDistance);
-
-    if (euclideanLength(m_movementInEdgeBarrier) > barrierWidth) {
-        newPos += shorten(m_movementInEdgeBarrier, barrierWidth);
-        m_movementInEdgeBarrier = QPointF();
-    }
-    return newPos;
+    const QPointF held = confineToBoundingBox(pos, lastOutput->geometry());
+    const auto type = edgeBarrierType(held, lastOutput->geometry());
+    double x = held.x(), y = held.y();
+    Facet::facet_barrier_push(m_barrier, pos.x(), pos.y(), x, y, int(type), edgeBarrier(type), elapsed.count());
+    return QPointF(x, y);
 }
 
 void PointerInputRedirection::updatePosition(const QPointF &pos, const QPointF &relativeMotion, std::chrono::microseconds time)
 {
-    m_lastMoveTime = time;
+    const auto elapsed = time - std::exchange(m_lastMoveTime, time);
     if (m_locked) {
         // locked pointer should not move
         return;
@@ -885,7 +854,7 @@ void PointerInputRedirection::updatePosition(const QPointF &pos, const QPointF &
     // verify that at least one screen contains the pointer position
     const LogicalOutput *currentOutput = workspace()->outputAt(pos);
     QPointF p = confineToBoundingBox(pos, currentOutput->geometry());
-    p = applyEdgeBarrier(p, relativeMotion, currentOutput, time);
+    p = applyEdgeBarrier(p, relativeMotion, currentOutput, elapsed);
     p = applyPointerConfinement(p);
     if (p == m_pos) {
         // didn't change due to confinement

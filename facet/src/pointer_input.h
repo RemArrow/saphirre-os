@@ -5,12 +5,14 @@
     SPDX-FileCopyrightText: 2013, 2016 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #pragma once
 
 #include "cursor.h"
+#include "facet/area.h"
 #include "input.h"
 #include "utils/cursortheme.h"
 
@@ -178,7 +180,7 @@ private:
     void updateToReset();
     void updatePosition(const QPointF &pos, const QPointF &relativeMotion, std::chrono::microseconds time);
     void updateButton(uint32_t button, PointerButtonState state);
-    QPointF applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, std::chrono::microseconds time);
+    QPointF applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, std::chrono::duration<double> elapsed);
     EdgeBarrierType edgeBarrierType(const QPointF &pos, const RectF &lastOutputGeometry) const;
     qreal edgeBarrier(EdgeBarrierType type) const;
     QPointF applyPointerConfinement(const QPointF &pos) const;
@@ -202,10 +204,9 @@ private:
     bool m_enableConstraints = true;
     bool m_lastOutputWasPlaceholder = true;
     bool m_autoscroll = false;
-    QPointF m_movementInEdgeBarrier;
+    Facet::Barrier m_barrier;
     std::chrono::microseconds m_lastMoveTime = std::chrono::microseconds::zero();
     friend class PositionUpdateBlocker;
-    EdgeBarrierType m_lastEdgeBarrierType = EdgeBarrierType::NormalBarrier;
 };
 
 class WaylandCursorImage : public QObject

@@ -1,41 +1,43 @@
 /*
     SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@gmail.com>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
+
+// The calculations are in Rust, in rust/color. What is left here holds the values and knows the Qt types.
+
 #include "colorspace.h"
-#include "colorpipeline.h"
+
+#include "facet/color.h"
 
 #include <QtAssert>
 
 namespace KWin
 {
 
-static QMatrix4x4 matrixFromColumns(const QVector3D &first, const QVector3D &second, const QVector3D &third)
+template<typename Function, typename... Arguments>
+static QMatrix4x4 matrix(Function function, Arguments &&...arguments)
 {
-    QMatrix4x4 ret;
-    ret(0, 0) = first.x();
-    ret(1, 0) = first.y();
-    ret(2, 0) = first.z();
-    ret(0, 1) = second.x();
-    ret(1, 1) = second.y();
-    ret(2, 1) = second.z();
-    ret(0, 2) = third.x();
-    ret(1, 2) = third.y();
-    ret(2, 2) = third.z();
+    QMatrix4x4 ret(Qt::Uninitialized);
+    function(std::forward<Arguments>(arguments)..., ret.data());
     return ret;
+}
+
+static Facet::Primaries primaries(const Colorimetry &colorimetry)
+{
+    return Facet::Primaries{colorimetry.red(), colorimetry.green(), colorimetry.blue(), colorimetry.white()};
+}
+
+static Colorimetry fromPrimaries(const Facet::Primaries &primaries)
+{
+    return Colorimetry(primaries.red, primaries.green, primaries.blue, primaries.white);
 }
 
 XYZ xy::toXYZ() const
 {
-    if (y == 0) {
-        return XYZ{0, 0, 0};
-    }
-    return XYZ{
-        .X = x / y,
-        .Y = 1.0,
-        .Z = (1 - x - y) / y,
-    };
+    return xyY{x, y, 1.0}.toXYZ();
 }
 
 QVector2D xy::asVector() const
@@ -51,14 +53,7 @@ bool xy::operator==(const xy &other) const
 
 XYZ xyY::toXYZ() const
 {
-    if (y == 0) {
-        return XYZ{0, 0, 0};
-    }
-    return XYZ{
-        .X = Y * x / y,
-        .Y = Y,
-        .Z = Y * (1 - x - y) / y,
-    };
+    return Facet::facet_xyy_to_xyz(*this);
 }
 
 bool xyY::operator==(const xyY &other) const
@@ -70,36 +65,13 @@ bool xyY::operator==(const xyY &other) const
 
 xyY XYZ::toxyY() const
 {
-    const double sum = X + Y + Z;
-    if (qFuzzyIsNull(sum)) {
-        // this is nonsense, but at least won't crash
-        return xyY{
-            .x = 0,
-            .y = 0,
-            .Y = 1,
-        };
-    }
-    return xyY{
-        .x = X / sum,
-        .y = Y / sum,
-        .Y = Y,
-    };
+    return Facet::facet_xyz_to_xyy(*this);
 }
 
 xy XYZ::toxy() const
 {
-    const double sum = X + Y + Z;
-    if (qFuzzyIsNull(sum)) {
-        // this is nonsense, but at least won't crash
-        return xy{
-            .x = 0,
-            .y = 0,
-        };
-    }
-    return xy{
-        .x = X / sum,
-        .y = Y / sum,
-    };
+    const xyY color = toxyY();
+    return xy{color.x, color.y};
 }
 
 XYZ XYZ::operator*(double factor) const
@@ -152,106 +124,27 @@ bool XYZ::operator==(const XYZ &other) const
 
 QMatrix4x4 Colorimetry::chromaticAdaptationMatrix(XYZ sourceWhitepoint, XYZ destinationWhitepoint)
 {
-    static const QMatrix4x4 bradford = []() {
-        QMatrix4x4 ret;
-        ret(0, 0) = 0.8951;
-        ret(0, 1) = 0.2664;
-        ret(0, 2) = -0.1614;
-        ret(1, 0) = -0.7502;
-        ret(1, 1) = 1.7135;
-        ret(1, 2) = 0.0367;
-        ret(2, 0) = 0.0389;
-        ret(2, 1) = -0.0685;
-        ret(2, 2) = 1.0296;
-        return ret;
-    }();
-    static const QMatrix4x4 inverseBradford = []() {
-        QMatrix4x4 ret;
-        ret(0, 0) = 0.9869929;
-        ret(0, 1) = -0.1470543;
-        ret(0, 2) = 0.1599627;
-        ret(1, 0) = 0.4323053;
-        ret(1, 1) = 0.5183603;
-        ret(1, 2) = 0.0492912;
-        ret(2, 0) = -0.0085287;
-        ret(2, 1) = 0.0400428;
-        ret(2, 2) = 0.9684867;
-        return ret;
-    }();
-    if (sourceWhitepoint == destinationWhitepoint) {
-        return QMatrix4x4{};
-    }
-    const QVector3D factors = (bradford.map(destinationWhitepoint.asVector())) / (bradford.map(sourceWhitepoint.asVector()));
-    QMatrix4x4 adaptation{};
-    adaptation(0, 0) = factors.x();
-    adaptation(1, 1) = factors.y();
-    adaptation(2, 2) = factors.z();
-    return inverseBradford * adaptation * bradford;
+    return matrix(Facet::facet_chromatic_adaptation, sourceWhitepoint, destinationWhitepoint);
 }
 
 QMatrix4x4 Colorimetry::calculateToXYZMatrix(XYZ red, XYZ green, XYZ blue, XYZ white)
 {
-    const QVector3D r = red.asVector();
-    const QVector3D g = green.asVector();
-    const QVector3D b = blue.asVector();
-    const auto component_scale = (matrixFromColumns(r, g, b)).inverted().map(white.asVector());
-    return matrixFromColumns(r * component_scale.x(), g * component_scale.y(), b * component_scale.z());
+    return matrix(Facet::facet_colorimetry_to_xyz, Facet::Primaries{red, green, blue, white});
 }
 
 Colorimetry Colorimetry::interpolateGamutTo(const Colorimetry &one, double factor) const
 {
-    return Colorimetry{
-        m_red * (1 - factor) + one.red() * factor,
-        m_green * (1 - factor) + one.green() * factor,
-        m_blue * (1 - factor) + one.blue() * factor,
-        m_white, // whitepoint should stay the same
-    };
-}
-
-static double triangleArea(QVector2D p1, QVector2D p2, QVector2D p3)
-{
-    return std::abs(0.5 * (p1.x() * (p2.y() - p3.y()) + p2.x() * (p3.y() - p1.y()) + p3.x() * (p1.y() - p2.y())));
+    return fromPrimaries(Facet::facet_colorimetry_towards(primaries(*this), primaries(one), factor));
 }
 
 bool Colorimetry::isValid(xy red, xy green, xy blue, xy white)
 {
-    // this is more of a heuristic than a hard rule
-    // but if the gamut is too small, it's not really usable
-    const double gamutArea = triangleArea(red.asVector(), green.asVector(), blue.asVector());
-    if (gamutArea < 0.02) {
-        return false;
-    }
-    // if the white point is inside the gamut triangle,
-    // the three triangles made up between the primaries and the whitepoint
-    // must have the same area as the gamut triangle
-    const double area1 = triangleArea(white.asVector(), green.asVector(), blue.asVector());
-    const double area2 = triangleArea(red.asVector(), white.asVector(), blue.asVector());
-    const double area3 = triangleArea(red.asVector(), green.asVector(), white.asVector());
-    if (std::abs(area1 + area2 + area3 - gamutArea) > 0.001) {
-        // this would cause terrible glitches
-        return false;
-    }
-    return true;
+    return Facet::facet_colorimetry_is_valid(red, green, blue, white);
 }
 
 bool Colorimetry::isReal(xy red, xy green, xy blue, xy white)
 {
-    if (!isValid(red, green, blue, white)) {
-        return false;
-    }
-    // outside of XYZ definitely can't be shown on a display
-    // TODO maybe calculate if all values are within the human-visible gamut too?
-    if (red.x < 0 || red.x > 1
-        || red.y < 0 || red.y > 1
-        || green.x < 0 || green.x > 1
-        || green.y < 0 || green.y > 1
-        || blue.x < 0 || blue.x > 1
-        || blue.y < 0 || blue.y > 1
-        || white.x < 0 || white.x > 1
-        || white.y < 0 || white.y > 1) {
-        return false;
-    }
-    return true;
+    return Facet::facet_colorimetry_is_real(red, green, blue, white);
 }
 
 Colorimetry::Colorimetry(XYZ red, XYZ green, XYZ blue, XYZ white)
@@ -259,8 +152,8 @@ Colorimetry::Colorimetry(XYZ red, XYZ green, XYZ blue, XYZ white)
     , m_green(green)
     , m_blue(blue)
     , m_white(white)
-    , m_toXYZ(calculateToXYZMatrix(red, green, blue, white))
-    , m_fromXYZ(m_toXYZ.inverted())
+    , m_toXYZ(matrix(Facet::facet_colorimetry_to_xyz, primaries(*this)))
+    , m_fromXYZ(matrix(Facet::facet_colorimetry_from_xyz, primaries(*this)))
 {
 }
 
@@ -270,20 +163,8 @@ Colorimetry::Colorimetry(xyY red, xyY green, xyY blue, xyY white)
 }
 
 Colorimetry::Colorimetry(xy red, xy green, xy blue, xy white)
-    : m_white(xyY(white.x, white.y, 1.0).toXYZ())
+    : Colorimetry(fromPrimaries(Facet::facet_colorimetry_from_chromaticities(red, green, blue, white)))
 {
-    const auto brightness = (matrixFromColumns(
-                                 xyY(red.x, red.y, 1.0).toXYZ().asVector(),
-                                 xyY(green.x, green.y, 1.0).toXYZ().asVector(),
-                                 xyY(blue.x, blue.y, 1.0).toXYZ().asVector()))
-                                .inverted()
-                                .map(
-                                    xyY(white.x, white.y, 1.0).toXYZ().asVector());
-    m_red = xyY(red.x, red.y, brightness.x()).toXYZ();
-    m_green = xyY(green.x, green.y, brightness.y()).toXYZ();
-    m_blue = xyY(blue.x, blue.y, brightness.z()).toXYZ();
-    m_toXYZ = calculateToXYZMatrix(m_red, m_green, m_blue, m_white);
-    m_fromXYZ = m_toXYZ.inverted();
 }
 
 const QMatrix4x4 &Colorimetry::toXYZ() const
@@ -296,62 +177,34 @@ const QMatrix4x4 &Colorimetry::fromXYZ() const
     return m_fromXYZ;
 }
 
-// converts from XYZ to LMS suitable for ICtCp
-static const QMatrix4x4 s_xyzToDolbyLMS = []() {
-    QMatrix4x4 ret;
-    ret(0, 0) = 0.3593;
-    ret(0, 1) = 0.6976;
-    ret(0, 2) = -0.0359;
-    ret(1, 0) = -0.1921;
-    ret(1, 1) = 1.1005;
-    ret(1, 2) = 0.0754;
-    ret(2, 0) = 0.0071;
-    ret(2, 1) = 0.0748;
-    ret(2, 2) = 0.8433;
-    return ret;
-}();
-static const QMatrix4x4 s_inverseDolbyLMS = s_xyzToDolbyLMS.inverted();
-
 QMatrix4x4 Colorimetry::toLMS() const
 {
-    return s_xyzToDolbyLMS * m_toXYZ;
+    return matrix(Facet::facet_colorimetry_to_lms, primaries(*this));
 }
 
 QMatrix4x4 Colorimetry::fromLMS() const
 {
-    return m_fromXYZ * s_inverseDolbyLMS;
+    return matrix(Facet::facet_colorimetry_from_lms, primaries(*this));
 }
 
 Colorimetry Colorimetry::adaptedTo(xyY newWhitepoint) const
 {
-    const auto mat = chromaticAdaptationMatrix(this->white(), newWhitepoint.toXYZ());
-    return Colorimetry{
-        XYZ::fromVector(mat.map(red().asVector())),
-        XYZ::fromVector(mat.map(green().asVector())),
-        XYZ::fromVector(mat.map(blue().asVector())),
-        newWhitepoint.toXYZ(),
-    };
+    return fromPrimaries(Facet::facet_colorimetry_adapted_to(primaries(*this), newWhitepoint));
 }
 
 Colorimetry Colorimetry::withWhitepoint(xyY newWhitePoint) const
 {
-    newWhitePoint.Y = 1;
-    return Colorimetry{
-        m_red,
-        m_green,
-        m_blue,
-        newWhitePoint.toXYZ(),
-    };
+    return fromPrimaries(Facet::facet_colorimetry_with_white(primaries(*this), newWhitePoint));
 }
 
 QMatrix4x4 Colorimetry::relativeColorimetricTo(const Colorimetry &other) const
 {
-    return other.fromXYZ() * chromaticAdaptationMatrix(white(), other.white()) * toXYZ();
+    return matrix(Facet::facet_colorimetry_relative_to, primaries(*this), primaries(other));
 }
 
 QMatrix4x4 Colorimetry::absoluteColorimetricTo(const Colorimetry &other) const
 {
-    return other.fromXYZ() * toXYZ();
+    return matrix(Facet::facet_colorimetry_absolute_to, primaries(*this), primaries(other));
 }
 
 bool Colorimetry::operator==(const Colorimetry &other) const
@@ -522,62 +375,19 @@ EncodingRange ColorDescription::range() const
     return m_range;
 }
 
-/**
- * @returns a matrix that converts colors in the specified YCbCr (full range: Y[0; 1] and CbCr[-0.5; 0.5]) to RGB ([0; 1])
- */
-static QMatrix4x4 calculateYuvToRgbMatrix(double kr, double kg, double kb, EncodingRange range)
+const QMatrix4x4 &ColorDescription::yuvMatrix(YUVMatrixCoefficients coefficients, EncodingRange range)
 {
-    const QMatrix4x4 conversion(
-        1, 0, 2 - 2 * kr, 0.0,
-        1, -kb / kg * (2 - 2 * kb), -kr / kg * (2 - 2 * kr), 0.0,
-        1, 2 - 2 * kb, 0, 0.0,
-        0.0, 0.0, 0.0, 1.0);
-    if (range == EncodingRange::Limited) {
-        QMatrix4x4 limitedToFullRangeYCbCr;
-        limitedToFullRangeYCbCr.scale(255.0 / 219.0, 255.0 / 224.0, 255.0 / 224.0);
-        limitedToFullRangeYCbCr.translate(-16.0 / 255.0, -0.5, -0.5);
-        return conversion * limitedToFullRangeYCbCr;
-    } else {
-        QMatrix4x4 chromaConversion;
-        chromaConversion.translate(0, -0.5, -0.5);
-        return conversion * chromaConversion;
-    }
-}
-
-static const QMatrix4x4 s_fullRangeRGB = QMatrix4x4{};
-static const QMatrix4x4 s_limitedRangeBT601 = calculateYuvToRgbMatrix(0.299, 0.587, 0.114, EncodingRange::Limited);
-static const QMatrix4x4 s_fullRangeBT601 = calculateYuvToRgbMatrix(0.299, 0.587, 0.114, EncodingRange::Full);
-static const QMatrix4x4 s_limitedRangeBT709 = calculateYuvToRgbMatrix(0.2126, 0.7152, 0.0722, EncodingRange::Limited);
-static const QMatrix4x4 s_fullRangeBT709 = calculateYuvToRgbMatrix(0.2126, 0.7152, 0.0722, EncodingRange::Full);
-static const QMatrix4x4 s_limitedRangeBT2020 = calculateYuvToRgbMatrix(0.2627, 0.6780, 0.0593, EncodingRange::Limited);
-static const QMatrix4x4 s_fullRangeBT2020 = calculateYuvToRgbMatrix(0.2627, 0.6780, 0.0593, EncodingRange::Full);
-
-const QMatrix4x4 &ColorDescription::yuvMatrix(YUVMatrixCoefficients m_yuvCoefficients, EncodingRange m_range)
-{
-    switch (m_yuvCoefficients) {
-    case YUVMatrixCoefficients::Identity:
-        Q_ASSERT(m_range == EncodingRange::Full);
-        return s_fullRangeRGB;
-    case YUVMatrixCoefficients::BT601:
-        if (m_range == EncodingRange::Limited) {
-            return s_limitedRangeBT601;
-        } else {
-            return s_fullRangeBT601;
+    static const auto matrices = []() {
+        std::array<std::array<QMatrix4x4, 2>, 4> ret;
+        for (int coefficients = 0; coefficients < 4; coefficients++) {
+            for (int range = 0; range < 2; range++) {
+                ret[coefficients][range] = matrix(Facet::facet_yuv_to_rgb, YUVMatrixCoefficients(coefficients), EncodingRange(range));
+            }
         }
-    case YUVMatrixCoefficients::BT709:
-        if (m_range == EncodingRange::Limited) {
-            return s_limitedRangeBT709;
-        } else {
-            return s_fullRangeBT709;
-        }
-    case YUVMatrixCoefficients::BT2020:
-        if (m_range == EncodingRange::Limited) {
-            return s_limitedRangeBT2020;
-        } else {
-            return s_fullRangeBT2020;
-        }
-    }
-    Q_UNREACHABLE();
+        return ret;
+    }();
+    Q_ASSERT(coefficients != YUVMatrixCoefficients::Identity || range == EncodingRange::Full);
+    return matrices[int(coefficients)][int(range)];
 }
 
 const QMatrix4x4 &ColorDescription::yuvMatrix() const
@@ -587,41 +397,16 @@ const QMatrix4x4 &ColorDescription::yuvMatrix() const
 
 QMatrix4x4 ColorDescription::toOther(const ColorDescription &other, RenderingIntent intent) const
 {
-    QMatrix4x4 luminanceBefore;
-    QMatrix4x4 luminanceAfter;
-    if (intent == RenderingIntent::Perceptual || intent == RenderingIntent::RelativeColorimetricWithBPC) {
-        // add black point compensation: black and reference white from the source color space
-        // should both be mapped to black and reference white in the destination color space
-
-        const double effectiveMin = std::max(minLuminance(), m_transferFunction.minLuminance);
-        const double otherEffectiveMin = std::max(other.minLuminance(), other.m_transferFunction.minLuminance);
-
-        // before color conversions, map [src min, src ref] to [0, 1]
-        luminanceBefore.scale(1.0 / (referenceLuminance() - minLuminance()));
-        luminanceBefore.translate(-effectiveMin, -effectiveMin, -effectiveMin);
-        // afterwards, map [0, 1] again to [dst min, dst ref]
-        luminanceAfter.translate(otherEffectiveMin, otherEffectiveMin, otherEffectiveMin);
-        luminanceAfter.scale(other.referenceLuminance() - other.minLuminance());
-    } else {
-        // map only the reference luminance
-        luminanceBefore.scale(other.referenceLuminance() / referenceLuminance());
-    }
-    switch (intent) {
-    case RenderingIntent::Perceptual: {
-        const Colorimetry &srcContainer = containerColorimetry() == Colorimetry::BT709 ? other.sdrColorimetry() : containerColorimetry();
-        return luminanceAfter * other.containerColorimetry().fromXYZ() * Colorimetry::chromaticAdaptationMatrix(srcContainer.white(), other.containerColorimetry().white()) * srcContainer.toXYZ() * luminanceBefore;
-    }
-    case RenderingIntent::RelativeColorimetric: {
-        return luminanceAfter * other.containerColorimetry().fromXYZ() * Colorimetry::chromaticAdaptationMatrix(containerColorimetry().white(), other.containerColorimetry().white()) * containerColorimetry().toXYZ() * luminanceBefore;
-    }
-    case RenderingIntent::RelativeColorimetricWithBPC: {
-        return luminanceAfter * other.containerColorimetry().fromXYZ() * Colorimetry::chromaticAdaptationMatrix(containerColorimetry().white(), other.containerColorimetry().white()) * containerColorimetry().toXYZ() * luminanceBefore;
-    }
-    case RenderingIntent::AbsoluteColorimetricNoAdaptation: {
-        return luminanceAfter * other.containerColorimetry().fromXYZ() * containerColorimetry().toXYZ() * luminanceBefore;
-    }
-    }
-    Q_UNREACHABLE();
+    const auto description = [](const ColorDescription &color) {
+        return Facet::Description{
+            .container = primaries(color.m_containerColorimetry),
+            .sdr = primaries(color.m_sdrColorimetry),
+            .transferFunction = color.m_transferFunction,
+            .referenceLuminance = color.m_referenceLuminance,
+            .minLuminance = color.m_minLuminance,
+        };
+    };
+    return matrix(Facet::facet_color_conversion, description(*this), description(other), intent);
 }
 
 QVector3D ColorDescription::mapTo(QVector3D rgb, const ColorDescription &dst, RenderingIntent intent) const
@@ -714,60 +499,22 @@ std::shared_ptr<ColorDescription> ColorDescription::withYuvCoefficients(YUVMatri
 
 double TransferFunction::defaultMinLuminanceFor(Type type)
 {
-    switch (type) {
-    case Type::sRGB:
-    case Type::gamma22:
-    case Type::linear:
-        return 0.2;
-    case Type::BT1886:
-        return 0.01;
-    case Type::PerceptualQuantizer:
-    case Type::HLG:
-        return 0.005;
-    }
-    Q_UNREACHABLE();
+    return Facet::facet_curve_default_min(type);
 }
 
 double TransferFunction::defaultMaxLuminanceFor(Type type)
 {
-    switch (type) {
-    case Type::sRGB:
-    case Type::gamma22:
-    case Type::linear:
-        return 80;
-    case Type::BT1886:
-        return 100;
-    case Type::PerceptualQuantizer:
-        return 10'000;
-    case Type::HLG:
-        return 1000;
-    }
-    Q_UNREACHABLE();
+    return Facet::facet_curve_default_max(type);
 }
 
 double TransferFunction::defaultReferenceLuminanceFor(Type type)
 {
-    switch (type) {
-    case Type::PerceptualQuantizer:
-    case Type::HLG:
-        return 203;
-    case Type::linear:
-    case Type::sRGB:
-    case Type::gamma22:
-        return 80;
-    case Type::BT1886:
-        return 100;
-    }
-    Q_UNREACHABLE();
+    return Facet::facet_curve_default_reference(type);
 }
 
 bool TransferFunction::operator==(const TransferFunction &other) const
 {
-    // allow for a greater error with large max. luminance, as floating point errors get larger there
-    // and the effect of errors is smaller too
-    return type == other.type
-        && std::abs(other.minLuminance - minLuminance) < ColorPipeline::s_maxResolution
-        && std::abs(other.maxLuminance - maxLuminance) < ColorPipeline::s_maxResolution * maxLuminance;
+    return Facet::facet_curve_same(*this, other);
 }
 
 TransferFunction::TransferFunction(Type tf)
@@ -782,155 +529,61 @@ TransferFunction::TransferFunction(Type tf, double minLuminance, double maxLumin
 {
 }
 
-double TransferFunction::normalize(double nits) const
-{
-    return (nits - minLuminance) / (maxLuminance - minLuminance);
-}
-
 double TransferFunction::sRGBEOTF(double encoded) const
 {
-    if (encoded < 0.04045) {
-        return std::max(encoded / 12.92, 0.0) * (maxLuminance - minLuminance) + minLuminance;
-    } else {
-        return std::clamp(std::pow((encoded + 0.055) / 1.055, 12.0 / 5.0), 0.0, 1.0) * (maxLuminance - minLuminance) + minLuminance;
-    }
+    return Facet::facet_curve_decode(TransferFunction(sRGB, minLuminance, maxLuminance), encoded);
 }
 
 double TransferFunction::sRGBinverseEOTF(double nits) const
 {
-    const double normalized = normalize(nits);
-    if (normalized < 0.0031308) {
-        return std::max(normalized * 12.92, 0.0);
-    } else {
-        return std::clamp(std::pow(normalized, 5.0 / 12.0) * 1.055 - 0.055, 0.0, 1.0);
-    }
+    return Facet::facet_curve_encode(TransferFunction(sRGB, minLuminance, maxLuminance), nits);
 }
 
 double TransferFunction::gamma22EOTF(double encoded) const
 {
-    return std::pow(encoded, 2.2) * (maxLuminance - minLuminance) + minLuminance;
+    return Facet::facet_curve_decode(TransferFunction(gamma22, minLuminance, maxLuminance), encoded);
 }
 
 double TransferFunction::gamma22inverseEOTF(double nits) const
 {
-    return std::pow(std::clamp(normalize(nits), 0.0, 1.0), 1.0 / 2.2);
+    return Facet::facet_curve_encode(TransferFunction(gamma22, minLuminance, maxLuminance), nits);
 }
 
 double TransferFunction::linearEOTF(double encoded) const
 {
-    return encoded * (maxLuminance - minLuminance) + minLuminance;
+    return Facet::facet_curve_decode(TransferFunction(linear, minLuminance, maxLuminance), encoded);
 }
 
 double TransferFunction::linearInverseEOTF(double nits) const
 {
-    return normalize(nits);
+    return Facet::facet_curve_encode(TransferFunction(linear, minLuminance, maxLuminance), nits);
 }
 
 double TransferFunction::pqEOTF(double encoded) const
 {
-    const double c1 = 0.8359375;
-    const double c2 = 18.8515625;
-    const double c3 = 18.6875;
-    const double m1_inv = 1.0 / 0.1593017578125;
-    const double m2_inv = 1.0 / 78.84375;
-    const double powed = std::pow(encoded, m2_inv);
-    const double num = std::max(powed - c1, 0.0);
-    const double den = c2 - c3 * powed;
-    return std::pow(num / den, m1_inv) * (maxLuminance - minLuminance) + minLuminance;
+    return Facet::facet_curve_decode(TransferFunction(PerceptualQuantizer, minLuminance, maxLuminance), encoded);
 }
 
 double TransferFunction::pqInverseEOTF(double nits) const
 {
-    const double c1 = 0.8359375;
-    const double c2 = 18.8515625;
-    const double c3 = 18.6875;
-    const double m1 = 0.1593017578125;
-    const double m2 = 78.84375;
-    const double powed = std::pow(std::clamp(normalize(nits), 0.0, 1.0), m1);
-    const double num = c1 + c2 * powed;
-    const double denum = 1 + c3 * powed;
-    return std::pow(num / denum, m2);
+    return Facet::facet_curve_encode(TransferFunction(PerceptualQuantizer, minLuminance, maxLuminance), nits);
 }
 
 double TransferFunction::bt1886EOTF(double encoded) const
 {
-    constexpr double gamma = 2.4;
-    const double minLumPow = std::pow(minLuminance, 1.0 / gamma);
-    const double tmp = std::pow(maxLuminance, 1.0 / gamma) - minLumPow;
-    const double alpha = std::pow(tmp, gamma);
-    const double beta = minLumPow / tmp;
-    return alpha * std::pow(std::max(encoded + beta, 0.0), gamma);
+    return Facet::facet_curve_decode(TransferFunction(BT1886, minLuminance, maxLuminance), encoded);
 }
 
 double TransferFunction::bt1886InverseEOTF(double nits) const
 {
-    constexpr double gamma = 2.4;
-    const double minLumPow = std::pow(minLuminance, 1.0 / gamma);
-    const double tmp = std::pow(maxLuminance, 1.0 / gamma) - minLumPow;
-    const double alpha = std::pow(tmp, gamma);
-    const double beta = minLumPow / tmp;
-    return std::pow(nits / alpha, 1.0 / gamma) - beta;
-}
-
-double TransferFunction::hlgOETF(double nits) const
-{
-    const double E = std::clamp(nits / maxLuminance, 0.0, 1.0);
-    constexpr double a = 0.17883277;
-    constexpr double b = 0.28466892;
-    constexpr double c = 0.55991073;
-    if (E <= 1 / 12.0) {
-        return std::sqrt(3 * E);
-    } else {
-        return a * std::log(12 * E - b) + c;
-    }
-}
-
-double TransferFunction::hlgInverseOETF(double x) const
-{
-    constexpr double a = 0.17883277;
-    constexpr double b = 0.28466892;
-    constexpr double c = 0.55991073;
-    if (x <= 0.5) {
-        return maxLuminance * x * x / 3.0;
-    } else {
-        return maxLuminance * (std::exp((x - c) / a) + b) / 12.0;
-    }
+    return Facet::facet_curve_encode(TransferFunction(BT1886, minLuminance, maxLuminance), nits);
 }
 
 QVector3D TransferFunction::encodedToNits(const QVector3D &encoded) const
 {
-    switch (type) {
-    case sRGB:
-        return QVector3D(sRGBEOTF(encoded.x()), sRGBEOTF(encoded.y()), sRGBEOTF(encoded.z()));
-    case gamma22:
-        return QVector3D(gamma22EOTF(encoded.x()), gamma22EOTF(encoded.y()), gamma22EOTF(encoded.z()));
-    case linear:
-        return QVector3D(linearEOTF(encoded.x()), linearEOTF(encoded.y()), linearEOTF(encoded.z()));
-    case PerceptualQuantizer:
-        return QVector3D(pqEOTF(encoded.x()), pqEOTF(encoded.y()), pqEOTF(encoded.z()));
-    case BT1886:
-        return QVector3D(bt1886EOTF(encoded.x()), bt1886EOTF(encoded.y()), bt1886EOTF(encoded.z()));
-    case TransferFunction::HLG: {
-        // first, apply the black level adjustment
-        const double gamma = 1.2 + 0.42 * std::log10(maxLuminance / 1000.0);
-        const double beta = std::sqrt(3.0 * std::pow(minLuminance / maxLuminance, 1.0 / gamma));
-        const QVector3D input = (1.0 - beta) * encoded + QVector3D(beta, beta, beta);
-
-        // then the inverse OETF
-        const QVector3D nits{
-            float(hlgInverseOETF(std::max(0.0f, input.x()))),
-            float(hlgInverseOETF(std::max(0.0f, input.y()))),
-            float(hlgInverseOETF(std::max(0.0f, input.z()))),
-        };
-
-        // then the OOTF
-        const double Y = 0.2627 * nits.x() + 0.6780 * nits.y() + 0.0593 * nits.z();
-        const double alpha = 1.0 / std::pow(maxLuminance, gamma - 1.0);
-        const double factor = alpha * std::pow(Y, gamma - 1.0);
-        return factor * nits;
-    }
-    }
-    Q_UNREACHABLE();
+    QVector3D ret = encoded;
+    Facet::facet_curve_decode_color(*this, &ret[0]);
+    return ret;
 }
 
 QVector4D TransferFunction::encodedToNits(const QVector4D &encoded) const
@@ -940,35 +593,9 @@ QVector4D TransferFunction::encodedToNits(const QVector4D &encoded) const
 
 QVector3D TransferFunction::nitsToEncoded(const QVector3D &nits) const
 {
-    switch (type) {
-    case sRGB:
-        return QVector3D(sRGBinverseEOTF(nits.x()), sRGBinverseEOTF(nits.y()), sRGBinverseEOTF(nits.z()));
-    case gamma22:
-        return QVector3D(gamma22inverseEOTF(nits.x()), gamma22inverseEOTF(nits.y()), gamma22inverseEOTF(nits.z()));
-    case linear:
-        return QVector3D(linearInverseEOTF(nits.x()), linearInverseEOTF(nits.y()), linearInverseEOTF(nits.z()));
-    case PerceptualQuantizer:
-        return QVector3D(pqInverseEOTF(nits.x()), pqInverseEOTF(nits.y()), pqInverseEOTF(nits.z()));
-    case BT1886:
-        return QVector3D(bt1886InverseEOTF(nits.x()), bt1886InverseEOTF(nits.y()), bt1886InverseEOTF(nits.z()));
-    case TransferFunction::HLG: {
-        // first apply the inverse OOTF
-        const double Y = 0.2627 * nits.x() + 0.6780 * nits.y() + 0.0593 * nits.z();
-        const double gamma = 1.2 + 0.42 * std::log10(maxLuminance / 1000.0);
-        const double alpha = 1.0 / std::pow(maxLuminance, gamma - 1.0);
-
-        const double ootfLum = std::pow(std::max(Y / alpha, 0.0001), (1.0 - gamma) / gamma);
-        const QVector3D ootfNits = ootfLum * nits / alpha;
-
-        // then the OETF
-        const QVector3D output(hlgOETF(ootfNits.x()), hlgOETF(ootfNits.y()), hlgOETF(ootfNits.z()));
-
-        // then the inverse black level adjustment
-        const double beta = std::sqrt(3.0 * std::pow(minLuminance / maxLuminance, 1.0 / gamma));
-        return (output - QVector3D(beta, beta, beta)) / (1.0 - beta);
-    }
-    }
-    Q_UNREACHABLE();
+    QVector3D ret = nits;
+    Facet::facet_curve_encode_color(*this, &ret[0]);
+    return ret;
 }
 
 QVector4D TransferFunction::nitsToEncoded(const QVector4D &nits) const
@@ -978,38 +605,43 @@ QVector4D TransferFunction::nitsToEncoded(const QVector4D &nits) const
 
 double TransferFunction::whiteEncodedToNits(double encoded) const
 {
-    return encodedToNits(QVector3D(encoded, encoded, encoded)).x();
+    return Facet::facet_curve_decode(*this, encoded);
 }
 
 double TransferFunction::whiteNitsToEncoded(double nits) const
 {
-    return nitsToEncoded(QVector3D(nits, nits, nits)).x();
+    return Facet::facet_curve_encode(*this, nits);
 }
 
 bool TransferFunction::hasLinearMinLuminance() const
 {
-    // With BT1886 and HLG, min luminance is part of an electrical
-    // offset and causes non-linear changes to the curve
-    return type != TransferFunction::BT1886
-        && type != TransferFunction::HLG;
+    return Facet::facet_curve_has_linear_min(*this);
 }
 
 double TransferFunction::bt1886A() const
 {
-    return std::pow(std::pow(maxLuminance, 1.0 / 2.4) - std::pow(minLuminance, 1.0 / 2.4), 2.4);
+    double scale, offset;
+    Facet::facet_curve_bt1886(*this, scale, offset);
+    return scale;
 }
 
 double TransferFunction::bt1886B() const
 {
-    const double powBlack = std::pow(minLuminance, 1.0 / 2.4);
-    const double powWhite = std::pow(maxLuminance, 1.0 / 2.4);
-    return powBlack / (powWhite - powBlack);
+    double scale, offset;
+    Facet::facet_curve_bt1886(*this, scale, offset);
+    return offset;
 }
 
 double TransferFunction::hlgBeta() const
 {
-    const double gamma = 1.2 + 0.42 * std::log10(maxLuminance / 1000.0);
-    return std::sqrt(3.0 * std::pow(minLuminance / maxLuminance, 1.0 / gamma));
+    return Facet::facet_curve_hlg_beta(*this);
+}
+
+QVector3D nightLightFactors(int temperature)
+{
+    QVector3D ret;
+    Facet::facet_night_light(temperature, &ret[0]);
+    return ret;
 }
 
 }

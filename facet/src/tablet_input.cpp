@@ -3,14 +3,16 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2019 Aleix Pol Gonzalez <aleixpol@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "tablet_input.h"
 #include "core/inputdevice.h"
 #include "core/outputbackend.h"
 #include "cursorsource.h"
 #include "decorations/decoratedwindow.h"
+#include "facet/area.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "osd.h"
@@ -35,9 +37,9 @@ namespace KWin
 
 static QPointF confineToBoundingBox(const QPointF &pos, const RectF &boundingBox)
 {
-    return QPointF(
-        std::clamp(pos.x(), boundingBox.left(), boundingBox.right() - 1.0),
-        std::clamp(pos.y(), boundingBox.top(), boundingBox.bottom() - 1.0));
+    double x = pos.x(), y = pos.y();
+    Facet::facet_pointer_confine(x, y, boundingBox);
+    return QPointF(x, y);
 }
 
 class SurfaceCursor : public Cursor

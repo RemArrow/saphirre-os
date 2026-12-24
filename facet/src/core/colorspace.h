@@ -212,12 +212,6 @@ public:
 
     double bt1886EOTF(double encoded) const;
     double bt1886InverseEOTF(double nits) const;
-
-private:
-    double normalize(double nits) const;
-
-    double hlgOETF(double nits) const;
-    double hlgInverseOETF(double x) const;
 };
 
 enum class YUVMatrixCoefficients : int {
@@ -316,6 +310,11 @@ private:
     YUVMatrixCoefficients m_yuvCoefficients = YUVMatrixCoefficients::Identity;
     EncodingRange m_range = EncodingRange::Full;
 };
+
+/**
+ * How much red, green and blue the night light leaves at the given temperature, in kelvin.
+ */
+KWIN_EXPORT QVector3D nightLightFactors(int temperature);
 
 }
 

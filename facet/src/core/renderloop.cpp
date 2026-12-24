@@ -40,115 +40,29 @@ void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_cl
         return;
     }
     const std::chrono::nanoseconds presentNotBeforeTime = presentNotBefore.value_or(std::chrono::steady_clock::now()).time_since_epoch();
-    if (compositeTimer.isActive() && presentNotBeforeTime >= lastPresentNotBefore) {
+    if (compositeTimer.isActive() && !Facet::facet_schedule_is_earlier(schedule, presentNotBeforeTime.count())) {
         // this would present later than what we already scheduled for,
         // so we can ignore it
         return;
     }
-    scheduleRepaint(nextPresentationTimestamp, presentNotBeforeTime);
+    scheduleRepaint(schedule.nextPresentation, presentNotBeforeTime);
 }
 
 void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimestamp, std::chrono::nanoseconds presentNotBefore)
 {
     pendingReschedule.reset();
-    const std::chrono::nanoseconds vblankInterval(1'000'000'000'000ull / refreshRate);
+
+    const Facet::Display display{
+        .refreshRate = refreshRate,
+        .maxPendingFrames = maxPendingFrameCount,
+        .safetyMargin = safetyMargin,
+        .mode = presentationMode,
+    };
     const std::chrono::nanoseconds currentTime(std::chrono::steady_clock::now().time_since_epoch());
-    presentNotBefore = std::max(presentNotBefore, currentTime);
-
-    std::chrono::nanoseconds targetTimestamp;
-
-    // Estimate when it's a good time to perform the next compositing cycle.
-    // the 1ms on top of the safety margin is required for timer and scheduler inaccuracies
-    std::chrono::nanoseconds expectedCompositingTime = std::min(renderJournal.result() + safetyMargin + 1ms, 2 * vblankInterval);
-
-    if (presentationMode == PresentationMode::VSync) {
-        // normal presentation: pageflips only happen at vblank
-        // all pageflip counts are relative to the last presentation timestamp.
-
-        // the previous pageflip
-        const uint64_t pageflipsToNow = std::max<int64_t>((currentTime - lastPresentationTimestamp) / vblankInterval, 0);
-
-        // the first pageflip that's after "presentNotBefore"
-        const uint64_t pageflipsSinceLastToTarget = std::max<int64_t>((presentNotBefore - lastPresentationTimestamp) / vblankInterval, 0) + 1;
-
-        // the first pageflip after the last target
-        const uint64_t pageflipsSinceLastToLastTarget = std::max<int64_t>(std::round((lastTargetTimestamp - lastPresentationTimestamp).count() / double(vblankInterval.count())), 0) + 1;
-
-        if (pageflipsSinceLastToTarget > 100) {
-            // if it's been a while since the last frame, the GPU is likely in a low power state and render time will be increased
-            // -> take that into account and start compositing very early
-            expectedCompositingTime = std::max(vblankInterval - 1us, expectedCompositingTime);
-        }
-        uint64_t pageflipsInAdvance = std::min<int64_t>(expectedCompositingTime / vblankInterval + 1, maxPendingFrameCount);
-
-        // switching from double to triple buffering causes a frame drop
-        // -> apply some amount of hysteresis to avoid switching back and forth constantly
-        if (pageflipsInAdvance > 1) {
-            // immediately switch to triple buffering when needed
-            wasTripleBuffering = true;
-            doubleBufferingCounter = 0;
-        } else if (wasTripleBuffering) {
-            // but wait a bit before switching back to double buffering
-            if (doubleBufferingCounter >= 10) {
-                wasTripleBuffering = false;
-            } else if (expectedCompositingTime >= vblankInterval * 0.95) {
-                // also don't switch back if render times are just barely enough for double buffering
-                pageflipsInAdvance = 2;
-                doubleBufferingCounter = 0;
-                expectedCompositingTime = vblankInterval;
-            } else {
-                doubleBufferingCounter++;
-                pageflipsInAdvance = 2;
-                expectedCompositingTime = vblankInterval;
-            }
-        }
-
-        if (compositeTimer.isActive() && presentNotBefore >= lastPresentNotBefore) {
-            // we already scheduled this frame, but we got a new timestamp
-            // which might require starting to composite earlier than we planned.
-            // It's important here that we do not change the targeted vblank interval,
-            // otherwise with a pessimistic compositing time estimation we might
-            // unnecessarily drop frames
-            const uint32_t intervalsSinceLastTimestamp = std::max<int32_t>(std::round((nextPresentationTimestamp - lastPresentationTimestamp).count() / double(vblankInterval.count())), 0);
-            targetTimestamp = lastPresentationTimestamp + intervalsSinceLastTimestamp * vblankInterval;
-        } else {
-            // Either no frame is scheduled yet, or presentNotBefore is earlier than the last presentNotBefore hint
-            targetTimestamp = lastPresentationTimestamp + std::max({pageflipsToNow + pageflipsInAdvance, pageflipsSinceLastToLastTarget, pageflipsSinceLastToTarget}) * vblankInterval;
-        }
-    } else {
-        wasTripleBuffering = false;
-        doubleBufferingCounter = 0;
-        if (presentationMode == PresentationMode::Async || presentationMode == PresentationMode::AdaptiveAsync) {
-            // tearing: pageflips happen ASAP
-            targetTimestamp = presentNotBefore;
-        } else {
-            // adaptive sync: pageflips happen after one vblank interval
-            // FIXME take minimum refresh rate into account as well
-            targetTimestamp = std::max(presentNotBefore, lastPresentationTimestamp + vblankInterval);
-        }
+    int64_t nextRenderTimestamp;
+    if (Facet::facet_schedule_plan(schedule, display, currentTime.count(), lastTargetTimestamp.count(), presentNotBefore.count(), compositeTimer.isActive(), nextRenderTimestamp)) {
+        compositeTimer.start(std::chrono::nanoseconds(nextRenderTimestamp));
     }
-
-    if (compositeTimer.isActive()) {
-        // a frame was previously scheduled,
-        if (presentNotBefore >= lastPresentNotBefore) {
-            // but we have an updated timestamp for the same refresh cycle
-            nextPresentationTimestamp = targetTimestamp;
-        } else if (targetTimestamp < nextPresentationTimestamp) {
-            // but now we want to present in an earlier refresh cycle
-            nextPresentationTimestamp = targetTimestamp;
-        } else {
-            // but this would schedule at a later time
-            lastPresentNotBefore = presentNotBefore;
-            return;
-        }
-    } else {
-        nextPresentationTimestamp = targetTimestamp;
-    }
-
-    lastPresentNotBefore = presentNotBefore;
-
-    const std::chrono::nanoseconds nextRenderTimestamp = nextPresentationTimestamp - expectedCompositingTime;
-    compositeTimer.start(nextRenderTimestamp);
 }
 
 void RenderLoopPrivate::notifyFrameDropped()
@@ -181,15 +95,12 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
     notifyVblank(timestamp);
 
     if (renderTime) {
-        // timings are pretty unpredictable in the sub-millisecond range; this minimum
-        // ensures that when CPU or GPU power states change, we don't drop any frames
-        const std::chrono::nanoseconds minimumTime = std::chrono::milliseconds(2);
-        renderJournal.add(std::max(minimumTime, renderTime->end - renderTime->start), timestamp);
+        Facet::facet_schedule_rendered(schedule, std::chrono::nanoseconds(renderTime->end - renderTime->start).count(), timestamp.count());
     }
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    if (compositeTimer.isActive() && now > lastPresentNotBefore) {
+    if (compositeTimer.isActive() && now > schedule.notBefore) {
         // reschedule to match the new timestamp and render time
-        scheduleRepaint(lastPresentationTimestamp, now);
+        scheduleRepaint(schedule.lastPresentation, now);
     }
     if (!inhibitCount && pendingReschedule) {
         scheduleNextRepaint(pendingReschedule);
@@ -200,14 +111,12 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
 
 void RenderLoopPrivate::notifyVblank(std::chrono::nanoseconds timestamp)
 {
-    if (lastPresentationTimestamp <= timestamp) {
-        lastPresentationTimestamp = timestamp;
-    } else {
+    const auto previous = schedule.lastPresentation;
+    if (!Facet::facet_schedule_presented(schedule, timestamp.count(), std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count())) {
         qCDebug(KWIN_CORE,
                 "Got invalid presentation timestamp: %lld (current %lld)",
                 static_cast<long long>(timestamp.count()),
-                static_cast<long long>(lastPresentationTimestamp.count()));
-        lastPresentationTimestamp = std::chrono::steady_clock::now().time_since_epoch();
+                static_cast<long long>(previous.count()));
     }
 }
 
@@ -279,7 +188,7 @@ void RenderLoop::setRefreshRate(int refreshRate)
     Q_EMIT refreshRateChanged();
 
     if (d->compositeTimer.isActive()) {
-        d->scheduleRepaint(d->lastPresentationTimestamp, std::chrono::steady_clock::now().time_since_epoch());
+        d->scheduleRepaint(d->schedule.lastPresentation, std::chrono::steady_clock::now().time_since_epoch());
     }
 }
 
@@ -346,12 +255,12 @@ Item *RenderLoop::repaintDriver() const
 
 std::chrono::nanoseconds RenderLoop::lastPresentationTimestamp() const
 {
-    return d->lastPresentationTimestamp;
+    return d->schedule.lastPresentation;
 }
 
 std::chrono::nanoseconds RenderLoop::nextPresentationTimestamp() const
 {
-    return d->nextPresentationTimestamp;
+    return d->schedule.nextPresentation;
 }
 
 void RenderLoop::setPresentationMode(PresentationMode mode)
@@ -369,7 +278,7 @@ void RenderLoop::setMaxPendingFrameCount(uint32_t maxCount)
 
 std::chrono::nanoseconds RenderLoop::predictedRenderTime() const
 {
-    return d->renderJournal.result();
+    return std::chrono::nanoseconds(Facet::facet_schedule_predicted_render_time(d->schedule));
 }
 
 } // namespace KWin

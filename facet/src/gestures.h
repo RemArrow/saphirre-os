@@ -11,13 +11,24 @@
 #include "effect/globals.h"
 #include <kwin_export.h>
 
-#include <QList>
 #include <QMap>
 #include <QObject>
 #include <QPointF>
 
+#include <memory>
+
 namespace KWin
 {
+
+namespace Facet
+{
+struct GestureEvents;
+struct Recognizer;
+struct RecognizerDeleter
+{
+    void operator()(Recognizer *recognizer) const;
+};
+}
 
 class Gesture : public QObject
 {
@@ -123,6 +134,7 @@ public:
     GestureRecognizer(QObject *parent = nullptr);
     ~GestureRecognizer() override;
 
+    // The direction of a gesture can't be changed after it was registered.
     void registerSwipeGesture(SwipeGesture *gesture);
     void unregisterSwipeGesture(SwipeGesture *gesture);
     void registerPinchGesture(PinchGesture *gesture);
@@ -139,23 +151,12 @@ public:
     void endPinchGesture();
 
 private:
-    void cancelActiveGestures();
-    enum class Axis {
-        Horizontal,
-        Vertical,
-        None,
-    };
-    int startSwipeGesture(uint fingerCount, const QPointF &startPos);
-    QList<SwipeGesture *> m_swipeGestures;
-    QList<PinchGesture *> m_pinchGestures;
-    QList<SwipeGesture *> m_activeSwipeGestures;
-    QList<PinchGesture *> m_activePinchGestures;
-    QMap<Gesture *, QMetaObject::Connection> m_destroyConnections;
+    void add(Gesture *gesture);
+    void remove(Gesture *gesture);
+    int notify(const Facet::GestureEvents &events);
 
-    QPointF m_currentDelta = QPointF(0, 0);
-    qreal m_currentScale = 1; // For Pinch Gesture recognition
-    uint m_currentFingerCount = 0;
-    Axis m_currentSwipeAxis = Axis::None;
+    std::unique_ptr<Facet::Recognizer, Facet::RecognizerDeleter> m_recognizer;
+    QMap<Gesture *, QMetaObject::Connection> m_destroyConnections;
 };
 
 }

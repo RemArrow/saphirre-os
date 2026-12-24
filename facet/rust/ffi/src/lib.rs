@@ -1,0 +1,30 @@
+//! The border between C++ and Rust: C functions, declared for C++ in `include/facet`.
+//!
+//! It only translates. Everything that decides something lives in the other crates, which have no unsafe code.
+#![deny(unsafe_op_in_unsafe_fn)]
+mod area;
+mod color;
+mod cursor;
+mod displays;
+mod gestures;
+mod placement;
+mod quads;
+mod region;
+mod stack;
+mod timing;
+mod transform;
+mod wobble;
+
+use std::slice;
+
+/// # Safety
+/// `data` must point to `len` values that nobody changes for as long as the slice is in use, or `len` must be 0.
+unsafe fn slice<'a, T>(data: *const T, len: usize) -> &'a [T] {
+    if len == 0 { &[] } else { unsafe { slice::from_raw_parts(data, len) } }
+}
+
+/// # Safety
+/// As for [`slice`], and nobody else may look at the values either.
+unsafe fn slice_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T] {
+    if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(data, len) } }
+}

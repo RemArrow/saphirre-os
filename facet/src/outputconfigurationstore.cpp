@@ -3,14 +3,16 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "outputconfigurationstore.h"
 #include "core/iccprofile.h"
 #include "core/inputdevice.h"
 #include "core/outputbackend.h"
 #include "core/outputconfiguration.h"
+#include "facet/displays.h"
 #include "input.h"
 #include "input_event.h"
 #include "kscreenintegration.h"
@@ -23,6 +25,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QVarLengthArray>
 #include <drm_mode.h>
 #include <ranges>
 
@@ -139,21 +142,6 @@ static QSize calculatePixelSize(OutputChangeSet *change, BackendOutput *output)
     return transform.map(modeSize);
 }
 
-static double mirrorScale(QSize srcPixelSize, double srcScale, QSize dstPixelSize)
-{
-    const double wScale = dstPixelSize.width() / double(srcPixelSize.width());
-    const double hScale = dstPixelSize.height() / double(srcPixelSize.height());
-    return std::min(wScale, hScale) * srcScale;
-}
-
-static QPoint calculateRenderOffset(QSize srcPixelSize, double srcScale, QSize dstResolution, double dstScale)
-{
-    // the output is mirroring another screen -> center and scale the viewport
-    const QSize usedArea = (QSizeF(srcPixelSize) / srcScale * dstScale).toSize();
-    const QSize offset = (dstResolution - usedArea) / 2;
-    return QPoint(offset.width(), offset.height());
-}
-
 void OutputConfigurationStore::applyMirroring(OutputConfiguration &config, const QList<BackendOutput *> &outputs)
 {
     const auto enabledOutputs = outputs | std::views::filter([&config](BackendOutput *output) {
@@ -184,8 +172,9 @@ void OutputConfigurationStore::applyMirroring(OutputConfiguration &config, const
         const QSize srcPixelSize = calculatePixelSize(srcConfig.get(), source);
         const double srcScale = config.changeSet(source)->scaleSetting.value_or(source->scaleSetting());
         const QSize dstPixelSize = calculatePixelSize(cfg.get(), output);
-        cfg->scale = mirrorScale(srcPixelSize, srcScale, dstPixelSize);
-        cfg->deviceOffset = calculateRenderOffset(srcPixelSize, srcScale, dstPixelSize, *cfg->scale);
+        int x, y;
+        cfg->scale = Facet::facet_display_mirror(srcPixelSize.width(), srcPixelSize.height(), srcScale, dstPixelSize.width(), dstPixelSize.height(), x, y);
+        cfg->deviceOffset = QPoint(x, y);
     }
 }
 
@@ -789,169 +778,35 @@ OutputConfiguration OutputConfigurationStore::generateConfig(const QList<Backend
 
 std::shared_ptr<OutputMode> OutputConfigurationStore::chooseMode(BackendOutput *output) const
 {
-    const auto findBiggestFastest = [](const auto &left, const auto &right) {
-        const uint64_t leftPixels = left->size().width() * left->size().height();
-        const uint64_t rightPixels = right->size().width() * right->size().height();
-        if (leftPixels == rightPixels) {
-            return left->refreshRate() < right->refreshRate();
-        } else {
-            return leftPixels < rightPixels;
-        }
-    };
-
     const auto modes = output->modes();
-    auto notPotentiallyBroken = modes | std::ranges::views::filter([](const auto &mode) {
-        // generated modes aren't guaranteed to work, so don't choose one as the default
-        return !mode->isRemoved() && !(mode->flags() & OutputModeline::Flag::Generated);
-    }) | std::ranges::to<QList>();
-    if (notPotentiallyBroken.empty()) {
-        // there's nothing more we can do
-        return *std::ranges::max_element(modes, findBiggestFastest);
-    }
-
-    // try to figure out the native resolution; the biggest preferred mode usually has that
-    auto preferredOnly = notPotentiallyBroken | std::ranges::views::filter([](const auto &mode) {
-        return (mode->flags() & OutputModeline::Flag::Preferred);
-    });
-    const auto nativeSizeIt = std::ranges::max_element(preferredOnly, findBiggestFastest);
-    const std::shared_ptr<OutputMode> nativeSize = nativeSizeIt == preferredOnly.end() ? nullptr : *nativeSizeIt;
-
-    // match progressive vs. interlaced with the preferred mode,
-    // since interlaced might not actually work
-    const bool interlace = nativeSize
-        && nativeSize->modeline().cvt()
-        && (nativeSize->modeline().cvt()->flags & DRM_MODE_FLAG_INTERLACE);
-    erase_if(notPotentiallyBroken, [&](const auto &mode) {
-        const auto modeCvt = mode->modeline().cvt();
-        if (!modeCvt) {
-            return false;
-        }
-        return interlace != bool(modeCvt->flags & DRM_MODE_FLAG_INTERLACE);
-    });
-
-    auto is32by9 = [](const auto &mode) {
-        const double aspectRatio = mode->size().width() / double(mode->size().height());
-        return aspectRatio > 31 / 9.0 && aspectRatio < 33 / 9.0;
-    };
-
-    if (!nativeSize || is32by9(nativeSize)) {
-        // 32:9 displays often advertise a lower resolution mode as preferred, special case them
-        auto only32by9 = notPotentiallyBroken | std::ranges::views::filter(is32by9);
-        const auto best32By9 = std::ranges::max_element(only32by9, findBiggestFastest);
-        if (best32By9 != only32by9.end()) {
-            return *best32By9;
-        }
-    }
-
-    // Non-default modes have a decent chance of not working on VGA,
-    // so avoid doing anything out of the ordinary there
-    const bool isVGA = output->name().contains("VGA");
-    if (!isVGA && (nativeSize || output->edid().likelyNativeResolution())) {
-        const auto size = nativeSize ? nativeSize->size() : *output->edid().likelyNativeResolution();
-        auto correctSize = notPotentiallyBroken | std::ranges::views::filter([size](const auto &mode) {
-            return mode->size() == size;
+    Q_ASSERT(!modes.empty());
+    QVarLengthArray<Facet::Mode, 64> candidates;
+    for (const auto &mode : modes) {
+        const auto cvt = mode->modeline().cvt();
+        candidates.append(Facet::Mode{
+            .width = mode->size().width(),
+            .height = mode->size().height(),
+            .refresh = mode->refreshRate(),
+            .scan = !cvt ? Facet::Scan::Unknown : (cvt->flags & DRM_MODE_FLAG_INTERLACE) ? Facet::Scan::Interlaced : Facet::Scan::Progressive,
+            .preferred = bool(mode->flags() & OutputModeline::Flag::Preferred),
+            // generated modes aren't guaranteed to work
+            .doubtful = mode->isRemoved() || (mode->flags() & OutputModeline::Flag::Generated),
         });
-        // some high refresh rate displays advertise a 60Hz mode as preferred for compatibility reasons
-        // ignore that and choose the highest possible refresh rate by default instead
-        const auto highestRefresh = std::ranges::max_element(correctSize, [](const auto &n, const auto &nPlus1) {
-            return n->refreshRate() < nPlus1->refreshRate();
-        });
-        // if the preferred mode size has a refresh rate that's too low for PCs,
-        // allow falling back to a mode with lower resolution and a more usable refresh rate
-        if (highestRefresh != correctSize.end() && (*highestRefresh)->refreshRate() >= 50000) {
-            return *highestRefresh;
-        }
     }
-
-    // even if a higher resolution mode is available, try to pick a more usable refresh rate
-    auto usableRefreshRates = notPotentiallyBroken | std::ranges::views::filter([](const auto &mode) {
-        return mode->refreshRate() >= 50000;
-    });
-    const auto usable = std::ranges::max_element(usableRefreshRates, findBiggestFastest);
-    if (usable != usableRefreshRates.end()) {
-        return *usable;
-    } else {
-        return *std::ranges::max_element(notPotentiallyBroken, findBiggestFastest);
-    }
+    const QSize native = output->edid().likelyNativeResolution().value_or(QSize(0, 0));
+    return modes[Facet::facet_display_choose_mode(candidates.data(), candidates.size(), native.width(), native.height(), output->name().contains("VGA"))];
 }
 
 double OutputConfigurationStore::chooseScale(BackendOutput *output, const QSize &modeSize) const
 {
-    if (output->physicalSize().height() < 3 || output->physicalSize().width() < 3) {
-        // A screen less than 3mm wide or tall doesn't make any sense; these are
-        // all caused by the screen mis-reporting its size.
-        return 1.0;
-    }
-
-    // The eye's ability to perceive detail diminishes with distance, so objects
-    // that are closer can be smaller and their details remain equally
-    // distinguishable. As a result, each device type has its own ideal physical
-    // size of items on its screen based on how close the user's eyes are
-    // expected to be from it on average, and its target DPI value needs to be
-    // changed accordingly.
-    //
-    // The minSize specifies the minimum amount of logical pixels that must be available
-    // after applying the chosen scale factor.
-    double targetDpi;
-    double minSize;
+    Facet::Place place = Facet::Place::External;
     if (output->isInternal()) {
         const bool hasLaptopLid = std::ranges::any_of(input()->devices(), [](const auto &device) {
             return device->isLidSwitch();
         });
-        if (hasLaptopLid) {
-            // laptop screens: usually closer to the face than desktop monitors
-            targetDpi = 125;
-            minSize = 800;
-        } else if (std::min(output->physicalSize().width(), output->physicalSize().height()) > 90) {
-            // tablets and handhelds: closer than laptops, but need a larger minimum size than phones
-            targetDpi = 130;
-            minSize = 720;
-        } else {
-            // phone screens: even closer than laptops
-            targetDpi = 150;
-            minSize = 360;
-        }
-    } else {
-        // NOTE that height is checked instead of diagonal size to avoid
-        // applying the TV heuristic to ultrawide monitors
-        if (output->physicalSize().height() > 500) {
-            // This is a pretty big screen, most likely a TV.
-            // As you generally sit much further away from TVs than desktop monitors,
-            // user elements on it should also be much larger as well.
-            // The specific value results in a scale of 200% for 77" 4k TVs.
-            targetDpi = 30.5;
-        } else {
-            // "normal" 1x scale desktop monitor dpi
-            targetDpi = 96;
-        }
-        minSize = 800;
+        place = hasLaptopLid ? Facet::Place::Laptop : Facet::Place::Handheld;
     }
-
-    const double dpiX = modeSize.width() / (output->physicalSize().width() / 25.4);
-    const double maxScaleX = std::clamp(modeSize.width() / minSize, 1.0, 3.0);
-    const double scaleX = std::clamp(dpiX / targetDpi, 1.0, maxScaleX);
-
-    const double dpiY = modeSize.height() / (output->physicalSize().height() / 25.4);
-    const double maxScaleY = std::clamp(modeSize.height() / minSize, 1.0, 3.0);
-    const double scaleY = std::clamp(dpiY / targetDpi, 1.0, maxScaleY);
-
-    double scale = std::min(scaleX, scaleY);
-    const double steps = 5;
-    scale = std::round(100.0 * scale / steps) * steps / 100.0;
-
-    // Low-but-not-1 scale factors look like a blurry mess; 1x is better here
-    if (scale < 1.20) {
-        scale = 1.0;
-    } else {
-        // Integer scaling has several advantages,
-        // prefer using 2x over ever so slightly fractional 1.95 or 2.05.
-        const int integerScale = std::round(scale);
-        if (std::abs(integerScale - scale) < 0.06) {
-            scale = integerScale;
-        }
-    }
-
-    return scale;
+    return Facet::facet_display_choose_scale(modeSize.width(), modeSize.height(), output->physicalSize().width(), output->physicalSize().height(), place);
 }
 
 void OutputConfigurationStore::registerOutputs(const QList<BackendOutput *> &outputs)

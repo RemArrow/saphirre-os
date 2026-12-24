@@ -4,8 +4,9 @@
 
     SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 // SELI zmenit doc
@@ -65,6 +66,7 @@
 */
 
 #include "compositor.h"
+#include "facet/stack.h"
 #include "focuschain.h"
 #include "internalwindow.h"
 #include "rules.h"
@@ -83,6 +85,7 @@
 #include <array>
 
 #include <QDebug>
+#include <QVarLengthArray>
 
 namespace KWin
 {
@@ -288,21 +291,7 @@ static Layer computeLayer(const Window *window)
 
 bool Workspace::areConstrained(const Window *below, const Window *above) const
 {
-    for (const auto constraint : std::as_const(m_constraints)) {
-        if (constraint->below == below) {
-            if (constraint->above == above) {
-                return true;
-            } else {
-                for (const auto child : std::as_const(constraint->children)) {
-                    if (areConstrained(child->below, above)) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    return false;
+    return Facet::facet_constraints_applies(m_constraints.get(), reinterpret_cast<uintptr_t>(below), reinterpret_cast<uintptr_t>(above));
 }
 
 void Workspace::raiseOrLowerWindow(Window *window)
@@ -577,66 +566,13 @@ void Workspace::restoreSessionStackingOrder(X11Window *window)
  */
 QList<Window *> Workspace::constrainedStackingOrder()
 {
-    // Sort the windows based on their layers while preserving their relative order in the
-    // unconstrained stacking order.
-    std::array<QList<Window *>, NumLayers> windows;
+    QVarLengthArray<Facet::Layered, 64> windows;
     for (Window *window : std::as_const(unconstrained_stacking_order)) {
-        const Layer layer = computeLayer(window);
-        windows[layer] << window;
+        windows.append({reinterpret_cast<uintptr_t>(window), uint32_t(computeLayer(window))});
     }
-
-    QList<Window *> stacking;
-    stacking.reserve(unconstrained_stacking_order.count());
-    for (uint layer = FirstLayer; layer < NumLayers; ++layer) {
-        stacking += windows[layer];
-    }
-
-    // Apply the stacking order constraints. First, we enqueue the root constraints, i.e.
-    // the ones that are not affected by other constraints.
-    QList<Constraint *> constraints;
-    constraints.reserve(m_constraints.count());
-    for (Constraint *constraint : std::as_const(m_constraints)) {
-        if (constraint->parents.isEmpty()) {
-            constraint->enqueued = true;
-            constraints.append(constraint);
-        } else {
-            constraint->enqueued = false;
-        }
-    }
-
-    // Preserve the relative order of transient siblings in the unconstrained stacking order.
-    auto constraintComparator = [&stacking](Constraint *a, Constraint *b) {
-        return stacking.indexOf(a->above) > stacking.indexOf(b->above);
-    };
-    std::sort(constraints.begin(), constraints.end(), constraintComparator);
-
-    // Once we've enqueued all the root constraints, we traverse the constraints tree in
-    // the reverse breadth-first search fashion. A constraint is applied only if its condition is
-    // not met.
-    while (!constraints.isEmpty()) {
-        Constraint *constraint = constraints.takeFirst();
-
-        const int belowIndex = stacking.indexOf(constraint->below);
-        const int aboveIndex = stacking.indexOf(constraint->above);
-        if (belowIndex == -1 || aboveIndex == -1) {
-            continue;
-        } else if (aboveIndex < belowIndex) {
-            stacking.removeAt(aboveIndex);
-            stacking.insert(belowIndex, constraint->above);
-        }
-
-        // Preserve the relative order of transient siblings in the unconstrained stacking order.
-        QList<Constraint *> children = constraint->children;
-        std::sort(children.begin(), children.end(), constraintComparator);
-
-        for (Constraint *child : std::as_const(children)) {
-            if (!child->enqueued) {
-                child->enqueued = true;
-                constraints.append(child);
-            }
-        }
-    }
-
+    static_assert(sizeof(Window *) == sizeof(uintptr_t));
+    QList<Window *> stacking(windows.size());
+    Facet::facet_constraints_arrange(m_constraints.get(), windows.data(), windows.size(), reinterpret_cast<uintptr_t *>(stacking.data()));
     return stacking;
 }
 

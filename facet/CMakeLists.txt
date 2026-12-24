@@ -505,6 +505,8 @@ endif()
 
 add_subdirectory(data)
 add_subdirectory(kconf_update)
+add_subdirectory(rust)
+include_directories(${CMAKE_SOURCE_DIR}/rust/ffi/include)
 add_subdirectory(src)
 
 if (BUILD_TESTING)

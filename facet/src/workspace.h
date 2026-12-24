@@ -41,6 +41,11 @@ class QLightSensor;
 namespace KWin
 {
 
+namespace Facet
+{
+struct Constraints;
+}
+
 namespace Decoration
 {
 
@@ -640,19 +645,11 @@ private:
 
     bool breaksShowingDesktop(Window *window) const;
 
-    struct Constraint
+    struct ConstraintsDeleter
     {
-        Window *below;
-        Window *above;
-        // All constraints above our "below" window
-        QList<Constraint *> parents;
-        // All constraints below our "above" window
-        QList<Constraint *> children;
-        // Used to prevent cycles.
-        bool enqueued = false;
+        void operator()(Facet::Constraints *constraints) const;
     };
-
-    QList<Constraint *> m_constraints;
+    const std::unique_ptr<Facet::Constraints, ConstraintsDeleter> m_constraints;
     QWidget *active_popup;
     Window *m_activePopupWindow;
 

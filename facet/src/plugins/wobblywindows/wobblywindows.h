@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2008 Cédric Borgese <cedric.borgese@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -12,6 +13,7 @@
 // Include with base class for effects.
 #include "effect/offscreeneffect.h"
 #include "effect/timeline.h"
+#include "facet/wobble.h"
 
 namespace KWin
 {
@@ -61,12 +63,6 @@ public:
     void setVelocityThreshold(qreal velocityThreshold);
     void setMoveFactor(qreal factor);
 
-    struct Pair
-    {
-        qreal x;
-        qreal y;
-    };
-
     enum WindowStatus {
         Free,
         Moving,
@@ -104,34 +100,11 @@ private:
 
     struct WindowWobblyInfos
     {
-        QList<Pair> origin;
-        QList<Pair> position;
-        QList<Pair> velocity;
-        QList<Pair> acceleration;
-        QList<Pair> buffer;
-
-        // if true, the physics system moves this point based only on it "normal" destination
-        // given by the window position, ignoring neighbour points.
-        QList<bool> constraint;
-
-        unsigned int width;
-        unsigned int height;
-        unsigned int count;
-
-        QList<Pair> bezierSurface;
-        unsigned int bezierWidth;
-        unsigned int bezierHeight;
-        unsigned int bezierCount;
-
-        WindowStatus status;
+        Facet::Sheet sheet;
+        WindowStatus status = Moving;
         bool wobblying = false;
-
-        // for resizing. Only sides that have moved will wobble
-        bool can_wobble_top, can_wobble_left, can_wobble_right, can_wobble_bottom;
-        RectF resize_original_rect;
-
         AnimationClock clock;
-        std::chrono::milliseconds accumulatedTime;
+        std::chrono::milliseconds accumulatedTime{0};
     };
 
     QHash<const EffectWindow *, WindowWobblyInfos> windows;
@@ -157,12 +130,6 @@ private:
 
     bool m_moveWobble;
     bool m_resizeWobble;
-
-    void initWobblyInfo(WindowWobblyInfos &wwi, RectF geometry) const;
-
-    WobblyWindowsEffect::Pair computeBezierPoint(const WindowWobblyInfos &wwi, Pair point) const;
-
-    static void heightRingLinearMean(QList<Pair> &data, WindowWobblyInfos &wwi);
 
     void setParameterSet(const ParameterSet &pset);
 };

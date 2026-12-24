@@ -4,8 +4,9 @@
 
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "window.h"
 #include "effect/globals.h"
@@ -20,6 +21,7 @@
 #include "core/output.h"
 #include "decorations/decoratedwindow.h"
 #include "decorations/decorationpalette.h"
+#include "facet/area.h"
 #include "focuschain.h"
 #include "input.h"
 #include "outline.h"
@@ -952,34 +954,13 @@ void Window::handlePaletteChange()
 RectF Window::keepInArea(RectF geometry, RectF area, bool partial) const
 {
     if (partial) {
-        // increase the area so that can have only 100 pixels in the area
         const RectF geometry = moveResizeGeometry();
-        area.setLeft(std::min(area.left() - geometry.width() + 100, area.left()));
-        area.setTop(std::min(area.top() - geometry.height() + 100, area.top()));
-        area.setRight(std::max(area.right() + geometry.width() - 100, area.right()));
-        area.setBottom(std::max(area.bottom() + geometry.height() - 100, area.bottom()));
-    }
-    if (!partial) {
+        area = Facet::facet_area_partly_visible(area, geometry.width(), geometry.height());
+    } else if (area.width() < geometry.width() || area.height() < geometry.height()) {
         // resize to fit into area
-        if (area.width() < geometry.width() || area.height() < geometry.height()) {
-            geometry = resizeWithChecks(geometry, geometry.size().boundedTo(area.size()));
-        }
+        geometry = resizeWithChecks(geometry, geometry.size().boundedTo(area.size()));
     }
-
-    if (geometry.right() > area.right() && geometry.width() <= area.width()) {
-        geometry.moveRight(area.right());
-    }
-    if (geometry.bottom() > area.bottom() && geometry.height() <= area.height()) {
-        geometry.moveBottom(area.bottom());
-    }
-
-    if (geometry.left() < area.left()) {
-        geometry.moveLeft(area.left());
-    }
-    if (geometry.top() < area.top()) {
-        geometry.moveTop(area.top());
-    }
-    return geometry;
+    return Facet::facet_area_keep_inside(geometry, area);
 }
 
 /**
@@ -3916,20 +3897,9 @@ void Window::doSetHiddenByShowDesktop()
 
 RectF Window::moveToArea(const RectF &geometry, const RectF &oldArea, const RectF &newArea)
 {
-    RectF ret = geometry;
-    // move the window to have the same relative position to the center of the screen
-    // (i.e. one near the middle of the right edge will also end up near the middle of the right edge)
-    QPointF center = geometry.center() - oldArea.center();
-    center.setX(center.x() * newArea.width() / oldArea.width());
-    center.setY(center.y() * newArea.height() / oldArea.height());
-    center += newArea.center();
-    ret.moveCenter(center);
-
+    const RectF ret = Facet::facet_area_carry_over(geometry, oldArea, newArea);
     // If the window was inside the old screen area, explicitly make sure its inside also the new screen area
-    if (oldArea.contains(geometry)) {
-        ret = keepInArea(ret, newArea);
-    }
-    return ret;
+    return oldArea.contains(geometry) ? keepInArea(ret, newArea) : ret;
 }
 
 RectF Window::ensureSpecialStateGeometry(const RectF &geometry)
@@ -4056,16 +4026,7 @@ void Window::checkWorkspacePosition(RectF oldGeometry, LogicalOutput *oldOutput)
 
 void Window::checkOffscreenPosition(RectF *geom, const RectF &screenArea)
 {
-    if (geom->left() > screenArea.right()) {
-        geom->moveLeft(screenArea.right() - std::min(geom->width(), screenArea.width() / 4));
-    } else if (geom->right() < screenArea.left()) {
-        geom->moveRight(screenArea.left() + std::min(geom->width(), screenArea.width() / 4));
-    }
-    if (geom->top() > screenArea.bottom()) {
-        geom->moveTop(screenArea.bottom() - std::min(geom->height(), screenArea.height() / 4));
-    } else if (geom->bottom() < screenArea.top()) {
-        geom->moveBottom(screenArea.top() + std::min(geom->height(), screenArea.height() / 4));
-    }
+    *geom = Facet::facet_area_keep_reachable(*geom, screenArea);
 }
 
 /**

@@ -159,6 +159,7 @@ add_executable(testGestures ${testGestures_SRCS})
 target_link_libraries(testGestures
     Qt::Test
     Qt::Widgets
+    facet
 )
 
 add_test(NAME kwin-testGestures COMMAND testGestures)

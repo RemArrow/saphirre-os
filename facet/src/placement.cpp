@@ -6,12 +6,16 @@
     SPDX-FileCopyrightText: 1997-2002 Cristian Tibirna <tibirna@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2022 Natalie Clarius <natalie_clarius@yahoo.de>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
+
+// Where a window goes is worked out in Rust, in rust/placement. What is left here is finding out about the windows.
 
 #include "placement.h"
 #include "cursor.h"
+#include "facet/placement.h"
 #include "options.h"
 #include "rules.h"
 #include "virtualdesktops.h"
@@ -20,6 +24,7 @@
 
 #include <QTextStream>
 #include <QTimer>
+#include <QVarLengthArray>
 
 namespace KWin
 {
@@ -93,45 +98,10 @@ std::optional<PlacementCommand> Placement::placeAtRandom(const Window *c, const 
         return std::nullopt;
     }
 
-    const int step = 24;
-    static int px = step;
-    static int py = 2 * step;
-    int tx, ty;
-
-    if (px < area.x()) {
-        px = area.x();
-    }
-    if (py < area.y()) {
-        py = area.y();
-    }
-
-    px += step;
-    py += 2 * step;
-
-    if (px > area.width() / 2) {
-        px = area.x() + step;
-    }
-    if (py > area.height() / 2) {
-        py = area.y() + step;
-    }
-    tx = px;
-    ty = py;
-    if (tx + size.width() > area.right()) {
-        tx = area.right() - size.width();
-        if (tx < 0) {
-            tx = 0;
-        }
-        px = area.x();
-    }
-    if (ty + size.height() > area.bottom()) {
-        ty = area.bottom() - size.height();
-        if (ty < 0) {
-            ty = 0;
-        }
-        py = area.y();
-    }
-
-    const RectF placed = cascadeIfCovering(c, RectF(QPointF(tx, ty), size), area);
+    static Facet::Stagger stagger;
+    int x, y;
+    Facet::facet_place_staggered(stagger, size.width(), size.height(), area, x, y);
+    const RectF placed = cascadeIfCovering(c, RectF(QPointF(x, y), size), area);
     return placed.topLeft();
 }
 
@@ -145,6 +115,27 @@ static inline bool isIrrelevant(const Window *window, const Window *regarding, V
         || window->isDesktop();
 }
 
+using Others = QVarLengthArray<Facet::Other, 32>;
+
+static Others others(const Window *regarding, const QList<Window *> &windows)
+{
+    VirtualDesktop *const desktop = regarding->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(regarding->output()) : regarding->desktops().front();
+    Others ret;
+    for (const Window *window : windows) {
+        if (isIrrelevant(window, regarding, desktop)) {
+            continue;
+        }
+        int weight = 1;
+        if (window->keepAbove()) {
+            weight = 16;
+        } else if (window->keepBelow() && !window->isDock()) { // see X11Window::belongsToLayer() for docks
+            weight = 0;
+        }
+        ret.append({window->frameGeometry(), weight});
+    }
+    return ret;
+}
+
 /**
  * Place the client \a c according to a really smart placement algorithm :-)
  */
@@ -152,182 +143,15 @@ std::optional<PlacementCommand> Placement::placeSmart(const Window *window, cons
 {
     Q_ASSERT(area.isValid());
 
-    /*
-     * SmartPlacement by Cristian Tibirna (tibirna@kde.org)
-     * adapted for kwm (16-19jan98) and for kwin (16Nov1999) using (with
-     * permission) ideas from fvwm, authored by
-     * Anthony Martin (amartin@engr.csulb.edu).
-     * Xinerama supported added by Balaji Ramani (balaji@yablibli.com)
-     * with ideas from xfce.
-     */
-
     const QSizeF size = window->size();
     if (size.isEmpty()) {
         return std::nullopt;
     }
 
-    const int none = 0, h_wrong = -1, w_wrong = -2; // overlap types
-    long int overlap, min_overlap = 0;
-    int x_optimal, y_optimal;
-    int possible;
-    VirtualDesktop *const desktop = window->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : window->desktops().front();
-
-    int cxl, cxr, cyt, cyb; // temp coords
-    int xl, xr, yt, yb; // temp coords
-    int basket; // temp holder
-
-    // get the maximum allowed windows space
-    int x = area.left();
-    int y = area.top();
-    x_optimal = x;
-    y_optimal = y;
-
-    // client gabarit
-    int ch = std::ceil(size.height());
-    int cw = std::ceil(size.width());
-
-    // Explicitly converts those to int to avoid accidentally
-    // mixing ints and qreal in the calculations below.
-    int area_xr = std::floor(area.x() + area.width());
-    int area_yb = std::floor(area.y() + area.height());
-
-    bool first_pass = true; // CT lame flag. Don't like it. What else would do?
-
-    // loop over possible positions
-    do {
-        // test if enough room in x and y directions
-        if (y + ch > area_yb && ch < area.height()) {
-            overlap = h_wrong; // this throws the algorithm to an exit
-        } else if (x + cw > area_xr) {
-            overlap = w_wrong;
-        } else {
-            overlap = none; // initialize
-
-            cxl = x;
-            cxr = x + cw;
-            cyt = y;
-            cyb = y + ch;
-            for (auto l = workspace()->stackingOrder().constBegin(); l != workspace()->stackingOrder().constEnd(); ++l) {
-                auto client = *l;
-                if (isIrrelevant(client, window, desktop)) {
-                    continue;
-                }
-                xl = client->x();
-                yt = client->y();
-                xr = xl + client->width();
-                yb = yt + client->height();
-
-                // if windows overlap, calc the overall overlapping
-                if ((cxl < xr) && (cxr > xl) && (cyt < yb) && (cyb > yt)) {
-                    xl = std::max(cxl, xl);
-                    xr = std::min(cxr, xr);
-                    yt = std::max(cyt, yt);
-                    yb = std::min(cyb, yb);
-                    if (client->keepAbove()) {
-                        overlap += 16 * (xr - xl) * (yb - yt);
-                    } else if (client->keepBelow() && !client->isDock()) { // ignore KeepBelow windows
-                        overlap += 0; // for placement (see X11Window::belongsToLayer() for Dock)
-                    } else {
-                        overlap += (xr - xl) * (yb - yt);
-                    }
-                }
-            }
-        }
-
-        // CT first time we get no overlap we stop.
-        if (overlap == none) {
-            x_optimal = x;
-            y_optimal = y;
-            break;
-        }
-
-        if (first_pass) {
-            first_pass = false;
-            min_overlap = overlap;
-        }
-        // CT save the best position and the minimum overlap up to now
-        else if (overlap >= none && overlap < min_overlap) {
-            min_overlap = overlap;
-            x_optimal = x;
-            y_optimal = y;
-        }
-
-        // really need to loop? test if there's any overlap
-        if (overlap > none) {
-            possible = area_xr;
-            if (possible - cw > x) {
-                possible -= cw;
-            }
-
-            // compare to the position of each client on the same desk
-            for (auto l = workspace()->stackingOrder().constBegin(); l != workspace()->stackingOrder().constEnd(); ++l) {
-                auto client = *l;
-                if (isIrrelevant(client, window, desktop)) {
-                    continue;
-                }
-
-                xl = client->x();
-                yt = client->y();
-                xr = xl + client->width();
-                yb = yt + client->height();
-
-                // if not enough room above or under the current tested client
-                // determine the first non-overlapped x position
-                if ((y < yb) && (yt < ch + y)) {
-                    if ((xr > x) && (possible > xr)) {
-                        possible = xr;
-                    }
-
-                    basket = xl - cw;
-                    if ((basket > x) && (possible > basket)) {
-                        possible = basket;
-                    }
-                }
-            }
-            x = possible;
-        }
-
-        // ... else ==> not enough x dimension (overlap was wrong on horizontal)
-        else if (overlap == w_wrong) {
-            x = area.left();
-            possible = area_yb;
-
-            if (possible - ch > y) {
-                possible -= ch;
-            }
-
-            // test the position of each window on the desk
-            for (auto l = workspace()->stackingOrder().constBegin(); l != workspace()->stackingOrder().constEnd(); ++l) {
-                auto client = *l;
-                if (isIrrelevant(client, window, desktop)) {
-                    continue;
-                }
-
-                xl = client->x();
-                yt = client->y();
-                xr = xl + client->width();
-                yb = yt + client->height();
-
-                // if not enough room to the left or right of the current tested client
-                // determine the first non-overlapped y position
-                if ((yb > y) && (possible > yb)) {
-                    possible = yb;
-                }
-
-                basket = yt - ch;
-                if ((basket > y) && (possible > basket)) {
-                    possible = basket;
-                }
-            }
-            y = possible;
-        }
-    } while ((overlap != none) && (overlap != h_wrong) && (y < area_yb));
-
-    if (ch >= area.height()) {
-        y_optimal = area.top();
-    }
-
-    return QPointF(x_optimal, y_optimal);
+    const Others others = KWin::others(window, workspace()->stackingOrder());
+    int x, y;
+    Facet::facet_place_smart(size.width(), size.height(), area, others.data(), others.size(), x, y);
+    return QPointF(x, y);
 }
 
 QPointF Workspace::cascadeOffset(const RectF &area) const
@@ -531,47 +355,8 @@ RectF Placement::cascadeIfCovering(const Window *window, const RectF &geometry, 
     const QPointF offset = workspace()->cascadeOffset(area);
     Q_ASSERT(!offset.isNull());
 
-    VirtualDesktop *const desktop = window->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : window->desktops().front();
-
-    RectF possibleGeo = geometry;
-    bool noOverlap = false;
-
-    // cascade until confirmed no total overlap or not enough space to cascade
-    while (!noOverlap) {
-        noOverlap = true;
-        RectF coveredArea;
-        // check current position candidate for overlaps with other windows
-        for (auto l = workspace()->stackingOrder().crbegin(); l != workspace()->stackingOrder().crend(); ++l) {
-            auto other = *l;
-            if (isIrrelevant(other, window, desktop) || !other->frameGeometry().intersects(possibleGeo)) {
-                continue;
-            }
-
-            if (possibleGeo.contains(other->frameGeometry()) && !coveredArea.contains(other->frameGeometry())) {
-                // placed window would completely overlap another window which is not already
-                // covered by other windows: try to cascade it from the topleft of that other
-                // window
-                noOverlap = false;
-                possibleGeo.moveTopLeft(other->pos() + offset);
-                if (possibleGeo.right() > area.right() || possibleGeo.bottom() > area.bottom()) {
-                    // new cascaded geometry would be out of the bounds of the placement area:
-                    // abort the cascading and keep the window in the original position
-                    return geometry;
-                }
-                break;
-            }
-
-            // keep track of the area occupied by other windows as we go from top to bottom
-            // in the stacking order, so we don't need to bother trying to avoid overlap with
-            // windows which are already covered up by other windows anyway
-            coveredArea |= other->frameGeometry();
-            if (coveredArea.contains(area)) {
-                break;
-            }
-        }
-    }
-
-    return possibleGeo;
+    const Others others = KWin::others(window, workspace()->stackingOrder());
+    return Facet::facet_place_cascade(geometry, area, offset.x(), offset.y(), others.data(), others.size());
 }
 
 const char *Placement::policyToString(PlacementPolicy policy)
@@ -799,19 +584,8 @@ qreal Workspace::packPositionLeft(const Window *window, qreal oldX, bool leftEdg
     if (oldX <= newX) {
         return oldX;
     }
-    VirtualDesktop *const desktop = window->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : window->desktops().front();
-    for (auto it = m_windows.constBegin(), end = m_windows.constEnd(); it != end; ++it) {
-        if (isIrrelevant(*it, window, desktop)) {
-            continue;
-        }
-        const qreal x = leftEdge ? (*it)->frameGeometry().right() : (*it)->frameGeometry().left() - 1;
-        if (x > newX && x < oldX
-            && !(window->frameGeometry().top() > (*it)->frameGeometry().bottom() - 1 // they overlap in Y direction
-                 || window->frameGeometry().bottom() - 1 < (*it)->frameGeometry().top())) {
-            newX = x;
-        }
-    }
-    return newX;
+    const Others others = KWin::others(window, m_windows);
+    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Left, oldX, newX, leftEdge);
 }
 
 qreal Workspace::packPositionRight(const Window *window, qreal oldX, bool rightEdge) const
@@ -826,20 +600,8 @@ qreal Workspace::packPositionRight(const Window *window, qreal oldX, bool rightE
     if (oldX >= newX) {
         return oldX;
     }
-    VirtualDesktop *const desktop = window->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : window->desktops().front();
-    for (auto it = m_windows.constBegin(), end = m_windows.constEnd(); it != end; ++it) {
-        if (isIrrelevant(*it, window, desktop)) {
-            continue;
-        }
-        const qreal x = rightEdge ? (*it)->frameGeometry().left() : (*it)->frameGeometry().right() + 1;
-
-        if (x < newX && x > oldX
-            && !(window->frameGeometry().top() > (*it)->frameGeometry().bottom() - 1
-                 || window->frameGeometry().bottom() - 1 < (*it)->frameGeometry().top())) {
-            newX = x;
-        }
-    }
-    return newX;
+    const Others others = KWin::others(window, m_windows);
+    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Right, oldX, newX, rightEdge);
 }
 
 qreal Workspace::packPositionUp(const Window *window, qreal oldY, bool topEdge) const
@@ -854,19 +616,8 @@ qreal Workspace::packPositionUp(const Window *window, qreal oldY, bool topEdge) 
     if (oldY <= newY) {
         return oldY;
     }
-    VirtualDesktop *const desktop = window->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : window->desktops().front();
-    for (auto it = m_windows.constBegin(), end = m_windows.constEnd(); it != end; ++it) {
-        if (isIrrelevant(*it, window, desktop)) {
-            continue;
-        }
-        const qreal y = topEdge ? (*it)->frameGeometry().bottom() : (*it)->frameGeometry().top() - 1;
-        if (y > newY && y < oldY
-            && !(window->frameGeometry().left() > (*it)->frameGeometry().right() - 1 // they overlap in X direction
-                 || window->frameGeometry().right() - 1 < (*it)->frameGeometry().left())) {
-            newY = y;
-        }
-    }
-    return newY;
+    const Others others = KWin::others(window, m_windows);
+    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Up, oldY, newY, topEdge);
 }
 
 qreal Workspace::packPositionDown(const Window *window, qreal oldY, bool bottomEdge) const
@@ -881,19 +632,8 @@ qreal Workspace::packPositionDown(const Window *window, qreal oldY, bool bottomE
     if (oldY >= newY) {
         return oldY;
     }
-    VirtualDesktop *const desktop = window->isOnCurrentDesktop() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : window->desktops().front();
-    for (auto it = m_windows.constBegin(), end = m_windows.constEnd(); it != end; ++it) {
-        if (isIrrelevant(*it, window, desktop)) {
-            continue;
-        }
-        const qreal y = bottomEdge ? (*it)->frameGeometry().top() : (*it)->frameGeometry().bottom() + 1;
-        if (y < newY && y > oldY
-            && !(window->frameGeometry().left() > (*it)->frameGeometry().right() - 1
-                 || window->frameGeometry().right() - 1 < (*it)->frameGeometry().left())) {
-            newY = y;
-        }
-    }
-    return newY;
+    const Others others = KWin::others(window, m_windows);
+    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Down, oldY, newY, bottomEdge);
 }
 
 } // namespace

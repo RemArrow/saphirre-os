@@ -3,18 +3,26 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2017 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
+
+// What fingers mean is decided in Rust, in rust/input. What is left here is QObjects and signals.
+
 #include "gestures.h"
 
-#include <QDebug>
+#include "facet/gestures.h"
 
-#include <cmath>
-#include <functional>
+#include <QVarLengthArray>
 
 namespace KWin
 {
+
+void Facet::RecognizerDeleter::operator()(Recognizer *recognizer) const
+{
+    facet_gestures_free(recognizer);
+}
 
 Gesture::Gesture()
 {
@@ -31,16 +39,7 @@ SwipeGesture::~SwipeGesture() = default;
 
 qreal SwipeGesture::deltaToProgress(const QPointF &delta) const
 {
-    switch (m_direction) {
-    case SwipeDirection::Up:
-    case SwipeDirection::Down:
-        return std::min(std::abs(delta.y()) / s_minimumDelta, 1.0);
-    case SwipeDirection::Left:
-    case SwipeDirection::Right:
-        return std::min(std::abs(delta.x()) / s_minimumDelta, 1.0);
-    default:
-        Q_UNREACHABLE();
-    }
+    return Facet::facet_swipe_progress(m_direction, delta.x(), delta.y());
 }
 
 bool SwipeGesture::minimumDeltaReached(const QPointF &delta) const
@@ -57,7 +56,7 @@ PinchGesture::~PinchGesture() = default;
 
 qreal PinchGesture::scaleDeltaToProgress(const qreal &scaleDelta) const
 {
-    return std::abs(scaleDelta - 1) / s_minimumScaleDelta;
+    return Facet::facet_pinch_progress(scaleDelta);
 }
 
 bool PinchGesture::minimumScaleDeltaReached(const qreal &scaleDelta) const
@@ -67,269 +66,122 @@ bool PinchGesture::minimumScaleDeltaReached(const qreal &scaleDelta) const
 
 GestureRecognizer::GestureRecognizer(QObject *parent)
     : QObject(parent)
+    , m_recognizer(Facet::facet_gestures_new())
 {
 }
 
 GestureRecognizer::~GestureRecognizer() = default;
 
+void GestureRecognizer::add(Gesture *gesture)
+{
+    Q_ASSERT(!m_destroyConnections.contains(gesture));
+    m_destroyConnections.insert(gesture, connect(gesture, &QObject::destroyed, this, [this, gesture]() {
+        remove(gesture);
+    }));
+}
+
+void GestureRecognizer::remove(Gesture *gesture)
+{
+    disconnect(m_destroyConnections.take(gesture));
+    if (Facet::facet_gestures_unregister(m_recognizer.get(), reinterpret_cast<uintptr_t>(gesture))) {
+        Q_EMIT gesture->cancelled();
+    }
+}
+
+int GestureRecognizer::notify(const Facet::GestureEvents &events)
+{
+    // Whoever gets a signal may delete gestures, or call the recognizer again.
+    const QVarLengthArray<Facet::GestureEvent, 8> copy(events.events, events.events + events.len);
+    for (const Facet::GestureEvent &event : copy) {
+        Gesture *gesture = reinterpret_cast<Gesture *>(event.gesture);
+        if (!m_destroyConnections.contains(gesture)) {
+            continue;
+        }
+        switch (event.kind) {
+        case Facet::GestureEventKind::Started:
+            Q_EMIT gesture->started();
+            break;
+        case Facet::GestureEventKind::Triggered:
+            Q_EMIT gesture->triggered();
+            break;
+        case Facet::GestureEventKind::Cancelled:
+            Q_EMIT gesture->cancelled();
+            break;
+        case Facet::GestureEventKind::Progress:
+            if (auto swipe = qobject_cast<SwipeGesture *>(gesture)) {
+                Q_EMIT swipe->progress(event.progress);
+                if (m_destroyConnections.contains(gesture)) {
+                    Q_EMIT swipe->deltaProgress(QPointF(event.x, event.y));
+                }
+            } else if (auto pinch = qobject_cast<PinchGesture *>(gesture)) {
+                Q_EMIT pinch->progress(event.progress);
+            }
+            break;
+        }
+    }
+    return copy.size();
+}
+
 void GestureRecognizer::registerSwipeGesture(KWin::SwipeGesture *gesture)
 {
-    Q_ASSERT(!m_swipeGestures.contains(gesture));
-    auto connection = connect(gesture, &QObject::destroyed, this, std::bind(&GestureRecognizer::unregisterSwipeGesture, this, gesture));
-    m_destroyConnections.insert(gesture, connection);
-    m_swipeGestures << gesture;
+    add(gesture);
+    Facet::facet_gestures_register_swipe(m_recognizer.get(), reinterpret_cast<uintptr_t>(static_cast<Gesture *>(gesture)), gesture->fingerCount(), gesture->direction());
 }
 
 void GestureRecognizer::unregisterSwipeGesture(KWin::SwipeGesture *gesture)
 {
-    auto it = m_destroyConnections.find(gesture);
-    if (it != m_destroyConnections.end()) {
-        disconnect(it.value());
-        m_destroyConnections.erase(it);
-    }
-    m_swipeGestures.removeAll(gesture);
-    if (m_activeSwipeGestures.removeOne(gesture)) {
-        Q_EMIT gesture->cancelled();
-    }
+    remove(gesture);
 }
 
 void GestureRecognizer::registerPinchGesture(KWin::PinchGesture *gesture)
 {
-    Q_ASSERT(!m_pinchGestures.contains(gesture));
-    auto connection = connect(gesture, &QObject::destroyed, this, std::bind(&GestureRecognizer::unregisterPinchGesture, this, gesture));
-    m_destroyConnections.insert(gesture, connection);
-    m_pinchGestures << gesture;
+    add(gesture);
+    Facet::facet_gestures_register_pinch(m_recognizer.get(), reinterpret_cast<uintptr_t>(static_cast<Gesture *>(gesture)), gesture->fingerCount(), gesture->direction());
 }
 
 void GestureRecognizer::unregisterPinchGesture(KWin::PinchGesture *gesture)
 {
-    auto it = m_destroyConnections.find(gesture);
-    if (it != m_destroyConnections.end()) {
-        disconnect(it.value());
-        m_destroyConnections.erase(it);
-    }
-    m_pinchGestures.removeAll(gesture);
-    if (m_activePinchGestures.removeOne(gesture)) {
-        Q_EMIT gesture->cancelled();
-    }
+    remove(gesture);
 }
 
-int GestureRecognizer::startSwipeGesture(uint fingerCount, const QPointF &startPos)
+int GestureRecognizer::startSwipeGesture(uint fingerCount)
 {
-    m_currentFingerCount = fingerCount;
-    if (!m_activeSwipeGestures.isEmpty() || !m_activePinchGestures.isEmpty()) {
-        return 0;
-    }
-    int count = 0;
-    for (SwipeGesture *gesture : std::as_const(m_swipeGestures)) {
-        if (gesture->fingerCount() != fingerCount) {
-            continue;
-        }
-
-        // Only add gestures who's direction aligns with current swipe axis
-        switch (gesture->direction()) {
-        case SwipeDirection::Up:
-        case SwipeDirection::Down:
-            if (m_currentSwipeAxis == Axis::Horizontal) {
-                continue;
-            }
-            break;
-        case SwipeDirection::Left:
-        case SwipeDirection::Right:
-            if (m_currentSwipeAxis == Axis::Vertical) {
-                continue;
-            }
-            break;
-        case SwipeDirection::Invalid:
-            Q_UNREACHABLE();
-        }
-
-        m_activeSwipeGestures << gesture;
-        count++;
-        Q_EMIT gesture->started();
-    }
-    return count;
+    return notify(Facet::facet_gestures_start_swipe(m_recognizer.get(), fingerCount));
 }
 
 void GestureRecognizer::updateSwipeGesture(const QPointF &delta)
 {
-    m_currentDelta += delta;
-
-    SwipeDirection direction; // Overall direction
-    Axis swipeAxis;
-
-    // Pick an axis for gestures so horizontal ones don't change to vertical ones without lifting fingers
-    if (m_currentSwipeAxis == Axis::None) {
-        if (std::abs(m_currentDelta.x()) >= std::abs(m_currentDelta.y())) {
-            swipeAxis = Axis::Horizontal;
-            direction = m_currentDelta.x() < 0 ? SwipeDirection::Left : SwipeDirection::Right;
-        } else {
-            swipeAxis = Axis::Vertical;
-            direction = m_currentDelta.y() < 0 ? SwipeDirection::Up : SwipeDirection::Down;
-        }
-        if (std::abs(m_currentDelta.x()) >= 5 || std::abs(m_currentDelta.y()) >= 5) {
-            // only lock in a direction if the delta is big enough
-            // to prevent accidentally choosing the wrong direction
-            m_currentSwipeAxis = swipeAxis;
-        }
-    } else {
-        swipeAxis = m_currentSwipeAxis;
-    }
-
-    // Find the current swipe direction
-    switch (swipeAxis) {
-    case Axis::Vertical:
-        direction = m_currentDelta.y() < 0 ? SwipeDirection::Up : SwipeDirection::Down;
-        break;
-    case Axis::Horizontal:
-        direction = m_currentDelta.x() < 0 ? SwipeDirection::Left : SwipeDirection::Right;
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
-
-    // Eliminate wrong gestures (takes two iterations)
-    for (int i = 0; i < 2; i++) {
-        if (m_activeSwipeGestures.isEmpty()) {
-            startSwipeGesture(m_currentFingerCount);
-        }
-
-        for (auto it = m_activeSwipeGestures.begin(); it != m_activeSwipeGestures.end();) {
-            auto g = static_cast<SwipeGesture *>(*it);
-
-            if (g->direction() != direction) {
-                Q_EMIT g->cancelled();
-                it = m_activeSwipeGestures.erase(it);
-                continue;
-            }
-
-            it++;
-        }
-    }
-
-    // Send progress update
-    for (SwipeGesture *g : std::as_const(m_activeSwipeGestures)) {
-        Q_EMIT g->progress(g->deltaToProgress(m_currentDelta));
-        Q_EMIT g->deltaProgress(m_currentDelta);
-    }
-}
-
-void GestureRecognizer::cancelActiveGestures()
-{
-    for (auto g : std::as_const(m_activeSwipeGestures)) {
-        Q_EMIT g->cancelled();
-    }
-    for (auto g : std::as_const(m_activePinchGestures)) {
-        Q_EMIT g->cancelled();
-    }
-    m_activeSwipeGestures.clear();
-    m_activePinchGestures.clear();
-    m_currentScale = 0;
-    m_currentDelta = QPointF(0, 0);
-    m_currentSwipeAxis = Axis::None;
+    notify(Facet::facet_gestures_update_swipe(m_recognizer.get(), delta.x(), delta.y()));
 }
 
 void GestureRecognizer::cancelSwipeGesture()
 {
-    cancelActiveGestures();
-    m_currentFingerCount = 0;
-    m_currentDelta = QPointF(0, 0);
-    m_currentSwipeAxis = Axis::None;
+    notify(Facet::facet_gestures_cancel(m_recognizer.get()));
 }
 
 void GestureRecognizer::endSwipeGesture()
 {
-    const QPointF delta = m_currentDelta;
-    for (auto g : std::as_const(m_activeSwipeGestures)) {
-        if (static_cast<SwipeGesture *>(g)->minimumDeltaReached(delta)) {
-            Q_EMIT g->triggered();
-        } else {
-            Q_EMIT g->cancelled();
-        }
-    }
-    m_activeSwipeGestures.clear();
-    m_currentFingerCount = 0;
-    m_currentDelta = QPointF(0, 0);
-    m_currentSwipeAxis = Axis::None;
+    notify(Facet::facet_gestures_end_swipe(m_recognizer.get()));
 }
 
 int GestureRecognizer::startPinchGesture(uint fingerCount)
 {
-    m_currentFingerCount = fingerCount;
-    int count = 0;
-    if (!m_activeSwipeGestures.isEmpty() || !m_activePinchGestures.isEmpty()) {
-        return 0;
-    }
-    for (PinchGesture *gesture : std::as_const(m_pinchGestures)) {
-        if (gesture->fingerCount() != fingerCount) {
-            continue;
-        }
-
-        // direction doesn't matter yet
-        m_activePinchGestures << gesture;
-        count++;
-        Q_EMIT gesture->started();
-    }
-    return count;
+    return notify(Facet::facet_gestures_start_pinch(m_recognizer.get(), fingerCount));
 }
 
 void GestureRecognizer::updatePinchGesture(qreal scale, qreal angleDelta, const QPointF &posDelta)
 {
-    m_currentScale = scale;
-
-    // Determine the direction of the swipe
-    PinchDirection direction;
-    if (scale < 1) {
-        direction = PinchDirection::Contracting;
-    } else {
-        direction = PinchDirection::Expanding;
-    }
-
-    // Eliminate wrong gestures (takes two iterations)
-    for (int i = 0; i < 2; i++) {
-        if (m_activePinchGestures.isEmpty()) {
-            startPinchGesture(m_currentFingerCount);
-        }
-
-        for (auto it = m_activePinchGestures.begin(); it != m_activePinchGestures.end();) {
-            auto g = static_cast<PinchGesture *>(*it);
-
-            if (g->direction() != direction) {
-                Q_EMIT g->cancelled();
-                it = m_activePinchGestures.erase(it);
-                continue;
-            }
-            it++;
-        }
-    }
-
-    for (PinchGesture *g : std::as_const(m_activePinchGestures)) {
-        Q_EMIT g->progress(g->scaleDeltaToProgress(scale));
-    }
+    notify(Facet::facet_gestures_update_pinch(m_recognizer.get(), scale));
 }
 
 void GestureRecognizer::cancelPinchGesture()
 {
-    cancelActiveGestures();
-    m_currentScale = 1;
-    m_currentFingerCount = 0;
-    m_currentSwipeAxis = Axis::None;
+    notify(Facet::facet_gestures_cancel(m_recognizer.get()));
 }
 
-void GestureRecognizer::endPinchGesture() // because fingers up
+void GestureRecognizer::endPinchGesture()
 {
-    for (auto g : std::as_const(m_activePinchGestures)) {
-        if (g->minimumScaleDeltaReached(m_currentScale)) {
-            Q_EMIT g->triggered();
-        } else {
-            Q_EMIT g->cancelled();
-        }
-    }
-    m_activeSwipeGestures.clear();
-    m_activePinchGestures.clear();
-    m_currentScale = 1;
-    m_currentFingerCount = 0;
-    m_currentSwipeAxis = Axis::None;
+    notify(Facet::facet_gestures_end_pinch(m_recognizer.get()));
 }
 
 uint32_t SwipeGesture::fingerCount() const
@@ -360,11 +212,6 @@ PinchDirection PinchGesture::direction() const
 void PinchGesture::setDirection(PinchDirection direction)
 {
     m_direction = direction;
-}
-
-int GestureRecognizer::startSwipeGesture(uint fingerCount)
-{
-    return startSwipeGesture(fingerCount, QPointF());
 }
 
 }

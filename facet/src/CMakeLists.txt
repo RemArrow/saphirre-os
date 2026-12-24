@@ -38,7 +38,6 @@ target_compile_definitions(kwin PUBLIC
 )
 
 target_sources(kwin PRIVATE
-    3rdparty/xcursor.c
     a11ymanager.cpp
     activation.cpp
     appmenu.cpp
@@ -69,7 +68,6 @@ target_sources(kwin PRIVATE
     core/region.cpp
     core/renderbackend.cpp
     core/renderdevice.cpp
-    core/renderjournal.cpp
     core/renderloop.cpp
     core/rendertarget.cpp
     core/renderviewport.cpp
@@ -249,6 +247,10 @@ target_sources(kwin PRIVATE
     xxpipv1integration.cpp
     xxpipv1window.cpp
 )
+
+# The parts that are written in Rust. Only libkwin itself can call these; an effect that needs some links to its own copy.
+target_link_libraries(kwin PRIVATE facet)
+target_link_options(kwin PRIVATE "LINKER:--exclude-libs,libfacet.a")
 
 target_link_libraries(kwin
     PUBLIC
@@ -586,9 +588,7 @@ install(FILES
     core/region.h
     core/renderbackend.h
     core/renderdevice.h
-    core/renderjournal.h
     core/renderloop.h
-    core/renderloop_p.h
     core/rendertarget.h
     core/renderviewport.h
     core/session.h

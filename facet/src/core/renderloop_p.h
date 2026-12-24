@@ -7,9 +7,10 @@
 #pragma once
 
 #include "renderbackend.h"
-#include "renderjournal.h"
 #include "renderloop.h"
 #include "utils/precisetimer.h"
+
+#include "facet/timing.h"
 
 #include <QBasicTimer>
 
@@ -40,13 +41,8 @@ public:
     RenderLoop *const q;
     BackendOutput *const output;
     std::optional<std::fstream> m_debugOutput;
-    std::chrono::nanoseconds lastPresentationTimestamp = std::chrono::nanoseconds::zero();
-    std::chrono::nanoseconds nextPresentationTimestamp = std::chrono::nanoseconds::zero();
-    std::chrono::nanoseconds lastPresentNotBefore = std::chrono::nanoseconds::zero();
-    bool wasTripleBuffering = false;
-    int doubleBufferingCounter = 0;
+    Facet::Schedule schedule;
     PreciseTimer compositeTimer;
-    RenderJournal renderJournal;
     int refreshRate = 60000;
     int pendingFrameCount = 0;
     bool preparingNewFrame = false;

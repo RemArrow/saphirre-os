@@ -5,7 +5,8 @@
 */
 
 #include "utils/xcursorreader.h"
-#include "3rdparty/xcursor.h"
+
+#include "facet/cursor.h"
 
 #include <QFile>
 
@@ -18,44 +19,30 @@ QList<CursorSprite> XCursorReader::load(const QString &filePath, int desiredSize
     if (!file.open(QFile::ReadOnly)) {
         return {};
     }
+    const QByteArray data = file.readAll();
 
-    XcursorFile reader {
-        .closure = &file,
-        .read = [](XcursorFile *file, uint8_t *buffer, int len) -> int {
-            QFile *device = static_cast<QFile *>(file->closure);
-            return device->read(reinterpret_cast<char *>(buffer), len);
-        },
-        .skip = [](XcursorFile *file, long offset) -> XcursorBool {
-            QFile *device = static_cast<QFile *>(file->closure);
-            return device->skip(offset) != -1;
-        },
-        .seek = [](XcursorFile *file, long offset) -> XcursorBool {
-            QFile *device = static_cast<QFile *>(file->closure);
-            return device->seek(offset);
-        },
-    };
+    struct Context
+    {
+        const int desiredSize;
+        QList<CursorSprite> sprites;
+    } context{desiredSize, {}};
 
-    XcursorImages *images = XcursorXcFileLoadImages(&reader, desiredSize * devicePixelRatio);
-    if (!images) {
-        return {};
-    }
+    Facet::facet_cursor_load(reinterpret_cast<const uint8_t *>(data.constData()), data.size(), std::max(0, int(desiredSize * devicePixelRatio)), &context, [](void *opaque, const Facet::CursorImage &source) {
+        auto context = static_cast<Context *>(opaque);
+        const qreal scale = std::max(qreal(1), qreal(source.nominalSize) / context->desiredSize);
+        const QPointF hotspot(source.hotspotX, source.hotspotY);
 
-    QList<CursorSprite> sprites;
-    for (int i = 0; i < images->nimage; ++i) {
-        const XcursorImage *nativeCursorImage = images->images[i];
-        const qreal scale = std::max(qreal(1), qreal(nativeCursorImage->size) / desiredSize);
-        const QPointF hotspot(nativeCursorImage->xhot, nativeCursorImage->yhot);
-        const std::chrono::milliseconds delay(nativeCursorImage->delay);
+        QImage image(source.width, source.height, QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull()) {
+            return;
+        }
+        image.setDevicePixelRatio(scale);
+        Q_ASSERT(size_t(image.sizeInBytes()) == source.bytes);
+        memcpy(image.bits(), source.pixels, source.bytes);
+        context->sprites.append(CursorSprite(image, hotspot / scale, std::chrono::milliseconds(source.delay)));
+    });
 
-        QImage data(nativeCursorImage->width, nativeCursorImage->height, QImage::Format_ARGB32_Premultiplied);
-        data.setDevicePixelRatio(scale);
-        memcpy(data.bits(), nativeCursorImage->pixels, data.sizeInBytes());
-
-        sprites.append(CursorSprite(data, hotspot / scale, delay));
-    }
-
-    XcursorImagesDestroy(images);
-    return sprites;
+    return context.sprites;
 }
 
 } // namespace KWin

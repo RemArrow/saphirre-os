@@ -1,0 +1,10 @@
+[package]
+name = "facet-displays"
+description = "Picks sensible settings for displays"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

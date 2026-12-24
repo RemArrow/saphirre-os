@@ -11,6 +11,9 @@
 #include "brightnessdevice.h"
 #include "iccprofile.h"
 #include "outputconfiguration.h"
+#include "regionbridge.h"
+
+#include "facet/transform.h"
 
 #include <KConfigGroup>
 #include <KLocalizedString>
@@ -214,250 +217,71 @@ OutputTransform::Kind OutputTransform::kind() const
 
 OutputTransform OutputTransform::inverted() const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-        return Kind::Normal;
-    case Kind::Rotate90:
-        return Kind::Rotate270;
-    case Kind::Rotate180:
-        return Kind::Rotate180;
-    case Kind::Rotate270:
-        return Kind::Rotate90;
-    case Kind::FlipX:
-    case Kind::FlipX90:
-    case Kind::FlipX180:
-    case Kind::FlipX270:
-        return m_kind; // inverse transform of a flip transform is itself
-    }
-
-    Q_UNREACHABLE();
+    return Facet::facet_transform_inverted(m_kind);
 }
 
 RectF OutputTransform::map(const RectF &rect, const QSizeF &bounds) const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-        return rect;
-    case Kind::Rotate90:
-        return RectF(QPointF(rect.top(), bounds.width() - rect.right()),
-                     QPointF(rect.bottom(), bounds.width() - rect.left()));
-    case Kind::Rotate180:
-        return RectF(QPointF(bounds.width() - rect.right(), bounds.height() - rect.bottom()),
-                     QPointF(bounds.width() - rect.left(), bounds.height() - rect.top()));
-    case Kind::Rotate270:
-        return RectF(QPointF(bounds.height() - rect.bottom(), rect.left()),
-                     QPointF(bounds.height() - rect.top(), rect.right()));
-    case Kind::FlipX:
-        return RectF(QPointF(bounds.width() - rect.right(), rect.top()),
-                     QPointF(bounds.width() - rect.left(), rect.bottom()));
-    case Kind::FlipX90:
-        return RectF(QPointF(rect.top(), rect.left()),
-                     QPointF(rect.bottom(), rect.right()));
-    case Kind::FlipX180:
-        return RectF(QPointF(rect.left(), bounds.height() - rect.bottom()),
-                     QPointF(rect.right(), bounds.height() - rect.top()));
-    case Kind::FlipX270:
-        return RectF(QPointF(bounds.height() - rect.bottom(), bounds.width() - rect.right()),
-                     QPointF(bounds.height() - rect.top(), bounds.width() - rect.left()));
-    default:
-        Q_UNREACHABLE();
-    }
+    return Facet::facet_transform_rectf(m_kind, rect, bounds.width(), bounds.height());
 }
 
 Rect OutputTransform::map(const Rect &rect, const QSize &bounds) const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-        return rect;
-    case Kind::Rotate90:
-        return Rect(QPoint(rect.top(), bounds.width() - rect.right()),
-                    QPoint(rect.bottom(), bounds.width() - rect.left()));
-    case Kind::Rotate180:
-        return Rect(QPoint(bounds.width() - rect.right(), bounds.height() - rect.bottom()),
-                    QPoint(bounds.width() - rect.left(), bounds.height() - rect.top()));
-    case Kind::Rotate270:
-        return Rect(QPoint(bounds.height() - rect.bottom(), rect.left()),
-                    QPoint(bounds.height() - rect.top(), rect.right()));
-    case Kind::FlipX:
-        return Rect(QPoint(bounds.width() - rect.right(), rect.top()),
-                    QPoint(bounds.width() - rect.left(), rect.bottom()));
-    case Kind::FlipX90:
-        return Rect(QPoint(rect.top(), rect.left()),
-                    QPoint(rect.bottom(), rect.right()));
-    case Kind::FlipX180:
-        return Rect(QPoint(rect.left(), bounds.height() - rect.bottom()),
-                    QPoint(rect.right(), bounds.height() - rect.top()));
-    case Kind::FlipX270:
-        return Rect(QPoint(bounds.height() - rect.bottom(), bounds.width() - rect.right()),
-                    QPoint(bounds.height() - rect.top(), bounds.width() - rect.left()));
-    default:
-        Q_UNREACHABLE();
-    }
+    return Facet::facet_transform_rect(m_kind, rect, bounds.width(), bounds.height());
 }
 
 QPointF OutputTransform::map(const QPointF &point, const QSizeF &bounds) const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-        return point;
-    case Kind::Rotate90:
-        return QPointF(point.y(),
-                       bounds.width() - point.x());
-    case Kind::Rotate180:
-        return QPointF(bounds.width() - point.x(),
-                       bounds.height() - point.y());
-    case Kind::Rotate270:
-        return QPointF(bounds.height() - point.y(),
-                       point.x());
-    case Kind::FlipX:
-        return QPointF(bounds.width() - point.x(),
-                       point.y());
-    case Kind::FlipX90:
-        return QPointF(point.y(),
-                       point.x());
-    case Kind::FlipX180:
-        return QPointF(point.x(),
-                       bounds.height() - point.y());
-    case Kind::FlipX270:
-        return QPointF(bounds.height() - point.y(),
-                       bounds.width() - point.x());
-    default:
-        Q_UNREACHABLE();
-    }
+    qreal x = point.x();
+    qreal y = point.y();
+    Facet::facet_transform_pointf(m_kind, x, y, bounds.width(), bounds.height());
+    return QPointF(x, y);
 }
 
 QPoint OutputTransform::map(const QPoint &point, const QSize &bounds) const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-        return point;
-    case Kind::Rotate90:
-        return QPoint(point.y(),
-                      bounds.width() - point.x());
-    case Kind::Rotate180:
-        return QPoint(bounds.width() - point.x(),
-                      bounds.height() - point.y());
-    case Kind::Rotate270:
-        return QPoint(bounds.height() - point.y(),
-                      point.x());
-    case Kind::FlipX:
-        return QPoint(bounds.width() - point.x(),
-                      point.y());
-    case Kind::FlipX90:
-        return QPoint(point.y(),
-                      point.x());
-    case Kind::FlipX180:
-        return QPoint(point.x(),
-                      bounds.height() - point.y());
-    case Kind::FlipX270:
-        return QPoint(bounds.height() - point.y(),
-                      bounds.width() - point.x());
-    default:
-        Q_UNREACHABLE();
-    }
+    int x = point.x();
+    int y = point.y();
+    Facet::facet_transform_point(m_kind, x, y, bounds.width(), bounds.height());
+    return QPoint(x, y);
 }
 
 QSizeF OutputTransform::map(const QSizeF &size) const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-    case Kind::Rotate180:
-    case Kind::FlipX:
-    case Kind::FlipX180:
-        return size;
-    default:
-        return size.transposed();
-    }
+    qreal width = size.width();
+    qreal height = size.height();
+    Facet::facet_transform_sizef(m_kind, width, height);
+    return QSizeF(width, height);
 }
 
 QSize OutputTransform::map(const QSize &size) const
 {
-    switch (m_kind) {
-    case Kind::Normal:
-    case Kind::Rotate180:
-    case Kind::FlipX:
-    case Kind::FlipX180:
-        return size;
-    default:
-        return size.transposed();
-    }
+    int width = size.width();
+    int height = size.height();
+    Facet::facet_transform_size(m_kind, width, height);
+    return QSize(width, height);
 }
 
 OutputTransform OutputTransform::combine(OutputTransform other) const
 {
-    // Combining a rotate-N or flip-N (mirror-x | rotate-N) transform with a rotate-M
-    // transform involves only adding rotation angles:
-    //     rotate-N | rotate-M => rotate-(N + M)
-    //     flip-N | rotate-M => mirror-x | rotate-N | rotate-M
-    //         => mirror-x | rotate-(N + M)
-    //         => flip-(N + M)
-    //
-    // rotate-N | mirror-x is the same as mirror-x | rotate-(360 - N). This can be used
-    // to derive the resulting transform if the other transform flips the x axis
-    //     rotate-N | flip-M => rotate-N | mirror-x | rotate-M
-    //        => mirror-x | rotate-(360 - N + M)
-    //        => flip-(M - N)
-    //     flip-N | flip-M => mirror-x | rotate-N | mirror-x | rotate-M
-    //         => mirror-x | mirror-x | rotate-(360 - N + M)
-    //         => rotate-(360 - N + M)
-    //         => rotate-(M - N)
-    //
-    // The remaining code here relies on the bit pattern of transform enums, i.e. the
-    // lower two bits specify the rotation, the third bit indicates mirroring along the x axis.
-
-    const int flip = (m_kind ^ other.m_kind) & 0x4;
-    int rotate;
-    if (other.m_kind & 0x4) {
-        rotate = (other.m_kind - m_kind) & 0x3;
-    } else {
-        rotate = (m_kind + other.m_kind) & 0x3;
-    }
-    return OutputTransform(Kind(flip | rotate));
+    return Facet::facet_transform_then(m_kind, other.m_kind);
 }
 
 QMatrix4x4 OutputTransform::toMatrix() const
 {
-    QMatrix4x4 matrix;
-    switch (m_kind) {
-    case Kind::Normal:
-        break;
-    case Kind::Rotate90:
-        matrix.rotate(-90, 0, 0, 1);
-        break;
-    case Kind::Rotate180:
-        matrix.rotate(-180, 0, 0, 1);
-        break;
-    case Kind::Rotate270:
-        matrix.rotate(-270, 0, 0, 1);
-        break;
-    case Kind::FlipX:
-        matrix.scale(-1, 1);
-        break;
-    case Kind::FlipX90:
-        matrix.rotate(-90, 0, 0, 1);
-        matrix.scale(-1, 1);
-        break;
-    case Kind::FlipX180:
-        matrix.rotate(-180, 0, 0, 1);
-        matrix.scale(-1, 1);
-        break;
-    case Kind::FlipX270:
-        matrix.rotate(-270, 0, 0, 1);
-        matrix.scale(-1, 1);
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
+    float axes[4];
+    Facet::facet_transform_axes(m_kind, axes);
+    QMatrix4x4 matrix(axes[0], axes[2], 0, 0,
+                      axes[1], axes[3], 0, 0,
+                      0, 0, 1, 0,
+                      0, 0, 0, 1);
+    matrix.optimize();
     return matrix;
 }
 
 Region OutputTransform::map(const Region &region, const QSize &bounds) const
 {
-    Region ret;
-    for (const Rect &rect : region.rects()) {
-        ret |= map(rect, bounds);
-    }
-    return ret;
+    return RegionBridge::take(Facet::facet_transform_region(m_kind, RegionBridge::view(region), bounds.width(), bounds.height()), region, region);
 }
 
 LogicalOutput::LogicalOutput(BackendOutput *backendOutput)

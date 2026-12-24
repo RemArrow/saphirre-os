@@ -486,31 +486,7 @@ public:
     static Region infinite();
 
 private:
-    struct BandRef
-    {
-        qsizetype start = 0;
-        qsizetype end = 0;
-    };
-
-    qsizetype bandByY(int y) const;
-
-    void assignSortedRects(const QList<Rect> &rects);
-    void assignRectsSortedByY(const QList<Rect> &rects);
-    void computeBounds();
-
-    void unite(QSpan<const Rect> left, QSpan<const Rect> right);
-    void subtract(QSpan<const Rect> left, QSpan<const Rect> right);
-    void exclusiveOr(QSpan<const Rect> left, QSpan<const Rect> right);
-    void intersect(QSpan<const Rect> left, QSpan<const Rect> right);
-
-    BandRef sliceBand(QSpan<const Rect> rects, int top, int bottom, const BandRef &previousBand);
-    BandRef mergeBands(QSpan<const Rect> left, QSpan<const Rect> right, int top, int bottom, const BandRef &previousBand);
-    BandRef subtractBands(QSpan<const Rect> left, QSpan<const Rect> right, int top, int bottom, const BandRef &previousBand);
-    BandRef xorBands(QSpan<const Rect> left, QSpan<const Rect> right, int top, int bottom, const BandRef &previousBand);
-    BandRef intersectBands(QSpan<const Rect> left, QSpan<const Rect> right, int top, int bottom, const BandRef &previousBand);
-    BandRef organizeBand(QSpan<const Rect> rects, int top, int bottom, const BandRef &previousBand);
-    BandRef coalesceBands(const BandRef &previous, const BandRef &current);
-    void appendRects(QSpan<const Rect> rects);
+    friend struct RegionBridge;
 
     QList<Rect> m_rects;
     Rect m_bounds;
@@ -1006,31 +982,7 @@ public:
     static RegionF infinite();
 
 private:
-    struct BandRef
-    {
-        qsizetype start = 0;
-        qsizetype end = 0;
-    };
-
-    qsizetype bandByY(qreal y) const;
-
-    void assignSortedRects(const QList<RectF> &rects);
-    void assignRectsSortedByY(const QList<RectF> &rects);
-    void computeBounds();
-
-    void unite(QSpan<const RectF> left, QSpan<const RectF> right);
-    void subtract(QSpan<const RectF> left, QSpan<const RectF> right);
-    void exclusiveOr(QSpan<const RectF> left, QSpan<const RectF> right);
-    void intersect(QSpan<const RectF> left, QSpan<const RectF> right);
-
-    BandRef sliceBand(QSpan<const RectF> rects, qreal top, qreal bottom, const BandRef &previousBand);
-    BandRef mergeBands(QSpan<const RectF> left, QSpan<const RectF> right, qreal top, qreal bottom, const BandRef &previousBand);
-    BandRef subtractBands(QSpan<const RectF> left, QSpan<const RectF> right, qreal top, qreal bottom, const BandRef &previousBand);
-    BandRef xorBands(QSpan<const RectF> left, QSpan<const RectF> right, qreal top, qreal bottom, const BandRef &previousBand);
-    BandRef intersectBands(QSpan<const RectF> left, QSpan<const RectF> right, qreal top, qreal bottom, const BandRef &previousBand);
-    BandRef organizeBand(QSpan<const RectF> rects, qreal top, qreal bottom, const BandRef &previousBand);
-    BandRef coalesceBands(const BandRef &previous, const BandRef &current);
-    void appendRects(QSpan<const RectF> rects);
+    friend struct RegionBridge;
 
     QList<RectF> m_rects;
     RectF m_bounds;

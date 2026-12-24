@@ -8,8 +8,8 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "nightlightmanager.h"
-#include "3rdparty/colortemperature.h"
 #include "core/backendoutput.h"
+#include "core/colorspace.h"
 #include "core/outputbackend.h"
 #include "core/session.h"
 #include "main.h"
@@ -522,7 +522,7 @@ void NightLightManager::commitGammaRamps(int temperature)
 {
     // TODO this list should ideally be filtered by workspace
     const QList<BackendOutput *> outputs = kwinApp()->outputBackend()->outputs();
-    const QVector3D rgbFactors = sampleColorTemperature(temperature);
+    const QVector3D rgbFactors = nightLightFactors(temperature);
     for (BackendOutput *output : outputs) {
         output->setChannelFactors(rgbFactors);
     }
