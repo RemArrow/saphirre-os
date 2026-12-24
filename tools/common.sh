@@ -24,7 +24,7 @@ spare_the_rest() {
   echo 1000 > /proc/self/oom_score_adj || true
   grep -q saphirre.slice /proc/self/cgroup && return
   systemctl --user set-property --runtime saphirre.slice MemoryMax="${SAPHIRRE_MEMORY:-40%}" 2>/dev/null || return 0
-  exec systemd-run --user --scope --quiet --collect --slice=saphirre.slice "$@"
+  exec systemd-run --user --scope --quiet --collect --expand-environment=no --slice=saphirre.slice "$@"
 }
 die() { printf '\e[1;31merror:\e[0m %s\n' "$*" >&2; exit 1; }
 
