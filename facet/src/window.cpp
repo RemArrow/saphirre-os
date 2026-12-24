@@ -1133,46 +1133,15 @@ void Window::updateInteractiveMoveResize(const QPointF &global, Qt::KeyboardModi
 
         nextMoveResizeGeom = nextInteractiveResizeGeometry(global);
         if (nextMoveResizeGeom != currentMoveResizeGeom) {
-            if (m_tile && !m_tile->supportsResizeGravity(gravity)) {
-                setGeometryRestore(nextMoveResizeGeom);
+            // Here the tile, if there is one, can't be resized in this direction.
+            const auto step = Facet::facet_drag_resize_step(nextMoveResizeGeom, geometryRestore(), m_tile, requestedMaximizeMode(), gravity);
+            if (step.hold == Facet::Hold::Tile) {
+                setGeometryRestore(step.free);
                 setQuickTileModeAtCurrentPosition(QuickTileFlag::None);
                 return;
-            }
-
-            if (requestedMaximizeMode() != MaximizeRestore) {
-                switch (interactiveMoveResizeGravity()) {
-                case Gravity::Left:
-                case Gravity::Right:
-                    // Quit maximized horizontally state if the window is resized horizontally.
-                    if (requestedMaximizeMode() & MaximizeHorizontal) {
-                        RectF originalGeometry = geometryRestore();
-                        originalGeometry.setLeft(nextMoveResizeGeom.left());
-                        originalGeometry.setRight(nextMoveResizeGeom.right());
-                        maximize(requestedMaximizeMode() ^ MaximizeHorizontal, originalGeometry);
-                        return;
-                    }
-                    break;
-                case Gravity::Top:
-                case Gravity::Bottom:
-                    // Quit maximized vertically state if the window is resized vertically.
-                    if (requestedMaximizeMode() & MaximizeVertical) {
-                        RectF originalGeometry = geometryRestore();
-                        originalGeometry.setTop(nextMoveResizeGeom.top());
-                        originalGeometry.setBottom(nextMoveResizeGeom.bottom());
-                        maximize(requestedMaximizeMode() ^ MaximizeVertical, originalGeometry);
-                        return;
-                    }
-                    break;
-                case Gravity::TopLeft:
-                case Gravity::BottomLeft:
-                case Gravity::TopRight:
-                case Gravity::BottomRight:
-                    // Quit the maximized mode if the window is resized by dragging one of its corners.
-                    maximize(MaximizeRestore, nextMoveResizeGeom);
-                    return;
-                default:
-                    Q_UNREACHABLE();
-                }
+            } else if (step.hold == Facet::Hold::Maximized) {
+                maximize(MaximizeMode(step.maximized), step.free);
+                return;
             }
 
             doInteractiveResizeSync(nextMoveResizeGeom);
@@ -1187,20 +1156,12 @@ void Window::updateInteractiveMoveResize(const QPointF &global, Qt::KeyboardModi
 
         if (nextMoveResizeGeom != currentMoveResizeGeom) {
             if (!isRequestedFullScreen()) {
-                if (maximizeMode() != MaximizeRestore) {
-                    if (maximizeMode() & MaximizeHorizontal) {
-                        if (nextMoveResizeGeom.x() != currentMoveResizeGeom.x() || nextMoveResizeGeom.width() != currentMoveResizeGeom.width()) {
-                            maximize(MaximizeRestore);
-                            return;
-                        }
-                    }
-                    if (maximizeMode() & MaximizeVertical) {
-                        if (nextMoveResizeGeom.y() != currentMoveResizeGeom.y() || nextMoveResizeGeom.height() != currentMoveResizeGeom.height()) {
-                            maximize(MaximizeRestore);
-                            return;
-                        }
-                    }
-                } else if (quickTileMode() != QuickTileMode(QuickTileFlag::None)) {
+                const bool tiled = quickTileMode() != QuickTileMode(QuickTileFlag::None);
+                const auto hold = Facet::facet_drag_move_step(currentMoveResizeGeom, nextMoveResizeGeom, tiled, maximizeMode());
+                if (hold == Facet::Hold::Maximized) {
+                    maximize(MaximizeRestore);
+                    return;
+                } else if (hold == Facet::Hold::Tile) {
                     setQuickTileModeAtCurrentPosition(QuickTileFlag::None);
                     return;
                 }
@@ -1820,21 +1781,9 @@ bool Window::performMousePressCommand(Options::MouseCommand cmd, const QPointF &
         setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers());
         const QPointF moveOffset = QPointF(globalPos.x() - x(), globalPos.y() - y()); // map from global
         setInteractiveMoveOffset(QPointF(moveOffset.x() / width(), moveOffset.y() / height()));
-        int x = moveOffset.x(), y = moveOffset.y();
-        bool left = x < width() / 3;
-        bool right = x >= 2 * width() / 3;
-        bool top = y < height() / 3;
-        bool bot = y >= 2 * height() / 3;
-        Gravity gravity;
-        if (top) {
-            gravity = left ? Gravity::TopLeft : (right ? Gravity::TopRight : Gravity::Top);
-        } else if (bot) {
-            gravity = left ? Gravity::BottomLeft : (right ? Gravity::BottomRight : Gravity::Bottom);
-        } else {
-            gravity = (x < width() / 2) ? Gravity::Left : Gravity::Right;
-        }
-        setInteractiveMoveResizeGravity(gravity);
-        setUnrestrictedInteractiveMoveResize((cmd == Options::MouseUnrestrictedResize));
+        setInteractiveMoveResizeGravity(Facet::facet_drag_grip(moveOffset, size()));
+        // KWin's original forgets the first one, so windows kept to the screen although the setting says otherwise.
+        setUnrestrictedInteractiveMoveResize(cmd == Options::MouseActivateRaiseAndUnrestrictedResize || cmd == Options::MouseUnrestrictedResize);
         if (!startInteractiveMoveResize()) {
             setInteractiveMoveResizePointerButtonDown(false);
         }

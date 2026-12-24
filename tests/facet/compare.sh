@@ -87,8 +87,7 @@ case $name in
     git -C "$ROOT" show "$original:facet/src/effect/animationeffect.cpp" > "$out/original/animationeffect.cpp"
     functions='/^#define RELATIVE_XY/,/^ .*meta))}/p; /^static [a-zA-Z0-9_: ]* \(known\|change\|running\|xCoord\|yCoord\|fixOvershoot\)(/,/^}/p; /^static inline float geometryCompensation(/,/^}/p
       /^[a-z]* AnimationEffect::\(validate\|metaData\|setMetaData\|clipRect\|interpolated\|progress\|paintWindow\|updateLayerRepaints\)(/,/^}/p; /^Rect AnimationEffect::clipRect(/,/^}/p'
-    # The correction that is explained at the top of animate.cpp.
-    sed -n "$functions" "$out/original/animationeffect.cpp" | sed '/::updateLayerRepaints()/,/^}/s/if (!anim.isOneDimensional()) {/if (true) {/' > "$out/animate-old.inc"
+    sed -n "$functions" "$out/original/animationeffect.cpp" > "$out/animate-old.inc"
     sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/animate-new.inc" ;;
   fold)
     sed -n '/^    static double interpolate(/,/^    }/p' "$ours/effect/effect.h" > "$out/interpolate.inc"
@@ -124,6 +123,8 @@ case $name in
       sed '/^#/d; /^namespace KWin$/,+1d; /^} .. namespace/d' "$dir"/motionmanager.{h,cpp} > "$out/motion-$side.inc"
       sed -n '/^[A-Za-z]* SlideBackEffect::\(windowRaised\|getSlideDestination\|isWindowUsable\|intersects\|getModalGroupGeometry\)(/,/^}/p' "$dir/slideback.cpp" >> "$out/slideback-$side.inc"
     done ;;
+  endings)
+    sed -n '/^bool AnimationEffect::cancel(/,/^}/p; /^void AnimationEffect::postPaintScreen(/,/^}/p; /^void AnimationEffect::_windowDeleted(/,/^}/p' "$ours/effect/animationeffect.cpp" > "$out/endings-new.inc" ;;
   lamp)
     itemgeometry
     new="core/rect.cpp core/region.cpp" here=quads-new.cpp
@@ -155,6 +156,21 @@ case $name in
     functions='/^static bool canSnap/,/^RectF Workspace::adjustWindowSize/{/^RectF/!p}; /^RectF Workspace::adjustWindowSize/,/^}/p'
     sed -n "$functions" "$out/original/workspace.cpp" > "$out/snapping-old.inc"
     sed -n "$functions" "$ours/workspace.cpp" > "$out/snapping-new.inc" ;;
+  steps)
+    new="core/rect.cpp utils/gravity.cpp"
+    git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
+    { echo 'struct Options {'; sed -n '/^    enum MouseCommand/,/^    };/p' "$ours/options.h"; echo '    bool focusPolicyIsReasonable() const { return true; }
+    bool isClickRaise() const { return true; } };
+static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.inc"
+    functions='/^void Window::updateInteractiveMoveResize(/,/^}/p; /^bool Window::performMousePressCommand(/,/^}/p'
+    sed -n "$functions" "$out/original/window.cpp" > "$out/steps-old.inc"
+    sed -n "$functions" "$ours/window.cpp" > "$out/steps-new.inc" ;;
+  permission)
+    for file in activation x11window; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    functions='/^bool Workspace::allowFullClientRaising(/,/^}/p; /^static bool coversScreenOf(/,/^}/p; /^static bool answersLastInteraction(/,/^}/p
+      /^bool Workspace::mayActivate(/,/^}/p; /^bool Workspace::mayActivateOnMap(/,/^}/p; /^bool X11Window::allowWindowActivation(/,/^}/p'
+    sed -n "$functions" "$out"/original/{activation,x11window}.cpp > "$out/permission-old.inc"
+    sed -n "$functions" "$ours"/{activation,x11window}.cpp > "$out/permission-new.inc" ;;
   stacking)
     for file in workspace layers; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
     functions='/^void Workspace::constrain(/,/^}/p; /^void Workspace::unconstrain(/,/^}/p; /^void Workspace::removeFromStack(/,/^}/p
@@ -185,6 +201,13 @@ case $name in
       /^std::shared_ptr<OutputMode> OutputConfigurationStore::chooseMode(/,/^}/p; /^double OutputConfigurationStore::chooseScale(/,/^}/p'
     sed -n "$functions" "$out/original/outputconfigurationstore.cpp" > "$out/displays-old.inc"
     sed -n "$functions" "$ours/outputconfigurationstore.cpp" > "$out/displays-new.inc" ;;
+  screens)
+    new=core/rect.cpp
+    for file in workspace placementtracker; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    functions='/^LogicalOutput \*Workspace::findOutput(LogicalOutput \*reference, Direction/,/^}/p; /^PlacementTracker::WindowData PlacementTracker::dataForWindow(/,/^}/p; /^void PlacementTracker::restore(/,/^}/p'
+    sed -n '/^    struct WindowData/,/^    };/p' "$ours/placementtracker.h" > "$out/screens-data.inc"
+    sed -n "$functions" "$out"/original/{workspace,placementtracker}.cpp > "$out/screens-old.inc"
+    sed -n "$functions" "$ours"/{workspace,placementtracker}.cpp > "$out/screens-new.inc" ;;
   quads)
     itemgeometry
     git -C "$ROOT" show "$original:facet/src/scene/itemgeometry.cpp" > "$out/original/itemgeometry.cpp"

@@ -19,6 +19,7 @@
 #include "cursor.h"
 #include "decorations/decoratedwindow.h"
 #include "decorations/decorationbridge.h"
+#include "facet/policy.h"
 #include "focuschain.h"
 #include "group.h"
 #include "killprompt.h"
@@ -4158,7 +4159,6 @@ void X11Window::updateUrgency()
 // focus_in -> the window got FocusIn event
 bool X11Window::allowWindowActivation(xcb_timestamp_t time)
 {
-    auto window = this;
     // options->focusStealingPreventionLevel :
     // 0 - none    - old KWin behaviour, new windows always get focus
     // 1 - low     - focus stealing prevention is applied normally, when unsure, activation is allowed
@@ -4168,68 +4168,19 @@ bool X11Window::allowWindowActivation(xcb_timestamp_t time)
     //              or when no window is currently active
     // 4 - extreme - no window gets focus without user intervention
     if (time == -1U) {
-        time = window->userTime();
+        time = userTime();
     }
-    const FocusStealingPreventionLevel level = window->rules()->checkFSP(options->focusStealingPreventionLevel());
-    if (workspace()->sessionManager()->state() == SessionState::Saving && level <= FocusStealingPreventionLevel::Medium) { // <= normal
-        return true;
+    const Facet::Claim claim{rules()->checkFSP(options->focusStealingPreventionLevel()), time, workspace()->sessionManager()->state() == SessionState::Saving};
+    if (time == 0 && !rules()->checkAcceptFocus(false)) { // explicitly asked not to get focus
+        return claim.saving && claim.level <= FocusStealingPreventionLevel::Medium;
     }
-    Window *ac = workspace()->activeWindow();
-    if (time == 0) { // explicitly asked not to get focus
-        if (!window->rules()->checkAcceptFocus(false)) {
-            return false;
-        }
+    const Window *active = workspace()->activeWindow();
+    if (!active) {
+        return Facet::facet_permission_focus(claim, nullptr);
     }
-    const FocusStealingPreventionLevel protection = ac ? ac->rules()->checkFPP(FocusStealingPreventionLevel::Medium) : FocusStealingPreventionLevel::None;
-
-    // stealing is unconditionally allowed (NETWM behavior)
-    if (level == FocusStealingPreventionLevel::None || protection == FocusStealingPreventionLevel::None) {
-        return true;
-    }
-
-    // The active window "grabs" the focus or stealing is generally forbidden
-    if (level == FocusStealingPreventionLevel::Extreme || protection == FocusStealingPreventionLevel::Extreme) {
-        return false;
-    }
-
-    // No active window, it's ok to pass focus
-    // NOTICE that extreme protection needs to be handled before to allow protection on unmanged windows
-    if (ac == nullptr || ac->isDesktop()) {
-        qCDebug(KWIN_CORE) << "Activation: No window active, allowing";
-        return true; // no active window -> always allow
-    }
-
-    // TODO window urgency  -> return true?
-
-    // Unconditionally allow intra-window passing around for lower stealing protections
-    // unless the active window has High interest
-    if (Window::belongToSameApplication(window, ac, Window::SameApplicationCheck::RelaxedForActive) && protection < FocusStealingPreventionLevel::High) {
-        qCDebug(KWIN_CORE) << "Activation: Belongs to active application";
-        return true;
-    }
-
-    // High FPS, not intr-window change. Only allow if the active window has only minor interest
-    if (level > FocusStealingPreventionLevel::Medium && protection > FocusStealingPreventionLevel::Low) {
-        return false;
-    }
-
-    if (time == -1U) { // no time known
-        qCDebug(KWIN_CORE) << "Activation: No timestamp at all";
-        // Only allow for Low protection unless active window has High interest in focus
-        if (level < FocusStealingPreventionLevel::Medium && protection < FocusStealingPreventionLevel::High) {
-            return true;
-        }
-        // no timestamp at all, don't activate - because there's also creation timestamp
-        // done on CreateNotify, this case should happen only in case application
-        // maps again already used window, i.e. this won't happen after app startup
-        return false;
-    }
-
-    // Low or medium FSP, usertime comparison is possible
-    const xcb_timestamp_t user_time = ac->userTime();
-    qCDebug(KWIN_CORE) << "Activation, compared:" << window << ":" << time << ":" << user_time
-                       << ":" << (NET::timestampCompare(time, user_time) >= 0);
-    return NET::timestampCompare(time, user_time) >= 0; // time >= user_time
+    const Facet::Holder holder{active->rules()->checkFPP(FocusStealingPreventionLevel::Medium), active->userTime(), active->isDesktop(),
+                               Window::belongToSameApplication(this, active, Window::SameApplicationCheck::RelaxedForActive)};
+    return Facet::facet_permission_focus(claim, &holder);
 }
 
 bool X11Window::allowWindowActivationOnMap(xcb_timestamp_t time)
