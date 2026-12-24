@@ -12,6 +12,7 @@
 namespace KWin
 {
 class VirtualDesktop;
+enum class FocusStealingPreventionLevel;
 
 namespace Facet
 {
@@ -56,6 +57,38 @@ DesktopGrid facet_desktop_layout(unsigned count, unsigned rows);
 // Desktops are counted from 0. The direction has the values of VirtualDesktopManager::Direction.
 int facet_desktop_neighbor(int count, int width, int index, int direction, bool wrap);
 int facet_desktop_swipe(int count, int width, int index, bool horizontal, double offset, bool wrap);
+}
+
+// Who may take the keyboard or come to the front, see rust/policy/src/permission.rs.
+struct Arrival
+{
+    FocusStealingPreventionLevel level;
+    bool child;
+    bool answers;
+    bool expected;
+    bool token;
+    bool program;
+    bool covers;
+};
+struct Claim
+{
+    FocusStealingPreventionLevel level;
+    uint32_t used;
+    bool saving;
+};
+struct Holder
+{
+    FocusStealingPreventionLevel level;
+    uint32_t used;
+    bool desktop;
+    bool related;
+};
+
+extern "C" {
+bool facet_permission_arrival(const Arrival &arrival);
+// The holder may be null.
+bool facet_permission_focus(const Claim &claim, const Holder *holder);
+bool facet_permission_raise(const Claim &claim, const Holder *holder);
 }
 
 }

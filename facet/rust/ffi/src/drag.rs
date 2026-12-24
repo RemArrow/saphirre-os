@@ -3,7 +3,7 @@
 use crate::slice;
 use facet_geometry::{Point, Rect};
 use facet_placement::Gravity;
-use facet_placement::drag::{self, Edges, Size, Target};
+use facet_placement::drag::{self, Edges, Hold, Resize, Size, Target};
 
 #[repr(C)]
 struct Field {
@@ -56,3 +56,14 @@ unsafe extern "C" fn facet_drag_resized(field: &Field, window: &Rect<f64>, gravi
 unsafe extern "C" fn facet_drag_target(x: i32, y: i32, area: &Rect<f64>, others: *const Rect<i32>, len: usize, edges: &Edges) -> Target {
     drag::target(x, y, area, unsafe { slice(others, len) }, edges)
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_drag_grip(at: &Point, window: &Size) -> Gravity { drag::grip(*at, *window) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_drag_resize_step(to: &Rect<f64>, free: &Rect<f64>, tiled: bool, maximized: u8, gravity: Gravity) -> Resize {
+    drag::resize_step(to, free, tiled, maximized, gravity)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_drag_move_step(from: &Rect<f64>, to: &Rect<f64>, tiled: bool, maximized: u8) -> Hold { drag::move_step(from, to, tiled, maximized) }
