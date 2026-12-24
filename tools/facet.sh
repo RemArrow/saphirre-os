@@ -71,12 +71,16 @@ case $what in
       dbus-run-session ctest -E '$skip' --output-on-failure \"\$@\"" "$@"; exit; fi
     skip="$skip|^kwin-($(grep -v '^#' "$ROOT/tests/facet/needs-desktop" | paste -sd'|'))\$"
     # Many of these tests measure time. Those that fail while others run get two more chances on their own.
+    # Repeating needs the same -E, because ctest only remembers their numbers.
     rm -f "$WORK"/facet-tests{,-again}.log
     inside "$prepare
-      dbus-run-session ctest -E '$skip' -j \$(( \$(nproc) / 2 )) --timeout 90 -O /work/facet-tests.log > /dev/null ||
-        dbus-run-session ctest --rerun-failed --repeat until-pass:2 --timeout 90 --output-on-failure -O /work/facet-tests-again.log > /dev/null" || true
+      dbus-run-session ctest -E '$skip' -j \$(( \$(nproc) / 2 )) --timeout 90 --output-on-failure -O /work/facet-tests.log > /dev/null ||
+        dbus-run-session ctest -E '$skip' --rerun-failed --repeat until-pass:2 --timeout 90 --output-on-failure -O /work/facet-tests-again.log > /dev/null" || true
     grep 'tests passed' "$WORK/facet-tests.log" || die "the tests did not run, see .build/facet-tests.log"
-    failed=$({ cat "$WORK/facet-tests-again.log" 2>/dev/null || true; } | sed -n '/^The following tests FAILED/,$s/^\s*[0-9]* - \([^ ]*\) .*/\1/p' | sort)
+    # By name: each one that failed has to show up as passed in the second log.
+    failed=$(sed -n '/^The following tests FAILED/,$s/^\s*[0-9]* - \([^ ]*\) .*/\1/p' "$WORK/facet-tests.log" | while read -r name; do
+      grep -qsE "Test +#[0-9]+: $name \.* +Passed" "$WORK/facet-tests-again.log" && msg "$name needed another try" >&2 || echo "$name"
+    done)
     [[ -z $failed ]] || die "these fail (.build/facet-tests-again.log): $(echo $failed)"
     if [[ -x "$WORK/core/usr/bin/kwin_wayland" ]]; then
       desktop_tests || die "tests that need the desktop fail (.build/facet-tests-desktop.log)"

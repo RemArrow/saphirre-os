@@ -88,10 +88,11 @@ class SlideInterfacePrivate : public QtWaylandServer::org_kde_kwin_slide
 public:
     SlideInterfacePrivate(SlideInterface *_q, wl_resource *resource);
 
-    SlideInterface::Location pendingLocation;
-    SlideInterface::Location currentLocation;
-    uint32_t pendingOffset;
-    uint32_t currentOffset;
+    // What counts until the client says something else: -1 leaves the offset to the compositor.
+    SlideInterface::Location pendingLocation = SlideInterface::Location::Bottom;
+    SlideInterface::Location currentLocation = SlideInterface::Location::Bottom;
+    qint32 pendingOffset = -1;
+    qint32 currentOffset = -1;
     SlideInterface *q;
 
 protected:
