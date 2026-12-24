@@ -67,7 +67,7 @@ class VM:
             main = ROOT / ".build/main"  # see tools/worktree.sh
             VM.lock = open((Path(main.read_text().strip()) if main.exists() else ROOT / ".build") / "heavy.lock", "a+")
             fcntl.flock(VM.lock, fcntl.LOCK_SH)
-        for _ in range(300):
+        for _ in range(1800):  # the test next to it may take this long
             free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) // 1024
             if free > megabytes + 1000:
                 return
