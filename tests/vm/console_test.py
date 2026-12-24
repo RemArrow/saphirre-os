@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Console mode for real: gamescope draws on the machine's display with borrowed graphics, Steam starts, and both ways of changing over work.
+
+  tests/vm/console_test.py [--keep]     --keep leaves the disk for another look (out/vm-disks/console.qcow2)
+
+Uses the disk left by "install_test.py uefi", without changing it. Downloads Steam itself (about 500 MB) from Valve
+and signs in nowhere. Needs a graphics card with Vulkan on this computer.
+"""
+import subprocess, sys, time
+from vm import ROOT, VM
+from install_test import DISKS, PASSWORD, SHOTS, USER, boot_installed, say, vm_args
+
+NAME = "console"
+
+
+def main():
+    args = vm_args("uefi") | {"name": NAME}
+    disk, efi_vars = DISKS / f"{NAME}.qcow2", DISKS / f"{NAME}-vars.fd"
+    disk.unlink(missing_ok=True)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", str(args["disks"][0]), "-F", "qcow2", str(disk)], check=True)
+    efi_vars.write_bytes(args["vars_file"].read_bytes())
+    with VM(**(args | {"disks": [disk], "vars_file": efi_vars}), memory=5120, vulkan=True) as vm:
+        boot_installed(vm, "uefi")
+        shot = lambda what: vm.shot(SHOTS / f"{NAME}-{what}.png")
+        user = lambda command, timeout=20, check=True: vm.run(
+            f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus bash -c '{command}'", timeout, check)
+
+        def until(what, command, timeout=60):
+            end = time.time() + timeout
+            while vm.run(command, check=False) != "yes":
+                if time.time() > end:
+                    shot("failure")
+                    print(vm.run(f"tail -c 2500 /home/{USER}/.local/state/saphirre/console.log; journalctl -b --no-pager -n 40", 30, check=False))
+                    raise AssertionError(f"waited {timeout}s for: {what}")
+                time.sleep(1)
+
+        # Packages that this computer already has don't need the internet.
+        vm.run(f"sed -i '1i CacheServer = {vm.serve(ROOT / '.build/cache/pkg')}' /etc/pacman.d/saphirre-mirrorlist")
+        # Console mode as last built, instead of the one on the disk.
+        newest = max((ROOT / ".build/repo").glob("saphirre-console-*.zst"), key=lambda p: p.stat().st_mtime)
+        vm.run(f"cd /usr/share/saphirre/packages && curl -fsSO {vm.serve(newest.parent)}/{newest.name}")
+        out = vm.run("saphirre-bundle add --noconfirm gaming console 2>&1", 900)
+        vm.run("pacman -Qq saphirre-console steam gamescope lutris", check=True)
+        assert USER in vm.run("getent group gamemode"), "not in the group that lets games ask for more speed"
+        vm.run("pacman -S --noconfirm --needed vulkan-virtio lib32-vulkan-virtio 2>&1", 200)
+        say(NAME, "Gaming and console mode installed")
+
+        # This machine's driver can't hand OpenGL pictures to Vulkan, so OpenGL is made to use Vulkan. Real ones can.
+        vm.run(f"install -d -o {USER} -g {USER} /home/{USER}/.config /home/{USER}/.config/saphirre; echo MESA_LOADER_DRIVER_OVERRIDE=zink > /home/{USER}/.config/saphirre/console.conf")
+
+        # The desktop first, from the login screen.
+        until("the login screen", "pgrep -f [p]lasma-login-greeter >/dev/null && echo yes")
+        time.sleep(8)
+        shot("1-login")
+        vm.type(PASSWORD + "\n")
+        until("the desktop", "pgrep -x plasmashell >/dev/null && echo yes")
+        time.sleep(12)
+        shot("2-desktop")
+        assert vm.run(f"pgrep -u {USER} -fxc '/usr/bin/saphirre-session desktop'") == "1"
+
+        # What people do before Steam: Windows programs, and the tools that make games faster.
+        vm.run("modprobe ntsync")  # loaded at every start from now on
+        games = {
+            "Windows programs": ("wine cmd /c ver 2>/dev/null", "Microsoft Windows"),
+            "quick waiting for Windows games": ("test -w /dev/ntsync && echo yes", "yes"),
+            "game mode": ("gamemoderun sleep 4 & sleep 2; gamemoded -s", "is active"),
+            "performance display": ("mangohud --version", "0."),
+            "Lutris": ("lutris --version", "lutris-"),
+            "Proton outside of Steam": ("umu-run --help | head -1", "umu"),
+            "32-bit graphics drivers": ("ls /usr/share/vulkan/icd.d /usr/lib32 | grep -E 'libvulkan_(radeon|intel|nouveau)' | wc -l", "3"),
+        }
+        for what, (command, want) in games.items():
+            out = user(f"systemd-run --user --quiet --collect --wait --pipe bash -c \"{command}\"", 120, check=False)
+            assert want in out, f"{what}: {out}"
+            say(NAME, f"ok: {what}")
+
+        # Over to console mode through the window that asks.
+        user("systemd-run --user --quiet --collect saphirre-session ask")
+        time.sleep(4)
+        shot("3-question")
+        vm.key("ret")
+        until("the desktop to close", "pgrep -x plasmashell >/dev/null || echo yes")
+        until("gamescope", "pgrep -x gamescope >/dev/null && echo yes")
+        say(NAME, "changed over to console mode, without logging in again")
+        until("Steam's window", "pgrep -f steamwebhelper >/dev/null && echo yes", 600)
+        time.sleep(45)
+        shot("4-steam")
+        print(vm.run(f"grep -iE 'error|warn|selecting|mode' /home/{USER}/.local/state/saphirre/console.log | head -30", check=False))
+
+        # Steam's "Switch to Desktop".
+        user("steamos-session-select plasma", 60)
+        until("Steam to close", "pgrep -x gamescope >/dev/null || echo yes", 60)
+        until("the desktop again", "pgrep -x plasmashell >/dev/null && echo yes")
+        time.sleep(12)
+        shot("5-desktop-again")
+        assert vm.run(f"loginctl list-sessions --no-legend | grep -c ' {USER} .*seat0'") == "1", "logged in a second time"
+        say(NAME, "back on the desktop")
+
+        # Without the graphics driver console mode can't work. People must not end up in front of a black screen.
+        vm.run("mkdir /root/icd; mv /usr/share/vulkan/icd.d/virtio* /root/icd/")
+        user("saphirre-session switch console")
+        until("the desktop to close again", "pgrep -x plasmashell >/dev/null || echo yes")
+        until("the desktop after giving up", "pgrep -x plasmashell >/dev/null && echo yes", 90)
+        time.sleep(14)
+        shot("6-gave-up")
+        say(NAME, "broken console mode ends on the desktop")
+        user("busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout")
+        until("the login screen after logging out", "pgrep -f [p]lasma-login-greeter >/dev/null && echo yes")
+        failed = vm.run("systemctl --failed --no-legend --plain | awk '{print $1}'; coredumpctl --no-legend 2>/dev/null | tail -5", check=False)
+        say(NAME, f"left over: {failed or 'nothing failed'}")
+        vm.run("sync")
+    if "--keep" not in sys.argv:
+        disk.unlink()
+    say(NAME, "PASS")
+
+
+if __name__ == "__main__":
+    main()

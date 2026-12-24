@@ -22,7 +22,10 @@ pub struct Bundle {
     #[serde(default)]
     pub parent: Option<String>,
     pub packages: Vec<String>,
-    /// Commands for tools that aren't in Arch's repos; shown to the person, never run for them.
+    /// Groups the people on this computer need to be in to use it fully.
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// Shown to the person at the end.
     #[serde(default)]
     pub notes: Vec<String>,
 }
@@ -74,6 +77,24 @@ pub fn take_out(added: &mut Added, id: &str, all: &[Bundle]) -> Result<Vec<Strin
     Ok(remove)
 }
 
+/// Who is in the group `name`, from the text of /etc/group.
+fn members(groups: &str, name: &str) -> Vec<String> {
+    let line = groups.lines().find(|l| l.split(':').next() == Some(name));
+    line.and_then(|l| l.split(':').nth(3)).unwrap_or_default().split(',').filter(|m| !m.is_empty()).map(String::from).collect()
+}
+
+/// Everyone who may administer this computer joins the bundle's groups.
+pub fn join_groups(bundle: &Bundle) -> Result<()> {
+    let groups = fs::read_to_string("/etc/group").context("reading /etc/group")?;
+    for g in &bundle.groups {
+        let there = members(&groups, g);
+        for person in members(&groups, "wheel").iter().filter(|p| !there.contains(p)) {
+            crate::run("gpasswd", &["-a", person, g])?;
+        }
+    }
+    Ok(())
+}
+
 /// Graphics driver packages for the PCI devices in this machine.
 pub fn driver_packages(modalias_vendor_ids: &[(String, String)]) -> Vec<&'static str> {
     // Turing (0x1e00) and newer work with NVIDIA's open kernel modules. Older
@@ -113,7 +134,7 @@ mod tests {
     fn b(id: &str, p: &[&str]) -> Bundle {
         Bundle {
             id: id.into(), name: id.into(), detail: String::new(), default: false, parent: None,
-            packages: p.iter().map(|s| s.to_string()).collect(), notes: vec![],
+            packages: p.iter().map(|s| s.to_string()).collect(), groups: vec![], notes: vec![],
         }
     }
 
@@ -131,6 +152,13 @@ mod tests {
         assert_eq!(take_out(&mut added, "gaming", &all).unwrap(), ["steam"]);
         assert_eq!(take_out(&mut added, "dev", &all).unwrap(), ["gdb", "git"]);
         assert!(take_out(&mut added, "dev", &all).is_err());
+    }
+
+    #[test]
+    fn finds_the_people_in_a_group() {
+        let text = "root:x:0:\nwheel:x:998:sam,kim\ngamemode:x:970:\n";
+        assert_eq!(members(text, "wheel"), ["sam", "kim"]);
+        assert!(members(text, "gamemode").is_empty() && members(text, "none").is_empty());
     }
 
     #[test]

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Steam lists the system's update channels with this. There is one.
+echo stable

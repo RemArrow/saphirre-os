@@ -1,0 +1,14 @@
+# Maintainer: RemArrow
+pkgname=saphirre-coding-agents
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fetches Claude Code from its maker the first time you start it"
+arch=(any)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(bash curl saphirre-base)
+conflicts=(claude-code)
+
+package() {
+  install -Dm755 "$startdir/claude" "$pkgdir/usr/bin/claude"
+}

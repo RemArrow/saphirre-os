@@ -1,0 +1,3 @@
+#!/bin/sh
+# Steam looks for firmware updates for its own handheld with this. There are none here.
+exit 0

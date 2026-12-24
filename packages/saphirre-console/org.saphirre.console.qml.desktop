@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Console Mode
+GenericName=Steam for a controller
+Comment=Close the desktop and show Steam on the whole screen, made for a controller
+Exec=saphirre-session ask
+TryExec=gamescope
+Icon=input-gaming
+Categories=Game;
+Keywords=steam;big picture;controller;gamepad;tv;couch;deck;

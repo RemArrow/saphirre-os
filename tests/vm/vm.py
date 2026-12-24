@@ -1,5 +1,5 @@
 """Run Saphirre in a QEMU virtual machine and drive it: serial console, keyboard, mouse, screenshots."""
-import atexit, base64, gzip, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
+import atexit, base64, gzip, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,14 +18,22 @@ class Timeout(Exception):
 class VM:
     current = None  # the one started last
 
-    def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True):
+    def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True, vulkan=False):
+        self.vulkan = vulkan
         self.name, self.dir = name, Path(tempfile.mkdtemp(prefix=f"saphirre-{name}-"))
         self.log = open(OUT / f"vm-{name}.log", "ab")
         self.buffer = ""
         args = ["qemu-system-x86_64", "-name", name, "-enable-kvm", "-cpu", "host", "-smp", str(cpus), "-m", str(memory),
-                "-machine", "q35", "-display", "none", "-device", "virtio-vga,xres=1280,yres=800", "-audio", "none",
+                "-audio", "none",
                 "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd", "-device", "virtio-rng-pci",
                 "-serial", f"unix:{self.dir}/serial,server=on,wait=off", "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off"]
+        if vulkan:
+            # Lends this computer's graphics card to the machine; the guest needs vulkan-virtio.
+            args += ["-machine", "q35,memory-backend=ram", "-object", f"memory-backend-memfd,id=ram,size={memory}M,share=on",
+                     "-display", "egl-headless,rendernode=/dev/dri/renderD128", "-vnc", f"unix:{self.dir}/vnc",
+                     "-device", "virtio-vga-gl,xres=1280,yres=800,blob=true,venus=true,hostmem=2G"]
+        else:
+            args += ["-machine", "q35", "-display", "none", "-device", "virtio-vga,xres=1280,yres=800"]
         args += ["-nic", "user,model=virtio-net-pci" if net else "none"]
         if uefi:
             self.vars = Path(vars_file) if vars_file else self.dir / "vars.fd"
@@ -95,6 +103,13 @@ class VM:
             server.terminate()
             server.wait()
 
+    def serve(self, folder):
+        """Offer a folder of this computer to the machine over HTTP. Returns the address to use inside."""
+        server = subprocess.Popen([sys.executable, "-m", "http.server", "0", "--bind", "127.0.0.1", "-d", str(folder)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=os.environ | {"PYTHONUNBUFFERED": "1"})
+        atexit.register(server.kill)
+        return "http://10.0.2.2:" + re.search(r"port (\d+)", server.stdout.readline())[1]
+
     # --- serial console
     ESCAPES = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[()][A-Z0-9]|[=>])")
 
@@ -148,6 +163,7 @@ class VM:
         self.buffer = ""
         self.send(f"{{ {command}\n}} 2>&1; printf '@@%s@@\\n' $?\n")
         code = self.wait(r"@@(\d+)@@\n", timeout)[1]
+        self.last = int(code)
         if check and code != "0":
             raise RuntimeError(f"{self.name}: {command!r} failed ({code}):\n{self.before}")
         return self.before.strip()
@@ -160,6 +176,9 @@ class VM:
     def shot(self, path):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if self.vulkan:  # QEMU's own screen pictures don't work with a borrowed graphics card
+            vnc_picture(self.dir / "vnc").save(path)
+            return path
         self.qmp("screendump", filename=str(path), format="png")
         return path
 
@@ -201,6 +220,34 @@ class VM:
 
     def __exit__(self, *_):
         self.close()
+
+
+def vnc_picture(path):
+    """One picture of the screen from a VNC server without a password."""
+    from PIL import Image
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(20)
+        s.connect(str(path))
+        f = s.makefile("rb")
+        s.sendall(f.read(12))  # the version, unchanged
+        assert 1 in f.read(f.read(1)[0]), "the VNC server wants a password"
+        s.sendall(b"\1")
+        assert f.read(4) == bytes(4)
+        s.sendall(b"\1")
+        width, height = struct.unpack(">HH", f.read(4))
+        f.read(16)
+        f.read(struct.unpack(">I", f.read(4))[0])
+        # 32 bits per pixel, blue first; plain pixels only; the whole screen.
+        s.sendall(struct.pack(">Bxxx4B3H3Bxxx", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0) + struct.pack(">BxHi", 2, 1, 0))
+        s.sendall(struct.pack(">BB4H", 3, 0, 0, 0, width, height))
+        picture = Image.new("RGB", (width, height))
+        while (kind := f.read(1)[0]) != 0:
+            assert kind == 2, f"unexpected VNC message {kind}"  # 2 is a beep
+        for _ in range(struct.unpack(">xH", f.read(3))[0]):
+            x, y, w, h, encoding = struct.unpack(">4Hi", f.read(12))
+            assert encoding == 0
+            picture.paste(Image.frombytes("RGB", (w, h), f.read(w * h * 4), "raw", "BGRX"), (x, y))
+        return picture
 
 
 def new_disk(path, size="40G"):

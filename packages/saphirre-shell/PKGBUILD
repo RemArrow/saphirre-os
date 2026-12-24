@@ -15,5 +15,5 @@ backup=(etc/xdg/{kcminputrc,kded6rc,kdeglobals,konsolerc,kscreenlockerrc,ksplash
 options=(!debug)
 
 package() {
-  bash "$startdir/install.sh" "$pkgdir" /work/target/release/saphirre-rice
+  bash "$startdir/install.sh" "$pkgdir" /work/target/release
 }

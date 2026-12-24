@@ -37,6 +37,9 @@ fn main() -> Result<()> {
                 let new = bundle::introduced(b, &installed);
                 installed.extend(new.iter().cloned());
                 have.entry(b.id.clone()).or_default().extend(new);
+                if let Err(e) = bundle::join_groups(b) {
+                    eprintln!("warning: {e:#}");
+                }
                 b.notes.iter().for_each(|n| println!("{n}"));
                 bundle::save(&have)
             };
@@ -47,9 +50,15 @@ fn main() -> Result<()> {
                 packages::pacman(&["-U", "--needed"], &files, noconfirm, None)?;
                 here.into_iter().try_for_each(&mut done)?;
             }
-            wanted.extend(online.iter().flat_map(|b| b.packages.clone()));
+            // The others can need both. Ours go last, because they build on what gets downloaded.
+            let (ours, theirs): (Vec<_>, Vec<_>) = online.iter().flat_map(|b| b.packages.clone()).partition(|p| packages::shipped(p).is_some());
+            wanted.extend(theirs);
             if !wanted.is_empty() {
                 packages::update_and_add(&wanted, noconfirm, None)?;
+            }
+            let files: Vec<String> = ours.iter().filter_map(|p| packages::shipped(p)).collect();
+            if !files.is_empty() {
+                packages::pacman(&["-U", "--needed"], &files, noconfirm, None)?;
             }
             online.into_iter().try_for_each(&mut done)?;
         }

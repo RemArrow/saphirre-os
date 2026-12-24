@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Put the whole Saphirre desktop into DEST. Used by the package and by tools/preview.sh.
-#   install.sh DEST [SAPHIRRE-RICE]
+#   install.sh DEST [FOLDER WITH THE PROGRAMS]
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; src="$here/../.."
-dest="$1"; rice="${2:-$src/.build/target/release/saphirre-rice}"
+dest="$1"; programs="${2:-$src/.build/target/release}"; rice="$programs/saphirre-rice"
 share="$dest/usr/share"; qml="$dest/usr/lib/qt6/qml/Saphirre"
 put() { # FROM TO: a folder's contents
   mkdir -p "$2"; cp -rT --no-preserve=ownership "$1" "$2"
 }
-install -Dm755 "$rice" "$dest/usr/bin/saphirre-rice"
+install -Dm755 -t "$dest/usr/bin" "$programs"/saphirre-{rice,session}
+install -Dm644 -t "$share/saphirre" "$here/session/plasma.desktop"
+install -Dm644 -t "$share/libalpm/hooks" "$here/session/50-saphirre-session.hook"
 put "$src/qml/Saphirre/Desktop" "$qml/Desktop"
 put "$here/shell" "$share/plasma/shells/org.saphirre.desktop"
 put "$here/switcher" "$share/kwin/tabbox/org.saphirre.switcher"

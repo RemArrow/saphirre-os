@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/share/wayland-sessions/plasma.desktop
+Target = usr/share/saphirre/plasma.desktop
+
+[Action]
+Description = Setting up the login session...
+When = PostTransaction
+Exec = /usr/bin/install -m644 /usr/share/saphirre/plasma.desktop /usr/share/wayland-sessions/plasma.desktop

@@ -1,0 +1,8 @@
+{
+  "id": "console",
+  "name": "Console mode",
+  "detail": "Steam on the whole screen for a controller; pick it when you log in, or start it from the desktop",
+  "default": false,
+  "parent": "gaming",
+  "packages": ["steam", "gamescope", "mangohud", "saphirre-console"]
+}

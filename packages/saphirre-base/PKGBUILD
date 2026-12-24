@@ -7,7 +7,7 @@ arch=(x86_64)
 url="https://github.com/RemArrow/saphirre-os"
 license=(GPL-3.0-or-later)
 depends=(btrfs-progs coreutils curl efibootmgr gcc-libs limine mkinitcpio plymouth saphirre-branding util-linux zram-generator)
-backup=(etc/mkinitcpio.conf.d/saphirre.conf etc/saphirre/channel)
+backup=(etc/mkinitcpio.conf.d/saphirre.conf etc/npmrc etc/profile.d/saphirre.sh etc/rustup/settings.toml etc/saphirre/channel)
 options=(!debug)
 
 package() {

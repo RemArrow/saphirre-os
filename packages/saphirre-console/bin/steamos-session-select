@@ -1,0 +1,6 @@
+#!/bin/sh
+# Steam runs this for "Switch to Desktop".
+case "${1:-}" in
+  gamescope) exec saphirre-session switch console ;;
+  *) exec saphirre-session switch desktop ;;
+esac

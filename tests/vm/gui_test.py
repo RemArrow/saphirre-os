@@ -67,7 +67,10 @@ def main():
         time.sleep(0.5)
         gui.button("account")
         gui.shot("bundles-before")
-        if not bundles:
+        if bundles:
+            vm.key("tab"), vm.key("spc")  # console mode, underneath Gaming
+            time.sleep(0.5)
+        else:
             untick(gui)
         gui.button("software")
         gui.shot("confirm")
@@ -87,8 +90,10 @@ def main():
         print(vm.run("""mount -o ro,subvol=@ $(blkid -t TYPE=btrfs -o device | head -1) /mnt && cat /mnt/etc/saphirre/bundles.json &&
             ls /mnt/usr/bin/saphirre-rices /mnt/usr/share/plasma/plasmoids; umount /mnt""", 30, check=False))
         if bundles:
-            print(vm.run('''mount -o ro,subvol=@ $(blkid -t TYPE=btrfs -o device | head -1) /mnt && cd /mnt &&
-                ls usr/bin/{steam,lutris,wine,rustup,podman,go,node,nvim,gamescope}; head -c 300 etc/saphirre/bundles.json; ls var/lib/pacman/local | wc -l; cd /; umount /mnt''', 30, check=False))
+            found = vm.run('''mount -o ro,subvol=@ $(blkid -t TYPE=btrfs -o device | head -1) /mnt && cd /mnt &&
+                ls usr/bin/{steam,lutris,wine,rustup,podman,go,node,nvim,gamescope,steamos-session-select}; grep '"[a-z-]*": ' etc/saphirre/bundles.json; grep gamemode etc/group; ls var/lib/pacman/local | wc -l; cd /; umount /mnt''', 30)
+            print(found)
+            assert all(f'"{b}"' in found for b in ("gaming", "console", "dev", "rices")) and ":sam" in found
     with VM(**args) as vm:
         gui = Gui(vm)
         gui.n = 20

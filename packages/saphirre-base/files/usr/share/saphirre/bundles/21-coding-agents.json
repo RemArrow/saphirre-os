@@ -4,6 +4,6 @@
   "detail": "AI coding tools for the terminal; you sign in with your own account",
   "default": false,
   "parent": "dev",
-  "packages": ["nodejs", "npm"],
-  "notes": ["To finish, run: npm install -g @anthropic-ai/claude-code @openai/codex"]
+  "packages": ["openai-codex", "saphirre-coding-agents"],
+  "notes": ["Type claude or codex in a terminal to start. Claude Code is downloaded the first time."]
 }

@@ -1,0 +1,14 @@
+# Maintainer: RemArrow
+pkgname=saphirre-console
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Console mode for Saphirre OS: Steam on the whole screen, made for a controller"
+arch=(any)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(gamescope mangohud qt6-declarative saphirre-shell steam)
+conflicts=(gamescope-session-steam-git)
+
+package() {
+  bash "$startdir/install.sh" "$pkgdir"
+}

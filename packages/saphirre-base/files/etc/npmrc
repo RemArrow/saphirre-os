@@ -1,0 +1,2 @@
+# "npm install -g" goes into your own folder, so it needs no sudo and can't break system files.
+prefix=${HOME}/.local

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Console mode
+Comment=Steam on the whole screen, made for a controller
+Exec=/usr/bin/saphirre-session console
+TryExec=/usr/bin/gamescope
+DesktopNames=gamescope

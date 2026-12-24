@@ -1,0 +1,3 @@
+# Used until you pick a toolchain with "rustup default". It is downloaded when you first run cargo.
+version = "12"
+default_toolchain = "stable"

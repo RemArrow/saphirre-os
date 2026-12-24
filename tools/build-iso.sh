@@ -62,7 +62,7 @@ if [[ "$(cat "$WORK/base.key" 2>/dev/null)" != "$base_key" ]]; then
   echo "$base_key" > "$WORK/base.key"
 fi
 
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/{saphirre-{base,branding,facet,shell,rices,pip},paru}-*.zst)-$LEVEL"
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/{saphirre-{base,branding,facet,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '
@@ -70,7 +70,7 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     # The 4 says yes to replacing kwin.
     add --ask 4 saphirre-base saphirre-branding saphirre-facet saphirre-shell paru
     # Optional, and small: ticked in the installer or added later, both without internet.
-    install -Dm644 -t $R/usr/share/saphirre/packages /work/repo/saphirre-{rices,pip}-*.pkg.tar.zst
+    install -Dm644 -t $R/usr/share/saphirre/packages /work/repo/saphirre-{rices,pip,console,coding-agents}-*.pkg.tar.zst
     install -m644 /src/iso/pacman.conf $R/etc/pacman.conf
     install -m644 /work/mirrorlist $R/etc/pacman.d/saphirre-mirrorlist
     printf "[Daemon]\nTheme=saphirre\n" > $R/etc/plymouth/plymouthd.conf

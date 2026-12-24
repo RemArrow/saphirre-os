@@ -1,0 +1,4 @@
+#!/bin/sh
+# Steam asks this whether the system has an update. 7 means no: updates are made on the desktop,
+# with a snapshot to go back to.
+exit 7
