@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="petName" type="String"><default>Pip</default></entry>
+    <entry name="roamWidth" type="Int"><default>280</default></entry>
+    <entry name="bodyColor" type="String"><default></default></entry>
+    <entry name="hat" type="String"><default>auto</default></entry>
+    <entry name="seasonal" type="Bool"><default>true</default></entry>
+    <entry name="reactToMusic" type="Bool"><default>true</default></entry>
+    <entry name="xp" type="Int"><default>0</default></entry>
+    <entry name="fullness" type="Double"><default>60</default></entry>
+    <entry name="fedAt" type="Double"><default>0</default></entry>
+    <entry name="souvenirs" type="Int"><default>0</default></entry>
+    <entry name="clingy" type="Double"><default>0</default></entry>
+    <entry name="hyper" type="Double"><default>0</default></entry>
+    <entry name="lazy" type="Double"><default>0</default></entry>
+    <entry name="traitAt" type="Double"><default>0</default></entry>
+    <entry name="collection" type="String"><default></default></entry>
+    <entry name="diary" type="String"><default></default></entry>
+    <entry name="today" type="String"><default></default></entry>
+    <entry name="look" type="String"><default>pup</default></entry>
+    <entry name="garden" type="String"><default></default></entry>
+    <entry name="gardenAt" type="Double"><default>0</default></entry>
+    <entry name="seeds" type="Int"><default>1</default></entry>
+    <entry name="strayTrust" type="Int"><default>0</default></entry>
+    <entry name="strayDay" type="String"><default></default></entry>
+    <entry name="cookieOut" type="Bool"><default>false</default></entry>
+    <entry name="costume" type="String"><default></default></entry>
+    <entry name="eggAt" type="Double"><default>0</default></entry>
+    <entry name="eggDay" type="String"><default></default></entry>
+    <entry name="eggDays" type="Int"><default>0</default></entry>
+    <entry name="dragon" type="Bool"><default>false</default></entry>
+    <entry name="nyYear" type="Int"><default>0</default></entry>
+  </group>
+</kcfg>

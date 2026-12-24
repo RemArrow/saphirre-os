@@ -73,12 +73,12 @@ pub fn write(rice: &Rice, name: &str, out: &mut Out) -> Result<()> {
     let align = match m.window.title_align { Align::Left => "Left", Align::Center => "Center", Align::Right => "Right" };
     let edge = 4.0 + border;
     out.put(&format!("{dir}/{name}rc"), format!("[General]\nActiveTextColor={}\nInactiveTextColor={}\nTitleAlignment={align}\n\
-        TitleVerticalAlignment=Center\nAnimation=100\nDecorationPosition=0\n\n[Layout]\n\
+        TitleVerticalAlignment=Center\nAnimation={}\nDecorationPosition=0\n\n[Layout]\n\
         BorderLeft={border}\nBorderRight={border}\nBorderBottom={border}\nTitleEdgeTop=0\nTitleEdgeBottom=0\nTitleEdgeLeft={edge}\nTitleEdgeRight={edge}\n\
         TitleEdgeTopMaximized=0\nTitleEdgeBottomMaximized=0\nTitleEdgeLeftMaximized=4\nTitleEdgeRightMaximized=4\n\
         TitleBorderLeft=8\nTitleBorderRight=8\nTitleHeight={height}\n\
         ButtonWidth={side}\nButtonHeight={side}\nButtonSpacing=2\nButtonMarginTop={}\nButtonMarginTopMaximized={}\nExplicitButtonSpacer=8\n\
         PaddingTop={REACH}\nPaddingRight={REACH}\nPaddingBottom={REACH}\nPaddingLeft={REACH}\n",
-        c.text.kde(), c.muted.kde(), (height - side) / 2.0, (height - side) / 2.0).as_bytes())?;
+        c.text.kde(), c.muted.kde(), if m.motion.speed == 0.0 { 0.0 } else { (100.0 / m.motion.speed).round() }, (height - side) / 2.0, (height - side) / 2.0).as_bytes())?;
     out.put(&format!("{dir}/metadata.desktop"), format!("[Desktop Entry]\nName={}\nComment={}\nX-KDE-PluginInfo-Name={name}\n", m.name, m.description).as_bytes())
 }

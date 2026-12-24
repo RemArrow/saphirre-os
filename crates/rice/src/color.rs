@@ -55,4 +55,9 @@ impl Color {
         let (a, b) = (self.luminance(), other.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
+
+    /// This colour, or as far towards `to` as it takes to be read on `on`.
+    pub fn readable(self, on: Color, to: Color) -> Color {
+        (0..=20).map(|i| self.mix(to, f64::from(i) / 20.0)).find(|c| c.contrast(on) >= 4.5).unwrap_or(to)
+    }
 }

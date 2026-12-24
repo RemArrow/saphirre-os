@@ -57,9 +57,8 @@ pub fn wallpaper(rice: &Rice, name: &str) -> Option<String> {
 fn plugin(widget: &str) -> &str { WIDGETS.iter().find(|(n, _)| *n == widget).map_or(widget, |(_, id)| id) }
 
 /// Plasma's scripting language sets up the panels. Everything here is a checked number, a fixed word or a checked plugin id.
-/// With `old`, the panels that are there go away, but pinned apps move over, and so do widgets that the rice before (whose panels
-/// `old` lists) didn't place: the user added those.
-pub fn panel_script(panels: &[Panel], old: Option<&[Panel]>) -> String {
+/// With `replace`, the panels of the rice before go, but their widgets move over with their settings, and so do those the user added.
+pub fn panel_script(panels: &[Panel], replace: bool) -> String {
     let mut list = Vec::new();
     for p in panels {
         let mut widgets: Vec<&str> = p.start.iter().map(|w| plugin(w)).collect();
@@ -77,19 +76,9 @@ pub fn panel_script(panels: &[Panel], old: Option<&[Panel]>) -> String {
             "widgets": widgets,
         }));
     }
-    let mut known: Vec<&str> = panels.iter().chain(old.unwrap_or_default())
-        .flat_map(|p| p.start.iter().chain(&p.middle).chain(&p.end)).map(|w| plugin(w))
-        .chain([
-            "org.kde.plasma.panelspacer",
-            // KDE's own versions of what a rice places. They are replaced, not kept twice.
-            "org.kde.plasma.kickoff", "org.kde.plasma.kicker", "org.kde.plasma.kickerdash", "org.kde.plasma.icontasks", "org.kde.plasma.taskmanager",
-        ]).collect();
-    known.sort_unstable();
-    known.dedup();
     include_str!("panels.js")
         .replace("@PANELS@", &serde_json::to_string(&list).unwrap_or_default())
-        .replace("@KNOWN@", &serde_json::to_string(&known).unwrap_or_default())
-        .replace("@REPLACE@", if old.is_some() { "true" } else { "false" })
+        .replace("@REPLACE@", if replace { "true" } else { "false" })
 }
 
 fn ini(list: &[(&str, &str, &str, String)], nested: bool) -> String {
@@ -116,7 +105,11 @@ pub fn write(rice: &Rice, name: &str, out: &mut Out) -> Result<()> {
         "X-Plasma-APIVersion": "2",
     }))?;
     let picture = wallpaper(rice, name).map(|w| format!("\n[Wallpaper]\nImage={w}\n")).unwrap_or_default();
-    out.put(&format!("{dir}/contents/defaults"), (ini(&set, true) + &picture).as_bytes())?;
+    // KDE's settings page looks for these two in other places than KWin does.
+    let (buttons, mut rest): (Vec<_>, Vec<_>) = set.into_iter().partition(|(.., key, _)| key.starts_with("ButtonsOn"));
+    for s in &mut rest { if s.1 == "TabBox" { s.1 = "WindowSwitcher"; } }
+    out.put(&format!("{dir}/contents/defaults"), (ini(&rest, true) + &picture).as_bytes())?;
+    out.put(&format!("{dir}/contents/layoutdefaults"), ini(&buttons, true).as_bytes())?;
     if let Some(file) = &m.wallpaper.file {
         let ext = file.rsplit('.').next().unwrap_or("png").to_lowercase();
         out.put(&format!("wallpapers/{name}/contents/images/3840x2160.{ext}"), &fs::read(rice.dir.join(file)).context("could not read the wallpaper")?)?;
@@ -124,7 +117,7 @@ pub fn write(rice: &Rice, name: &str, out: &mut Out) -> Result<()> {
             &json!({ "KPlugin": { "Id": name, "Name": m.name, "License": m.license, "Authors": [{ "Name": m.author }] } }))?;
     }
     if !m.panels.is_empty() {
-        out.put(&format!("{dir}/contents/layouts/{SHELL}-layout.js"), panel_script(&m.panels, None).as_bytes())?;
+        out.put(&format!("{dir}/contents/layouts/{SHELL}-layout.js"), panel_script(&m.panels, false).as_bytes())?;
     }
     if rice.dir.join("preview.png").is_file() {
         let p = fs::read(rice.dir.join("preview.png"))?;

@@ -1,12 +1,14 @@
 //! Finding rices and switching to them.
 use crate::model::{Kind, Rice};
 use crate::theme::{self, SHELL};
+use crate::undo::Undo;
 use crate::{build, fingerprint};
 use anyhow::{Context, Result, bail, ensure};
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 pub const SYSTEM: &str = "/usr/share/saphirre/rices";
 
@@ -66,26 +68,6 @@ pub fn current() -> Option<(String, String)> {
     Some((id, name))
 }
 
-/// Files that together are the look. Copied before every switch, for `back`.
-const LOOK: &[&str] = &["kdeglobals", "kwinrc", "plasmarc", "kcminputrc", "ksplashrc", "konsolerc", "kscreenlockerrc", "plasmashellrc"];
-fn layout_file() -> String { format!("plasma-{SHELL}-appletsrc") }
-
-fn copy_look(from: &Path, to: &Path) -> Result<()> {
-    fs::create_dir_all(to)?;
-    for f in LOOK.iter().map(|f| f.to_string()).chain([layout_file()]) {
-        match fs::copy(from.join(&f), to.join(&f)) {
-            Ok(_) => {}
-            // Not there before means not there afterwards.
-            Err(e) if e.kind() == ErrorKind::NotFound => match fs::remove_file(to.join(&f)) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            },
-            Err(e) => return Err(e).with_context(|| format!("could not copy {f}")),
-        }
-    }
-    Ok(())
-}
-
 /// Names of generated files: the system's rices are built into the package, the user's into the home folder.
 /// The user's carry a fingerprint, because KDE keeps using what it has loaded under a name.
 fn prepare(p: &Places, rice: &Rice) -> Result<String> {
@@ -95,15 +77,19 @@ fn prepare(p: &Places, rice: &Rice) -> Result<String> {
     Ok(name)
 }
 
-/// Remove generated files of older versions of a user's rice.
-fn tidy(p: &Places, id: &str, keep: Option<&str>) {
-    let ours = |n: &str| n.strip_prefix(&format!("rice-{id}.")).is_some_and(|r| r.len() >= 8 && r.as_bytes()[..8].iter().all(u8::is_ascii_hexdigit));
+/// Remove generated files of the user's rices that neither the look in use nor going back needs.
+fn tidy(p: &Places, keep: &[String]) {
+    // rice-ID.1a2b3c4d, and then maybe an ending like .colors
+    let version = |n: &str| -> Option<String> {
+        let mut parts = n.splitn(3, '.');
+        let (rice, print) = (parts.next()?, parts.next()?);
+        (rice.strip_prefix("rice-").is_some_and(crate::model::valid_id) && print.len() == 8 && print.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("{rice}.{print}"))
+    };
     for (dir, before) in [("plasma/desktoptheme", ""), ("aurorae/themes", ""), ("color-schemes", ""), ("konsole", ""), ("wallpapers", ""),
         ("org.kde.syntax-highlighting/themes", ""), ("union/styles", ""), ("plasma/look-and-feel", "org.saphirre.")] {
         for e in fs::read_dir(p.data.join(dir)).into_iter().flatten().flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
-            let Some(n) = file.strip_prefix(before) else { continue };
-            if ours(n) && !keep.is_some_and(|k| n.starts_with(k)) {
+            if file.strip_prefix(before).and_then(version).is_some_and(|v| !keep.contains(&v)) {
                 let _ = if e.path().is_dir() { fs::remove_dir_all(e.path()) } else { fs::remove_file(e.path()) };
             }
         }
@@ -111,6 +97,39 @@ fn tidy(p: &Places, id: &str, keep: Option<&str>) {
 }
 
 fn plasma_running() -> bool { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell"]).is_ok() }
+
+fn script(text: &str) -> Result<String> { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", text]) }
+
+/// Plasma writes its panels to disk up to ten seconds late, but at once when a widget goes.
+fn write_layout() {
+    if plasma_running() { let _ = script("var p = panels(); if (p.length) p[0].addWidget('org.kde.plasma.panelspacer').remove();"); }
+}
+
+fn wait_for(what: &str, seconds: u64, done: impl Fn() -> bool) -> Result<()> {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while !done() {
+        ensure!(Instant::now() < end, "{what}");
+        sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+const UNIT: &str = "plasma-plasmashell.service";
+
+/// Stop Plasma's panels and desktop. Returns whether systemd runs them, for starting them again.
+fn stop_plasma() -> Result<bool> {
+    let managed = quiet("systemctl", &["--user", "is-active", UNIT]).is_ok();
+    if managed { quiet("systemctl", &["--user", "stop", UNIT])?; } else { quiet("kquitapp6", &["plasmashell"])?; }
+    wait_for("Plasma did not stop, so nothing was changed", 10, || !plasma_running())?;
+    Ok(managed)
+}
+
+fn start_plasma(managed: bool) -> Result<()> {
+    if managed { quiet("systemctl", &["--user", "start", UNIT])?; } else {
+        Command::new("setsid").args(["-f", "plasmashell"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    }
+    wait_for("the panels did not come back; to start them: systemctl --user restart plasma-plasmashell", 20, plasma_running)
+}
 
 pub struct Options { pub allow_code: bool, pub keep_panels: bool }
 
@@ -120,17 +139,19 @@ pub fn apply(p: &Places, rice: &Rice, o: &Options) -> Result<()> {
         "{} is a full rice: it contains programs ({}) that can do anything you can do. If you trust {}, run this again with --allow-code",
         rice.m.name, code.join(", "), if rice.m.author.is_empty() { "its author" } else { &rice.m.author });
     let name = prepare(p, rice)?;
-    let before = p.state.join("look-before");
-    copy_look(&p.config, &before)?;
-    switch(p, rice, &name, o).inspect_err(|_| eprintln!("Something went wrong halfway. To return to the look from before: saphirre-rice back"))?;
-    tidy(p, &rice.id, Some(&name));
+    let undo = Undo::of(p);
+    write_layout();
+    undo.start(p)?;
+    let result = switch(p, rice, &name, o);
+    write_layout();
+    undo.finish(p)?;
+    result.context("something went wrong halfway; to return to the look from before: saphirre-rice back")?;
+    tidy(p, &[undo.names(), vec![name]].concat());
     Ok(())
 }
 
 fn switch(p: &Places, rice: &Rice, name: &str, o: &Options) -> Result<()> {
-    // Read before anything changes: it says which widgets the user added.
-    let old = current().and_then(|(id, _)| find(p, &id).ok()).map(|r| r.m.panels).unwrap_or_default();
-    link_code(p, rice)?;
+    link_code(p, Some(rice))?;
     // KDE's own tool sets what it knows and tells running programs about it.
     quiet("plasma-apply-lookandfeel", &["--apply", &theme::package(name)])?;
     for (file, group, key, value) in theme::settings(rice, name) { set(file, group, key, &value)?; }
@@ -143,29 +164,30 @@ fn switch(p: &Places, rice: &Rice, name: &str, o: &Options) -> Result<()> {
             if let Some(at) = at { quiet("plasma-apply-wallpaperimage", &[&at.to_string_lossy()])?; }
         }
         if !rice.m.panels.is_empty() && !o.keep_panels {
-            let script = theme::panel_script(&rice.m.panels, Some(&old));
-            quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &script])?;
+            let said = script(&theme::panel_script(&rice.m.panels, true))?;
+            ensure!(said.lines().any(|l| l == "done"), "Plasma could not set up the panels: {said}");
         }
     }
     Ok(())
 }
 
-/// Tell running programs that colours, fonts, style and settings changed, the way KDE's settings pages do.
+/// Tell running programs that colours, style, settings and fonts changed, the way KDE's settings pages do.
 fn announce() {
-    for what in ["0", "1", "2", "3"] {
+    let _ = quiet("dbus-send", &["--session", "--type=signal", "/KDEPlatformTheme", "org.kde.KDEPlatformTheme.refreshFonts"]);
+    for what in ["0", "2", "3"] {
         let _ = quiet("dbus-send", &["--session", "--type=signal", "/KGlobalSettings", "org.kde.KGlobalSettings.notifyChange", &format!("int32:{what}"), "int32:0"]);
     }
 }
 
 /// Widgets and shell files of a full rice are linked into place, and those of the rice before are taken away.
-fn link_code(p: &Places, rice: &Rice) -> Result<()> {
+fn link_code(p: &Places, rice: Option<&Rice>) -> Result<()> {
     let (widgets, shells) = (p.data.join("plasma/plasmoids"), p.data.join("plasma/shells"));
     for dir in [&widgets, &shells] {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             if fs::read_link(e.path()).is_ok_and(|to| to.starts_with(p.rices()) || to.starts_with(SYSTEM)) { fs::remove_file(e.path())?; }
         }
     }
-    if rice.m.kind != Kind::Full { return Ok(()); }
+    let Some(rice) = rice.filter(|r| r.m.kind == Kind::Full) else { return Ok(()) };
     let link = |from: PathBuf, to: PathBuf| -> Result<()> {
         ensure!(fs::symlink_metadata(&to).is_err(), "{} is in the way; it was not made by a rice, so it stays", to.display());
         fs::create_dir_all(to.parent().context("no folder")?)?;
@@ -180,20 +202,19 @@ fn link_code(p: &Places, rice: &Rice) -> Result<()> {
 
 /// Return to the look before the last switch. Doing it twice returns to the newer one.
 pub fn back(p: &Places) -> Result<()> {
-    let (before, now) = (p.state.join("look-before"), p.state.join("look-now"));
-    ensure!(before.is_dir(), "there is no earlier look to go back to");
-    let running = plasma_running();
+    let undo = Undo::of(p);
+    ensure!(undo.possible(), "there is no earlier look to go back to");
     // Plasma writes its panels when it quits, so it has to be gone before they are replaced.
-    if running { let _ = quiet("systemctl", &["--user", "stop", "plasma-plasmashell.service"]); }
-    let result = copy_look(&p.config, &now).and_then(|()| copy_look(&before, &p.config)).and_then(|()| copy_look(&now, &before));
-    if running { let _ = quiet("systemctl", &["--user", "start", "plasma-plasmashell.service"]); }
-    result?;
-    if let Some((id, _)) = current() {
-        if let Ok(rice) = find(p, &id) && rice.m.kind == Kind::Full { link_code(p, &rice)?; }
-    }
+    let managed = if plasma_running() { Some(stop_plasma()?) } else { None };
+    let result = undo.back(p).and_then(|()| {
+        let rice = current().and_then(|(id, _)| find(p, &id).ok());
+        link_code(p, rice.as_ref())
+    });
+    // Also when that failed: better the wrong panels than none.
+    let started = managed.map_or(Ok(()), start_plasma);
     announce();
     let _ = quiet("qdbus6", &["org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"]);
-    Ok(())
+    result.and(started)
 }
 
 pub fn remove(p: &Places, id: &str) -> Result<()> {
@@ -202,6 +223,9 @@ pub fn remove(p: &Places, id: &str) -> Result<()> {
     ensure!(dir.is_dir(), "{id} is not one of your own rices");
     ensure!(current().is_none_or(|(now, _)| now != id), "{id} is in use; switch to another rice first");
     fs::remove_dir_all(&dir)?;
-    tidy(p, id, None);
+    // Going back to it still works: what was made from it stays until the next switch.
+    let mut keep = Undo::of(p).names();
+    keep.extend(current().map(|(_, name)| name));
+    tidy(p, &keep);
     Ok(())
 }

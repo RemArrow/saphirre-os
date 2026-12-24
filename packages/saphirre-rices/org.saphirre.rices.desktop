@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Rices
+GenericName=Look of the desktop
+Comment=Switch, make and share looks for the whole desktop
+Exec=saphirre-rices
+Icon=preferences-desktop-theme-global
+Categories=Qt;KDE;Settings;DesktopSettings;
+Keywords=theme;colour;color;wallpaper;look;appearance;rice;
+StartupNotify=true
+Actions=next;back;
+X-KDE-Shortcuts=Meta+Alt+R
+
+[Desktop Action next]
+Name=Next Rice
+Exec=saphirre-rice next
+X-KDE-Shortcuts=Meta+Alt+N
+
+[Desktop Action back]
+Name=Undo Last Switch
+Exec=saphirre-rice back
+X-KDE-Shortcuts=Meta+Alt+B

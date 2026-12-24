@@ -1,5 +1,5 @@
 //! Colours and widget shapes for applications: KDE colour scheme, Union style, Konsole, KDE's text editor.
-use crate::color::{Color, WHITE};
+use crate::color::{BLACK, Color, WHITE};
 use crate::model::{Colors, Corner, Rice};
 use crate::out::Out;
 use anyhow::Result;
@@ -37,15 +37,26 @@ pub fn color_groups(c: &Colors) -> String {
     s
 }
 
+/// The sixteen colours of terminals: eight normal ones, then the same brighter.
+pub fn terminal(c: &Colors) -> [[Color; 8]; 2] {
+    let read = |v: Color| v.readable(c.base, c.text);
+    let hues = [c.danger, c.ok, c.warning, c.focus, c.danger.mix(c.focus, 0.5), c.focus.mix(c.ok, 0.5)].map(read);
+    let light = c.base.contrast(BLACK) > c.base.contrast(WHITE);
+    // Programs use black as a background too, so on a dark one it stays dark, as everywhere. Bright black is for small print.
+    let (black, white) = if light { (c.text, c.muted) } else { (c.raised, read(c.text.mix(c.muted, 0.4))) };
+    let [r, g, y, b, m, t] = hues;
+    let [br, bg, by, bb, bm, bt] = hues.map(|v| read(v.mix(c.text, 0.3)));
+    [[black, r, g, y, b, m, t, read(white)], [read(c.muted), br, bg, by, bb, bm, bt, c.text]]
+}
+
 fn konsole(name: &str, c: &Colors) -> String {
-    let ansi = [c.raised, c.danger, c.ok, c.warning, c.focus, c.danger.mix(c.focus, 0.5), c.focus.mix(c.ok, 0.5), c.muted];
+    let [normal, bright] = terminal(c);
     let mut s = format!("[General]\nDescription={name}\nOpacity=1\nBlur=false\n");
     let mut add = |key: String, v: Color| { let _ = write!(s, "\n[{key}]\nColor={}\n", v.kde()); };
-    for suffix in ["", "Faint", "Intense"] {
+    for (suffix, text, colors) in [("", c.text, normal), ("Faint", c.text.mix(c.base, 0.25), normal.map(|v| v.mix(c.base, 0.25))), ("Intense", c.text, bright)] {
         add(format!("Background{suffix}"), c.base);
-        let shade = |v: Color| match suffix { "Faint" => v.mix(c.base, 0.25), "Intense" => v.mix(if c.text.contrast(WHITE) < 4.5 { WHITE } else { c.text }, 0.3), _ => v };
-        add(format!("Foreground{suffix}"), shade(c.text));
-        for (i, v) in ansi.iter().enumerate() { add(format!("Color{i}{suffix}"), shade(*v)); }
+        add(format!("Foreground{suffix}"), text);
+        for (i, v) in colors.iter().enumerate() { add(format!("Color{i}{suffix}"), *v); }
     }
     s
 }

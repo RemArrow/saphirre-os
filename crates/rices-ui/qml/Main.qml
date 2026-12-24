@@ -1,0 +1,219 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Templates as T
+import Saphirre.Desktop
+import Saphirre.Rices
+
+T.ApplicationWindow {
+    id: window
+
+    property bool making: false
+    // What still has to be confirmed: {text, detail, button, run}
+    property var question: null
+    property string problem: ""
+
+    function act(name: string, details: var) {
+        problem = "";
+        engine.run(name, JSON.stringify(details ?? {}));
+    }
+    function choose(rice: var) {
+        if (rice.error || engine.busy) {
+            return;
+        }
+        if (rice.code.length === 0) {
+            act("apply", { id: rice.id });
+            return;
+        }
+        question = {
+            text: qsTr("%1 contains programs").arg(rice.name),
+            detail: qsTr("They can do anything you can do, like reading and deleting your files. Only use it if you trust %1.").arg(rice.author || qsTr("whoever made it")),
+            button: qsTr("Use it anyway"),
+            run: () => act("apply", { id: rice.id, allowCode: true }),
+        };
+    }
+
+    title: qsTr("Rices")
+    width: 1080
+    height: 720
+    minimumWidth: 640
+    minimumHeight: 460
+    visible: true
+    color: Rice.base
+
+    Engine {
+        id: engine
+        Component.onCompleted: load()
+        onFinished: (action, result, problem) => {
+            window.problem = problem;
+            if (action === "make" && !problem) {
+                window.making = false;
+            } else if (action === "install" && /--replace/.test(problem)) {
+                window.problem = "";
+                window.question = {
+                    text: qsTr("You already have this rice"), detail: qsTr("Replace your version with the one from the file?"), button: qsTr("Replace"),
+                    run: () => window.act("replace", { path: openFile.path }),
+                };
+            }
+        }
+    }
+
+    FileDialog {
+        id: openFile
+        property string path
+        nameFilters: [qsTr("Rices (*.rice)")]
+        onAccepted: {
+            path = engine.path_of(selectedFile);
+            window.act("install", { path });
+        }
+    }
+    FileDialog {
+        id: saveFile
+        property string rice
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "rice"
+        nameFilters: [qsTr("Rices (*.rice)")]
+        onAccepted: window.act("export", { id: rice, path: engine.path_of(selectedFile) })
+    }
+
+    ColumnLayout {
+        anchors { fill: parent; margins: 24 }
+        spacing: 16
+        enabled: !window.question
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                Layout.fillWidth: true
+                text: window.making ? qsTr("Make your own") : qsTr("Rices")
+                color: Rice.text
+                elide: Text.ElideRight
+                font.family: Application.font.family
+                font.pointSize: Application.font.pointSize * 1.9
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
+            GemButton { visible: !window.making; text: qsTr("Undo last switch"); enabled: !engine.busy; onClicked: window.act("back") }
+            GemButton { visible: !window.making; text: qsTr("Add from file…"); enabled: !engine.busy; onClicked: openFile.open() }
+            GemButton { visible: !window.making; text: qsTr("Make your own"); main: true; onClicked: window.making = true }
+        }
+
+        Facet {
+            Layout.fillWidth: true
+            visible: window.problem !== ""
+            implicitHeight: message.implicitHeight + 20
+            color: Rice.surface
+            borderWidth: Math.max(1, Rice.border)
+            borderColor: Rice.danger
+            Text {
+                id: message
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
+                text: window.problem
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font: Application.font
+                color: Rice.text
+                onTextChanged: if (text) Accessible.announce(text, Accessible.Assertive)
+            }
+        }
+
+        Flickable {
+            id: scroll
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: !window.making
+            contentHeight: cards.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            GridLayout {
+                id: cards
+                width: scroll.width
+                columns: Math.max(1, Math.floor((width + columnSpacing) / 300))
+                columnSpacing: 16
+                rowSpacing: 16
+                uniformCellWidths: true
+                Repeater {
+                    model: engine.rices ? JSON.parse(engine.rices) : []
+                    RiceCard {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredWidth: 1
+                        onActiveFocusChanged: if (activeFocus) scroll.contentY = Math.max(0, Math.min(y, Math.max(scroll.contentY, y + height - scroll.height)))
+                        onChosen: window.choose(modelData)
+                        onAction: name => {
+                            if (name === "edit") {
+                                Qt.openUrlExternally("file://" + modelData.file);
+                            } else if (name === "export") {
+                                saveFile.rice = modelData.id;
+                                saveFile.open();
+                            } else {
+                                window.question = {
+                                    text: qsTr("Delete %1?").arg(modelData.name), detail: qsTr("Its folder is removed for good."), button: qsTr("Delete"),
+                                    run: () => window.act("remove", { id: modelData.id }),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Loader {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: active
+            active: window.making
+            sourceComponent: MakePage {
+                engine: engine
+                onLeave: window.making = false
+                onMade: design => { window.problem = ""; engine.run("make", design); }
+            }
+        }
+    }
+
+    // Switching takes a moment.
+    Rectangle {
+        id: running
+        width: parent.width / 4
+        height: 3
+        color: Rice.focusColor
+        visible: engine.busy
+        NumberAnimation on x { running: running.visible; from: -running.width; to: window.width; duration: 900; loops: Animation.Infinite }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: !!window.question
+        color: Qt.alpha(Rice.base, 0.8)
+        onVisibleChanged: if (visible) cancel.forceActiveFocus(Qt.TabFocusReason)
+        Keys.onEscapePressed: window.question = null
+        MouseArea { anchors.fill: parent; hoverEnabled: true; onClicked: window.question = null }
+        Facet {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 460)
+            height: ask.implicitHeight + 40
+            color: Rice.surface
+            borderWidth: Math.max(1, Rice.border)
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: window.question?.text ?? ""
+            MouseArea { anchors.fill: parent }
+            ColumnLayout {
+                id: ask
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 20 }
+                spacing: 10
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: window.question?.text ?? ""; color: Rice.text; font.family: Application.font.family; font.pointSize: Application.font.pointSize * 1.25; font.weight: Font.DemiBold }
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: window.question?.detail ?? ""; color: Rice.muted; font: Application.font }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    Layout.topMargin: 6
+                    spacing: 8
+                    GemButton { id: cancel; text: qsTr("Cancel"); onClicked: window.question = null }
+                    GemButton { text: window.question?.button ?? ""; danger: true; onClicked: { const run = window.question.run; window.question = null; run(); } }
+                }
+            }
+        }
+    }
+}

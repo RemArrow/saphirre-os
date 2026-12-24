@@ -1,0 +1,12 @@
+pkgname=saphirre-pip
+pkgver=1.0
+pkgrel=1
+pkgdesc="Pip, a pixel pet for the Plasma panel"
+arch=(any)
+license=(GPL-3.0-or-later)
+depends=(plasma-workspace libplasma ksystemstats libksysguard kirigami saphirre-shell)
+source=()
+
+package() {
+  bash "$startdir/install.sh" "$pkgdir"
+}

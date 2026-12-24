@@ -1,0 +1,14 @@
+# Maintainer: RemArrow
+pkgname=saphirre-rices
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A window to switch, make and share rices for the Saphirre desktop"
+arch=(x86_64)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(gcc-libs qt6-base qt6-declarative qt6-imageformats qt6-svg saphirre-shell)
+options=(!debug)
+
+package() {
+  bash "$startdir/install.sh" "$pkgdir" /work/target/release/saphirre-rices
+}

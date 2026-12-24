@@ -191,6 +191,7 @@ impl Rice {
         ensure!(m.panels.len() <= 4, "a rice can have at most 4 panels");
         for p in &m.panels {
             range("panel.size", p.size, 24, 160)?;
+            ensure!(!(p.start.is_empty() && p.middle.is_empty() && p.end.is_empty()), "a panel needs at least one widget");
             for w in p.start.iter().chain(&p.middle).chain(&p.end) {
                 let known = WIDGETS.iter().any(|(name, _)| name == w);
                 let plugin = w.contains('.') && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));

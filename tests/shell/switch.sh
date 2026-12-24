@@ -3,7 +3,8 @@ bad=0
 ok() { if "${@:2}"; then echo "ok    $1"; else echo "FAIL  $1"; bad=1; fi; }
 not() { ! "$@"; }
 says() { [[ "$(kreadconfig6 --file "$1" --group "$2" --key "$3")" == "$4" ]]; }
-panels() { shell 'print(panels().map(p => p.location + ":" + p.widgets().map(w => w.type).join(",")).join(" "))'; }
+panels() { shell 'const order = p => Array.from(p.widgets()).sort((a, b) => a.index - b.index);
+  print(panels().map(p => p.location + ":" + order(p).map(w => w.type).join(",")).join(" "))'; }
 pins() { shell 'for (const p of panels()) for (const w of p.widgets(["org.saphirre.tasks"])) { w.currentConfigGroup = ["General"]; print(String(w.readConfig("launchers"))) }'; }
 wallpaper() { shell 'for (const d of desktops()) { d.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"]; print(d.readConfig("Image")) }'; }
 sleep 3
@@ -38,7 +39,11 @@ sed -i 's/^accent *=.*/accent = "#a02ce0"/' ~/.local/share/saphirre/rices/mine/r
 ok "changed rice applies" saphirre-rice apply mine
 two="$(kreadconfig6 --file plasmarc --group Theme --key name)"
 ok "a change gets a new name, so nothing old is shown ($one, $two)" test "$one" != "$two"
-ok "the old version is cleaned up" test ! -e ~/.local/share/plasma/desktoptheme/"$one"
+ok "the version before stays, for going back" test -e ~/.local/share/plasma/desktoptheme/"$one"
+sed -i 's/^accent *=.*/accent = "#c02ce0"/' ~/.local/share/saphirre/rices/mine/rice.toml
+ok "changed once more" saphirre-rice apply mine
+ok "older versions are cleaned up" test ! -e ~/.local/share/plasma/desktoptheme/"$one"
+two="$(kreadconfig6 --file plasmarc --group Theme --key name)"
 ok "a rice in use can't be removed" not saphirre-rice remove mine
 
 # Full rices contain programs.
@@ -50,8 +55,14 @@ ok "a rice with programs is refused at first" not saphirre-rice apply coded
 ok "and changes nothing" says plasmarc Theme name "$two"
 ok "it applies when allowed" saphirre-rice apply coded --allow-code
 ok "its widget is there" test -L ~/.local/share/plasma/plasmoids/org.test.w
+kwriteconfig6 --file kwinrc --group Windows --key FocusPolicy FocusFollowsMouse
 ok "back" saphirre-rice back
 ok "the look from before is back" says plasmarc Theme name "$two"
+ok "a setting changed since then stays" says kwinrc Windows FocusPolicy FocusFollowsMouse
+ok "widgets of the full rice are gone" test ! -e ~/.local/share/plasma/plasmoids/org.test.w
+ok "the panels are back" grep -q "^top:org.saphirre.launcher.*trash.*systemtray.*digitalclock$" <<<"$(panels)"
+ok "back again" saphirre-rice back
+ok "the full rice is back, with its widget" test -L ~/.local/share/plasma/plasmoids/org.test.w
 ok "back to a system rice" saphirre-rice apply saphirre
 ok "widgets of the full rice are gone" test ! -e ~/.local/share/plasma/plasmoids/org.test.w
 sleep 1

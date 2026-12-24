@@ -1,8 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use saphirre_rice::apply::{self, Options, Places};
 use saphirre_rice::model::Rice;
-use saphirre_rice::{build, share, theme};
-use serde_json::json;
+use saphirre_rice::{build, listing, share, theme};
 use std::path::Path;
 
 const HELP: &str = "\
@@ -39,15 +38,7 @@ fn run() -> Result<()> {
             let now = apply::current().map(|(id, _)| id);
             let rices = apply::all(&p);
             if flag("--json") {
-                let list: Vec<_> = rices.iter().filter_map(|(id, r)| r.as_ref().ok().map(|r| {
-                    let (m, c) = (&r.m, &r.m.colors);
-                    let colors = [c.base, c.surface, c.raised, c.line, c.text, c.accent, c.focus].map(|c| c.to_string());
-                    json!({ "id": id, "name": m.name, "author": m.author, "description": m.description, "current": now.as_ref() == Some(id),
-                        "code": r.code(), "own": !r.dir.starts_with(apply::SYSTEM), "corner": format!("{:?}", m.shape.corner).to_lowercase(), "size": m.shape.size,
-                        "wallpaper": wallpaper_file(&p, r),
-                        "colors": colors })
-                })).collect();
-                println!("{}", serde_json::to_string(&list)?);
+                println!("{}", listing::json(&p));
                 return Ok(());
             }
             for (id, r) in &rices {
@@ -122,13 +113,4 @@ fn run() -> Result<()> {
         o => bail!("unknown command {o}\n\n{HELP}"),
     }
     Ok(())
-}
-
-fn wallpaper_file(p: &Places, r: &Rice) -> Option<String> {
-    let w = &r.m.wallpaper;
-    if let Some(f) = &w.file { return Some(r.dir.join(f).to_string_lossy().into_owned()); }
-    let name = w.installed.as_ref()?;
-    [p.data.join("wallpapers"), "/usr/share/wallpapers".into()].iter().map(|d| d.join(name).join("contents/images")).find_map(|d| {
-        std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).max_by_key(|f| f.metadata().map_or(0, |m| m.len()))
-    }).map(|f| f.to_string_lossy().into_owned())
 }

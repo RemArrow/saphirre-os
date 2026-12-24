@@ -11,7 +11,21 @@ use tar::EntryType;
 const MOST_BYTES: u64 = 200 << 20;
 const MOST_FILES: usize = 2000;
 
+/// How much is in a folder, as (bytes, files and folders).
+fn measure(dir: &Path) -> Result<(u64, usize)> {
+    let (mut bytes, mut files) = (0, 1);
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let (b, f) = if e.file_type()?.is_dir() { measure(&e.path())? } else { (e.metadata()?.len(), 1) };
+        (bytes, files) = (bytes + b, files + f);
+    }
+    Ok((bytes, files))
+}
+
 pub fn export(rice: &Rice, to: &Path) -> Result<()> {
+    let (bytes, files) = measure(&rice.dir)?;
+    ensure!(bytes <= MOST_BYTES, "{} is {} MiB, and a rice to share can be {} at most", rice.dir.display(), bytes >> 20, MOST_BYTES >> 20);
+    ensure!(files <= MOST_FILES, "{} contains {files} files and folders, and a rice to share can have {MOST_FILES} at most", rice.dir.display());
     let mut tar = tar::Builder::new(GzEncoder::new(File::create_new(to).with_context(|| format!("could not create {}", to.display()))?, Compression::default()));
     // Links would point somewhere else on another computer.
     tar.follow_symlinks(false);
@@ -36,10 +50,18 @@ pub fn install(p: &Places, from: &Path, replace: bool) -> Result<Rice> {
             ensure!(replace, "you already have a rice called {id}; use --replace to overwrite it");
             fs::rename(&to, staging.join(".old"))?;
         }
-        fs::rename(staging.join(&id), &to)?;
+        if let Err(e) = fs::rename(staging.join(&id), &to) {
+            if staging.join(".old").exists() {
+                fs::rename(staging.join(".old"), &to).with_context(|| format!("your rice {id} is now in {}", staging.join(".old").display()))?;
+            }
+            return Err(e.into());
+        }
+        // The new one is in place, so the old one can go.
+        let _ = fs::remove_dir_all(staging.join(".old"));
         Rice::load(&to)
     })();
-    let _ = fs::remove_dir_all(&staging);
+    // Never with the user's old rice still inside.
+    if !staging.join(".old").exists() { let _ = fs::remove_dir_all(&staging); }
     result
 }
 

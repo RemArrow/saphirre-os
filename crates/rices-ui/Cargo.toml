@@ -1,0 +1,18 @@
+[package]
+name = "saphirre-rices"
+description = "A window to switch, make and share rices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+saphirre-rice = { path = "../rice" }
+serde_json.workspace = true
+
+[build-dependencies]
+cxx-qt-build = "0.10"

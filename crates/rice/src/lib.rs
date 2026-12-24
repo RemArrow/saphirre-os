@@ -3,12 +3,15 @@ mod tests;
 pub mod apply;
 pub mod apps;
 pub mod color;
+pub mod design;
+pub mod listing;
 pub mod model;
 pub mod out;
 pub mod share;
 pub mod style;
 pub mod svg;
 pub mod theme;
+pub mod undo;
 pub mod window;
 
 use anyhow::Result;

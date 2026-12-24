@@ -1,0 +1,14 @@
+{
+  "KPlugin": {
+    "Id": "org.saphirre.pip",
+    "Name": "Pip",
+    "Description": "A pixel pet that lives in your panel and reacts to your computer",
+    "Icon": "face-smile",
+    "Category": "Fun and Games",
+    "Authors": [{ "Name": "Saphirre OS" }],
+    "License": "GPL-3.0-or-later",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

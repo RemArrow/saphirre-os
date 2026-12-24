@@ -13,12 +13,14 @@ Item {
     property real borderWidth: 0
     property real size: Rice.size
     property int cuts: Facet.All
+    // "cut", "round" or "square". Only pictures of other rices set this.
+    property string corner: Rice.corner
 
     function outline(w: real, h: real, inset: real): string {
         const x = inset, y = inset, r = w - inset, b = h - inset;
-        const n = Rice.corner === "square" ? 0 : Math.max(0, Math.min(size, w / 2, h / 2) - inset * 0.59);
+        const n = corner === "square" ? 0 : Math.max(0, Math.min(size, w / 2, h / 2) - inset * 0.59);
         const at = cut => (cuts & cut) ? n : 0;
-        const turn = (s, to) => s <= 0 ? `L${to}` : Rice.corner === "round" ? `A${s} ${s} 0 0 1 ${to}` : `L${to}`;
+        const turn = (s, to) => s <= 0 ? `L${to}` : corner === "round" ? `A${s} ${s} 0 0 1 ${to}` : `L${to}`;
         const tl = at(Facet.TopLeft), tr = at(Facet.TopRight), br = at(Facet.BottomRight), bl = at(Facet.BottomLeft);
         return `M${x + tl} ${y}H${r - tr}${turn(tr, `${r} ${y + tr}`)}V${b - br}${turn(br, `${r - br} ${b}`)}`
             + `H${x + bl}${turn(bl, `${x} ${b - bl}`)}V${y + tl}${turn(tl, `${x + tl} ${y}`)}z`;

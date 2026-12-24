@@ -542,6 +542,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-rices"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "saphirre-rice",
+ "serde_json",
+]
+
+[[package]]
 name = "saphirre-system"
 version = "0.1.0"
 dependencies = [
