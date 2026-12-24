@@ -1,7 +1,8 @@
 // Runs KWin's original color calculations and ours on the same input, and times both. See tests/facet/compare.sh.
 //
 // The curves have to be exactly the same, because shaders calculate them, too. Everything else may differ in the last
-// digits: the original rounds to single precision at every step.
+// digits: the original rounds to single precision at every step. Its BT.1886 also turns light just below 0 into "not a
+// number", where ours says 0.
 #include <QtCore>
 #include <QtGui>
 
@@ -18,7 +19,7 @@ namespace New = KWin;
 static double largest = 0;
 static void same(const QString &what, double a, double b, double scale, double tolerance)
 {
-    if (std::isnan(a) && std::isnan(b)) {
+    if (std::isnan(a)) { // ours has a number in more places
         return;
     }
     const double error = std::abs(a - b) / std::max(scale, 1e-3);

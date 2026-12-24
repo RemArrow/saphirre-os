@@ -12,6 +12,7 @@
 #include "core/renderviewport.h"
 #include "effect/anidata_p.h"
 #include "effect/effecthandler.h"
+#include "facet/animate.h"
 #include "opengl/glshader.h"
 #include "opengl/glshadermanager.h"
 #include "scene/windowitem.h"
@@ -88,128 +89,20 @@ bool AnimationEffect::isActive() const
     return !d->m_animations.empty();
 }
 
-#define RELATIVE_XY(_FIELD_) const bool relative[2] = {static_cast<bool>(metaData(Relative##_FIELD_##X, meta)), \
-                                                       static_cast<bool>(metaData(Relative##_FIELD_##Y, meta))}
+// Scripts may ask for attributes that don't exist. Those do as little as a shader that isn't there.
+static uint32_t known(AnimationEffect::Attribute attribute)
+{
+    return std::min<uint32_t>(attribute, AnimationEffect::ShaderUniform);
+}
+
+static Facet::Change change(const AniData &anim)
+{
+    return {known(anim.attribute), anim.meta, anim.from, anim.to};
+}
 
 void AnimationEffect::validate(Attribute a, uint &meta, FPx2 *from, FPx2 *to, const EffectWindow *w) const
 {
-    if (a < NonFloatBase) {
-        if (a == Scale) {
-            RectF area = effects->clientArea(ScreenArea, w);
-            if (from && from->isValid()) {
-                RELATIVE_XY(Source);
-                from->set(relative[0] ? (*from)[0] * area.width() / w->width() : (*from)[0],
-                          relative[1] ? (*from)[1] * area.height() / w->height() : (*from)[1]);
-            }
-            if (to && to->isValid()) {
-                RELATIVE_XY(Target);
-                to->set(relative[0] ? (*to)[0] * area.width() / w->width() : (*to)[0],
-                        relative[1] ? (*to)[1] * area.height() / w->height() : (*to)[1]);
-            }
-        } else if (a == Rotation) {
-            if (from && !from->isValid()) {
-                setMetaData(SourceAnchor, metaData(TargetAnchor, meta), meta);
-                from->set(0.0, 0.0);
-            }
-            if (to && !to->isValid()) {
-                setMetaData(TargetAnchor, metaData(SourceAnchor, meta), meta);
-                to->set(0.0, 0.0);
-            }
-        }
-        if (from && !from->isValid()) {
-            from->set(1.0, 1.0);
-        }
-        if (to && !to->isValid()) {
-            to->set(1.0, 1.0);
-        }
-
-    } else if (a == Position) {
-        RectF area = effects->clientArea(ScreenArea, w);
-        QPointF pt = w->frameGeometry().bottomRight(); // cannot be < 0 ;-)
-        if (from) {
-            if (from->isValid()) {
-                RELATIVE_XY(Source);
-                from->set(relative[0] ? area.x() + (*from)[0] * area.width() : (*from)[0],
-                          relative[1] ? area.y() + (*from)[1] * area.height() : (*from)[1]);
-            } else {
-                from->set(pt.x(), pt.y());
-                setMetaData(SourceAnchor, AnimationEffect::Bottom | AnimationEffect::Right, meta);
-            }
-        }
-
-        if (to) {
-            if (to->isValid()) {
-                RELATIVE_XY(Target);
-                to->set(relative[0] ? area.x() + (*to)[0] * area.width() : (*to)[0],
-                        relative[1] ? area.y() + (*to)[1] * area.height() : (*to)[1]);
-            } else {
-                to->set(pt.x(), pt.y());
-                setMetaData(TargetAnchor, AnimationEffect::Bottom | AnimationEffect::Right, meta);
-            }
-        }
-
-    } else if (a == Size) {
-        RectF area = effects->clientArea(ScreenArea, w);
-        if (from) {
-            if (from->isValid()) {
-                RELATIVE_XY(Source);
-                from->set(relative[0] ? (*from)[0] * area.width() : (*from)[0],
-                          relative[1] ? (*from)[1] * area.height() : (*from)[1]);
-            } else {
-                from->set(w->width(), w->height());
-            }
-        }
-
-        if (to) {
-            if (to->isValid()) {
-                RELATIVE_XY(Target);
-                to->set(relative[0] ? (*to)[0] * area.width() : (*to)[0],
-                        relative[1] ? (*to)[1] * area.height() : (*to)[1]);
-            } else {
-                to->set(w->width(), w->height());
-            }
-        }
-
-    } else if (a == Translation) {
-        RectF area = w->rect();
-        if (from) {
-            if (from->isValid()) {
-                RELATIVE_XY(Source);
-                from->set(relative[0] ? (*from)[0] * area.width() : (*from)[0],
-                          relative[1] ? (*from)[1] * area.height() : (*from)[1]);
-            } else {
-                from->set(0.0, 0.0);
-            }
-        }
-
-        if (to) {
-            if (to->isValid()) {
-                RELATIVE_XY(Target);
-                to->set(relative[0] ? (*to)[0] * area.width() : (*to)[0],
-                        relative[1] ? (*to)[1] * area.height() : (*to)[1]);
-            } else {
-                to->set(0.0, 0.0);
-            }
-        }
-
-    } else if (a == Clip) {
-        if (from && !from->isValid()) {
-            from->set(1.0, 1.0);
-            setMetaData(SourceAnchor, metaData(TargetAnchor, meta), meta);
-        }
-        if (to && !to->isValid()) {
-            to->set(1.0, 1.0);
-            setMetaData(TargetAnchor, metaData(SourceAnchor, meta), meta);
-        }
-
-    } else if (a == CrossFadePrevious) {
-        if (from && !from->isValid()) {
-            from->set(0.0);
-        }
-        if (to && !to->isValid()) {
-            to->set(1.0);
-        }
-    }
+    Facet::facet_animation_complete(known(a), meta, from, to, effects->clientArea(ScreenArea, w), w->frameGeometry());
 }
 
 quint64 AnimationEffect::p_animate(EffectWindow *w, Attribute a, uint meta, std::chrono::milliseconds duration, FPx2 to, const QEasingCurve &curve, int delay, FPx2 from, bool keepAtTarget, bool fullScreenEffect, bool keepAlive, GLShader *shader)
@@ -423,47 +316,9 @@ void AnimationEffect::genericAnimation(EffectWindow *w, WindowPaintData &data, f
 {
 }
 
-static qreal xCoord(const RectF &r, int flag)
-{
-    if (flag & AnimationEffect::Left) {
-        return r.x();
-    } else if (flag & AnimationEffect::Right) {
-        return r.right();
-    } else {
-        return r.x() + r.width() / 2;
-    }
-}
-
-static qreal yCoord(const RectF &r, int flag)
-{
-    if (flag & AnimationEffect::Top) {
-        return r.y();
-    } else if (flag & AnimationEffect::Bottom) {
-        return r.bottom();
-    } else {
-        return r.y() + r.height() / 2;
-    }
-}
-
 Rect AnimationEffect::clipRect(const Rect &geo, const AniData &anim) const
 {
-    Rect clip = geo;
-    FPx2 ratio = anim.from + progress(anim) * (anim.to - anim.from);
-    if (anim.from[0] < 1.0 || anim.to[0] < 1.0) {
-        clip.setWidth(clip.width() * ratio[0]);
-    }
-    if (anim.from[1] < 1.0 || anim.to[1] < 1.0) {
-        clip.setHeight(clip.height() * ratio[1]);
-    }
-    const Rect center = geo.adjusted(clip.width() / 2, clip.height() / 2,
-                                     -(clip.width() + 1) / 2, -(clip.height() + 1) / 2);
-    const qreal x[2] = {xCoord(center, metaData(SourceAnchor, anim.meta)),
-                        xCoord(center, metaData(TargetAnchor, anim.meta))};
-    const qreal y[2] = {yCoord(center, metaData(SourceAnchor, anim.meta)),
-                        yCoord(center, metaData(TargetAnchor, anim.meta))};
-    const QPoint d(x[0] + ratio[0] * (x[1] - x[0]), y[0] + ratio[1] * (y[1] - y[0]));
-    clip.moveTopLeft(QPoint(d.x() - clip.width() / 2, d.y() - clip.height() / 2));
-    return clip;
+    return Facet::facet_animation_clip(change(anim), geo, progress(anim));
 }
 
 void AnimationEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPrePaintData &data)
@@ -491,17 +346,6 @@ void AnimationEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPr
     effects->prePaintWindow(view, w, data);
 }
 
-static inline float geometryCompensation(int flags, float v)
-{
-    if (flags & (AnimationEffect::Left | AnimationEffect::Top)) {
-        return 0.0; // no compensation required
-    }
-    if (flags & (AnimationEffect::Right | AnimationEffect::Bottom)) {
-        return 1.0 - v; // full compensation
-    }
-    return 0.5 * (1.0 - v); // half compensation
-}
-
 bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data)
 {
     auto it = d->m_animations.find(w);
@@ -526,81 +370,24 @@ bool AnimationEffect::paintWindow(const RenderTarget &renderTarget, const Render
         case Saturation:
             data.multiplySaturation(interpolated(anim));
             break;
-        case Scale: {
-            const QSizeF sz = w->frameGeometry().size();
-            float f1(1.0), f2(0.0);
-            if (anim.from[0] >= 0.0 && anim.to[0] >= 0.0) { // scale x
-                f1 = interpolated(anim, 0);
-                f2 = geometryCompensation(anim.meta & AnimationEffect::Horizontal, f1);
-                data.translate(f2 * sz.width());
-                data.setXScale(data.xScale() * f1);
-            }
-            if (anim.from[1] >= 0.0 && anim.to[1] >= 0.0) { // scale y
-                if (!anim.isOneDimensional()) {
-                    f1 = interpolated(anim, 1);
-                    f2 = geometryCompensation(anim.meta & AnimationEffect::Vertical, f1);
-                } else if (((anim.meta & AnimationEffect::Vertical) >> 1) != (anim.meta & AnimationEffect::Horizontal)) {
-                    f2 = geometryCompensation(anim.meta & AnimationEffect::Vertical, f1);
-                }
-                data.translate(0.0, f2 * sz.height());
-                data.setYScale(data.yScale() * f1);
-            }
+        case Scale:
+        case Size:
+        case Position:
+        case Translation: {
+            const Facet::Motion motion = Facet::facet_animation_motion(change(anim), anim.timeLine.value(), progress(anim), w->frameGeometry());
+            data += motion.by;
+            data.setXScale(data.xScale() * motion.scale.x());
+            data.setYScale(data.yScale() * motion.scale.y());
             break;
         }
         case Clip:
             effectiveDeviceRegion &= viewport.mapToDeviceCoordinatesAligned(clipRect(w->expandedGeometry().toAlignedRect(), anim));
             break;
-        case Translation:
-            data += QPointF(interpolated(anim, 0), interpolated(anim, 1));
-            break;
-        case Size: {
-            FPx2 dest = anim.from + progress(anim) * (anim.to - anim.from);
-            const QSizeF sz = w->frameGeometry().size();
-            float f;
-            if (anim.from[0] >= 0.0 && anim.to[0] >= 0.0) { // resize x
-                f = dest[0] / sz.width();
-                data.translate(geometryCompensation(anim.meta & AnimationEffect::Horizontal, f) * sz.width());
-                data.setXScale(data.xScale() * f);
-            }
-            if (anim.from[1] >= 0.0 && anim.to[1] >= 0.0) { // resize y
-                f = dest[1] / sz.height();
-                data.translate(0.0, geometryCompensation(anim.meta & AnimationEffect::Vertical, f) * sz.height());
-                data.setYScale(data.yScale() * f);
-            }
-            break;
-        }
-        case Position: {
-            const RectF geo = w->frameGeometry();
-            const float prgrs = progress(anim);
-            if (anim.from[0] >= 0.0 && anim.to[0] >= 0.0) {
-                float dest = interpolated(anim, 0);
-                const qreal x[2] = {xCoord(geo, metaData(SourceAnchor, anim.meta)),
-                                    xCoord(geo, metaData(TargetAnchor, anim.meta))};
-                data.translate(dest - (x[0] + prgrs * (x[1] - x[0])));
-            }
-            if (anim.from[1] >= 0.0 && anim.to[1] >= 0.0) {
-                float dest = interpolated(anim, 1);
-                const qreal y[2] = {yCoord(geo, metaData(SourceAnchor, anim.meta)),
-                                    yCoord(geo, metaData(TargetAnchor, anim.meta))};
-                data.translate(0.0, dest - (y[0] + prgrs * (y[1] - y[0])));
-            }
-            break;
-        }
         case Rotation: {
+            const Facet::Turn turn = Facet::facet_animation_turn(change(anim), progress(anim), w->frameGeometry());
             data.setRotationAxis((Qt::Axis)metaData(Axis, anim.meta));
-            const float prgrs = progress(anim);
-            data.setRotationAngle(anim.from[0] + prgrs * (anim.to[0] - anim.from[0]));
-
-            const RectF geo = w->rect();
-            const uint sAnchor = metaData(SourceAnchor, anim.meta),
-                       tAnchor = metaData(TargetAnchor, anim.meta);
-            QPointF pt(xCoord(geo, sAnchor), yCoord(geo, sAnchor));
-
-            if (tAnchor != sAnchor) {
-                QPointF pt2(xCoord(geo, tAnchor), yCoord(geo, tAnchor));
-                pt += static_cast<qreal>(prgrs) * (pt2 - pt);
-            }
-            data.setRotationOrigin(QVector3D(pt));
+            data.setRotationAngle(turn.angle);
+            data.setRotationOrigin(QVector3D(turn.around));
             break;
         }
         case Generic:
@@ -798,21 +585,21 @@ void AnimationEffect::triggerRepaint()
     }
 }
 
-static float fixOvershoot(float f, const AniData &d, short int dir, float s = 1.1)
+static Facet::Running running(const AniData &anim)
 {
-    switch (d.timeLine.easingCurve().type()) {
+    switch (anim.timeLine.easingCurve().type()) {
     case QEasingCurve::InOutElastic:
     case QEasingCurve::InOutBack:
-        return f * s;
+        return {change(anim), true, true};
     case QEasingCurve::InElastic:
     case QEasingCurve::OutInElastic:
     case QEasingCurve::OutBack:
-        return (dir & 2) ? f * s : f;
+        return {change(anim), false, true};
     case QEasingCurve::OutElastic:
     case QEasingCurve::InBack:
-        return (dir & 1) ? f * s : f;
+        return {change(anim), true, false};
     default:
-        return f;
+        return {change(anim), false, false};
     }
 }
 
@@ -824,108 +611,22 @@ void AnimationEffect::updateLayerRepaints()
         if (!rect.isNull()) {
             continue;
         }
-        float f[2] = {1.0, 1.0};
-        float t[2] = {0.0, 0.0};
-        bool createRegion = false;
-        QList<RectF> rects;
-        for (auto &anim : data) {
-            if (anim.startTime > clock()) {
-                continue;
-            }
-            switch (anim.attribute) {
-            case Opacity:
-            case Brightness:
-            case Saturation:
-            case CrossFadePrevious:
-            case Shader:
-            case ShaderUniform:
-                createRegion = true;
-                break;
-            case Rotation:
-                createRegion = false;
-                rect = Rect(QPoint(0, 0), effects->virtualScreenSize());
-                break; // sic! no need to do anything else
-            case Generic:
-                d->m_needSceneRepaint = true; // we don't know whether this will change visual stacking order
-                return; // sic! no need to do anything else
-            case Translation:
-            case Position: {
-                createRegion = true;
-                RectF r = window->frameGeometry();
-                qreal x[2] = {0, 0};
-                qreal y[2] = {0, 0};
-                if (anim.attribute == Translation) {
-                    x[0] = anim.from[0];
-                    x[1] = anim.to[0];
-                    y[0] = anim.from[1];
-                    y[1] = anim.to[1];
-                } else {
-                    if (anim.from[0] >= 0.0 && anim.to[0] >= 0.0) {
-                        x[0] = anim.from[0] - xCoord(r, metaData(SourceAnchor, anim.meta));
-                        x[1] = anim.to[0] - xCoord(r, metaData(TargetAnchor, anim.meta));
-                    }
-                    if (anim.from[1] >= 0.0 && anim.to[1] >= 0.0) {
-                        y[0] = anim.from[1] - yCoord(r, metaData(SourceAnchor, anim.meta));
-                        y[1] = anim.to[1] - yCoord(r, metaData(TargetAnchor, anim.meta));
-                    }
-                }
-                r = window->expandedGeometry();
-                rects.push_back(r.translated(x[0], y[0]));
-                rects.push_back(r.translated(x[1], y[1]));
-                break;
-            }
-            case Clip:
-                createRegion = true;
-                break;
-            case Size:
-            case Scale: {
-                createRegion = true;
-                const QSizeF sz = window->frameGeometry().size();
-                float fx = std::max(fixOvershoot(anim.from[0], anim, 1), fixOvershoot(anim.to[0], anim, 2));
-                //                     float fx = std::max(interpolated(*anim,0), anim.to[0]);
-                if (fx >= 0.0) {
-                    if (anim.attribute == Size) {
-                        fx /= sz.width();
-                    }
-                    f[0] *= fx;
-                    t[0] += geometryCompensation(anim.meta & AnimationEffect::Horizontal, fx) * sz.width();
-                }
-                //                     float fy = std::max(interpolated(*anim,1), anim.to[1]);
-                float fy = std::max(fixOvershoot(anim.from[1], anim, 1), fixOvershoot(anim.to[1], anim, 2));
-                if (fy >= 0.0) {
-                    if (anim.attribute == Size) {
-                        fy /= sz.height();
-                    }
-                    if (!anim.isOneDimensional()) {
-                        f[1] *= fy;
-                        t[1] += geometryCompensation(anim.meta & AnimationEffect::Vertical, fy) * sz.height();
-                    } else if (((anim.meta & AnimationEffect::Vertical) >> 1) != (anim.meta & AnimationEffect::Horizontal)) {
-                        f[1] *= fx;
-                        t[1] += geometryCompensation(anim.meta & AnimationEffect::Vertical, fx) * sz.height();
-                    }
-                }
-                break;
-            }
+        std::vector<Facet::Running> started;
+        for (const AniData &anim : data) {
+            if (anim.startTime <= clock()) {
+                started.push_back(running(anim));
             }
         }
-        if (createRegion) {
-            const RectF geo = window->expandedGeometry();
-            if (rects.empty()) {
-                rects.push_back(geo);
-            }
-            for (auto &r : rects) { // transform
-                r.setSize(QSizeF(r.width() * f[0], r.height() * f[1]));
-                r.translate(t[0], t[1]); // "const_cast" - don't do that at home, kids ;-)
-            }
-            rect = rects.at(0);
-            if (rects.count() > 1) {
-                for (const auto &r : rects | std::views::drop(1)) { // unite
-                    rect |= r;
-                }
-                const qreal dx = 110 * (rect.width() - geo.width()) / 100 + 1 - rect.width() + geo.width();
-                const qreal dy = 110 * (rect.height() - geo.height()) / 100 + 1 - rect.height() + geo.height();
-                rect.adjust(-dx, -dy, dx, dy); // fix pot. overshoot
-            }
+        switch (Facet::facet_animation_extent(started.data(), started.size(), window->frameGeometry(), window->expandedGeometry(), rect)) {
+        case Facet::Extent::Nothing:
+        case Facet::Extent::Window:
+            break;
+        case Facet::Extent::AllScreens:
+            rect = Rect(QPoint(0, 0), effects->virtualScreenSize());
+            break;
+        case Facet::Extent::Scene:
+            d->m_needSceneRepaint = true; // we don't know whether this will change visual stacking order
+            return;
         }
     }
 }

@@ -54,13 +54,6 @@ public Q_SLOTS:
 private:
     std::chrono::milliseconds m_duration;
     QHash<EffectWindow *, MagicLampAnimation> m_animations;
-
-    enum IconPosition {
-        Top,
-        Bottom,
-        Left,
-        Right,
-    };
 };
 
 } // namespace

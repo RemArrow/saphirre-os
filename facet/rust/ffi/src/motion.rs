@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::slice;
+use facet_effects::notice::{self, Obstacle};
 use facet_effects::shake::Detector;
 use facet_effects::slide::{self, Path};
 use facet_effects::spring::{Spring, State};
@@ -63,3 +65,10 @@ extern "C" fn facet_slide_shortest(path: &Path, grid: &Place) -> Path { path.sho
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_slide_within(place: &Point, grid: &Place, around: bool) -> Point { slide::within(*place, *grid, around) }
+
+/// # Safety
+/// As [`slice`].
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_notice_way_out(notice: &Rect<f64>, screen: &Rect<f64>, obstacles: *const Obstacle, count: usize) -> Point {
+    notice::way_out(notice, screen, unsafe { slice(obstacles, count) })
+}

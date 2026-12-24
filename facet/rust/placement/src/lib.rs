@@ -6,10 +6,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Decides where windows go: new ones, those that are sent to the next edge from the keyboard, those that come close to
-//! something while they are moved or resized, those that end up off the screen, and which one is above the other. Also how
+//! something while they are moved or resized, or leave the screen, those that end up off the screen, and which one is above the other. Also how
 //! hard it is to get the pointer from one screen to the next.
 #![forbid(unsafe_code)]
 pub mod area;
+pub mod drag;
 mod snap;
 mod stack;
 #[cfg(test)]

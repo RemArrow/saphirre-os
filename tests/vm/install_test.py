@@ -7,6 +7,7 @@
 """
 import json, re, sys, time, traceback
 from pathlib import Path
+from PIL import Image
 from vm import OUT, ROOT, VM, Timeout, latest_iso, new_disk
 
 USER, PASSWORD, DISK_PASSWORD = "sam", "correct horse", "battery staple"
@@ -54,7 +55,7 @@ def install(vm, scenario, bundles):
         "disk": "/dev/vda", "disk_id": disk["id"], "mode": "alongside" if scenario == "alongside" else "erase",
         "locale": "de_DE.UTF-8", "layout": "de", "variant": "", "timezone": "Europe/Berlin",
         "full_name": "Sam Example", "username": USER, "password": PASSWORD, "hostname": "facet",
-        "bundles": bundles, "extra_cmdline": "console=tty0 console=ttyS0,115200",
+        "bundles": bundles, "extra_cmdline": "console=tty0 console=ttyS0,115200 plymouth.ignore-serial-consoles",
     }
     if scenario == "encrypted":
         config["encryption"] = DISK_PASSWORD
@@ -83,6 +84,18 @@ def install(vm, scenario, bundles):
     say(vm.name, f"installed in {time.time() - started:.0f}s")
 
 
+def bright_pixels(vm, wait=0):
+    """How much text is below the logo of the boot picture."""
+    end = time.time() + wait
+    while True:
+        picture = Image.open(vm.shot(SHOTS / f"{vm.name}-2-password.png")).convert("L")
+        width, height = picture.size
+        bright = sum(picture.crop((0, height // 2 + 10, width, height // 2 + 100)).histogram()[160:])
+        if bright > 100 or time.time() > end:
+            return bright
+        time.sleep(1)
+
+
 def boot_installed(vm, scenario, menu=()):
     if menu:
         time.sleep(4 if hasattr(vm, "vars") else 3)
@@ -90,11 +103,13 @@ def boot_installed(vm, scenario, menu=()):
         for k in menu[1:]:
             vm.key(*k)
     if scenario == "encrypted":
-        time.sleep(14)
-        vm.shot(SHOTS / f"{vm.name}-2-password.png")
+        assert bright_pixels(vm, wait=60) > 100, "nobody asks for the password"
         # The keys someone with a German keyboard would press: Y and Z trade places.
         # This only works if the chosen layout is active this early.
-        vm.type(DISK_PASSWORD.translate(str.maketrans("yz", "zy")) + "\n")
+        vm.type(DISK_PASSWORD.translate(str.maketrans("yz", "zy")))
+        time.sleep(1)
+        assert bright_pixels(vm) > 200, "typing the password shows nothing"
+        vm.type("\n")
     vm.wait(r"facet login: ?$", 120)
     vm.send(USER + "\n")
     vm.wait(r"(Password|Passwort): ?$", 15)

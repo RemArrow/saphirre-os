@@ -42,6 +42,18 @@ case $name in
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
   color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
   pipeline) old="core/colorspace.cpp core/colorpipeline.cpp" new="core/colorspace.cpp core/colorpipeline.cpp" ;;
+  hardware)
+    new="core/colorspace.cpp core/colorpipeline.cpp" here="before/drm_colorop.cpp drm_colorop.cpp"
+    mkdir -p "$out/before" "$out/utils" # in a folder without the original types
+    git -C "$ROOT" archive "$original:facet/src/backends/drm" drm_colorop.cpp drm_colorop.h | tar -x -C "$out/before"
+    command cp -f "$ours"/backends/drm/drm_colorop.{cpp,h} "$out"
+    # Next to ours, with the same types for colours, because those have a comparison of their own.
+    sed -i 's/^namespace KWin$/namespace KWin::Original/' "$out"/before/drm_colorop.{cpp,h}
+    # Not the part that asks the driver what there is. And an eighth of each table is enough.
+    sed -i '/^class Drm[a-zA-Z]*;$/d; /^class DrmColorOp : public/,/^};/d; /^DrmColorOp::DrmColorOp(/,$d; s/i < m_maxSize; i++/i < m_maxSize; i += m_maxSize \/ 8/' "$out"/{before/,}drm_colorop.{cpp,h}
+    for side in "$out" "$out/before"; do echo '}' >> "$side/drm_colorop.cpp"; done
+    command cp -f "$ROOT/tests/facet/hardware.h" "$out/drm_object.h"
+    touch "$out"/{drm_blob,drm_commit,drm_gpu,utils/envvar}.h ;;
   cursor) old="3rdparty/xcursor.c" ;;
   timing)
     old="core/renderjournal.cpp"
@@ -64,6 +76,45 @@ case $name in
       /^RectF Placement::cascadeIfCovering/,/^}/p; /^qreal Workspace::packPosition/,/^}/p'
     sed -n "$functions" "$out/original/placement.cpp" > "$out/placement-old.inc"
     sed -n "$functions" "$ours/placement.cpp" > "$out/placement-new.inc" ;;
+  animate)
+    new="core/rect.cpp core/region.cpp"
+    mkdir -p "$out/effect"
+    { printf '#pragma once\n#include <QtCore>\nnamespace KWin {\n'
+      sed -n '/^class KWIN_EXPORT FPx2/,/^};/{s/KWIN_EXPORT//p;t;p}' "$ours/effect/animationeffect.h"
+      echo 'struct Types {'
+      sed -n '/^    enum \(Anchor\|Attribute\|MetaType\) {/,/^    };/p' "$ours/effect/animationeffect.h"
+      printf '};\n}\n'; } > "$out/effect/animationeffect.h"
+    git -C "$ROOT" show "$original:facet/src/effect/animationeffect.cpp" > "$out/original/animationeffect.cpp"
+    functions='/^#define RELATIVE_XY/,/^ .*meta))}/p; /^static [a-zA-Z0-9_: ]* \(known\|change\|running\|xCoord\|yCoord\|fixOvershoot\)(/,/^}/p; /^static inline float geometryCompensation(/,/^}/p
+      /^[a-z]* AnimationEffect::\(validate\|metaData\|setMetaData\|clipRect\|interpolated\|progress\|paintWindow\|updateLayerRepaints\)(/,/^}/p; /^Rect AnimationEffect::clipRect(/,/^}/p'
+    # The correction that is explained at the top of animate.cpp.
+    sed -n "$functions" "$out/original/animationeffect.cpp" | sed '/::updateLayerRepaints()/,/^}/s/if (!anim.isOneDimensional()) {/if (true) {/' > "$out/animate-old.inc"
+    sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/animate-new.inc" ;;
+  lamp)
+    itemgeometry
+    new="core/rect.cpp core/region.cpp" here=quads-new.cpp
+    sed -n '/^WindowQuad WindowQuad::makeSubQuad/,/^void RenderGeometry::copy/{/^void RenderGeometry/!p}' "$ours/scene/itemgeometry.cpp" > "$out/quads-new.inc"
+    printf '#include "facet/quads.h"\nnamespace KWin {\n#include "quads-new.inc"\n}\n' > "$out/quads-new.cpp"
+    git -C "$ROOT" show "$original:facet/src/plugins/magiclamp/magiclamp.cpp" > "$out/original/magiclamp.cpp"
+    functions='/^static .* surroundings(/,/^}/p; /^void MagicLampEffect::apply(/,/^}/p'
+    # The correction that is explained at the top of lamp.cpp.
+    sed -n "$functions" "$out/original/magiclamp.cpp" | sed 's/std::min(\(offset.*\), 1.0f);/std::min(std::abs(\1), 1.0f);/' > "$out/lamp-old.inc"
+    sed -n "$functions" "$ours/plugins/magiclamp/magiclamp.cpp" > "$out/lamp-new.inc" ;;
+  notice)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" show "$original:facet/src/plugins/slidingnotifications/slidingnotifications.cpp" > "$out/original/notice.cpp"
+    sed -n '/^static qreal minOr(/,/^static qreal springConstantFactor()/{/springConstantFactor/!p}' "$out/original/notice.cpp" > "$out/notice-old.inc"
+    sed -n '/^static QPointF slideOffset(/,/^}/p' "$ours/plugins/slidingnotifications/slidingnotifications.cpp" > "$out/notice-new.inc" ;;
+  drag)
+    new="core/rect.cpp core/region.cpp utils/gravity.cpp"
+    git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
+    functions='/^static RegionF interactiveMoveResizeVisibleSubrectRegion(/,/^}/p; /^struct DragLimits/,/^};/p
+      /^std::optional<QPointF> Window::confineInteractive/,/^}/p; /^RectF Window::nextInteractiveResizeGeometry(/,/^}/p
+      /^void Window::checkQuickTilingMaximizationZones(/,/^    if (mode != electricBorderMode())/p'
+    # Of the last one only what it finds out, not what it does about it.
+    found='s/^    if (mode != electricBorderMode()) {/    zone = {mode, innerBorder};\n}/'
+    sed -n "$functions" "$out/original/window.cpp" | sed "$found" > "$out/drag-old.inc"
+    sed -n "$functions" "$ours/window.cpp" | sed "$found" > "$out/drag-new.inc" ;;
   snapping)
     new=utils/gravity.cpp
     git -C "$ROOT" show "$original:facet/src/workspace.cpp" > "$out/original/workspace.cpp"

@@ -124,6 +124,8 @@ pub enum Operation {
     Yuv(YuvCoefficients, Range),
     // A lookup table owned by the caller. Clamping can still change its output range.
     External,
+    // The same, but one table for all channels together. Only the hardware needs to know the difference.
+    Cube,
 }
 
 #[repr(C)]

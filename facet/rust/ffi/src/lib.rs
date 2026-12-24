@@ -2,15 +2,18 @@
 //!
 //! It only translates. Everything that decides something lives in the other crates, which have no unsafe code.
 #![deny(unsafe_op_in_unsafe_fn)]
+mod animate;
 mod area;
 mod color;
 mod cursor;
 mod displays;
+mod drag;
 mod edges;
 mod effects;
 mod gestures;
 mod gpu;
 mod keys;
+mod lamp;
 mod motion;
 mod placement;
 mod pipeline;

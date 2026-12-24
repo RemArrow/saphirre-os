@@ -3,7 +3,10 @@
 
 //! What makes effects move.
 #![forbid(unsafe_code)]
+pub mod animate;
 pub mod expo;
+pub mod lamp;
+pub mod notice;
 pub mod shake;
 pub mod slide;
 pub mod spring;

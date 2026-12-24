@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
+use facet_color::hardware::{self, Block};
 use facet_color::pipeline::{self, Bounds, Channels, Columns, Conversion, Operation, Pipeline, Space, Step, Tone};
 use facet_color::Colorimetry;
 use std::ffi::c_void;
@@ -63,3 +64,17 @@ extern "C" fn facet_tone_new(reference: f64, source: f64, destination: f64, out:
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_tone_map(tone: &Tone, encoded: f64) -> f64 { tone.map(encoded) }
+
+/// Hands over what each block has to do, in order. A step of usize::MAX means that there is none.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_blocks_assign(blocks: *const Block, block_count: usize, steps: *const Step, step_count: usize, context: *mut c_void,
+                                         add: unsafe extern "C" fn(*mut c_void, usize, usize, &Operation)) -> bool {
+    // SAFETY: the caller has that many of both, and keeps them while this runs.
+    let (blocks, steps) = unsafe { (crate::slice(blocks, block_count), crate::slice(steps, step_count)) };
+    let Some(tasks) = hardware::assign(blocks, steps) else { return false };
+    for task in tasks {
+        // SAFETY: the context belongs to this function.
+        unsafe { add(context, task.block, task.step.unwrap_or(usize::MAX), &task.op) };
+    }
+    true
+}

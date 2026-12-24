@@ -162,3 +162,73 @@ fn constraints_that_go_round_in_circles() {
     assert!(all.applies(1, 2) && !all.applies(2, 3));
     assert!(all.remove(1, 2) && !all.remove(1, 2));
 }
+
+mod drag {
+    use crate::Gravity;
+    use crate::drag::{Edges, Field, Size, Target, move_corner, pull, set_size, target};
+    use facet_geometry::{Point, Rect};
+
+    const SCREEN: Rect<f64> = Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 800.0 };
+    const ANY: Size = Size { width: 1e9, height: 1e9 };
+    const NONE: Size = Size { width: 0.0, height: 0.0 };
+
+    fn at(x: f64, y: f64) -> Point { Point { x, y } }
+    fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Rect<f64> { Rect::new(left, top, right, bottom) }
+    fn field<'a>(screens: &'a [Rect<f64>], struts: &'a [Rect<f64>]) -> Field<'a> { Field { area: SCREEN, screens, struts, visible: Size { width: 100.0, height: 30.0 } } }
+
+    #[test]
+    fn only_the_pulled_edges_move() {
+        let window = rect(100.0, 100.0, 300.0, 200.0);
+        // Held in the middle, so the edge stays as far from the pointer as it was.
+        let middle = at(0.5, 0.5);
+        assert_eq!(pull(&window, middle, at(250.0, 170.0), Gravity::Right), rect(100.0, 100.0, 350.0, 200.0));
+        assert_eq!(pull(&window, middle, at(250.0, 170.0), Gravity::TopLeft), rect(150.0, 120.0, 300.0, 200.0));
+        assert_eq!(pull(&window, middle, at(250.0, 170.0), Gravity::Center), window);
+        let size = Size { width: 50.0, height: 60.0 };
+        assert_eq!(set_size(&window, size, Gravity::BottomLeft), rect(250.0, 100.0, 300.0, 160.0));
+        assert_eq!(set_size(&window, size, Gravity::Top), rect(100.0, 140.0, 300.0, 200.0));
+        assert_eq!(move_corner(&window, at(1.0, 2.0), Gravity::TopRight), rect(100.0, 2.0, 1.0, 200.0));
+        assert_eq!(move_corner(&window, at(1.0, 2.0), Gravity::BottomRight), rect(100.0, 100.0, 1.0, 200.0), "the bottom follows the pointer");
+        assert_eq!(move_corner(&window, at(1.0, 222.0), Gravity::Bottom), rect(100.0, 100.0, 300.0, 222.0));
+    }
+
+    #[test]
+    fn a_moved_title_bar_stays_in_sight() {
+        let panel = [rect(0.0, 760.0, 1000.0, 800.0)];
+        let (screens, moved) = ([SCREEN], |x: f64, y: f64| rect(x, y, x + 300.0, y + 200.0));
+        let field = field(&screens, &panel);
+        assert_eq!(field.moved(&moved(200.0, 100.0)), Some(at(200.0, 100.0)));
+        assert_eq!(field.moved(&moved(200.0, -50.0)), Some(at(200.0, 0.0)));
+        assert_eq!(field.moved(&moved(200.0, 790.0)), Some(at(200.0, 730.0)), "above the panel");
+        assert_eq!((field.moved(&moved(-290.0, 100.0)), field.moved(&moved(990.0, 100.0))), (Some(at(-200.0, 100.0)), Some(at(900.0, 100.0))));
+        // Nothing of the area is on a screen.
+        assert_eq!(Field { screens: &[], ..field }.moved(&moved(200.0, 100.0)), None);
+    }
+
+    #[test]
+    fn a_resized_window_keeps_its_limits() {
+        let screens = [SCREEN];
+        let field = field(&screens, &[]);
+        let window = rect(100.0, -40.0, 500.0, 300.0);
+        assert_eq!(field.resized(&window, Gravity::Top, NONE, ANY), Some(at(100.0, 0.0)));
+        assert_eq!(field.resized(&window, Gravity::TopRight, NONE, ANY), Some(at(500.0, 0.0)));
+        // It would have to be higher than it may be.
+        assert_eq!(field.resized(&window, Gravity::Top, NONE, Size { width: 1e9, height: 100.0 }), Some(at(100.0, 200.0)));
+        assert_eq!(field.resized(&window, Gravity::Top, Size { width: 0.0, height: 400.0 }, ANY), None);
+        assert_eq!(field.resized(&rect(100.0, 100.0, 300.0, 110.0), Gravity::Bottom, NONE, ANY), Some(at(100.0, 130.0)));
+    }
+
+    #[test]
+    fn edges_say_what_happens() {
+        let right = [Rect::new(1000, 0, 2000, 800)];
+        let edges = Edges { tile: true, maximize: true, corner: 0.25 };
+        let drop = |x, y| target(x, y, &SCREEN, &right, &edges);
+        assert_eq!(drop(500, 400), Target::default());
+        assert_eq!(drop(500, 3), Target { tile: 0, maximize: true, passing: false });
+        assert_eq!(drop(10, 400), Target { tile: 1, maximize: false, passing: false });
+        assert_eq!(drop(990, 100), Target { tile: 2 + 4, maximize: false, passing: true });
+        assert_eq!(drop(10, 700), Target { tile: 1 + 8, maximize: false, passing: false });
+        // Without tiles, the upper corners maximize as well.
+        assert_eq!(target(990, 2, &SCREEN, &right, &Edges { tile: false, ..edges }), Target { tile: 0, maximize: true, passing: false });
+    }
+}

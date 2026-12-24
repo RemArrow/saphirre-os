@@ -142,7 +142,7 @@ impl TransferFunction {
             }
             Kind::Bt1886 => {
                 let (scale, offset) = self.bt1886();
-                (nits / scale).powf(1.0 / BT1886_GAMMA) - offset
+                at_least(nits / scale, 0.0).powf(1.0 / BT1886_GAMMA) - offset
             }
             Kind::Hlg => self.encode_color([nits; 3])[0],
         }

@@ -45,7 +45,7 @@ static Operation operation(const ColorOp::Operation &op)
     return {.kind = Operation::External, .factors = {}};
 }
 
-static ColorOp::Operation unpack(const Operation &op)
+ColorOp::Operation Facet::unpack(const Operation &op)
 {
     switch (op.kind) {
     case Operation::Decode:
@@ -67,9 +67,23 @@ static ColorOp::Operation unpack(const Operation &op)
     case Operation::Yuv:
         return op.yuv;
     case Operation::External:
+    case Operation::Cube:
         Q_UNREACHABLE();
     }
     Q_UNREACHABLE();
+}
+
+Facet::Step Facet::pack(const ColorOp &op)
+{
+    Step step{op.input, op.output, op.inputSpace, op.outputSpace, operation(op.operation)};
+    if (auto tone = std::get_if<ColorTonemapper>(&op.operation)) {
+        step.op = {.kind = Operation::Tone, .tone = *tone};
+    } else if (auto yuv = std::get_if<ColorYuvConversion>(&op.operation)) {
+        step.op = {.kind = Operation::Yuv, .yuv = *yuv};
+    } else if (std::holds_alternative<std::shared_ptr<ColorLUT3D>>(op.operation)) {
+        step.op.kind = Operation::Cube;
+    }
+    return step;
 }
 
 static Facet::PipelineView view(ColorPipeline *pipeline)
@@ -90,7 +104,7 @@ static Facet::PipelineView view(ColorPipeline *pipeline)
                     p->ops[i].output = s.output;
                     continue;
                 }
-                ColorOp op{s.input, s.inputSpace, unpack(s.op), s.output, s.outputSpace};
+                ColorOp op{s.input, s.inputSpace, Facet::unpack(s.op), s.output, s.outputSpace};
                 if (i < p->ops.size()) {
                     p->ops[i] = std::move(op);
                 } else {

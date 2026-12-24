@@ -27,7 +27,7 @@ struct Conversion
 // Matches the tagged union in rust/color/src/pipeline.rs.
 struct Operation
 {
-    enum Kind : uint32_t { Decode, Encode, Matrix, Scale, Tone, Clamp, Yuv, External } kind;
+    enum Kind : uint32_t { Decode, Encode, Matrix, Scale, Tone, Clamp, Yuv, External, Cube } kind;
     union {
         TransferFunction curve;
         Columns matrix;
@@ -60,7 +60,21 @@ struct PipelineView
     void (*write)(ColorPipeline *, ValueRange, ColorspaceType, const Step *, size_t);
 };
 
+// A part of the graphics card that can change colours, as in rust/color/src/hardware.rs.
+struct Block
+{
+    enum Kind : uint32_t { Unknown, Table, SmallMatrix, Matrix, Cube, Factor, Curve, Yuv } kind;
+    uint32_t size;
+    bool canSkip;
+    bool many;
+};
+
+// Defined in core/colorpipeline.cpp. Lookup tables stay with the step they come from.
+Step pack(const ColorOp &op);
+ColorOp::Operation unpack(const Operation &op);
+
 extern "C" {
+bool facet_blocks_assign(const Block *blocks, size_t blockCount, const Step *steps, size_t stepCount, void *context, void (*add)(void *context, size_t block, size_t step, const Operation &op));
 void facet_pipeline_create(const PipelineView &view, const Conversion &conversion);
 void facet_pipeline_add(const PipelineView &view, const Operation &op, ValueRange output, ColorspaceType space);
 void facet_pipeline_tonemap(const PipelineView &view, const Primaries &colors, double reference, double source, double destination);

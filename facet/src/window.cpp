@@ -22,6 +22,7 @@
 #include "decorations/decoratedwindow.h"
 #include "decorations/decorationpalette.h"
 #include "facet/area.h"
+#include "facet/drag.h"
 #include "focuschain.h"
 #include "input.h"
 #include "outline.h"
@@ -1262,84 +1263,21 @@ QSizeF Window::minVisibleArea() const
     return QSizeF(minVisibleWidth, minVisibleHeight);
 }
 
-/**
- * Computes possible locations for the visible titlebar subrect of height at least @p minHeight
- * and width at least @p minWidth. @p geometry is the geometry of the window,
- * and @p gravity specifies the move/resize mode.
- *
- * When @p gravity is None, TopLeft, Left, BottomLeft, or Top, returns the *top left corner* of the visible subrect.
- * When @p gravity is Right, TopRight, or BottomRight, returns the *top right corner* of the visible subrect.
- * @p gravity being Bottom is not supported, since in this case the titlebar does not move
- *
- * See doc/moveresizerestriction for more details on algorithm.
- */
-static RegionF interactiveMoveResizeVisibleSubrectRegion(const RectF &geometry, Gravity gravity, const QSizeF &minVisibleArea)
+// What a window that someone moves or resizes has to mind. The lists have to live as long as this is used.
+struct DragLimits
 {
-    const auto outputs = workspace()->outputs();
-    const auto struts = workspace()->restrictedMoveArea();
-    const auto availableArea = workspace()->clientArea(FullArea, workspace()->activeOutput());
+    std::vector<RectF> screens;
+    std::vector<RectF> struts;
+    Facet::DragField field;
 
-    RegionF offscreenArea(availableArea);
-    for (const LogicalOutput *output : outputs) {
-        offscreenArea -= output->geometry();
+    explicit DragLimits(const QSizeF &minVisibleArea)
+    {
+        const auto outputs = workspace()->outputs();
+        std::ranges::transform(outputs, std::back_inserter(screens), &LogicalOutput::geometry);
+        std::ranges::copy(workspace()->restrictedMoveArea(), std::back_inserter(struts));
+        field = {workspace()->clientArea(FullArea, workspace()->activeOutput()), screens.data(), screens.size(), struts.data(), struts.size(), minVisibleArea};
     }
-
-    RectF initialRect = availableArea;
-    switch (gravity) {
-    case Gravity::Center:
-    case Gravity::Top:
-        // resizing from the top is handled like moving the window to avoid zero width rectangles when window width is equal to minWidth
-        initialRect.adjust(0, 0, -minVisibleArea.width(), -minVisibleArea.height());
-        break;
-    case Gravity::Left:
-    case Gravity::TopLeft:
-    case Gravity::BottomLeft:
-        initialRect.setRight(std::min(initialRect.right(), geometry.right()));
-        initialRect.setBottom(std::min(initialRect.bottom(), geometry.bottom()));
-        initialRect.adjust(0, 0, -minVisibleArea.width(), -minVisibleArea.height());
-        break;
-    case Gravity::Right:
-    case Gravity::TopRight:
-    case Gravity::BottomRight:
-        initialRect.setLeft(std::max(initialRect.left(), geometry.left()));
-        initialRect.setBottom(std::min(initialRect.bottom(), geometry.bottom()));
-        initialRect.adjust(minVisibleArea.width(), 0, 0, -minVisibleArea.height());
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
-
-    RegionF availableRegion(initialRect);
-
-    switch (gravity) {
-    case Gravity::Center:
-    case Gravity::Top:
-    case Gravity::Left:
-    case Gravity::TopLeft:
-    case Gravity::BottomLeft:
-        for (const RectF &rect : struts) {
-            availableRegion -= rect.adjusted(-minVisibleArea.width(), -minVisibleArea.height(), 0, 0);
-        }
-        for (const RectF &rect : offscreenArea.rects()) {
-            availableRegion -= rect.adjusted(-minVisibleArea.width(), -minVisibleArea.height(), 0, 0);
-        }
-        break;
-    case Gravity::Right:
-    case Gravity::TopRight:
-    case Gravity::BottomRight:
-        for (const RectF &rect : struts) {
-            availableRegion -= rect.adjusted(0, -minVisibleArea.height(), minVisibleArea.width(), 0);
-        }
-        for (const RectF &rect : offscreenArea.rects()) {
-            availableRegion -= rect.adjusted(0, -minVisibleArea.height(), minVisibleArea.width(), 0);
-        }
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
-
-    return availableRegion;
-}
+};
 
 /**
  * Find closest point to move top left corner of window such that a titlebar subrect of size at least @p minVisibleWidth by @p minVisibleHeight is visible.
@@ -1348,28 +1286,9 @@ static RegionF interactiveMoveResizeVisibleSubrectRegion(const RectF &geometry, 
  */
 std::optional<QPointF> Window::confineInteractiveMove(const RectF &geometry) const
 {
-    std::optional<QPointF> candidate;
-    qreal bestScore;
-
-    const QSizeF effectiveMinVisibleArea = minVisibleArea().boundedTo(geometry.size());
-    const RegionF visibleSubrectRegion = interactiveMoveResizeVisibleSubrectRegion(geometry, Gravity::Center, effectiveMinVisibleArea);
-    const QPointF anchor = geometry.topLeft();
-    for (RectF rect : visibleSubrectRegion.rects()) {
-        // Extend the left edge of the rect so the right edge of the window can be
-        // effectiveMinVisibleArea.width() away from the left edge of the work area.
-        rect.setLeft(rect.left() - geometry.width() + effectiveMinVisibleArea.width());
-
-        const QPointF closest(std::clamp(anchor.x(), rect.left(), rect.right()),
-                              std::clamp(anchor.y(), rect.top(), rect.bottom()));
-        const qreal score = QLineF(anchor, closest).length();
-
-        if (!candidate || score < bestScore) {
-            candidate = closest;
-            bestScore = score;
-        }
-    }
-
-    return candidate;
+    const DragLimits limits(minVisibleArea());
+    QPointF place;
+    return Facet::facet_drag_moved(limits.field, geometry, place) ? std::optional(place) : std::nullopt;
 }
 
 /**
@@ -1383,292 +1302,25 @@ std::optional<QPointF> Window::confineInteractiveMove(const RectF &geometry) con
  */
 std::optional<QPointF> Window::confineInteractiveResize(const RectF &geometry, Gravity gravity) const
 {
-    QSizeF effectiveMinVisibleArea = minVisibleArea();
-
-    if (gravity == Gravity::Bottom) {
-        QPointF candidate = geometry.bottomLeft();
-        if (geometry.height() < effectiveMinVisibleArea.height()) {
-            candidate.setY(geometry.top() + effectiveMinVisibleArea.height());
-        }
-        return candidate;
-    }
-
-    if (gravity == Gravity::Top) {
-        // only in this case is the width of the window fixed during resize
-        effectiveMinVisibleArea.rwidth() = std::min(geometry.width(), effectiveMinVisibleArea.width());
-    }
-
-    const RegionF visibleSubrectRegion = interactiveMoveResizeVisibleSubrectRegion(geometry, gravity, effectiveMinVisibleArea);
-    QPointF anchor;
-    switch (gravity) {
-    case Gravity::Top:
-    case Gravity::Left:
-    case Gravity::TopLeft:
-    case Gravity::BottomLeft:
-        anchor = geometry.topLeft();
-        break;
-    case Gravity::Right:
-    case Gravity::TopRight:
-    case Gravity::BottomRight:
-        anchor = geometry.topRight();
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
-
-    const auto availableArea = workspace()->clientArea(FullArea, workspace()->activeOutput());
-    const QSizeF minFrameSize = nextClientSizeToFrameSize(minSize());
-    const QSizeF maxFrameSize = nextClientSizeToFrameSize(maxSize());
-
-    const auto closestAllowedPoint = [&](const RectF &rect, const QPointF &point) -> std::optional<QPointF> {
-        // The input rect specifies an area where the anchor point can possibly be. Geometry
-        // constraints are implemented by applying additional restrictions to the rect.
-        RectF constrainedRect = rect;
-
-        switch (gravity) {
-        case Gravity::Top:
-            // Resizing from the top is handled like moving the window to avoid zero width
-            // rectangles when window width is equal to minVisibleWidth.
-            constrainedRect.setLeft(rect.left() - geometry.width() + effectiveMinVisibleArea.width());
-            break;
-
-        case Gravity::Left:
-        case Gravity::TopLeft:
-        case Gravity::BottomLeft:
-            // Convert top-left of visible titlebar subrect to top-left of the window.
-            constrainedRect.setLeft(availableArea.left());
-            break;
-
-        case Gravity::Right:
-        case Gravity::TopRight:
-        case Gravity::BottomRight:
-            // Convert top-right of visible titlebar subrect to top-right of the window.
-            constrainedRect.setRight(availableArea.right());
-            break;
-
-        default:
-            Q_UNREACHABLE();
-        }
-
-        // The minimum and the maximum height constraints are applied by moving the bottom and the top
-        // edges of the constrainedRect so there is enough space reserved for the window and that the
-        // window height doesn't exceed the maximum size.
-        //
-        // Note that after applying the height constraint, the top and the bottom edge of the constrainedRect
-        // can swap, i.e. constrainedRect.top() > constrainedRect.bottom(), which means that the anchor
-        // cannot lie in this rect. However, constrainedRect.top() == constrainedRect.bottom() is a valid
-        // case, it can arise if the min and the max sizes are the same.
-        switch (gravity) {
-        case Gravity::TopLeft:
-        case Gravity::Top:
-        case Gravity::TopRight:
-        case Gravity::BottomLeft:
-        case Gravity::Bottom:
-        case Gravity::BottomRight:
-            constrainedRect.setBottom(std::min(constrainedRect.bottom(), geometry.bottom() - minFrameSize.height()));
-            constrainedRect.setTop(std::max(constrainedRect.top(), geometry.bottom() - maxFrameSize.height()));
-            break;
-
-        case Gravity::Left:
-        case Gravity::Right:
-            break;
-
-        case Gravity::Center:
-            Q_UNREACHABLE();
-        }
-
-        if (constrainedRect.top() > constrainedRect.bottom()) {
-            return std::nullopt;
-        }
-
-        // The minimum and the maximum width constraints are applied by moving the left and the right
-        // edges of the constrainedRect so there is enough space reserved for the window and that the
-        // window width doesn't exceed the maximum size.
-        //
-        // Note that after applying the width constraint, the left and the right edge of the constrainedRect
-        // can swap, i.e. constrainedRect.left() > constrainedRect.right(), which means that the anchor
-        // cannot lie in this rect. However, constrainedRect.left() == constrainedRect.right() is a valid
-        // case, it can arise if the min and the max sizes are the same.
-        switch (gravity) {
-        case Gravity::TopLeft:
-        case Gravity::Left:
-        case Gravity::BottomLeft:
-            constrainedRect.setRight(std::min(constrainedRect.right(), geometry.right() - minFrameSize.width()));
-            constrainedRect.setLeft(std::max(constrainedRect.left(), geometry.right() - maxFrameSize.width()));
-            break;
-
-        case Gravity::Top:
-        case Gravity::Bottom:
-            break;
-
-        case Gravity::TopRight:
-        case Gravity::Right:
-        case Gravity::BottomRight:
-            constrainedRect.setLeft(std::max(constrainedRect.left(), geometry.left() + minFrameSize.width()));
-            constrainedRect.setRight(std::min(constrainedRect.right(), geometry.left() + maxFrameSize.width()));
-            break;
-
-        case Gravity::Center:
-            Q_UNREACHABLE();
-        }
-
-        if (constrainedRect.left() > constrainedRect.right()) {
-            return std::nullopt;
-        }
-
-        return QPointF(std::clamp(point.x(), constrainedRect.left(), constrainedRect.right()),
-                       std::clamp(point.y(), constrainedRect.top(), constrainedRect.bottom()));
-    };
-
-    // calculate distance, considering movement constraints in the different modes of resizing
-    const auto calcDistance = [gravity](const QPointF &source, const QPointF &dest) {
-        switch (gravity) {
-        case Gravity::Top:
-            // when resizing top edge, no horizontal movement is allowed
-            if (!qFuzzyCompare(dest.x(), source.x())) {
-                return std::numeric_limits<qreal>::max();
-            }
-            break;
-        case Gravity::Left:
-        case Gravity::Right:
-        case Gravity::BottomLeft:
-        case Gravity::BottomRight:
-            // for these cases, no vertical movement is allowed
-            if (!qFuzzyCompare(dest.y(), source.y())) {
-                return std::numeric_limits<qreal>::max();
-            }
-            break;
-        default:
-            break;
-        }
-        return QLineF(source, dest).length();
-    };
-
-    std::optional<QPointF> candidate;
-    qreal bestScore;
-    for (const RectF &rect : visibleSubrectRegion.rects()) {
-        const std::optional<QPointF> closest = closestAllowedPoint(rect, anchor);
-        if (!closest) {
-            continue;
-        }
-
-        const qreal score = calcDistance(anchor, *closest);
-        if (!candidate || score < bestScore) {
-            candidate = closest;
-            bestScore = score;
-        }
-    }
-
-    return candidate;
+    const DragLimits limits(minVisibleArea());
+    QPointF place;
+    return Facet::facet_drag_resized(limits.field, geometry, gravity, nextClientSizeToFrameSize(minSize()), nextClientSizeToFrameSize(maxSize()), place) ? std::optional(place) : std::nullopt;
 }
 
 RectF Window::nextInteractiveResizeGeometry(const QPointF &global) const
 {
-    RectF nextMoveResizeGeom = moveResizeGeometry();
-
     const Gravity gravity = interactiveMoveResizeGravity();
     if (gravity == Gravity::Center || !isResizable()) {
-        return nextMoveResizeGeom;
+        return moveResizeGeometry();
     }
 
-    // these two points limit the geometry rectangle, i.e. if bottomleft resizing is done,
-    // the bottomleft corner should be at is at (topleft.x(), bottomright().y())
-    const RectF orig = initialInteractiveMoveResizeGeometry();
-    const QPointF topleft = global - QPointF(interactiveMoveOffset().x() * orig.width(), interactiveMoveOffset().y() * orig.height());
-    const QPointF bottomright = global + QPointF((1.0 - interactiveMoveOffset().x()) * orig.width(), (1.0 - interactiveMoveOffset().y()) * orig.height());
-
-    switch (gravity) {
-    case Gravity::TopLeft:
-        nextMoveResizeGeom = RectF(topleft, orig.bottomRight());
-        break;
-    case Gravity::BottomRight:
-        nextMoveResizeGeom = RectF(orig.topLeft(), bottomright);
-        break;
-    case Gravity::BottomLeft:
-        nextMoveResizeGeom = RectF(QPointF(topleft.x(), orig.y()), QPointF(orig.right(), bottomright.y()));
-        break;
-    case Gravity::TopRight:
-        nextMoveResizeGeom = RectF(QPointF(orig.x(), topleft.y()), QPointF(bottomright.x(), orig.bottom()));
-        break;
-    case Gravity::Top:
-        nextMoveResizeGeom = RectF(QPointF(orig.left(), topleft.y()), orig.bottomRight());
-        break;
-    case Gravity::Bottom:
-        nextMoveResizeGeom = RectF(orig.topLeft(), QPointF(orig.right(), bottomright.y()));
-        break;
-    case Gravity::Left:
-        nextMoveResizeGeom = RectF(QPointF(topleft.x(), orig.top()), orig.bottomRight());
-        break;
-    case Gravity::Right:
-        nextMoveResizeGeom = RectF(orig.topLeft(), QPointF(bottomright.x(), orig.bottom()));
-        break;
-    case Gravity::Center:
-        Q_UNREACHABLE();
-        break;
-    }
-
+    RectF nextMoveResizeGeom = Facet::facet_drag_pull(initialInteractiveMoveResizeGeometry(), interactiveMoveOffset(), global, gravity);
     nextMoveResizeGeom = workspace()->adjustWindowSize(this, nextMoveResizeGeom, gravity);
-
-    const QSizeF constrainedSize = constrainFrameSize(nextMoveResizeGeom.size());
-    switch (gravity) {
-    case Gravity::TopLeft:
-        nextMoveResizeGeom.setLeft(nextMoveResizeGeom.right() - constrainedSize.width());
-        nextMoveResizeGeom.setTop(nextMoveResizeGeom.bottom() - constrainedSize.height());
-        break;
-    case Gravity::Top:
-        nextMoveResizeGeom.setTop(nextMoveResizeGeom.bottom() - constrainedSize.height());
-        break;
-    case Gravity::TopRight:
-        nextMoveResizeGeom.setRight(nextMoveResizeGeom.left() + constrainedSize.width());
-        nextMoveResizeGeom.setTop(nextMoveResizeGeom.bottom() - constrainedSize.height());
-        break;
-    case Gravity::Right:
-        nextMoveResizeGeom.setRight(nextMoveResizeGeom.left() + constrainedSize.width());
-        break;
-    case Gravity::BottomRight:
-        nextMoveResizeGeom.setRight(nextMoveResizeGeom.left() + constrainedSize.width());
-        nextMoveResizeGeom.setBottom(nextMoveResizeGeom.top() + constrainedSize.height());
-        break;
-    case Gravity::Bottom:
-        nextMoveResizeGeom.setBottom(nextMoveResizeGeom.top() + constrainedSize.height());
-        break;
-    case Gravity::BottomLeft:
-        nextMoveResizeGeom.setLeft(nextMoveResizeGeom.right() - constrainedSize.width());
-        nextMoveResizeGeom.setBottom(nextMoveResizeGeom.top() + constrainedSize.height());
-        break;
-    case Gravity::Left:
-        nextMoveResizeGeom.setLeft(nextMoveResizeGeom.right() - constrainedSize.width());
-        break;
-    case Gravity::Center:
-        Q_UNREACHABLE();
-    }
+    nextMoveResizeGeom = Facet::facet_drag_set_size(nextMoveResizeGeom, constrainFrameSize(nextMoveResizeGeom.size()), gravity);
 
     if (!isUnrestrictedInteractiveMoveResize()) {
         if (const auto anchor = confineInteractiveResize(nextMoveResizeGeom, gravity)) {
-            switch (gravity) {
-            case Gravity::TopLeft:
-                nextMoveResizeGeom.setTopLeft(*anchor);
-                break;
-            case Gravity::Top:
-                nextMoveResizeGeom.setTop(anchor->y());
-                break;
-            case Gravity::TopRight:
-                nextMoveResizeGeom.setTopRight(*anchor);
-                break;
-            case Gravity::Right:
-            case Gravity::BottomRight:
-                nextMoveResizeGeom.setRight(anchor->x());
-                break;
-            case Gravity::Left:
-            case Gravity::BottomLeft:
-                nextMoveResizeGeom.setLeft(anchor->x());
-                break;
-            case Gravity::Bottom:
-                nextMoveResizeGeom.setBottom(anchor->y());
-                break;
-            default:
-                Q_UNREACHABLE();
-            }
+            nextMoveResizeGeom = Facet::facet_drag_move_corner(nextMoveResizeGeom, *anchor, gravity);
         }
     }
 
@@ -2472,48 +2124,22 @@ void Window::checkQuickTilingMaximizationZones(int xroot, int yroot)
     std::optional<ElectricBorderMode> mode = std::nullopt;
     bool innerBorder = false;
 
+    std::vector<Rect> others;
     const auto outputs = workspace()->outputs();
-    for (const LogicalOutput *output : outputs) {
-        if (!output->geometry().contains(QPoint(xroot, yroot))) {
-            continue;
-        }
-
-        auto isInScreen = [&output, &outputs](const QPoint &pt) {
-            for (const LogicalOutput *other : outputs) {
-                if (other == output) {
-                    continue;
-                }
-                if (other->geometry().contains(pt)) {
-                    return true;
-                }
-            }
-            return false;
-        };
-
-        RectF area = workspace()->clientArea(MaximizeArea, this, QPointF(xroot, yroot));
-        QuickTileMode tile = QuickTileFlag::None;
-        if (options->electricBorderTiling()) {
-            if (xroot <= area.x() + 20) {
-                tile |= QuickTileFlag::Left;
-                innerBorder = isInScreen(QPoint(area.x() - 1, yroot));
-            } else if (xroot >= area.x() + area.width() - 20) {
-                tile |= QuickTileFlag::Right;
-                innerBorder = isInScreen(QPoint(area.right() + 1, yroot));
-            }
-        }
-
-        if (tile != QuickTileMode(QuickTileFlag::None)) {
-            if (yroot <= area.y() + area.height() * options->electricBorderCornerRatio()) {
-                tile |= QuickTileFlag::Top;
-            } else if (yroot >= area.y() + area.height() - area.height() * options->electricBorderCornerRatio()) {
-                tile |= QuickTileFlag::Bottom;
-            }
-            mode = tile;
-        } else if (options->electricBorderMaximize() && yroot <= area.y() + 5 && isMaximizable()) {
+    std::ranges::transform(outputs, std::back_inserter(others), &LogicalOutput::geometry);
+    const auto here = std::ranges::find_if(others, [&](const Rect &output) {
+        return output.contains(QPoint(xroot, yroot));
+    });
+    if (here != others.end()) {
+        others.erase(here);
+        const Facet::DropEdges edges{options->electricBorderTiling(), options->electricBorderMaximize() && isMaximizable(), options->electricBorderCornerRatio()};
+        const auto target = Facet::facet_drag_target(xroot, yroot, workspace()->clientArea(MaximizeArea, this, QPointF(xroot, yroot)), others.data(), others.size(), edges);
+        if (target.tile) {
+            mode = QuickTileMode::fromInt(target.tile);
+        } else if (target.maximize) {
             mode = MaximizeFull;
-            innerBorder = isInScreen(QPoint(xroot, area.y() - 1));
         }
-        break; // no point in checking other screens to contain this... "point"...
+        innerBorder = target.passing;
     }
     if (mode != electricBorderMode()) {
         setElectricBorderMode(mode);

@@ -9,6 +9,7 @@
 #pragma once
 #include "core/colorpipeline.h"
 #include "drm_object.h"
+#include "facet/pipeline.h"
 
 #include <QObject>
 #include <deque>
@@ -26,19 +27,7 @@ class DrmAtomicCommit;
 class DrmAbstractColorOp
 {
 public:
-    enum class Feature {
-        Bypass = 1 << 0,
-        MultipleOps = 1 << 1,
-    };
-    Q_DECLARE_FLAGS(Features, Feature);
-
-    enum class Priority {
-        Low = 0,
-        Normal = 1,
-        High = 2,
-    };
-
-    explicit DrmAbstractColorOp(DrmAbstractColorOp *next, Features features, const QString &name);
+    explicit DrmAbstractColorOp(DrmAbstractColorOp *next, const Facet::Block &block, const QString &name);
     virtual ~DrmAbstractColorOp();
 
     /**
@@ -47,54 +36,14 @@ public:
     bool matchPipeline(DrmAtomicCommit *commit, const ColorPipeline &pipeline);
     bool matchPipeline(DrmGpu *gpu, const ColorPipeline &pipeline);
 
-    virtual std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) = 0;
-    /**
-     * @returns whether or not it makes sense to input or output values
-     *          of the given colorspace type with this hardware operation
-     */
-    virtual bool canBeInputOrOutput(ColorspaceType type) const;
     virtual void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) = 0;
     virtual void bypass(DrmAtomicCommit *commit) = 0;
-    struct Scaling
-    {
-        ColorOp::Operation scaling;
-        ColorOp inverse;
-    };
-    /**
-     * @returns the scaling that needs to be applied in order for this hardware
-     *          block to be able to input values described by the ColorOp without
-     *          clipping or visible banding.
-     *          "scaling" needs to be applied as the first step in this hardware op,
-     *          and "inverse" needs to be applied as the last step in the previous
-     *          hardware op.
-     *
-     * @arg nextOperation is the color operation you want to apply in this
-     *      hardware block. Its input colorspace type and input value range
-     *      determine which scaling (if any) needs to be applied
-     */
-    virtual std::optional<Scaling> inputScaling(const ColorOp &nextOperation) const;
-    /**
-     * @returns the scaling that needs to be applied in order for this hardware
-     *          block to be able to output values described by the ColorOp without
-     *          clipping or visible banding.
-     *          "scaling" needs to be applied as the last step in this hardware op,
-     *          and "inverse" needs to be applied as the first step in the next
-     *          hardware op
-     *
-     * @arg lastAppliedOp is the last color operation that was applied on color values,
-     *      either in this hardware block or a previous one. Its output colorspace type
-     *      and output value range determine which scaling (if any) needs to be applied
-     */
-    virtual std::optional<Scaling> outputScaling(const ColorOp &lastAppliedOp) const;
-
     DrmAbstractColorOp *next() const;
-    bool canBypass() const;
-    bool supportsMultipleOps() const;
     QString name() const;
 
 protected:
     DrmAbstractColorOp *const m_next;
-    const Features m_features;
+    const Facet::Block m_block;
     const QString m_name;
 
     std::optional<ColorPipeline> m_cachedPipeline;
@@ -111,11 +60,8 @@ class DrmLutColorOp16 : public DrmAbstractColorOp
 public:
     explicit DrmLutColorOp16(DrmAbstractColorOp *next, DrmProperty *prop, DrmEnumProperty<Lut1DInterpolation> *interpolation, uint32_t maxSize, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
-    std::optional<Scaling> inputScaling(const ColorOp &op) const override;
-    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
 
 private:
     DrmProperty *const m_prop;
@@ -139,11 +85,8 @@ class DrmLutColorOp32 : public DrmAbstractColorOp
 public:
     explicit DrmLutColorOp32(DrmAbstractColorOp *next, DrmProperty *prop, DrmEnumProperty<Lut1DInterpolation> *interpolation, uint32_t maxSize, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
-    std::optional<Scaling> inputScaling(const ColorOp &op) const override;
-    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
 
 private:
     DrmProperty *const m_prop;
@@ -158,7 +101,6 @@ class LegacyMatrixColorOp : public DrmAbstractColorOp
 public:
     explicit LegacyMatrixColorOp(DrmAbstractColorOp *next, DrmProperty *prop);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
 
@@ -171,7 +113,6 @@ class Matrix3x4ColorOp : public DrmAbstractColorOp
 public:
     explicit Matrix3x4ColorOp(DrmAbstractColorOp *next, DrmProperty *prop, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
 
@@ -185,7 +126,6 @@ class UnknownColorOp : public DrmAbstractColorOp
 public:
     explicit UnknownColorOp(DrmAbstractColorOp *next, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
 
@@ -202,12 +142,8 @@ class DrmLut3DColorOp : public DrmAbstractColorOp
 public:
     explicit DrmLut3DColorOp(DrmAbstractColorOp *next, DrmProperty *value, DrmProperty *bypass, size_t size, DrmEnumProperty<Lut3DInterpolation> *interpolation);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
-    bool canBeInputOrOutput(ColorspaceType type) const override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
-    std::optional<Scaling> inputScaling(const ColorOp &op) const override;
-    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
 
 private:
     DrmProperty *const m_value;
@@ -222,11 +158,8 @@ class DrmMultiplier : public DrmAbstractColorOp
 public:
     explicit DrmMultiplier(DrmAbstractColorOp *next, DrmProperty *value, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
-    std::optional<Scaling> inputScaling(const ColorOp &op) const override;
-    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
 
 private:
     DrmProperty *const m_value;
@@ -247,11 +180,8 @@ class DrmNamed1DLut : public DrmAbstractColorOp
 public:
     explicit DrmNamed1DLut(DrmAbstractColorOp *next, DrmEnumProperty<Named1DLutType> *value, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
-    std::optional<Scaling> inputScaling(const ColorOp &op) const override;
-    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
 
 private:
     std::optional<Named1DLutType> getType(const ColorOp::Operation &op) const;
@@ -274,7 +204,6 @@ class FixedMatrix : public DrmAbstractColorOp
 public:
     explicit FixedMatrix(DrmAbstractColorOp *next, DrmEnumProperty<FixedMatrixType> *value, DrmProperty *bypass);
 
-    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
     void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
     void bypass(DrmAtomicCommit *commit) override;
 

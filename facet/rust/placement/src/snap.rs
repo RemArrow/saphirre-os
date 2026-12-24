@@ -12,7 +12,7 @@ pub struct Zones {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edge {
+pub(crate) enum Edge {
     Start,
     End,
 }
@@ -149,7 +149,8 @@ pub enum Gravity {
 }
 
 impl Gravity {
-    fn edges(self) -> [Option<Edge>; 2] {
+    /// Which edges move: from left to right, and from top to bottom.
+    pub(crate) fn edges(self) -> [Option<Edge>; 2] {
         use Gravity::*;
         let sideways = match self {
             Left | TopLeft | BottomLeft => Some(Start),

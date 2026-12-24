@@ -7,6 +7,7 @@
 #include "plugins/slidingnotifications/slidingnotifications.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/motion.h"
 #include "scene/windowitem.h"
 #include "wayland/surface.h"
 #include "window.h"
@@ -27,202 +28,20 @@ static RectF panelGeometry(const EffectWindow *window)
     }
 }
 
-static qreal minOr(std::optional<qreal> a, qreal b)
-{
-    if (a) {
-        return std::min(*a, b);
-    } else {
-        return b;
-    }
-}
-
-struct NotificationObstacle
-{
-};
-
-struct PanelObstacle
-{
-    qreal distance;
-};
-
-using Obstacle = std::variant<NotificationObstacle, PanelObstacle>;
-
-static std::optional<PanelObstacle> obstacleToLeft(const EffectWindow *notification)
-{
-    const RectF screenRect = notification->screen()->geometryF();
-    const RectF notificationRect = notification->frameGeometry();
-    const qreal deadzoneMinLeft = notificationRect.left() - notificationRect.width();
-    const RectF deadzoneRect = RectF(QPointF(std::max(screenRect.left(), deadzoneMinLeft), notificationRect.top()),
-                                     QPointF(notificationRect.left(), notificationRect.bottom()));
-    if (deadzoneRect.isEmpty()) {
-        return std::nullopt;
-    }
-
-    std::optional<qreal> panelDistance = std::nullopt;
-
-    for (const auto stack = effects->stackingOrder(); const EffectWindow *window : stack) {
-        if (window->isDock() && !window->isHidden()) {
-            const RectF panelRect = panelGeometry(window);
-            if (panelRect.intersects(deadzoneRect)) {
-                panelDistance = minOr(panelDistance, notificationRect.left() - panelRect.right());
-            }
-        }
-    }
-
-    return panelDistance.transform([](qreal distance) {
-        return PanelObstacle{
-            .distance = distance,
-        };
-    });
-}
-
-static std::optional<PanelObstacle> obstacleToRight(const EffectWindow *notification)
-{
-    const RectF screenRect = notification->screen()->geometryF();
-    const RectF notificationRect = notification->frameGeometry();
-    const qreal deadzoneMaxRight = notificationRect.right() + notificationRect.width();
-    const RectF deadzoneRect = RectF(QPointF(notificationRect.right(), notificationRect.top()),
-                                     QPointF(std::min(screenRect.right(), deadzoneMaxRight), notificationRect.bottom()));
-    if (deadzoneRect.isEmpty()) {
-        return std::nullopt;
-    }
-
-    std::optional<qreal> panelDistance = std::nullopt;
-
-    for (const auto stack = effects->stackingOrder(); const EffectWindow *window : stack) {
-        if (window->isDock() && !window->isHidden()) {
-            const RectF panelRect = panelGeometry(window);
-            if (panelRect.intersects(deadzoneRect)) {
-                panelDistance = minOr(panelDistance, panelRect.left() - notificationRect.right());
-            }
-        }
-    }
-
-    return panelDistance.transform([](qreal distance) {
-        return PanelObstacle{
-            .distance = distance,
-        };
-    });
-}
-
-static std::optional<Obstacle> obstacleAbove(const EffectWindow *notification)
-{
-    const RectF screenRect = notification->screen()->geometryF();
-    const RectF notificationRect = notification->frameGeometry();
-    const qreal deadzoneMinTop = notificationRect.top() - notificationRect.height();
-    const RectF deadzoneRect = RectF(QPointF(notificationRect.left(), std::max(screenRect.top(), deadzoneMinTop)),
-                                     QPointF(notificationRect.right(), notificationRect.top()));
-    if (deadzoneRect.isEmpty()) {
-        return std::nullopt;
-    }
-
-    std::optional<qreal> panelDistance = std::nullopt;
-
-    for (const auto stack = effects->stackingOrder(); const EffectWindow *window : stack) {
-        if (window->isHidden()) {
-            continue;
-        }
-        if (window->isNotification() || window->isCriticalNotification()) {
-            if (window->frameGeometry().intersects(deadzoneRect)) {
-                return NotificationObstacle{};
-            }
-        } else if (window->isDock()) {
-            const RectF panelRect = panelGeometry(window);
-            if (panelRect.intersects(deadzoneRect)) {
-                panelDistance = minOr(panelDistance, notificationRect.top() - panelRect.bottom());
-            }
-        }
-    }
-
-    return panelDistance.transform([](qreal distance) {
-        return PanelObstacle{
-            .distance = distance,
-        };
-    });
-}
-
-static std::optional<Obstacle> obstacleBelow(const EffectWindow *notification)
-{
-    const RectF screenRect = notification->screen()->geometryF();
-    const RectF notificationRect = notification->frameGeometry();
-    const qreal deadzoneMaxBottom = notificationRect.bottom() + notificationRect.height();
-    const RectF deadzoneRect = RectF(QPointF(notificationRect.left(), notificationRect.bottom()),
-                                     QPointF(notificationRect.right(), std::min(screenRect.bottom(), deadzoneMaxBottom)));
-    if (deadzoneRect.isEmpty()) {
-        return std::nullopt;
-    }
-
-    std::optional<qreal> panelDistance = std::nullopt;
-
-    for (const auto stack = effects->stackingOrder(); const EffectWindow *window : stack) {
-        if (window->isHidden()) {
-            continue;
-        }
-        if (window->isNotification() || window->isCriticalNotification()) {
-            if (window->frameGeometry().intersects(deadzoneRect)) {
-                return NotificationObstacle{};
-            }
-        } else if (window->isDock()) {
-            const RectF panelRect = panelGeometry(window);
-            if (panelRect.intersects(deadzoneRect)) {
-                panelDistance = minOr(panelDistance, panelRect.top() - notificationRect.bottom());
-            }
-        }
-    }
-
-    return panelDistance.transform([](qreal distance) {
-        return PanelObstacle{
-            .distance = distance,
-        };
-    });
-}
-
 static QPointF slideOffset(const EffectWindow *notification)
 {
-    const RectF screenRect = notification->screen()->geometryF();
-    const RectF notificationRect = notification->frameGeometry();
-
-    if (notificationRect.left() < screenRect.horizontalCenter() && screenRect.horizontalCenter() < notificationRect.right()) {
-        if (notificationRect.verticalCenter() < screenRect.verticalCenter()) {
-            if (const auto obstacle = obstacleAbove(notification)) {
-                if (const auto panelObstacle = std::get_if<PanelObstacle>(&*obstacle)) {
-                    return -QPointF(0, panelObstacle->distance);
-                } else {
-                    return -QPointF(0, 0);
-                }
-            } else {
-                const qreal distanceFromScreen = notificationRect.top() - screenRect.top();
-                return -QPointF(0, distanceFromScreen < notificationRect.height() ? notificationRect.height() : 0);
-            }
-        } else {
-            if (const auto obstacle = obstacleBelow(notification)) {
-                if (const auto panelObstacle = std::get_if<PanelObstacle>(&*obstacle)) {
-                    return QPointF(0, panelObstacle->distance);
-                } else {
-                    return QPointF(0, 0);
-                }
-            } else {
-                const qreal distanceFromScreen = screenRect.bottom() - notificationRect.bottom();
-                return QPointF(0, distanceFromScreen < notificationRect.height() ? notificationRect.height() : 0);
-            }
+    std::vector<Facet::Obstacle> obstacles;
+    for (const auto stack = effects->stackingOrder(); const EffectWindow *window : stack) {
+        if (window->isHidden()) {
+            continue;
+        }
+        if (window->isNotification() || window->isCriticalNotification()) {
+            obstacles.push_back({window->frameGeometry(), false});
+        } else if (window->isDock()) {
+            obstacles.push_back({panelGeometry(window), true});
         }
     }
-
-    if (notificationRect.horizontalCenter() < screenRect.horizontalCenter()) {
-        if (const auto panelObstacle = obstacleToLeft(notification)) {
-            return -QPointF(panelObstacle->distance, 0);
-        } else {
-            const qreal distanceFromScreen = notificationRect.left() - screenRect.left();
-            return -QPointF(distanceFromScreen < 0.5 * notificationRect.width() ? notificationRect.width() : 0.5 * notificationRect.width(), 0);
-        }
-    } else {
-        if (const auto panelObstacle = obstacleToRight(notification)) {
-            return QPointF(panelObstacle->distance, 0);
-        } else {
-            const qreal distanceFromScreen = screenRect.right() - notificationRect.right();
-            return QPointF(distanceFromScreen < 0.5 * notificationRect.width() ? notificationRect.width() : 0.5 * notificationRect.width(), 0);
-        }
-    }
+    return Facet::facet_notice_way_out(notification->frameGeometry(), notification->screen()->geometryF(), obstacles.data(), obstacles.size());
 }
 
 static qreal springConstantFactor()

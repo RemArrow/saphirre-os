@@ -16,6 +16,8 @@ fn curves_go_there_and_back() {
         }
         close(curve.decode(1.0), curve.max, curve.max * 1e-3);
         close(curve.decode(0.0), curve.min, 1e-4);
+        // A rounding error below black is still black.
+        close(curve.encode(-1e-9), curve.encode(0.0), 1e-6);
     }
 }
 
@@ -145,5 +147,85 @@ mod pipeline {
         let tone = Tone::new(200.0, 1000.0, 400.0);
         assert!((pq.decode(tone.map(pq.encode(1000.0))) - 400.0).abs() < 1e-6);
         assert!(pq.decode(tone.map(pq.encode(20.0))) < 21.0);
+    }
+}
+
+mod hardware {
+    use crate::hardware::{Block, Kind::*, assign};
+    use crate::pipeline::{Bounds, Operation, Space, Step};
+    use crate::{Kind as Curve, TransferFunction};
+
+    const ALL: u32 = 63;
+    const FULL: Bounds = Bounds { min: 0.0, max: 1.0 };
+
+    fn block(kind: crate::hardware::Kind, size: u32, many: bool) -> Block { Block { kind, size, can_skip: true, many } }
+
+    /// Steps that lead from the bounds of one to those of the next.
+    fn steps(ops: &[(Operation, Bounds, Space)]) -> Vec<Step> {
+        let (mut input, mut input_space) = (FULL, Space::Encoded);
+        ops.iter().map(|&(op, output, output_space)| {
+            let step = Step { input, input_space, op, output, output_space };
+            (input, input_space) = (output, output_space);
+            step
+        }).collect()
+    }
+
+    /// Which step each block does. None for what only makes colors fit.
+    fn plan(blocks: &[Block], steps: &[Step]) -> Option<Vec<(usize, Option<usize>)>> {
+        assign(blocks, steps).map(|tasks| tasks.iter().map(|task| (task.block, task.step)).collect())
+    }
+
+    fn curve(kind: Curve, max: f64) -> TransferFunction { TransferFunction { kind, min: 0.0, max } }
+
+    fn saturation() -> Operation {
+        let mut m = [0.0; 16];
+        (m[0], m[5], m[10], m[15]) = (0.9, 0.8, 0.7, 1.0);
+        (m[4], m[1], m[2]) = (0.1, 0.2, 0.3);
+        Operation::Matrix(m)
+    }
+
+    #[test]
+    fn every_step_gets_the_best_block() {
+        let film = steps(&[
+            (Operation::Decode(curve(Curve::Srgb, 1.0)), FULL, Space::Linear),
+            (saturation(), FULL, Space::Linear),
+            (Operation::Encode(curve(Curve::Gamma22, 1.0)), FULL, Space::Encoded),
+        ]);
+        let (table, matrix) = (block(Table, 4096, true), block(Matrix, 0, true));
+        assert_eq!(plan(&[table, matrix, table], &film), Some(vec![(0, Some(0)), (1, Some(1)), (2, Some(2))]));
+        // A curve that the hardware knows is better than a table.
+        assert_eq!(plan(&[table, block(Curve, ALL, false), matrix, table], &film), Some(vec![(1, Some(0)), (2, Some(1)), (3, Some(2))]));
+        assert_eq!(plan(&[table, block(Curve, 0, false), matrix, table], &film), Some(vec![(0, Some(0)), (2, Some(1)), (3, Some(2))]));
+        // One big table can do it all.
+        assert_eq!(plan(&[block(Cube, 0, true)], &film), Some(vec![(0, Some(0)), (0, Some(1)), (0, Some(2))]));
+        // In the wrong order, or with something in between that can't be left out, it's no use.
+        assert_eq!(plan(&[table, table, matrix], &film), None);
+        assert_eq!(plan(&[table, Block { can_skip: false, ..block(Unknown, 0, false) }, matrix, table], &film), None);
+        assert_eq!(plan(&[block(Table, 64, true), matrix, table], &film), None, "too few entries");
+    }
+
+    #[test]
+    fn neighbors_make_colors_fit() {
+        // Light goes up to 200, but a table gives at most 1. The matrix makes up for it.
+        let light = steps(&[
+            (Operation::Decode(curve(Curve::Srgb, 200.0)), Bounds { min: 0.0, max: 200.0 }, Space::Linear),
+            (saturation(), Bounds { min: 0.0, max: 200.0 }, Space::Linear),
+        ]);
+        let tasks = assign(&[block(Table, 1024, true), block(Matrix, 0, true)], &light).unwrap();
+        assert_eq!(tasks.iter().map(|task| (task.block, task.step)).collect::<Vec<_>>(), [(0, Some(0)), (0, None), (1, None), (1, Some(1))]);
+        assert!(matches!(tasks[1].op, Operation::Scale([factor, ..]) if factor == 1.0 / 200.0));
+        assert!(matches!(tasks[2].op, Operation::Scale([200.0, ..])));
+        // A curve in the hardware does one thing only. With nobody next to it that could help, this doesn't work.
+        assert_eq!(plan(&[block(Curve, ALL, false)], &light[..1]), None);
+        assert_eq!(plan(&[block(Curve, ALL, false), block(Matrix, 0, true)], &light[..1]), Some(vec![(0, Some(0)), (0, None), (1, None)]));
+    }
+
+    #[test]
+    fn a_factor_leaves_the_rest_to_a_matrix() {
+        let steps = steps(&[(saturation(), FULL, Space::Linear)]);
+        let tasks = assign(&[block(Factor, 0, false), block(Matrix, 0, true)], &steps).unwrap();
+        let Operation::Matrix(rest) = tasks[1].op else { panic!("{tasks:?}") };
+        assert_eq!((tasks[0].block, tasks[0].step, tasks[1].block, tasks[1].step), (0, Some(0), 1, None));
+        assert!((rest[0] - 0.9 / 0.7).abs() < 1e-6 && (rest[10] - 1.0).abs() < 1e-6 && rest[15] == 1.0);
     }
 }

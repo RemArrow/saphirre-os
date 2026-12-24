@@ -5,6 +5,7 @@ mod colorimetry;
 mod curve;
 mod description;
 mod matrix;
+pub mod hardware;
 pub mod pipeline;
 mod temperature;
 #[cfg(test)]

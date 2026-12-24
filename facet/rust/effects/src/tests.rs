@@ -128,3 +128,187 @@ fn fingers_stop_at_the_last_desktop() {
     assert_eq!((place(-0.5, false), place(1.25, false), place(2.5, false)), (0.0, 1.25, 2.0));
     assert_eq!((place(-0.5, true), place(1.25, true), place(2.5, true), place(-6.0, true)), (2.5, 1.25, 2.5, 0.0));
 }
+
+mod animate {
+    use crate::animate::{Attribute, Change, Extent, Meta, Pair, Running, extent};
+    use facet_geometry::{Point, Rect};
+
+    const SCREEN: Rect<f64> = Rect { left: 1000.0, top: 0.0, right: 2000.0, bottom: 800.0 };
+    const WINDOW: Rect<f64> = Rect { left: 1100.0, top: 100.0, right: 1300.0, bottom: 200.0 };
+    const MISSING: Pair = Pair { at: [0.0, 0.0], given: false };
+    const LEFT: u32 = 1;
+    const TOP: u32 = 2;
+    const RIGHT: u32 = 4;
+    const BOTTOM: u32 = 8;
+
+    fn pair(x: f32, y: f32) -> Pair { Pair { at: [x, y], given: true } }
+    fn change(attribute: Attribute, meta: u32, from: Pair, to: Pair) -> Change { Change { attribute, meta: Meta(meta), from, to } }
+    fn started(change: Change) -> Running { Running { change, overshoots: [false; 2] } }
+
+    #[test]
+    fn missing_values_come_from_the_window() {
+        let complete = |attribute: Attribute, meta: u32, mut from: Pair, mut to: Pair| {
+            let mut meta = Meta(meta);
+            attribute.complete(&mut meta, [Some(&mut from), Some(&mut to)], &SCREEN, &WINDOW);
+            (meta.0, from, to)
+        };
+        let corner = RIGHT | BOTTOM;
+        assert_eq!(complete(Attribute::Opacity, 0, pair(0.0, 0.0), MISSING), (0, pair(0.0, 0.0), pair(1.0, 1.0)));
+        assert_eq!(complete(Attribute::Size, 0, MISSING, pair(5.0, 6.0)), (0, pair(200.0, 100.0), pair(5.0, 6.0)));
+        assert_eq!(complete(Attribute::Position, 0, MISSING, MISSING), (corner << 5 | corner, pair(1300.0, 200.0), pair(1300.0, 200.0)));
+        assert_eq!(complete(Attribute::Rotation, TOP, MISSING, pair(90.0, 0.0)), (TOP << 5 | TOP, pair(0.0, 0.0), pair(90.0, 0.0)));
+        assert_eq!(complete(Attribute::CrossFade, 0, MISSING, MISSING), (0, pair(0.0, 0.0), pair(1.0, 0.0)));
+        // Parts of the screen: both of the start, and the height of the target.
+        let relative = 0b1011 << 10;
+        assert_eq!(complete(Attribute::Position, relative, pair(0.5, 0.25), pair(7.0, 0.5)).1, pair(1500.0, 200.0));
+        assert_eq!(complete(Attribute::Position, relative, pair(0.5, 0.25), pair(7.0, 0.5)).2, pair(7.0, 400.0));
+        assert_eq!(complete(Attribute::Scale, relative, pair(0.5, 0.25), pair(7.0, 0.5)).1, pair(2.5, 2.0));
+        assert_eq!(complete(Attribute::Translation, relative, pair(0.5, 0.25), pair(7.0, 0.5)).1, pair(100.0, 25.0));
+    }
+
+    #[test]
+    fn scaled_windows_stay_at_their_anchor() {
+        let half = |meta| change(Attribute::Scale, meta, pair(0.0, 0.0), pair(1.0, 1.0)).motion(0.5, 0.5, &WINDOW);
+        assert_eq!((half(0).by, half(0).scale), (Point { x: 50.0, y: 25.0 }, Point { x: 0.5, y: 0.5 }));
+        assert_eq!(half(LEFT | TOP).by, Point { x: 0.0, y: 0.0 });
+        assert_eq!(half(RIGHT | BOTTOM).by, Point { x: 100.0, y: 50.0 });
+        // Less than 0 leaves a direction alone.
+        let flat = change(Attribute::Size, LEFT, pair(100.0, -1.0), pair(200.0, -1.0)).motion(0.5, 0.5, &WINDOW);
+        assert_eq!((flat.by, flat.scale), (Point { x: 0.0, y: 0.0 }, Point { x: 0.75, y: 1.0 }));
+    }
+
+    #[test]
+    fn moved_windows_take_their_anchor_along() {
+        let corner = (LEFT | TOP) << 5 | LEFT | TOP;
+        let moves = change(Attribute::Position, corner, pair(1100.0, 100.0), pair(1500.0, 300.0));
+        assert_eq!(moves.motion(0.5, 0.5, &WINDOW).by, Point { x: 200.0, y: 100.0 });
+        assert_eq!(change(Attribute::Translation, 0, pair(-10.0, 0.0), pair(10.0, 40.0)).motion(0.75, 0.75, &WINDOW).by, Point { x: 5.0, y: 30.0 });
+        // From the upper left corner to the middle.
+        let turn = change(Attribute::Rotation, (LEFT | TOP) << 5, pair(0.0, 0.0), pair(90.0, 0.0)).turn(0.5, &WINDOW);
+        assert_eq!((turn.angle, turn.around), (45.0, Point { x: 50.0, y: 25.0 }));
+    }
+
+    #[test]
+    fn clipping_opens_from_the_anchor() {
+        let window = Rect::new(100, 100, 300, 200);
+        let opens = |meta| change(Attribute::Clip, meta, pair(0.0, 1.0), pair(1.0, 1.0)).clip(&window, 0.5);
+        let left = (LEFT | TOP) << 5 | LEFT | TOP;
+        assert_eq!((opens(left), opens(0)), (Rect::new(100, 100, 200, 200), Rect::new(150, 100, 250, 200)));
+        assert_eq!(opens((RIGHT | TOP) << 5 | RIGHT | TOP), Rect::new(200, 100, 300, 200));
+    }
+
+    #[test]
+    fn everything_an_animation_reaches_is_redrawn() {
+        let shadow = Rect::new(1090.0, 90.0, 1310.0, 210.0);
+        let of = |running: &[Running]| extent(running, &WINDOW, &shadow);
+        let fades = started(change(Attribute::Opacity, 0, pair(0.0, 0.0), pair(1.0, 1.0)));
+        let turns = started(change(Attribute::Rotation, 0, pair(0.0, 0.0), pair(90.0, 0.0)));
+        let own = started(change(Attribute::Generic, 0, pair(0.0, 0.0), pair(1.0, 1.0)));
+        assert_eq!(of(&[]).0, Extent::Nothing);
+        assert_eq!(of(&[fades]), (Extent::Window, shadow));
+        // In any order, also when the last one alone would need less.
+        assert_eq!((of(&[turns, fades]).0, of(&[fades, turns]).0), (Extent::AllScreens, Extent::AllScreens));
+        assert_eq!(of(&[turns, own, fades]).0, Extent::Scene);
+
+        // Twice as large around the middle, and in both directions, although both values are the same.
+        let grows = started(change(Attribute::Scale, 0, pair(1.0, 1.0), pair(2.0, 2.0)));
+        assert_eq!(of(&[grows]).1, Rect::new(990.0, 40.0, 1430.0, 280.0));
+        let springs = Running { overshoots: [false, true], ..started(change(Attribute::Scale, LEFT | TOP, pair(0.0, 0.0), pair(1.0, 1.0))) };
+        let area = of(&[springs]).1;
+        assert!((area.right - area.left - 220.0 * 1.1).abs() < 0.001 && area.left == shadow.left, "{area:?}");
+
+        // Both ends, and a bit more.
+        let slides = started(change(Attribute::Translation, 0, pair(0.0, 0.0), pair(100.0, 0.0)));
+        assert_eq!(of(&[slides]).1, Rect::new(1090.0 - 11.0, 90.0 - 1.0, 1410.0 + 11.0, 210.0 + 1.0));
+    }
+}
+
+mod lamp {
+    use crate::lamp::{Goal, Side, Surroundings, aim, bend};
+    use crate::zoom::Place;
+    use facet_geometry::Rect;
+    use facet_geometry::quads::{Quad, Vertex};
+
+    const WINDOW: Rect<i32> = Rect { left: 100, top: 100, right: 500, bottom: 400 };
+    const SCREEN: Rect<f64> = Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 800.0 };
+
+    #[test]
+    fn without_an_icon_the_pointer_is_the_goal() {
+        let to = |x, y| {
+            let Goal { icon, side } = aim(&WINDOW, &Rect::default(), &Surroundings { pointer: Place { x, y }, ..Default::default() });
+            (icon.left, icon.top, side)
+        };
+        // From inside, to the nearest border.
+        assert_eq!([to(120, 250), to(300, 110), to(300, 399), to(480, 250)], [(100, 250, Side::Left), (300, 100, Side::Top), (300, 400, Side::Bottom), (500, 250, Side::Right)]);
+        assert_eq!([to(50, 250), to(300, 90), to(300, 600), to(700, 250)], [(50, 250, Side::Left), (300, 90, Side::Top), (300, 600, Side::Bottom), (700, 250, Side::Right)]);
+        // The borders that don't belong to it any more.
+        assert_eq!([to(300, 400), to(500, 250)], [(300, 400, Side::Bottom), (500, 250, Side::Right)]);
+    }
+
+    #[test]
+    fn icons_are_where_their_panel_is() {
+        let icon = Rect::new(300, 760, 340, 800);
+        let mut around = Surroundings { panel: Rect::new(0.0, 760.0, 1000.0, 800.0), panel_screen: SCREEN, window_screen: SCREEN, icon_screen: SCREEN, ..Default::default() };
+        assert_eq!(aim(&WINDOW, &icon, &around), Goal { icon, side: Side::Bottom });
+        around.panel_hidden = true;
+        assert_eq!(aim(&WINDOW, &icon, &around).icon, Rect::new(300, 800, 340, 840));
+        around.panel = Rect::new(0.0, 0.0, 40.0, 800.0);
+        assert_eq!(aim(&WINDOW, &Rect::new(0, 300, 40, 340), &around), Goal { icon: Rect::new(-40, 300, 0, 340), side: Side::Left });
+        // Without a panel, the edge of the screen says it.
+        around.panel = Rect::default();
+        assert_eq!([aim(&WINDOW, &icon, &around).side, aim(&WINDOW, &Rect::new(960, 300, 1000, 340), &around).side], [Side::Bottom, Side::Right]);
+    }
+
+    #[test]
+    fn windows_end_in_their_icon() {
+        let whole = Quad([(0.0, 0.0), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0)].map(|(x, y)| Vertex { x, y, u: 0.0, v: 0.0 }));
+        let corners = |icon, side, progress| {
+            let mut quads = [whole];
+            bend(&mut quads, &WINDOW, &Goal { icon, side }, progress);
+            quads[0].0.map(|corner| (corner.x, corner.y))
+        };
+        let below = Rect::new(300, 760, 340, 800);
+        assert_eq!(corners(below, Side::Bottom, 0.0), whole.0.map(|corner| (corner.x, corner.y)));
+        assert_eq!(corners(below, Side::Bottom, 1.0), [(200.0, 660.0), (240.0, 660.0), (240.0, 660.0), (200.0, 660.0)]);
+        assert_eq!(corners(Rect::new(0, 200, 40, 240), Side::Left, 1.0), [(-60.0, 100.0), (-60.0, 100.0), (-60.0, 140.0), (-60.0, 140.0)]);
+        // The lower end goes first.
+        let half = corners(below, Side::Bottom, 0.5);
+        assert!(half[0].1 < half[3].1 - 300.0 && half[3].0 > half[0].0, "{half:?}");
+        // Corners behind the edge of a panel don't fly away, and ones right at it don't get lost.
+        let covered = corners(Rect::new(300, 390, 340, 430), Side::Bottom, 0.5);
+        assert_eq!((covered[2], covered[3]), ((240.0, 290.0), (200.0, 290.0)));
+        assert_eq!(corners(Rect::new(300, 400, 340, 440), Side::Bottom, 0.0)[3], (0.0, 300.0));
+    }
+}
+
+mod notice {
+    use crate::notice::{Obstacle, way_out};
+    use facet_geometry::{Point, Rect};
+
+    const SCREEN: Rect<f64> = Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 800.0 };
+
+    fn at(x: f64, y: f64) -> Rect<f64> { Rect::new(x, y, x + 200.0, y + 100.0) }
+
+    #[test]
+    fn notifications_leave_by_the_nearest_side() {
+        let way = |x, y| way_out(&at(x, y), &SCREEN, &[]);
+        assert_eq!([way(10.0, 10.0), way(790.0, 300.0)], [Point { x: -200.0, y: 0.0 }, Point { x: 200.0, y: 0.0 }]);
+        assert_eq!([way(400.0, 10.0), way(400.0, 690.0)], [Point { x: 0.0, y: -100.0 }, Point { x: 0.0, y: 100.0 }]);
+        // Further inside, half of the way is enough to the side, and none up or down.
+        assert_eq!([way(150.0, 10.0), way(400.0, 200.0)], [Point { x: -100.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }]);
+    }
+
+    #[test]
+    fn they_go_behind_what_is_next_to_them() {
+        let panel = |area| Obstacle { area, panel: true };
+        let bottom = panel(Rect::new(0.0, 760.0, 1000.0, 800.0));
+        let right = panel(Rect::new(950.0, 0.0, 1000.0, 800.0));
+        let below = Obstacle { area: at(400.0, 650.0), panel: false };
+        assert_eq!(way_out(&at(400.0, 640.0), &SCREEN, &[right, bottom]), Point { x: 0.0, y: 20.0 });
+        assert_eq!(way_out(&at(740.0, 640.0), &SCREEN, &[right, bottom]), Point { x: 10.0, y: 0.0 });
+        assert_eq!(way_out(&at(400.0, 540.0), &SCREEN, &[bottom, below]), Point { x: 0.0, y: 0.0 });
+        // The nearest one counts, and one that is too far away doesn't.
+        assert_eq!(way_out(&at(400.0, 640.0), &SCREEN, &[bottom, panel(Rect::new(0.0, 750.0, 1000.0, 760.0))]), Point { x: 0.0, y: 10.0 });
+        assert_eq!(way_out(&at(400.0, 500.0), &SCREEN, &[bottom]), Point { x: 0.0, y: 0.0 });
+    }
+}

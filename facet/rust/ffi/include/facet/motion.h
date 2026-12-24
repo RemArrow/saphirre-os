@@ -2,8 +2,8 @@
     SPDX-FileCopyrightText: 2026 The Saphirre OS authors
     SPDX-License-Identifier: GPL-3.0-or-later
 
-    The time of animations, springs, slides, a shaken pointer and the magnifier, as rust/ffi/src/motion.rs offers it. Both files must say
-    the same. Times are in milliseconds, except those of frames (nanoseconds) and of the pointer (microseconds).
+    The time of animations, springs, slides, notifications, a shaken pointer and the magnifier, as rust/ffi/src/motion.rs offers it. Both
+    files must say the same. Times are in milliseconds, except those of frames (nanoseconds) and of the pointer (microseconds).
 */
 #pragma once
 
@@ -12,6 +12,7 @@
 #include <QPoint>
 #include <QSize>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace KWin::Facet
@@ -62,6 +63,12 @@ struct SlidePath
     QPointF start;
     QPointF end;
 };
+struct Obstacle
+{
+    RectF area;
+    // Another notification otherwise
+    bool panel;
+};
 
 extern "C" {
 int64_t facet_clock_tick(Clock &clock, int64_t now, uint32_t refreshRate);
@@ -88,5 +95,7 @@ void facet_spring_advance(const Spring &spring, SpringState *last, double &part,
 // The grid says how many desktops there are in both directions.
 SlidePath facet_slide_shortest(const SlidePath &path, const QPoint &grid);
 QPointF facet_slide_within(const QPointF &place, const QPoint &grid, bool around);
+
+QPointF facet_notice_way_out(const RectF &notice, const RectF &screen, const Obstacle *obstacles, size_t count);
 }
 }
