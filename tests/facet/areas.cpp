@@ -95,7 +95,7 @@ namespace KWin
 using Time = std::chrono::duration<double>;
 STAND_INS
 #include "areas-types.inc"
-const auto m_barrier = std::make_unique<Facet::Barrier>();
+const std::unique_ptr<Facet::Barrier> m_barrier = std::make_unique<Facet::Barrier>();
 FUNCTIONS;
 #include "areas-new.inc"
 }

@@ -176,7 +176,7 @@ fn same_disk(d: &disk::Disk) -> Result<()> {
 fn check_shared_esp(esp: &str) -> Result<()> {
     let at = "/run/saphirre-esp-check";
     fs::create_dir_all(at)?;
-    run("mount", &["-o", "ro", esp, at])?;
+    run("mount", &["-t", "vfat", "-o", "ro", esp, at])?;
     let clash = ["vmlinuz-linux-zen", "vmlinuz-linux-lts", "initramfs-linux-zen.img", "initramfs-linux-lts.img", "amd-ucode.img", "intel-ucode.img", "saphirre-boot.png", "saphirre-boot.new", "saphirre-boot.old", "snapshots", "EFI/saphirre"]
         .into_iter()
         .find(|f| Path::new(at).join(f).exists());
@@ -299,7 +299,8 @@ fn format_and_mount(c: &Config, dev: Devices, opened: &mut bool) -> Result<State
         run("mkfs.fat", &["-F", "32", "-n", "SAPHBOOT", &dev.esp])?;
     }
     fs::create_dir_all(TARGET)?;
-    run("mount", &[&fs_dev, TARGET])?;
+    // Always with the type: right after formatting, mount can fail to recognise it by itself.
+    run("mount", &["-t", "btrfs", &fs_dev, TARGET])?;
     for (sub, _) in SUBVOLUMES {
         run("btrfs", &["subvolume", "create", &target(sub).to_string_lossy()])?;
     }
@@ -307,11 +308,11 @@ fn format_and_mount(c: &Config, dev: Devices, opened: &mut bool) -> Result<State
     for (sub, path) in SUBVOLUMES {
         let at = target(path);
         fs::create_dir_all(&at)?;
-        run("mount", &["-o", &format!("noatime,compress=zstd:1,subvol={sub}"), &fs_dev, &at.to_string_lossy()])?;
+        run("mount", &["-t", "btrfs", "-o", &format!("noatime,compress=zstd:1,subvol={sub}"), &fs_dev, &at.to_string_lossy()])?;
     }
     fs::set_permissions(target(".snapshots"), fs::Permissions::from_mode(0o700))?;
     fs::create_dir_all(target("boot"))?;
-    run("mount", &["-o", "fmask=0077,dmask=0077", &dev.esp, &target("boot").to_string_lossy()])?;
+    run("mount", &["-t", "vfat", "-o", "fmask=0077,dmask=0077", &dev.esp, &target("boot").to_string_lossy()])?;
     Ok(State { dev, fs: fs_dev })
 }
 

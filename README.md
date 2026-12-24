@@ -37,6 +37,7 @@ tools/facet.sh test                        # KWin's own tests, unchanged
 tests/facet/compare.sh                     # KWin's original code next to ours, on random input
 tools/check-packages.sh                    # do all bundles and drivers resolve on the pinned date?
 tools/preview.sh tests/shell/switch.sh     # the real desktop without a screen or a VM; pictures land in out/preview/
+OUTPUTS=2 tools/preview.sh tests/shell/windows.sh   # Facet with real windows on two displays
 tests/vm/all.sh                            # everything below, two machines at a time
 tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
 tests/vm/update_test.py                    # update across several days, then go back

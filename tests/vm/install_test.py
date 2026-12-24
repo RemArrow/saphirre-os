@@ -30,16 +30,20 @@ def boot_live(vm):
 
 def make_windows_like(vm):
     """A disk that already has another system and free space after it."""
-    vm.run("""printf 'label: gpt\\nsize=100MiB,type=U\\nsize=4GiB,type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\\n' | sfdisk -q /dev/vda
-        udevadm settle; mkfs.fat -F32 -n OTHER /dev/vda1 >/dev/null; mkfs.ntfs -q -Q -L Windows /dev/vda2
-        mkdir -p /tmp/w; mount /dev/vda1 /tmp/w; mkdir -p /tmp/w/EFI/Microsoft/Boot
+    # Stops at the first step that fails. What is on the big partition doesn't matter, only that it stays.
+    vm.run("""( set -e
+        printf 'label: gpt\\nsize=100MiB,type=U\\nsize=4GiB,type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\\n' | sfdisk -q /dev/vda
+        udevadm settle; mkfs.fat -F32 -n OTHER /dev/vda1 >/dev/null; head -c 64M /dev/urandom > /dev/vda2
+        mkdir -p /tmp/w; mount -t vfat /dev/vda1 /tmp/w; mkdir -p /tmp/w/EFI/Microsoft/Boot
         cp /usr/share/limine/BOOTX64.EFI /tmp/w/EFI/Microsoft/Boot/bootmgfw.efi
         printf 'interface_branding: PRETEND WINDOWS\\n/Pretend Windows\\n    protocol: efi\\n    path: boot():/none\\n' > /tmp/w/EFI/Microsoft/Boot/limine.conf
-        umount /tmp/w; efibootmgr -q --create --disk /dev/vda --part 1 --label 'Windows Boot Manager' --loader '\\EFI\\Microsoft\\Boot\\bootmgfw.efi'""", 60)
+        umount /tmp/w; efibootmgr -q --create --disk /dev/vda --part 1 --label 'Windows Boot Manager' --loader '\\EFI\\Microsoft\\Boot\\bootmgfw.efi' )""", 60)
     return vm.run("sha256sum < /dev/vda2; sha256sum < /dev/vda1", 60)
 
 
 def install(vm, scenario, bundles):
+    # Whether this driver is there already depends on what was plugged in. Installing has to work without.
+    vm.run("modprobe -r vfat; ! grep -w vfat /proc/filesystems")
     probe = json.loads(vm.fetch("saphirre-install probe"))
     disk = next(d for d in probe["disks"] if d["path"] == "/dev/vda")
     assert not any("usb" in d["model"].lower() or d["path"] == "/dev/sda" for d in probe["disks"]), "the live stick is offered as a target"
@@ -120,7 +124,7 @@ def check_system(vm, scenario):
         "running zen": ("uname -r | grep -c zen", "1"),
         "zram": ("swapon --noheadings --show=NAME", "/dev/zram0"),
         "desktop": ("systemctl is-active plasmalogin", "active"),
-        "compositor": ("pacman -Qqo /usr/bin/kwin_wayland; getcap /usr/bin/kwin_wayland | cut -d' ' -f2", "saphirre-facet\ncap_sys_nice=ep"),
+        "compositor": ("pacman -Qqo /usr/bin/kwin_wayland 2> /dev/null; getcap /usr/bin/kwin_wayland | cut -d' ' -f2", "saphirre-facet\ncap_sys_nice=ep"),
         "package files intact": ("pacman -Qkq 2>/dev/null | head -5", ""),
         "microcode in the boot image": ("for i in /boot/initramfs-*.img; do grep -acE 'kernel/x86/microcode/(GenuineIntel|AuthenticAMD).bin' $i | sed 's/[1-9][0-9]*/yes/'; done | sort -u", "yes"),
         "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),

@@ -364,7 +364,7 @@ pub fn restore(id: u32) -> Result<Snapshot> {
     fs::create_dir_all(top)?;
     fs::set_permissions(top, fs::Permissions::from_mode(0o700))?;
     let top_s = top.to_string_lossy().into_owned();
-    run("mount", &["-o", "subvolid=5,nosuid,nodev", device.trim(), &top_s])?;
+    run("mount", &["-t", "btrfs", "-o", "subvolid=5,nosuid,nodev", device.trim(), &top_s])?;
     let result = swap_root(top, &snap);
     let _ = run("umount", &[&top_s]);
     result
