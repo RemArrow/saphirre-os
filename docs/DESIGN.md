@@ -27,8 +27,8 @@ Agreed 2026-12-23. Saphirre VROS (the headset project) is separate; nothing from
 | License | GPL-3.0-or-later; keep KDE's copyright notices and credit them |
 
 ## Order
-1. ISO that boots and installs in a VM, running the original KWin (Plasma's own shell is the stand-in until step 2)
-2. Saphirre desktop: shell, rice system, default look, optional rice switcher and Pip
+1. ISO that boots and installs in a VM, running the original KWin. Done 2026-12-23
+2. Saphirre desktop: shell, rice system, default look, optional rice switcher and Pip. Done 2026-12-24
 3. Facet: KWin replaced with Rust piece by piece
 4. Gaming and Dev bundles, console mode
 5. Install on the good PC, then public release. v1 = a week of coding and gaming without booting anything else; C++ may remain

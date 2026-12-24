@@ -127,7 +127,7 @@ def check_system(vm, scenario):
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "bios":
-        checks["extras without a network"] = ("pacman -Qq saphirre-rices saphirre-pip | wc -l; grep -c saphirre-pip /etc/saphirre/bundles.json", "2\n1")
+        checks["extras without a network"] = ("pacman -Qq saphirre-rices saphirre-pip 2>/dev/null | wc -l; grep -c saphirre-pip /etc/saphirre/bundles.json", "2\n1")
     if scenario == "encrypted":
         checks["encrypted"] = ("lsblk -no TYPE $(findmnt -no SOURCE --nofsroot /)", "crypt")
     bad = []

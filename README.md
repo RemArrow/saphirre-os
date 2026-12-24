@@ -37,6 +37,7 @@ tools/preview.sh tests/shell/switch.sh     # the real desktop without a screen o
 tests/vm/all.sh                            # everything below, two machines at a time
 tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
 tests/vm/update_test.py                    # update across several days, then go back
+tests/vm/bundle_test.py                    # add and remove software sets, with and without a network
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard
 tests/vm/powercut_test.py                  # cut the power at random moments; the boot menu must survive
 ```
