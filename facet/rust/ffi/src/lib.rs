@@ -15,6 +15,7 @@ mod pipeline;
 mod policy;
 mod quads;
 mod region;
+mod scene;
 mod shell;
 mod stack;
 mod tiles;

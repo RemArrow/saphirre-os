@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2022 Arjen Hiemstra <ahiemstra@heimr.nl>
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::Rect;
 use std::array::from_fn;
 
 /// A corner: where it is, and which part of the picture goes there.
@@ -45,6 +46,10 @@ impl Extent {
 impl Quad {
     fn across(&self) -> Extent { Extent::of(self.0.iter().map(|corner| corner.x)) }
     fn down(&self) -> Extent { Extent::of(self.0.iter().map(|corner| corner.y)) }
+    pub fn bounds(&self) -> Rect<f64> {
+        let (x, y) = (self.across(), self.down());
+        Rect::new(x.from, y.from, x.to, y.to)
+    }
     fn is_empty(&self) -> bool { self.across().is_empty() || self.down().is_empty() }
 
     /// The part of an upright quad that lies in there.

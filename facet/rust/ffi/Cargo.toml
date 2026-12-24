@@ -24,6 +24,7 @@ facet-keys = { path = "../keys" }
 facet-placement = { path = "../placement" }
 facet-tiles = { path = "../tiles" }
 facet-policy = { path = "../policy" }
+facet-scene = { path = "../scene" }
 facet-shell = { path = "../shell" }
 facet-timing = { path = "../timing" }
 

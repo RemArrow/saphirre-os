@@ -5,6 +5,7 @@
 */
 
 #include "scene/outlinedborderitem.h"
+#include "facet/scene.h"
 
 namespace KWin
 {
@@ -52,48 +53,12 @@ WindowQuadList OutlinedBorderItem::buildQuads(ItemRenderer *renderer) const
         return WindowQuadList();
     }
 
-    const qreal thickness = m_outline.thickness();
     const BorderRadius radius = m_outline.radius();
-    const QSizeF extents = size();
+    const double radii[] = {radius.topLeft(), radius.topRight(), radius.bottomRight(), radius.bottomLeft()};
 
     WindowQuadList quads;
-    quads.reserve(8);
-
-    qreal topLeft = 0.0;
-    if (radius.topLeft() > 0) {
-        topLeft = thickness + radius.topLeft();
-        quads << WindowQuad::fromRect(RectF(0, 0, topLeft, topLeft));
-    }
-
-    qreal topRight = 0.0;
-    if (radius.topRight() > 0) {
-        topRight = thickness + radius.topRight();
-        quads << WindowQuad::fromRect(RectF(extents.width() - topRight, 0, topRight, topRight));
-    }
-
-    qreal bottomRight = 0.0;
-    if (radius.bottomRight() > 0) {
-        bottomRight = thickness + radius.bottomRight();
-        quads << WindowQuad::fromRect(RectF(extents.width() - bottomRight, extents.height() - bottomRight, bottomRight, bottomRight));
-    }
-
-    qreal bottomLeft = 0.0;
-    if (radius.bottomLeft() > 0) {
-        bottomLeft = thickness + radius.bottomLeft();
-        quads << WindowQuad::fromRect(RectF(0, extents.height() - bottomLeft, bottomLeft, bottomLeft));
-    }
-
-    quads << WindowQuad::fromRect(RectF(topLeft, 0, extents.width() - topLeft - topRight, thickness));
-    quads << WindowQuad::fromRect(RectF(bottomLeft, extents.height() - thickness, extents.width() - bottomLeft - bottomRight, thickness));
-
-    const qreal leftTopPadding = topLeft > 0 ? topLeft : thickness;
-    const qreal leftBottomPadding = bottomLeft > 0 ? bottomLeft : thickness;
-    quads << WindowQuad::fromRect(RectF(0, leftTopPadding, thickness, extents.height() - leftTopPadding - leftBottomPadding));
-
-    const qreal rightTopPadding = topRight > 0 ? topRight : thickness;
-    const qreal rightBottomPadding = bottomRight > 0 ? bottomRight : thickness;
-    quads << WindowQuad::fromRect(RectF(extents.width() - thickness, rightTopPadding, thickness, extents.height() - rightTopPadding - rightBottomPadding));
-
+    quads.resize(8);
+    quads.resize(Facet::facet_scene_outline(size(), m_outline.thickness(), radii, quads.data()));
     return quads;
 }
 

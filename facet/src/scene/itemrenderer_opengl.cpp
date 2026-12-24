@@ -12,6 +12,7 @@
 #include "core/renderviewport.h"
 #include "core/syncobjtimeline.h"
 #include "effect/effect.h"
+#include "facet/scene.h"
 #include "opengl/eglnativefence.h"
 #include "scene/decorationitem.h"
 #include "scene/imageitem.h"
@@ -127,30 +128,16 @@ static RenderGeometry clipQuads(ItemRenderer *renderer, const Item *item, const 
         + context->renderOffset;
 
     RenderGeometry geometry;
-    geometry.reserve(quads.count() * 6);
-
-    // split all quads in bounding rect with the actual rects in the region
-    for (const WindowQuad &quad : std::as_const(quads)) {
-        if (context->deviceClip != Region::infinite() && !context->hardwareClipping) {
-            // Scale to device coordinates, rounding as needed.
-            const RectF deviceBounds = quad.bounds().scaled(scale).rounded();
-
-            for (const Rect &deviceClipRect : context->deviceClip.rects()) {
-                const RectF relativeDeviceClipRect = RectF(deviceClipRect).translated(-itemToDeviceTranslation);
-                const RectF intersected = relativeDeviceClipRect.intersected(deviceBounds);
-                if (intersected.isValid()) {
-                    if (deviceBounds == intersected) {
-                        // case 1: completely contains, include and do not check other rects
-                        geometry.appendWindowQuad(quad, scale);
-                        break;
-                    }
-                    // case 2: intersection
-                    geometry.appendSubQuad(quad, intersected, scale);
-                }
-            }
-        } else {
+    if (context->deviceClip == Region::infinite() || context->hardwareClipping) {
+        geometry.reserve(quads.count() * 6);
+        for (const WindowQuad &quad : quads) {
             geometry.appendWindowQuad(quad, scale);
         }
+    } else {
+        // only the parts that lie in the clip region
+        const auto clips = context->deviceClip.rects();
+        const auto mesh = Facet::facet_mesh_clipped(quads.data(), quads.size(), clips.data(), clips.size(), itemToDeviceTranslation, scale);
+        geometry.assign(mesh.vertices, mesh.vertices + mesh.len);
     }
 
     return geometry;

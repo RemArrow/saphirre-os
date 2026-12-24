@@ -33,9 +33,10 @@ old="" new="" here=""
 # The classes from scene/itemgeometry.h without everything that needs OpenGL.
 itemgeometry() {
   mkdir -p "$out/scene"
-  sed -n '/^class KWIN_EXPORT WindowVertex/,/^};/p; /^class KWIN_EXPORT WindowQuad/,/^};/p; /^inline WindowVertex::WindowVertex()/,/^} .. namespace/{/^} .. /!p}' \
-    "$ROOT/facet/src/scene/itemgeometry.h" > "$out/quads-types.inc"
-  printf '#pragma once\n#include "core/rect.h"\n#include <QtCore>\nnamespace KWin {\n#include "quads-types.inc"\n}\n' > "$out/scene/itemgeometry.h"
+  { sed -n '/^struct GLVertex2D/,/^};/p' "$ROOT/facet/src/opengl/glvertexbuffer.h"
+  sed -n '/^class KWIN_EXPORT WindowVertex/,/^};/p; /^class KWIN_EXPORT WindowQuad/,/^};/p; /^class KWIN_EXPORT RenderGeometry/,/^};/p; /^inline WindowVertex::WindowVertex()/,/^} .. namespace/{/^} .. /!p}' \
+    "$ROOT/facet/src/scene/itemgeometry.h"; } > "$out/quads-types.inc"
+  printf '#pragma once\n#include "core/rect.h"\n#include <QtGui>\n#include <span>\nnamespace KWin {\n#include "quads-types.inc"\n}\n' > "$out/scene/itemgeometry.h"
 }
 case $name in
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
@@ -184,6 +185,18 @@ case $name in
       /^qreal PointerInputRedirection::edgeBarrier(/,/^}/p; /^QPointF PointerInputRedirection::applyEdgeBarrier(/,/^}/p'
     sed -n "$functions" "$out"/original/{window,pointer_input}.cpp > "$out/areas-old.inc"
     sed -n "$functions" "$ours"/{window,pointer_input}.cpp > "$out/areas-new.inc" ;;
+  scene)
+    new="core/rect.cpp core/region.cpp"
+    itemgeometry
+    git -C "$ROOT" archive "$original:facet/src" scene | tar -x -C "$out/original"
+    sed -n '/^class AtlasOpenGL/,/^};/p' "$ours/scene/opengl/atlas.h" > "$out/atlas-class.inc"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^void RenderGeometry::append/,/^}/p' "$from/scene/itemgeometry.cpp"
+        sed -n '/^static inline void distribute/,/^}/p; /::buildQuads(/,/^}/p' "$from"/scene/{shadowitem,outlinedborderitem,decorationitem}.cpp
+        sed -n '/^static RenderGeometry clipQuads/,/^}/p' "$from/scene/itemrenderer_opengl.cpp"
+        sed -n '/^namespace KWin/,/^} .. namespace/p' "$from/scene/opengl/atlas.cpp" | sed '1,2d; $d'; } > "$out/scene-$side.inc"
+    done ;;
   *) die "nothing to compare for $name, only for: $pieces" ;;
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet

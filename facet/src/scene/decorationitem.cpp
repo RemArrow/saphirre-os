@@ -8,6 +8,7 @@
 #include "scene/decorationitem.h"
 #include "core/gpumanager.h"
 #include "decorations/decoratedwindow.h"
+#include "facet/scene.h"
 #include "scene/atlas.h"
 #include "scene/itemrenderer.h"
 #include "scene/outlinedborderitem.h"
@@ -309,21 +310,9 @@ WindowQuadList DecorationItem::buildQuads(ItemRenderer *renderer) const
             continue;
         }
 
-        WindowQuad quad;
-
         const auto sprite = atlas->sprite(i);
-        if (sprite.rotated) {
-            quad[0] = WindowVertex(rect.topLeft(), sprite.geometry.bottomLeft());
-            quad[1] = WindowVertex(rect.topRight(), sprite.geometry.topLeft());
-            quad[2] = WindowVertex(rect.bottomRight(), sprite.geometry.topRight());
-            quad[3] = WindowVertex(rect.bottomLeft(), sprite.geometry.bottomRight());
-        } else {
-            quad[0] = WindowVertex(rect.topLeft(), sprite.geometry.topLeft());
-            quad[1] = WindowVertex(rect.topRight(), sprite.geometry.topRight());
-            quad[2] = WindowVertex(rect.bottomRight(), sprite.geometry.bottomRight());
-            quad[3] = WindowVertex(rect.bottomLeft(), sprite.geometry.bottomLeft());
-        }
-
+        WindowQuad quad;
+        Facet::facet_scene_quad(rect, sprite.geometry, sprite.rotated, quad);
         list.append(quad);
     }
 

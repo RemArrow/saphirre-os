@@ -16,6 +16,7 @@ dependencies = [
  "facet-keys",
  "facet-placement",
  "facet-policy",
+ "facet-scene",
  "facet-shell",
  "facet-tiles",
  "facet-timing",
@@ -69,6 +70,13 @@ dependencies = [
 [[package]]
 name = "facet-policy"
 version = "0.1.0"
+
+[[package]]
+name = "facet-scene"
+version = "0.1.0"
+dependencies = [
+ "facet-geometry",
+]
 
 [[package]]
 name = "facet-shell"

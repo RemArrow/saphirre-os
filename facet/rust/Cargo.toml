@@ -1,6 +1,6 @@
 # The Rust side of Facet. One static library, linked into libkwin, takes over KWin piece by piece.
 [workspace]
-members = ["color", "cursor", "displays", "edges", "effects", "ffi", "geometry", "input", "keys", "placement", "policy", "shell", "tiles", "timing"]
+members = ["color", "cursor", "displays", "edges", "effects", "ffi", "geometry", "input", "keys", "placement", "policy", "scene", "shell", "tiles", "timing"]
 resolver = "3"
 
 [workspace.package]

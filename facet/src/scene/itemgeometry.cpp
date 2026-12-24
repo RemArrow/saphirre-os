@@ -9,6 +9,7 @@
 #include "scene/itemgeometry.h"
 
 #include "facet/quads.h"
+#include "facet/scene.h"
 
 #include <QMatrix4x4>
 
@@ -59,68 +60,23 @@ void RenderGeometry::copy(std::span<GLVertex2D> destination)
 
 void RenderGeometry::appendWindowVertex(const WindowVertex &windowVertex, qreal deviceScale)
 {
-    GLVertex2D glVertex;
-    switch (m_vertexSnappingMode) {
-    case VertexSnappingMode::None:
-        glVertex.position = QVector2D(windowVertex.x(), windowVertex.y()) * deviceScale;
-        break;
-    case VertexSnappingMode::Round:
-        glVertex.position = QVector2D(std::round(windowVertex.x() * deviceScale), std::round(windowVertex.y() * deviceScale));
-        break;
-    }
-    glVertex.texcoord = QVector2D(windowVertex.u(), windowVertex.v());
-    append(glVertex);
+    GLVertex2D vertex;
+    Facet::facet_mesh_vertex(windowVertex, deviceScale, m_vertexSnappingMode == VertexSnappingMode::Round, vertex);
+    append(vertex);
 }
 
 void RenderGeometry::appendWindowQuad(const WindowQuad &quad, qreal deviceScale)
 {
-    // Geometry assumes we're rendering triangles, so add the quad's
-    // vertices as two triangles. Vertex order is top-left, bottom-left,
-    // top-right followed by top-right, bottom-left, bottom-right.
-    appendWindowVertex(quad[0], deviceScale);
-    appendWindowVertex(quad[3], deviceScale);
-    appendWindowVertex(quad[1], deviceScale);
-
-    appendWindowVertex(quad[1], deviceScale);
-    appendWindowVertex(quad[3], deviceScale);
-    appendWindowVertex(quad[2], deviceScale);
+    GLVertex2D triangles[6];
+    Facet::facet_mesh_whole(quad, deviceScale, m_vertexSnappingMode == VertexSnappingMode::Round, triangles);
+    std::copy_n(triangles, 6, std::back_inserter(*this));
 }
 
 void RenderGeometry::appendSubQuad(const WindowQuad &quad, const RectF &subquad, qreal deviceScale)
 {
-    std::array<GLVertex2D, 4> vertices;
-    vertices[0].position = QVector2D(subquad.topLeft());
-    vertices[1].position = QVector2D(subquad.topRight());
-    vertices[2].position = QVector2D(subquad.bottomRight());
-    vertices[3].position = QVector2D(subquad.bottomLeft());
-
-    const auto deviceQuad = RectF{QPointF(std::round(quad.left() * deviceScale), std::round(quad.top() * deviceScale)),
-                                  QPointF(std::round(quad.right() * deviceScale), std::round(quad.bottom() * deviceScale))};
-
-    const QPointF origin = deviceQuad.topLeft();
-    const QSizeF size = deviceQuad.size();
-
-#pragma GCC unroll 4
-    for (int i = 0; i < 4; ++i) {
-        const double weight1 = (vertices[i].position.x() - origin.x()) / size.width();
-        const double weight2 = (vertices[i].position.y() - origin.y()) / size.height();
-        const double oneMinW1 = 1.0 - weight1;
-        const double oneMinW2 = 1.0 - weight2;
-
-        const float u = oneMinW1 * oneMinW2 * quad[0].u() + weight1 * oneMinW2 * quad[1].u()
-            + weight1 * weight2 * quad[2].u() + oneMinW1 * weight2 * quad[3].u();
-        const float v = oneMinW1 * oneMinW2 * quad[0].v() + weight1 * oneMinW2 * quad[1].v()
-            + weight1 * weight2 * quad[2].v() + oneMinW1 * weight2 * quad[3].v();
-        vertices[i].texcoord = QVector2D(u, v);
-    }
-
-    append(vertices[0]);
-    append(vertices[3]);
-    append(vertices[1]);
-
-    append(vertices[1]);
-    append(vertices[3]);
-    append(vertices[2]);
+    GLVertex2D triangles[6];
+    Facet::facet_mesh_part(quad, subquad, deviceScale, triangles);
+    std::copy_n(triangles, 6, std::back_inserter(*this));
 }
 
 void RenderGeometry::postProcessTextureCoordinates(const QMatrix4x4 &textureMatrix)
