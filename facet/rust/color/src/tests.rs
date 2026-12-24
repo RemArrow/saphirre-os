@@ -95,3 +95,55 @@ fn night_light_gets_warmer_step_by_step() {
     }
     assert_eq!(night_light(-5), night_light(1000));
 }
+
+mod pipeline {
+    use crate::pipeline::*;
+    use crate::{Kind, TransferFunction};
+
+    const FULL: Bounds = Bounds { min: 0.0, max: 1.0 };
+    fn empty() -> Pipeline { Pipeline::new(FULL, Space::Encoded) }
+    fn scaling(factor: f32) -> Columns { std::array::from_fn(|i| if i == 15 { 1.0 } else if i % 5 == 0 { factor } else { 0.0 }) }
+
+    #[test]
+    fn a_curve_and_its_opposite_leave_nothing() {
+        let curve = TransferFunction::new(Kind::Gamma22);
+        let mut p = empty();
+        p.add(Operation::Decode(curve), FULL, Space::Linear);
+        p.add(Operation::Encode(curve), FULL, Space::Encoded);
+        assert!(p.steps.is_empty());
+    }
+
+    #[test]
+    fn scaling_there_and_back_leaves_nothing() {
+        let mut p = empty();
+        p.add(Operation::Matrix(scaling(2.0)), FULL, Space::Linear);
+        p.add(Operation::Scale([0.5; 3]), FULL, Space::Linear);
+        assert!(p.steps.is_empty());
+    }
+
+    #[test]
+    fn brightness_goes_into_the_curve_before_it() {
+        let mut p = empty();
+        p.add(Operation::Decode(TransferFunction { kind: Kind::Gamma22, min: 0.0, max: 100.0 }), FULL, Space::Linear);
+        p.add(Operation::Scale([2.0; 3]), FULL, Space::Linear);
+        assert_eq!(p.steps.len(), 1);
+        assert!(matches!(p.steps[0].op, Operation::Decode(curve) if curve.max == 200.0));
+    }
+
+    #[test]
+    fn a_table_of_the_caller_stays_where_it_is() {
+        let mut p = empty();
+        p.add(Operation::External, FULL, Space::Linear);
+        p.add(Operation::Clamp(Bounds { min: 0.2, max: 0.8 }), FULL, Space::Linear);
+        assert!(matches!(p.steps[0].op, Operation::External));
+        assert_eq!(p.steps[0].output, Bounds { min: 0.2, max: 0.8 });
+    }
+
+    #[test]
+    fn the_brightest_white_becomes_the_brightest_the_screen_has() {
+        let pq = TransferFunction::new(Kind::PerceptualQuantizer);
+        let tone = Tone::new(200.0, 1000.0, 400.0);
+        assert!((pq.decode(tone.map(pq.encode(1000.0))) - 400.0).abs() < 1e-6);
+        assert!(pq.decode(tone.map(pq.encode(20.0))) < 21.0);
+    }
+}

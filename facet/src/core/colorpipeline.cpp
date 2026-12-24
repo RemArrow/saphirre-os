@@ -4,117 +4,124 @@
 
     SPDX-FileCopyrightText: 2024 Xaver Hugl <xaver.hugl@gmail.com>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "colorpipeline.h"
-#include "iccprofile.h"
-
-#include <numbers>
+#include "facet/pipeline.h"
 
 namespace KWin
 {
 
+using Facet::Operation;
+
 ValueRange ValueRange::operator*(double mult) const
 {
-    return ValueRange{
-        .min = min * mult,
-        .max = max * mult,
-    };
+    return Facet::facet_range_scale(*this, mult);
 }
 
-static bool s_disableTonemapping = qEnvironmentVariableIntValue("KWIN_DISABLE_TONEMAPPING") == 1;
-
-static ValueRange getValueRange(std::initializer_list<QVector3D> &&vectors)
+static Facet::Columns columns(const QMatrix4x4 &m)
 {
-    auto it = vectors.begin();
-    ValueRange ret{
-        .min = std::min({it->x(), it->y(), it->z()}),
-        .max = std::max({it->x(), it->y(), it->z()}),
-    };
-    for (it = it + 1; it != vectors.end(); it++) {
-        ret.min = std::min<double>({ret.min, it->x(), it->y(), it->z()});
-        ret.max = std::max<double>({ret.max, it->x(), it->y(), it->z()});
-    }
-    return ret;
+    Facet::Columns data;
+    std::copy_n(m.constData(), data.size(), data.begin());
+    return data;
 }
+
+static Operation operation(const ColorOp::Operation &op)
+{
+    if (auto tf = std::get_if<ColorTransferFunction>(&op)) {
+        return {.kind = Operation::Decode, .curve = tf->tf};
+    } else if (auto tf = std::get_if<InverseColorTransferFunction>(&op)) {
+        return {.kind = Operation::Encode, .curve = tf->tf};
+    } else if (auto mat = std::get_if<ColorMatrix>(&op)) {
+        return {.kind = Operation::Matrix, .matrix = columns(mat->mat)};
+    } else if (auto scale = std::get_if<ColorMultiplier>(&op)) {
+        const auto v = scale->factors;
+        return {.kind = Operation::Scale, .factors = {v.x(), v.y(), v.z()}};
+    } else if (auto clamp = std::get_if<ColorClamp>(&op)) {
+        return {.kind = Operation::Clamp, .bounds = {clamp->m_minValue, clamp->m_maxValue}};
+    }
+    // These operations stay in place, including the shared pointers to lookup tables.
+    return {.kind = Operation::External, .factors = {}};
+}
+
+static ColorOp::Operation unpack(const Operation &op)
+{
+    switch (op.kind) {
+    case Operation::Decode:
+        return ColorTransferFunction(op.curve);
+    case Operation::Encode:
+        return InverseColorTransferFunction(op.curve);
+    case Operation::Matrix: {
+        QMatrix4x4 m(Qt::Uninitialized);
+        std::copy(op.matrix.begin(), op.matrix.end(), m.data());
+        m.optimize();
+        return ColorMatrix(m);
+    }
+    case Operation::Scale:
+        return ColorMultiplier(QVector3D(op.factors[0], op.factors[1], op.factors[2]));
+    case Operation::Tone:
+        return op.tone;
+    case Operation::Clamp:
+        return ColorClamp(op.bounds);
+    case Operation::Yuv:
+        return op.yuv;
+    case Operation::External:
+        Q_UNREACHABLE();
+    }
+    Q_UNREACHABLE();
+}
+
+static Facet::PipelineView view(ColorPipeline *pipeline)
+{
+    return {
+        pipeline, pipeline->inputRange, pipeline->inputSpace, pipeline->ops.size(),
+        [](const ColorPipeline *p, size_t i) {
+            const auto &op = p->ops[i];
+            return Facet::Step{op.input, op.output, op.inputSpace, op.outputSpace, operation(op.operation)};
+        },
+        [](ColorPipeline *p, ValueRange input, ColorspaceType space, const Facet::Step *steps, size_t count) {
+            p->inputRange = input;
+            p->inputSpace = space;
+            p->ops.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                const auto &s = steps[i];
+                if (s.op.kind == Operation::External) {
+                    p->ops[i].output = s.output;
+                    continue;
+                }
+                ColorOp op{s.input, s.inputSpace, unpack(s.op), s.output, s.outputSpace};
+                if (i < p->ops.size()) {
+                    p->ops[i] = std::move(op);
+                } else {
+                    p->ops.push_back(std::move(op));
+                }
+            }
+            p->ops.erase(p->ops.begin() + count, p->ops.end());
+        },
+    };
+}
+
+static Facet::Primaries primaries(const Colorimetry &c)
+{
+    return {c.red(), c.green(), c.blue(), c.white()};
+}
+
+static Facet::Description describe(const ColorDescription &d)
+{
+    return {primaries(d.containerColorimetry()), primaries(d.sdrColorimetry()), d.transferFunction(), d.referenceLuminance(), d.minLuminance()};
+}
+
+static const bool s_disableTonemapping = qEnvironmentVariableIntValue("KWIN_DISABLE_TONEMAPPING") == 1;
 
 ColorPipeline ColorPipeline::create(const std::shared_ptr<ColorDescription> &from, const std::shared_ptr<ColorDescription> &to, RenderingIntent intent, InputType inputType)
 {
-    // to figure out the most extreme RGB values that could be used, we check the extreme values
-    // of the mastering display colorimetry - black, red, green, blue and white
-    // NOTE that the mastering display white point may differ from the container white point!
-    const double minLum = from->minLuminance();
-    const double maxLum = from->maxHdrLuminance().value_or(from->referenceLuminance());
-    const auto mdBlackPoint = from->masteringColorimetry().white() * minLum;
-    const auto &fromXYZ = from->containerColorimetry().fromXYZ();
-    const QVector3D mdBlack = fromXYZ * mdBlackPoint.asVector();
-    const QVector3D mdRed = fromXYZ * (from->masteringColorimetry().red() * (maxLum - minLum) + mdBlackPoint).asVector();
-    const QVector3D mdGreen = fromXYZ * (from->masteringColorimetry().green() * (maxLum - minLum) + mdBlackPoint).asVector();
-    const QVector3D mdBlue = fromXYZ * (from->masteringColorimetry().blue() * (maxLum - minLum) + mdBlackPoint).asVector();
-    const QVector3D mdWhite = fromXYZ * (from->masteringColorimetry().white() * maxLum).asVector();
-
-    const auto range1 = getValueRange({mdBlack, mdRed, mdGreen, mdBlue, mdWhite});
-    const double maxOutputLuminance = to->maxHdrLuminance().value_or(to->referenceLuminance());
-    const auto rgbInputSpace = from->transferFunction().type == TransferFunction::linear ? ColorspaceType::LinearRGB : ColorspaceType::NonLinearRGB;
-    const ValueRange rgbInputRange{
-        .min = from->transferFunction().whiteNitsToEncoded(range1.min),
-        .max = from->transferFunction().whiteNitsToEncoded(range1.max),
-    };
-
-    ColorspaceType inputSpace;
-    ValueRange inputRange;
-    if (from->yuvCoefficients() == YUVMatrixCoefficients::Identity) {
-        inputSpace = rgbInputSpace;
-        inputRange = rgbInputRange;
-    } else {
-        inputSpace = ColorspaceType::AnyNonRGB;
-        // the real range may be smaller, but calculating it isn't worth the effort
-        inputRange = ValueRange{
-            .min = -0.5,
-            .max = 1,
-        };
-    }
-    ColorPipeline ret(inputRange, inputSpace);
-    if (from->yuvCoefficients() != YUVMatrixCoefficients::Identity) {
-        ret.add(ColorOp{
-            .input = ret.currentOutputRange(),
-            .inputSpace = ret.currentOutputSpace(),
-            .operation = ColorYuvConversion{from->yuvCoefficients(), from->range()},
-            .output = rgbInputRange,
-            .outputSpace = rgbInputSpace,
-        });
-    }
-    ret.addTransferFunction(from->transferFunction(), ColorspaceType::LinearRGB);
-
-    const QMatrix4x4 toOther = from->toOther(*to, intent);
-    const QVector3D black = toOther.map(mdBlack);
-    const QVector3D red = toOther.map(mdRed);
-    const QVector3D green = toOther.map(mdGreen);
-    const QVector3D blue = toOther.map(mdBlue);
-    const QVector3D white = toOther.map(mdWhite);
-
-    const ValueRange matrixOutputRange = getValueRange({black, red, green, blue, white});
-    ret.addMatrix(toOther, matrixOutputRange, ColorspaceType::LinearRGB);
-
-    // NOTE that this is different from currentOutputRange().max, as the range
-    // also takes the gamut into account. For tone mapping, we don't care about
-    // the gamut though, only the luminance of white is relevant
-    const double maxWhiteLuminance = std::max({white.x(), white.y(), white.z()});
-    constexpr double eta = 1.001;
-    if (!s_disableTonemapping && maxWhiteLuminance > maxOutputLuminance * eta && intent == RenderingIntent::Perceptual) {
-        ret.addTonemapper(to->containerColorimetry(), to->referenceLuminance(), maxWhiteLuminance, maxOutputLuminance);
-        // if values outside of [0; 1] are possible, we must clamp
-    } else if (inputType == InputType::FloatingPoint
-               || from->range() == EncodingRange::Limited
-               || maxLum < from->transferFunction().maxLuminance
-               || matrixOutputRange.max > maxOutputLuminance * eta) {
-        ret.addClamp(ValueRange{
-            .min = std::max(matrixOutputRange.min, to->minLuminance()),
-            .max = std::min(matrixOutputRange.max, maxOutputLuminance),
-        });
-    }
-
-    ret.addInverseTransferFunction(to->transferFunction(), to->transferFunction().type == TransferFunction::linear ? ColorspaceType::LinearRGB : ColorspaceType::NonLinearRGB);
+    ColorPipeline ret;
+    Facet::facet_pipeline_create(view(&ret), {
+        describe(*from), describe(*to), primaries(from->masteringColorimetry()), columns(from->containerColorimetry().fromXYZ()),
+        from->maxHdrLuminance().value_or(from->referenceLuminance()), to->maxHdrLuminance().value_or(to->referenceLuminance()),
+        from->yuvCoefficients(), from->range(), intent, inputType == InputType::FloatingPoint, s_disableTonemapping,
+    });
     return ret;
 }
 
@@ -150,291 +157,51 @@ void ColorPipeline::addMultiplier(double factor)
 
 void ColorPipeline::addMultiplier(const QVector3D &factors)
 {
-    if (factors == QVector3D(1, 1, 1)) {
-        return;
-    }
-    const ValueRange output{
-        .min = currentOutputRange().min * std::min(factors.x(), std::min(factors.y(), factors.z())),
-        .max = currentOutputRange().max * std::max(factors.x(), std::max(factors.y(), factors.z())),
-    };
-    if (!ops.empty()) {
-        auto *lastOp = &ops.back().operation;
-        if (const auto mat = std::get_if<ColorMatrix>(lastOp)) {
-            QMatrix4x4 newMat;
-            newMat.scale(factors);
-            newMat *= mat->mat;
-            ops.erase(ops.end() - 1);
-            addMatrix(newMat, output, currentOutputSpace());
-            return;
-        } else if (const auto mult = std::get_if<ColorMultiplier>(lastOp)) {
-            mult->factors *= factors;
-            if ((mult->factors - QVector3D(1, 1, 1)).lengthSquared() < s_maxResolution * s_maxResolution) {
-                ops.erase(ops.end() - 1);
-            } else {
-                ops.back().output = output;
-            }
-            return;
-        } else if (std::abs(factors.x() - factors.y()) < s_maxResolution && std::abs(factors.x() - factors.z()) < s_maxResolution) {
-            if (const auto tf = std::get_if<ColorTransferFunction>(lastOp); tf && tf->tf.hasLinearMinLuminance()) {
-                tf->tf.minLuminance *= factors.x();
-                tf->tf.maxLuminance *= factors.x();
-                ops.back().output = output;
-                return;
-            } else if (const auto tf = std::get_if<InverseColorTransferFunction>(lastOp); tf && tf->tf.hasLinearMinLuminance()) {
-                tf->tf.minLuminance /= factors.x();
-                tf->tf.maxLuminance /= factors.x();
-                ops.back().output = output;
-                return;
-            }
-        }
-    }
-    ops.push_back(ColorOp{
-        .input = currentOutputRange(),
-        .inputSpace = currentOutputSpace(),
-        .operation = ColorMultiplier(factors),
-        .output = output,
-        .outputSpace = currentOutputSpace(),
-    });
+    Facet::facet_pipeline_add(view(this), {.kind = Operation::Scale, .factors = {factors.x(), factors.y(), factors.z()}}, {}, currentOutputSpace());
 }
 
 void ColorPipeline::addTransferFunction(TransferFunction tf, ColorspaceType outputType)
 {
-    if (!ops.empty()) {
-        if (const auto invTf = std::get_if<InverseColorTransferFunction>(&ops.back().operation)) {
-            if (invTf->tf == tf) {
-                ops.erase(ops.end() - 1);
-                return;
-            }
-        }
-    }
-    if (tf.type == TransferFunction::linear) {
-        QMatrix4x4 mat;
-        mat.translate(tf.minLuminance, tf.minLuminance, tf.minLuminance);
-        mat.scale(tf.maxLuminance - tf.minLuminance);
-        addMatrix(mat, ValueRange{
-                           .min = (mat * QVector3D(currentOutputRange().min, 0, 0)).x(),
-                           .max = (mat * QVector3D(currentOutputRange().max, 0, 0)).x(),
-                       },
-                  outputType);
-    } else {
-        ops.push_back(ColorOp{
-            .input = currentOutputRange(),
-            .inputSpace = currentOutputSpace(),
-            .operation = ColorTransferFunction(tf),
-            .output = ValueRange{
-                .min = tf.whiteEncodedToNits(currentOutputRange().min),
-                .max = tf.whiteEncodedToNits(currentOutputRange().max),
-            },
-            .outputSpace = outputType,
-        });
-    }
+    Facet::facet_pipeline_add(view(this), {.kind = Operation::Decode, .curve = tf}, {}, outputType);
 }
 
 void ColorPipeline::addInverseTransferFunction(TransferFunction tf, ColorspaceType outputType)
 {
-    if (!ops.empty()) {
-        if (const auto otherTf = std::get_if<ColorTransferFunction>(&ops.back().operation)) {
-            if (otherTf->tf == tf) {
-                ops.erase(ops.end() - 1);
-                return;
-            }
-        }
-    }
-    if (tf.type == TransferFunction::linear) {
-        QMatrix4x4 mat;
-        mat.scale(1.0 / (tf.maxLuminance - tf.minLuminance));
-        mat.translate(-tf.minLuminance, -tf.minLuminance, -tf.minLuminance);
-        addMatrix(mat, ValueRange{
-                           .min = (mat * QVector3D(currentOutputRange().min, 0, 0)).x(),
-                           .max = (mat * QVector3D(currentOutputRange().max, 0, 0)).x(),
-                       },
-                  outputType);
-    } else {
-        ops.push_back(ColorOp{
-            .input = currentOutputRange(),
-            .inputSpace = currentOutputSpace(),
-            .operation = InverseColorTransferFunction(tf),
-            .output = ValueRange{
-                .min = tf.whiteNitsToEncoded(currentOutputRange().min),
-                .max = tf.whiteNitsToEncoded(currentOutputRange().max),
-            },
-            .outputSpace = outputType,
-        });
-    }
+    Facet::facet_pipeline_add(view(this), {.kind = Operation::Encode, .curve = tf}, {}, outputType);
 }
 
 bool isFuzzyIdentity(const QMatrix4x4 &mat)
 {
-    for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-            const float targetValue = i == j ? 1 : 0;
-            if (std::abs(mat(i, j) - targetValue) > ColorPipeline::s_maxResolution) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static bool isFuzzyScalingOnly(const QMatrix4x4 &mat)
-{
-    for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-            if (i == j) {
-                continue;
-            }
-            if (std::abs(mat(i, j)) > ColorPipeline::s_maxResolution) {
-                return false;
-            }
-        }
-    }
-    return true;
+    return Facet::facet_matrix_identity(mat.constData());
 }
 
 void ColorPipeline::addMatrix(const QMatrix4x4 &mat, const ValueRange &output, ColorspaceType outputType)
 {
-    if (isFuzzyIdentity(mat)) {
-        return;
-    }
-    if (!ops.empty()) {
-        auto *lastOp = &ops.back().operation;
-        if (const auto otherMat = std::get_if<ColorMatrix>(lastOp)) {
-            const auto newMat = mat * otherMat->mat;
-            ops.erase(ops.end() - 1);
-            addMatrix(newMat, output, outputType);
-            return;
-        } else if (const auto mult = std::get_if<ColorMultiplier>(lastOp)) {
-            QMatrix4x4 scaled = mat;
-            scaled.scale(mult->factors);
-            ops.erase(ops.end() - 1);
-            addMatrix(scaled, output, outputType);
-            return;
-        } else if (std::abs(mat(0, 3)) >= s_maxResolution
-                   && std::abs(mat(0, 3) - mat(1, 3)) < s_maxResolution
-                   && std::abs(mat(1, 3) - mat(2, 3)) < s_maxResolution) {
-            // there's a color-neutral offset,
-            // which can be folded into transfer functions
-            bool success = false;
-            QMatrix4x4 inverse = mat.inverted(&success);
-            if (success) {
-                if (const auto tf = std::get_if<ColorTransferFunction>(lastOp); tf && tf->tf.hasLinearMinLuminance()) {
-                    tf->tf.minLuminance -= inverse(0, 3);
-                    tf->tf.maxLuminance -= inverse(0, 3);
-                    ops.back().output.min -= inverse(0, 3);
-                    ops.back().output.max -= inverse(0, 3);
-                    QMatrix4x4 newMat = mat;
-                    newMat(0, 3) = 0;
-                    newMat(1, 3) = 0;
-                    newMat(2, 3) = 0;
-                    addMatrix(newMat, output, outputType);
-                    return;
-                } else if (const auto invTf = std::get_if<InverseColorTransferFunction>(lastOp); invTf && invTf->tf.hasLinearMinLuminance()) {
-                    invTf->tf.minLuminance += inverse(0, 3);
-                    invTf->tf.maxLuminance += inverse(0, 3);
-                    ops.back().input.min += inverse(0, 3);
-                    ops.back().input.max += inverse(0, 3);
-                    QMatrix4x4 newMat = mat;
-                    newMat(0, 3) = 0;
-                    newMat(1, 3) = 0;
-                    newMat(2, 3) = 0;
-                    addMatrix(newMat, output, outputType);
-                    return;
-                }
-            }
-        }
-    }
-    if (isFuzzyScalingOnly(mat)) {
-        // pure scaling, this can be simplified
-        addMultiplier(QVector3D(mat(0, 0), mat(1, 1), mat(2, 2)));
-        return;
-    }
-    ops.push_back(ColorOp{
-        .input = currentOutputRange(),
-        .inputSpace = currentOutputSpace(),
-        .operation = ColorMatrix(mat),
-        .output = output,
-        .outputSpace = outputType,
-    });
+    Facet::facet_pipeline_add(view(this), {.kind = Operation::Matrix, .matrix = columns(mat)}, output, outputType);
 }
-
-static const QMatrix4x4 s_toICtCp = QMatrix4x4(
-    2048.0 / 4096.0, 2048.0 / 4096.0, 0.0, 0.0,
-    6610.0 / 4096.0, -13613.0 / 4096.0, 7003.0 / 4096.0, 0.0,
-    17933.0 / 4096.0, -17390.0 / 4096.0, -543.0 / 4096.0, 0.0,
-    0.0, 0.0, 0.0, 1.0);
-static const QMatrix4x4 s_fromICtCp = s_toICtCp.inverted();
 
 void ColorPipeline::addTonemapper(const Colorimetry &containerColorimetry, double referenceLuminance, double maxInputLuminance, double maxOutputLuminance)
 {
-    // convert from rgb to ICtCp
     Q_ASSERT(currentOutputSpace() == ColorspaceType::LinearRGB);
-    addMatrix(containerColorimetry.toLMS(), currentOutputRange(), currentOutputSpace());
-    const TransferFunction PQ(TransferFunction::PerceptualQuantizer, 0, 10'000);
-    addInverseTransferFunction(PQ, ColorspaceType::AnyNonRGB);
-    addMatrix(s_toICtCp, currentOutputRange(), ColorspaceType::ICtCp);
-    // apply the tone mapping to the intensity component
-    ops.push_back(ColorOp{
-        .input = currentOutputRange(),
-        .operation = ColorTonemapper(referenceLuminance, maxInputLuminance, maxOutputLuminance),
-        .output = ValueRange{
-            .min = PQ.pqInverseEOTF(currentOutputRange().min),
-            .max = PQ.pqInverseEOTF(maxOutputLuminance),
-        },
-    });
-    // convert back to rgb
-    addMatrix(s_fromICtCp, currentOutputRange(), ColorspaceType::AnyNonRGB);
-    addTransferFunction(PQ, ColorspaceType::AnyNonRGB);
-    addMatrix(containerColorimetry.fromLMS(), currentOutputRange(), ColorspaceType::LinearRGB);
-    addClamp(currentOutputRange());
+    Facet::facet_pipeline_tonemap(view(this), primaries(containerColorimetry), referenceLuminance, maxInputLuminance, maxOutputLuminance);
 }
 
 void ColorPipeline::add1DLUT(const std::shared_ptr<ColorTransformation> &transform, ColorspaceType outputType)
 {
-    const auto min = transform->transform(QVector3D(currentOutputRange().min, currentOutputRange().min, currentOutputRange().min));
-    const auto max = transform->transform(QVector3D(currentOutputRange().max, currentOutputRange().max, currentOutputRange().max));
+    auto min = transform->transform(QVector3D(currentOutputRange().min, currentOutputRange().min, currentOutputRange().min));
+    auto max = transform->transform(QVector3D(currentOutputRange().max, currentOutputRange().max, currentOutputRange().max));
     ops.push_back(ColorOp{
         .input = currentOutputRange(),
         .inputSpace = currentOutputSpace(),
         .operation = transform,
-        .output = ValueRange{
-            .min = std::min({min.x(), min.y(), min.z()}),
-            .max = std::max({max.x(), max.y(), max.z()}),
-        },
+        .output = Facet::facet_lut_range(&min[0], &max[0]),
         .outputSpace = outputType,
     });
 }
 
 void ColorPipeline::addClamp(const ValueRange &range)
 {
-    // any values outside of the range we clamp to don't need to be
-    // preserved, so we can directly clamp the last output range here
-    if (!ops.empty()) {
-        auto &last = ops.back();
-        last.output.min = std::clamp(last.output.min, range.min, range.max);
-        last.output.max = std::clamp(last.output.max, range.min, range.max);
-        if (auto otherClamp = std::get_if<ColorClamp>(&last.operation)) {
-            otherClamp->m_minValue = std::clamp(otherClamp->m_minValue, range.min, range.max);
-            otherClamp->m_maxValue = std::clamp(otherClamp->m_maxValue, range.min, range.max);
-            ValueRange &beforeLastOutput = ops.size() > 1 ? ops[ops.size() - 2].output : inputRange;
-            beforeLastOutput.min = std::clamp(beforeLastOutput.min, otherClamp->m_minValue, otherClamp->m_maxValue);
-            beforeLastOutput.max = std::clamp(beforeLastOutput.max, otherClamp->m_minValue, otherClamp->m_maxValue);
-            last.input = beforeLastOutput;
-            return;
-        }
-    } else {
-        inputRange.min = std::clamp(inputRange.min, range.min, range.max);
-        inputRange.max = std::clamp(inputRange.max, range.min, range.max);
-    }
-    ops.push_back(ColorOp{
-        .input = currentOutputRange(),
-        .inputSpace = currentOutputSpace(),
-        .operation = ColorClamp(range),
-        .output = ValueRange{
-            .min = std::clamp(currentOutputRange().min, range.min, range.max),
-            .max = std::clamp(currentOutputRange().max, range.min, range.max),
-        },
-        .outputSpace = currentOutputSpace(),
-    });
+    Facet::facet_pipeline_add(view(this), {.kind = Operation::Clamp, .bounds = range}, {}, currentOutputSpace());
 }
 
 bool ColorPipeline::isIdentity() const
@@ -444,16 +211,11 @@ bool ColorPipeline::isIdentity() const
 
 void ColorPipeline::add(const ColorOp &op)
 {
-    if (const auto mat = std::get_if<ColorMatrix>(&op.operation)) {
-        addMatrix(mat->mat, op.output, op.outputSpace);
-    } else if (const auto mult = std::get_if<ColorMultiplier>(&op.operation)) {
-        addMultiplier(mult->factors);
-    } else if (const auto tf = std::get_if<ColorTransferFunction>(&op.operation)) {
-        addTransferFunction(tf->tf, op.outputSpace);
-    } else if (const auto tf = std::get_if<InverseColorTransferFunction>(&op.operation)) {
-        addInverseTransferFunction(tf->tf, op.outputSpace);
-    } else {
+    const auto data = operation(op.operation);
+    if (data.kind == Operation::External || data.kind == Operation::Clamp) {
         ops.push_back(op);
+    } else {
+        Facet::facet_pipeline_add(view(this), data, op.output, op.outputSpace);
     }
 }
 
@@ -468,9 +230,7 @@ ColorPipeline ColorPipeline::merged(const ColorPipeline &onTop) const
 {
     ColorPipeline ret{inputRange, inputSpace};
     ret.ops = ops;
-    for (const auto &op : onTop.ops) {
-        ret.add(op);
-    }
+    ret.add(onTop);
     return ret;
 }
 
@@ -499,9 +259,9 @@ QVector3D ColorOp::apply(const QVector3D input) const
 QVector3D ColorOp::applyOperation(const ColorOp::Operation &operation, const QVector3D &input)
 {
     if (const auto mat = std::get_if<ColorMatrix>(&operation)) {
-        return mat->mat * input;
+        return mat->mat.map(input);
     } else if (const auto mult = std::get_if<ColorMultiplier>(&operation)) {
-        return mult->factors * input;
+        return input * mult->factors;
     } else if (const auto tf = std::get_if<ColorTransferFunction>(&operation)) {
         return tf->tf.encodedToNits(input);
     } else if (const auto tf = std::get_if<InverseColorTransferFunction>(&operation)) {
@@ -513,13 +273,11 @@ QVector3D ColorOp::applyOperation(const ColorOp::Operation &operation, const QVe
     } else if (const auto transform3D = std::get_if<std::shared_ptr<ColorLUT3D>>(&operation)) {
         return (*transform3D)->sample(input);
     } else if (auto clamp = std::get_if<KWin::ColorClamp>(&operation)) {
-        return QVector3D{
-            std::clamp<float>(input.x(), clamp->m_minValue, clamp->m_maxValue),
-            std::clamp<float>(input.y(), clamp->m_minValue, clamp->m_maxValue),
-            std::clamp<float>(input.z(), clamp->m_minValue, clamp->m_maxValue),
-        };
+        QVector3D result = input;
+        Facet::facet_clamp_apply({clamp->m_minValue, clamp->m_maxValue}, &result[0]);
+        return result;
     } else if (auto yuv = std::get_if<ColorYuvConversion>(&operation)) {
-        return ColorDescription::yuvMatrix(yuv->m_coefficients, yuv->m_range) * input;
+        return ColorDescription::yuvMatrix(yuv->m_coefficients, yuv->m_range).map(input);
     } else {
         Q_UNREACHABLE();
     }
@@ -551,29 +309,13 @@ ColorMultiplier::ColorMultiplier(double factor)
 }
 
 ColorTonemapper::ColorTonemapper(double referenceLuminance, double maxInputLuminance, double maxOutputLuminance)
-    : m_referenceLuminance(referenceLuminance)
-    , m_inputRange(maxInputLuminance / referenceLuminance)
-    , m_outputRange(maxOutputLuminance / referenceLuminance)
-    // derived from
-    // outputRange = inputRange * (1 + inputRange * v) / (1 + inputRange)
-    // => outputRange * (1 + inputRange) = inputRange + inputRange ^ 2 * v
-    // => v = (outputRange * (1 + inputRange) - inputRange) / inputRange ^ 2
-    , m_v((m_outputRange * (1 + m_inputRange) - m_inputRange) / std::pow(m_inputRange, 2))
 {
+    Facet::facet_tone_new(referenceLuminance, maxInputLuminance, maxOutputLuminance, *this);
 }
 
 double ColorTonemapper::map(double pqEncodedLuminance) const
 {
-    const double luminance = TransferFunction(TransferFunction::PerceptualQuantizer).pqEOTF(pqEncodedLuminance);
-
-    double relativeLuminance = std::max(luminance / m_referenceLuminance, 0.0);
-    // This is a modified Reinhart curve. It ensures that
-    // f(0) = 0
-    // f(x) <= x
-    // f(inputRange) = outputRange
-    // with inputRange -> infinity, f(1) = 0.5 (=at most reduces reference luminance by half)
-    relativeLuminance = relativeLuminance * (1 + relativeLuminance * m_v) / (1.0 + relativeLuminance);
-    return TransferFunction(TransferFunction::PerceptualQuantizer).pqInverseEOTF(relativeLuminance * m_referenceLuminance);
+    return Facet::facet_tone_map(*this, pqEncodedLuminance);
 }
 
 ColorClamp::ColorClamp(ValueRange range)

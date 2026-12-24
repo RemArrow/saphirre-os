@@ -111,17 +111,17 @@ impl TransferFunction {
     /// From the encoded value of one channel to nits. HLG mixes the channels; here all three are taken to be the same.
     pub fn decode(&self, encoded: f64) -> f64 {
         match self.kind {
-            Kind::Srgb if encoded < 0.04045 => self.expand((encoded / 12.92).max(0.0)),
+            Kind::Srgb if encoded < 0.04045 => self.expand(at_least(encoded / 12.92, 0.0)),
             Kind::Srgb => self.expand(((encoded + 0.055) / 1.055).powf(12.0 / 5.0).clamp(0.0, 1.0)),
             Kind::Gamma22 => self.expand(encoded.powf(2.2)),
             Kind::Linear => self.expand(encoded),
             Kind::PerceptualQuantizer => {
                 let powered = encoded.powf(1.0 / pq::M2);
-                self.expand(((powered - pq::C1).max(0.0) / (pq::C2 - pq::C3 * powered)).powf(1.0 / pq::M1))
+                self.expand((at_least(powered - pq::C1, 0.0) / (pq::C2 - pq::C3 * powered)).powf(1.0 / pq::M1))
             }
             Kind::Bt1886 => {
                 let (scale, offset) = self.bt1886();
-                scale * (encoded + offset).max(0.0).powf(BT1886_GAMMA)
+                scale * at_least(encoded + offset, 0.0).powf(BT1886_GAMMA)
             }
             Kind::Hlg => self.decode_color([encoded; 3])[0],
         }
@@ -131,7 +131,7 @@ impl TransferFunction {
     pub fn encode(&self, nits: f64) -> f64 {
         match self.kind {
             Kind::Srgb => match self.normalize(nits) {
-                light if light < 0.0031308 => (light * 12.92).max(0.0),
+                light if light < 0.0031308 => at_least(light * 12.92, 0.0),
                 light => (light.powf(5.0 / 12.0) * 1.055 - 0.055).clamp(0.0, 1.0),
             },
             Kind::Gamma22 => self.normalize(nits).clamp(0.0, 1.0).powf(1.0 / 2.2),
@@ -165,7 +165,7 @@ impl TransferFunction {
         }
         let (gamma, beta) = (self.hlg_gamma(), self.hlg_beta());
         let alpha = 1.0 / self.max.powf(gamma - 1.0);
-        let factor = single((luma(nits) / alpha).max(0.0001).powf((1.0 - gamma) / gamma));
+        let factor = single(at_least(luma(nits) / alpha, 0.0001).powf((1.0 - gamma) / gamma));
         let scene = nits.map(|c| single(single(factor * c) / single(alpha)));
         scene.map(|c| single(single(single(self.hlg_from_light(c)) - single(beta)) / single(1.0 - beta)))
     }
@@ -174,5 +174,8 @@ impl TransferFunction {
 /// Rounds to single precision. Graphics cards do that with everything. For HLG, the result differs enough to be seen in
 /// the last bit of some colors, and whether a picture goes through the graphics card or the display must not matter.
 fn single(value: f64) -> f64 { f64::from(value as f32) }
+
+/// Unlike [`f64::max`], this keeps what is not a number, as the original does.
+fn at_least(value: f64, low: f64) -> f64 { if value < low { low } else { value } }
 
 fn luma(color: Vector) -> f64 { color.iter().zip(BT2020_LUMA).map(|(c, weight)| c * weight).sum() }

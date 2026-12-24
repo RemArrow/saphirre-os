@@ -1,12 +1,11 @@
-//! Color spaces, brightness curves and the conversions between them. A port of KWin's `core/colorspace.cpp`.
-//!
-//! Everything is computed in double precision, where the original goes through `QVector3D` and `QMatrix4x4`
-//! and rounds to single precision at every step. Only finished results are handed back as `f32`.
+//! Color spaces, brightness curves, display profiles and pipelines.
+//! Pipelines round the output of each stage to single precision, like the graphics card.
 #![forbid(unsafe_code)]
 mod colorimetry;
 mod curve;
 mod description;
 mod matrix;
+pub mod pipeline;
 mod temperature;
 #[cfg(test)]
 mod tests;

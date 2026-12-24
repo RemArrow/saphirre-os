@@ -5,7 +5,7 @@
 #   tests/facet/compare.sh region [ROUNDS]    one of them
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/common.sh"
-pieces="region color transform cursor timing gestures placement snapping stacking displays quads wobble areas"
+pieces="region color pipeline transform cursor timing gestures placement snapping stacking displays quads wobble areas"
 ours="${OURS:-$ROOT/facet/src}"
 export TARGET=target-facet
 one_at_a_time light
@@ -39,6 +39,7 @@ itemgeometry() {
 case $name in
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
   color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
+  pipeline) old="core/colorspace.cpp core/colorpipeline.cpp" new="core/colorspace.cpp core/colorpipeline.cpp" ;;
   cursor) old="3rdparty/xcursor.c" ;;
   timing)
     old="core/renderjournal.cpp"
@@ -126,4 +127,4 @@ esac
   start "/src/tests/facet/$name.cpp"
   for job in "${jobs[@]}"; do wait "$job"; done
   g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml) -o compare
-  exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"
+  QT_FORCE_STDERR_LOGGING=1 exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"
