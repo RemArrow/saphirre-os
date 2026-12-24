@@ -87,6 +87,8 @@ case $what in
   run)
     inside 'cd /work/facet; export XDG_RUNTIME_DIR=/run/user/0; mkdir -p -m700 $XDG_RUNTIME_DIR; exec "$@"' "$@" ;;
   stage)
-    inside 'rm -rf /work/facet-root; DESTDIR=/work/facet-root cmake --install /work/facet --strip > /dev/null' ;;
+    inside 'rm -rf /work/facet-root; DESTDIR=/work/facet-root cmake --install /work/facet --strip > /dev/null'
+    # Effects by others are compiled against what gets installed, and these headers don't.
+    ! grep -rl '#include "facet/' "$WORK/facet-root/usr/include" || die "installed headers must not need Facet's own" ;;
   *) die "unknown command $what" ;;
 esac

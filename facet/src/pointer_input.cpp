@@ -19,6 +19,7 @@
 #include "cursorsource.h"
 #include "decorations/decoratedwindow.h"
 #include "effect/effecthandler.h"
+#include "facet/area.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "mousebuttons.h"
@@ -74,6 +75,7 @@ static QPointF confineToBoundingBox(const QPointF &pos, const RectF &boundingBox
 PointerInputRedirection::PointerInputRedirection(InputRedirection *parent)
     : InputDeviceHandler(parent)
     , m_cursor(nullptr)
+    , m_barrier(std::make_unique<Facet::Barrier>())
 {
 }
 
@@ -833,14 +835,14 @@ QPointF PointerInputRedirection::applyEdgeBarrier(const QPointF &pos, const QPoi
     // edge barriers are counter-productive for absolute motion, and
     // looping over all outputs isn't necessary while it stays on one
     if (relativeMotion.isNull() || currentOutput->geometryF().contains(m_pos)) {
-        Facet::facet_barrier_release(m_barrier);
+        Facet::facet_barrier_release(*m_barrier);
         return pos;
     }
     const LogicalOutput *lastOutput = workspace()->outputAt(m_pos);
     const QPointF held = confineToBoundingBox(pos, lastOutput->geometry());
     const auto type = edgeBarrierType(held, lastOutput->geometry());
     double x = held.x(), y = held.y();
-    Facet::facet_barrier_push(m_barrier, pos.x(), pos.y(), x, y, int(type), edgeBarrier(type), elapsed.count());
+    Facet::facet_barrier_push(*m_barrier, pos.x(), pos.y(), x, y, int(type), edgeBarrier(type), elapsed.count());
     return QPointF(x, y);
 }
 

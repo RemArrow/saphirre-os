@@ -12,7 +12,6 @@
 #pragma once
 
 #include "cursor.h"
-#include "facet/area.h"
 #include "input.h"
 #include "utils/cursortheme.h"
 
@@ -21,10 +20,16 @@
 #include <QPointF>
 #include <QPointer>
 
+#include <memory>
+
 class QWindow;
 
 namespace KWin
 {
+namespace Facet
+{
+struct Barrier;
+}
 
 class Window;
 class CursorImage;
@@ -204,7 +209,7 @@ private:
     bool m_enableConstraints = true;
     bool m_lastOutputWasPlaceholder = true;
     bool m_autoscroll = false;
-    Facet::Barrier m_barrier;
+    const std::unique_ptr<Facet::Barrier> m_barrier;
     std::chrono::microseconds m_lastMoveTime = std::chrono::microseconds::zero();
     friend class PositionUpdateBlocker;
 };
