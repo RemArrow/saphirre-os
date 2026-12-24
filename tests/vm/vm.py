@@ -54,6 +54,7 @@ class VM:
         self._wait_for_memory(memory)
         self.proc = subprocess.Popen(args, stdout=self.log, stderr=self.log)
         VM.current = self
+        VM.starting.close()
         atexit.register(self.close)  # whatever happens, leave no virtual machine behind
         self.serial = self._connect("serial")
         self.qmp_file = self._connect("qmp").makefile("rw")
@@ -67,12 +68,29 @@ class VM:
             main = ROOT / ".build/main"  # see tools/worktree.sh
             VM.lock = open((Path(main.read_text().strip()) if main.exists() else ROOT / ".build") / "heavy.lock", "a+")
             fcntl.flock(VM.lock, fcntl.LOCK_SH)
+        # One at a time from here until QEMU runs, so that two don't count on the same memory.
+        VM.starting = open(Path(VM.lock.name).with_name("vm-start.lock"), "a+")
+        fcntl.flock(VM.starting, fcntl.LOCK_EX)
         for _ in range(1800):  # the test next to it may take this long
-            free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) // 1024
-            if free > megabytes + 1000:
+            free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) // 1024 - VM._promised()
+            if free > megabytes + 1500:
                 return
             time.sleep(1)
         raise RuntimeError(f"not enough free memory for a virtual machine ({free} MB)")
+
+    @staticmethod
+    def _promised():
+        """What the running machines may still take, in megabytes. They only take it when they use it."""
+        total = 0
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                args = (process / "cmdline").read_bytes().split(b"\0")
+                if b"qemu-system" in args[0]:
+                    used = int(re.search(r"VmRSS:\s+(\d+)", (process / "status").read_text())[1]) // 1024
+                    total += max(0, int(args[args.index(b"-m") + 1]) - used)
+            except (OSError, ValueError, TypeError):
+                pass  # it just ended, or it is not one of ours
+        return total
 
     def _connect(self, name):
         for _ in range(100):
