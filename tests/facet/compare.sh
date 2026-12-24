@@ -5,7 +5,7 @@
 #   tests/facet/compare.sh region [ROUNDS]    one of them
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/common.sh"
-pieces="region color pipeline transform cursor timing gestures placement snapping stacking displays quads wobble areas"
+pieces="region color pipeline transform cursor timing gestures placement snapping stacking displays quads wobble areas policy"
 ours="${OURS:-$ROOT/facet/src}"
 export TARGET=target-facet
 one_at_a_time light
@@ -74,6 +74,24 @@ case $name in
       /^bool Workspace::areConstrained(/,/^}/p; /^QList<Window \*> Workspace::constrainedStackingOrder()/,/^}/p'
     sed -n "$functions" "$out"/original/{workspace,layers}.cpp > "$out/stacking-old.inc"
     sed -n "$functions" "$ours"/{workspace,layers}.cpp > "$out/stacking-new.inc" ;;
+  policy)
+    files="focuschain.cpp focuschain.h virtualdesktops.cpp virtualdesktops.h"
+    # shellcheck disable=SC2086
+    git -C "$ROOT" archive "$original:facet/src" $files | tar -x -C "$out/original"
+    sed -n '/^class KWIN_EXPORT VirtualDesktopGrid/,/^};/p' "$out/original/virtualdesktops.h" > "$out/grid-class.inc"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      # The class without Qt's signals, and everything it does.
+      { sed -n '/^class FocusChain/,/^inline void FocusChain::setActiveWindow/p' "$from/focuschain.h" | sed 's/ : public QObject//; /Q_OBJECT/d; s/public Q_SLOTS:/public:/; s/ override;/;/'
+        sed -n '/^inline void FocusChain::setActiveWindow/,/^}/{/^inline/!p}' "$from/focuschain.h"
+        sed -n '/^namespace KWin/,/^} .. namespace/{/^namespace/d;/^{$/{x;s/^/x/;/^x$/{x;d};x};/^} .. /d;p}' "$from/focuschain.cpp"; } > "$out/focuschain-$side.inc"
+      sed -n '/^VirtualDesktopGrid::VirtualDesktopGrid()/,/^KWIN_SINGLETON/{/^KWIN_/!p}
+        /^VirtualDesktop \*VirtualDesktopManager::inDirection(/,/^}/p
+        /^VirtualDesktop \*VirtualDesktopManager::\(above\|neighbor\)(/,/^VirtualDesktop \*VirtualDesktopManager::desktopForX11Id/{/desktopForX11Id/!p}
+        /^void VirtualDesktopManager::updateLayout()/,/^}/p
+        /^void VirtualDesktopManager::gestureReleasedY/,/^void VirtualDesktopManager::initSwitch/{/initSwitch/!p}
+        /^inline int VirtualDesktopGrid::/,/^}/p' "$from"/virtualdesktops.{h,cpp} > "$out/desktops-$side.inc"
+    done ;;
   displays)
     git -C "$ROOT" show "$original:facet/src/outputconfigurationstore.cpp" > "$out/original/outputconfigurationstore.cpp"
     functions='/^static double mirrorScale(/,/^}/p; /^static QPoint calculateRenderOffset(/,/^}/p

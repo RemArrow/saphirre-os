@@ -548,6 +548,8 @@ private Q_SLOTS:
     void gestureReleasedX();
 
 private:
+    VirtualDesktop *neighbor(VirtualDesktop *desktop, Direction direction, bool wrap) const;
+    void endSwipe(bool horizontal, double offset);
     /**
      * @returns A default name for the given @p desktop
      */

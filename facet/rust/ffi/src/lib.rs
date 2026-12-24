@@ -9,6 +9,7 @@ mod displays;
 mod gestures;
 mod placement;
 mod pipeline;
+mod policy;
 mod quads;
 mod region;
 mod stack;

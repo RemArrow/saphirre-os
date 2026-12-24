@@ -10,7 +10,6 @@
 // KWin
 #include "effect/globals.h"
 // Qt
-#include <QHash>
 #include <QObject>
 
 namespace KWin
@@ -20,6 +19,10 @@ namespace KWin
 class Window;
 class LogicalOutput;
 class VirtualDesktop;
+namespace Facet
+{
+struct Focus;
+}
 
 /**
  * @brief Singleton class to handle the various focus chains.
@@ -47,7 +50,8 @@ public:
         Update,
         MakeFirstMinimized = MakeFirst,
     };
-    explicit FocusChain() = default;
+    explicit FocusChain();
+    ~FocusChain() override;
 
     /**
      * @brief Updates the position of the @p window according to the requested @p change in the
@@ -182,43 +186,10 @@ public Q_SLOTS:
     void removeDesktop(VirtualDesktop *desktop);
 
 private:
-    using Chain = QList<Window *>;
-    /**
-     * @brief Makes @p window the first Window in the given focus @p chain.
-     *
-     * This means the existing position of @p window is dropped and @p window is appended to the
-     * @p chain which makes it the first item.
-     *
-     * @param window The Window to become the first in @p chain
-     * @param chain The focus chain to operate on
-     * @return void
-     */
-    void makeFirstInChain(Window *window, Chain &chain);
-    /**
-     * @brief Makes @p window the last Window in the given focus @p chain.
-     *
-     * This means the existing position of @p window is dropped and @p window is prepended to the
-     * @p chain which makes it the last item.
-     *
-     * @param window The Window to become the last in @p chain
-     * @param chain The focus chain to operate on
-     * @return void
-     */
-    void makeLastInChain(Window *window, Chain &chain);
-    void moveAfterWindowInChain(Window *window, Window *reference, Chain &chain);
-    void moveBeforeWindowInChain(Window *window, Window *reference, Chain &chain);
-    void updateWindowInChain(Window *window, Change change, Chain &chain);
-    void insertWindowIntoChain(Window *window, Chain &chain);
-    Chain m_mostRecentlyUsed;
-    QHash<VirtualDesktop *, Chain> m_desktopFocusChains;
+    Facet::Focus *const m_focus;
     bool m_separateScreenFocus = false;
     Window *m_activeWindow = nullptr;
 };
-
-inline bool FocusChain::contains(Window *window) const
-{
-    return m_mostRecentlyUsed.contains(window);
-}
 
 inline void FocusChain::setSeparateScreenFocus(bool enabled)
 {

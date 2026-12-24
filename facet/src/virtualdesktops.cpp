@@ -4,10 +4,12 @@
 
     SPDX-FileCopyrightText: 2009 Lucas Murray <lmurray@undefinedfire.com>
     SPDX-FileCopyrightText: 2012 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "virtualdesktops.h"
+#include "facet/policy.h"
 #if KWIN_BUILD_ACTIVITIES
 #include "activities.h"
 #endif
@@ -35,7 +37,6 @@ namespace KWin
 {
 
 static bool s_loadingDesktopSettings = false;
-static const double GESTURE_SWITCH_THRESHOLD = .25;
 
 static QString generateDesktopId()
 {
@@ -268,21 +269,7 @@ void VirtualDesktopManager::setRootInfo(NETRootInfo *info)
 
 VirtualDesktop *VirtualDesktopManager::inDirection(VirtualDesktop *desktop, Direction direction, bool wrap)
 {
-    switch (direction) {
-    case Direction::Up:
-        return above(desktop, wrap);
-    case Direction::Down:
-        return below(desktop, wrap);
-    case Direction::Right:
-        return toRight(desktop, wrap);
-    case Direction::Left:
-        return toLeft(desktop, wrap);
-    case Direction::Next:
-        return next(desktop, wrap);
-    case Direction::Previous:
-        return previous(desktop, wrap);
-    }
-    Q_UNREACHABLE();
+    return neighbor(desktop, direction, wrap);
 }
 
 uint VirtualDesktopManager::inDirection(uint desktop, Direction direction, bool wrap)
@@ -295,133 +282,45 @@ void VirtualDesktopManager::moveTo(Direction direction, bool wrap)
     setCurrent(inDirection(nullptr, direction, wrap));
 }
 
-VirtualDesktop *VirtualDesktopManager::above(VirtualDesktop *desktop, bool wrap) const
+VirtualDesktop *VirtualDesktopManager::neighbor(VirtualDesktop *desktop, Direction direction, bool wrap) const
 {
     if (!desktop) {
         desktop = currentDesktop();
     }
-    QPoint coords = m_grid.gridCoords(desktop);
-    Q_ASSERT(coords.x() >= 0);
-    while (true) {
-        coords.ry()--;
-        if (coords.y() < 0) {
-            if (wrap) {
-                coords.setY(m_grid.height() - 1);
-            } else {
-                return desktop; // Already at the top-most desktop
-            }
-        }
-        if (VirtualDesktop *vd = m_grid.at(coords)) {
-            return vd;
-        }
-    }
-    return nullptr;
+    const int index = m_desktops.indexOf(desktop);
+    Q_ASSERT(index >= 0);
+    const int target = Facet::facet_desktop_neighbor(m_desktops.size(), m_grid.width(), index, int(direction), wrap);
+    return m_desktops.value(target, desktop);
+}
+
+VirtualDesktop *VirtualDesktopManager::above(VirtualDesktop *desktop, bool wrap) const
+{
+    return neighbor(desktop, Direction::Up, wrap);
 }
 
 VirtualDesktop *VirtualDesktopManager::toRight(VirtualDesktop *desktop, bool wrap) const
 {
-    if (!desktop) {
-        desktop = currentDesktop();
-    }
-    QPoint coords = m_grid.gridCoords(desktop);
-    Q_ASSERT(coords.x() >= 0);
-    while (true) {
-        coords.rx()++;
-        if (coords.x() >= m_grid.width()) {
-            if (wrap) {
-                coords.setX(0);
-            } else {
-                return desktop; // Already at the right-most desktop
-            }
-        }
-        if (VirtualDesktop *vd = m_grid.at(coords)) {
-            return vd;
-        }
-    }
-    return nullptr;
+    return neighbor(desktop, Direction::Right, wrap);
 }
 
 VirtualDesktop *VirtualDesktopManager::below(VirtualDesktop *desktop, bool wrap) const
 {
-    if (!desktop) {
-        desktop = currentDesktop();
-    }
-    QPoint coords = m_grid.gridCoords(desktop);
-    Q_ASSERT(coords.x() >= 0);
-    while (true) {
-        coords.ry()++;
-        if (coords.y() >= m_grid.height()) {
-            if (wrap) {
-                coords.setY(0);
-            } else {
-                // Already at the bottom-most desktop
-                return desktop;
-            }
-        }
-        if (VirtualDesktop *vd = m_grid.at(coords)) {
-            return vd;
-        }
-    }
-    return nullptr;
+    return neighbor(desktop, Direction::Down, wrap);
 }
 
 VirtualDesktop *VirtualDesktopManager::toLeft(VirtualDesktop *desktop, bool wrap) const
 {
-    if (!desktop) {
-        desktop = currentDesktop();
-    }
-    QPoint coords = m_grid.gridCoords(desktop);
-    Q_ASSERT(coords.x() >= 0);
-    while (true) {
-        coords.rx()--;
-        if (coords.x() < 0) {
-            if (wrap) {
-                coords.setX(m_grid.width() - 1);
-            } else {
-                return desktop; // Already at the left-most desktop
-            }
-        }
-        if (VirtualDesktop *vd = m_grid.at(coords)) {
-            return vd;
-        }
-    }
-    return nullptr;
+    return neighbor(desktop, Direction::Left, wrap);
 }
 
 VirtualDesktop *VirtualDesktopManager::next(VirtualDesktop *desktop, bool wrap) const
 {
-    if (!desktop) {
-        desktop = currentDesktop();
-    }
-    auto it = std::find(m_desktops.begin(), m_desktops.end(), desktop);
-    Q_ASSERT(it != m_desktops.end());
-    it++;
-    if (it == m_desktops.end()) {
-        if (wrap) {
-            return m_desktops.first();
-        } else {
-            return desktop;
-        }
-    }
-    return *it;
+    return neighbor(desktop, Direction::Next, wrap);
 }
 
 VirtualDesktop *VirtualDesktopManager::previous(VirtualDesktop *desktop, bool wrap) const
 {
-    if (!desktop) {
-        desktop = currentDesktop();
-    }
-    auto it = std::find(m_desktops.begin(), m_desktops.end(), desktop);
-    Q_ASSERT(it != m_desktops.end());
-    if (it == m_desktops.begin()) {
-        if (wrap) {
-            return m_desktops.last();
-        } else {
-            return desktop;
-        }
-    }
-    it--;
-    return *it;
+    return neighbor(desktop, Direction::Previous, wrap);
 }
 
 VirtualDesktop *VirtualDesktopManager::desktopForX11Id(uint id) const
@@ -669,12 +568,8 @@ void VirtualDesktopManager::setRows(uint rows)
 
 void VirtualDesktopManager::updateLayout()
 {
-    m_rows = std::min(m_rows, count());
-
-    int columns = count() / m_rows;
-    if (count() % m_rows > 0) {
-        columns++;
-    }
+    const auto [columns, rows] = Facet::facet_desktop_layout(count(), m_rows);
+    m_rows = rows;
 
     m_grid.update(QSize(columns, m_rows), m_desktops);
 
@@ -836,40 +731,23 @@ void VirtualDesktopManager::initShortcuts()
 
 void VirtualDesktopManager::gestureReleasedY()
 {
-    auto current = currentDesktop();
-    // Note that if desktop wrapping is disabled and there's no desktop above or below,
-    // above() and below() will return the current desktop.
-    VirtualDesktop *target = current;
-    if (m_currentDesktopOffset.y() <= -GESTURE_SWITCH_THRESHOLD) {
-        target = above(current, isNavigationWrappingAround());
-    } else if (m_currentDesktopOffset.y() >= GESTURE_SWITCH_THRESHOLD) {
-        target = below(current, isNavigationWrappingAround());
-    }
-
-    // If the current desktop has not changed, consider that the gesture has been canceled.
-    if (current != target) {
-        setCurrent(target);
-    } else {
-        Q_EMIT currentChangingCancelled();
-    }
-    m_currentDesktopOffset = QPointF(0, 0);
+    endSwipe(false, m_currentDesktopOffset.y());
 }
 
 void VirtualDesktopManager::gestureReleasedX()
 {
-    // Note that if desktop wrapping is disabled and there's no desktop to left or right,
-    // toLeft() and toRight() will return the current desktop.
+    endSwipe(true, m_currentDesktopOffset.x());
+}
+
+void VirtualDesktopManager::endSwipe(bool horizontal, double offset)
+{
     VirtualDesktop *current = currentDesktop();
-    VirtualDesktop *target = current;
-    if (m_currentDesktopOffset.x() <= -GESTURE_SWITCH_THRESHOLD) {
-        target = toLeft(current, isNavigationWrappingAround());
-    } else if (m_currentDesktopOffset.x() >= GESTURE_SWITCH_THRESHOLD) {
-        target = toRight(current, isNavigationWrappingAround());
-    }
+    const int index = m_desktops.indexOf(current);
+    const int target = Facet::facet_desktop_swipe(m_desktops.size(), m_grid.width(), index, horizontal, offset, isNavigationWrappingAround());
 
     // If the current desktop has not changed, consider that the gesture has been canceled.
-    if (current != target) {
-        setCurrent(target);
+    if (index != target) {
+        setCurrent(m_desktops.at(target));
     } else {
         Q_EMIT currentChangingCancelled();
     }

@@ -13,6 +13,7 @@ dependencies = [
  "facet-geometry",
  "facet-input",
  "facet-placement",
+ "facet-policy",
  "facet-timing",
 ]
 
@@ -49,6 +50,10 @@ version = "0.1.0"
 dependencies = [
  "facet-geometry",
 ]
+
+[[package]]
+name = "facet-policy"
+version = "0.1.0"
 
 [[package]]
 name = "facet-timing"

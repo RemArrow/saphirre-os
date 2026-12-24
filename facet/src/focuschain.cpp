@@ -3,10 +3,12 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2012 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "focuschain.h"
+#include "facet/policy.h"
 #include "virtualdesktops.h"
 #include "window.h"
 #include "workspace.h"
@@ -14,24 +16,37 @@
 namespace KWin
 {
 
+FocusChain::FocusChain()
+    : m_focus(Facet::facet_focus_new())
+{
+}
+
+FocusChain::~FocusChain()
+{
+    Facet::facet_focus_free(m_focus);
+}
+
 void FocusChain::remove(Window *window)
 {
-    for (auto it = m_desktopFocusChains.begin();
-         it != m_desktopFocusChains.end();
-         ++it) {
-        it.value().removeAll(window);
-    }
-    m_mostRecentlyUsed.removeAll(window);
+    Facet::facet_focus_remove(m_focus, uintptr_t(window));
 }
 
 void FocusChain::addDesktop(VirtualDesktop *desktop)
 {
-    m_desktopFocusChains.insert(desktop, Chain());
+    Facet::facet_focus_desktop(m_focus, uintptr_t(desktop), true);
 }
 
 void FocusChain::removeDesktop(VirtualDesktop *desktop)
 {
-    m_desktopFocusChains.remove(desktop);
+    Facet::facet_focus_desktop(m_focus, uintptr_t(desktop), false);
+}
+
+static Facet::Candidate candidate(uintptr_t id, uintptr_t screen, bool activation, bool separate)
+{
+    auto window = reinterpret_cast<Window *>(id);
+    auto output = reinterpret_cast<LogicalOutput *>(screen);
+    return {window->isShown(), window->isOnCurrentActivity(), !activation && window->isOnCurrentDesktop(),
+            separate && (activation ? window->output() == output : window->isOnOutput(output))};
 }
 
 Window *FocusChain::getForActivation(VirtualDesktop *desktop) const
@@ -41,255 +56,66 @@ Window *FocusChain::getForActivation(VirtualDesktop *desktop) const
 
 Window *FocusChain::getForActivation(VirtualDesktop *desktop, LogicalOutput *output) const
 {
-    auto it = m_desktopFocusChains.constFind(desktop);
-    if (it == m_desktopFocusChains.constEnd()) {
-        return nullptr;
-    }
-    const auto &chain = it.value();
-    for (int i = chain.size() - 1; i >= 0; --i) {
-        auto tmp = chain.at(i);
-        // TODO: move the check into Window
-        if (tmp->isShown() && tmp->isOnCurrentActivity()
-            && (!m_separateScreenFocus || tmp->output() == output)) {
-            return tmp;
-        }
-    }
-    return nullptr;
+    return reinterpret_cast<Window *>(Facet::facet_focus_select(m_focus, uintptr_t(desktop), 0, true, m_separateScreenFocus, uintptr_t(output), candidate));
 }
 
 void FocusChain::update(Window *window, FocusChain::Change change)
 {
-    if (!window->wantsTabFocus()) {
-        // Doesn't want tab focus, remove
-        remove(window);
-        return;
-    }
-
-    if (window->isOnAllDesktops()) {
-        const VirtualDesktop *currentDesktop = VirtualDesktopManager::self()->currentDesktop(window->output());
-        // Now on all desktops, add it to focus chains it is not already in
-        for (auto it = m_desktopFocusChains.begin();
-             it != m_desktopFocusChains.end();
-             ++it) {
-            auto &chain = it.value();
-            // Making first/last works only on current desktop, don't affect all desktops
-            if (it.key() == currentDesktop
-                && (change == MakeFirst || change == MakeLast)) {
-                if (change == MakeFirst) {
-                    makeFirstInChain(window, chain);
-                } else {
-                    makeLastInChain(window, chain);
-                }
-            } else {
-                insertWindowIntoChain(window, chain);
-            }
-        }
-    } else {
-        // Now only on desktop, remove it anywhere else
-        for (auto it = m_desktopFocusChains.begin();
-             it != m_desktopFocusChains.end();
-             ++it) {
-            auto &chain = it.value();
-            if (window->isOnDesktop(it.key())) {
-                updateWindowInChain(window, change, chain);
-            } else {
-                chain.removeAll(window);
-            }
-        }
-    }
-
-    // add for most recently used chain
-    updateWindowInChain(window, change, m_mostRecentlyUsed);
+    const Facet::FocusWindow state{uintptr_t(window), window->wantsTabFocus(), window->isDeleted()};
+    const auto desktops = window->desktops();
+    const auto current = state.tabFocus && desktops.isEmpty() ? VirtualDesktopManager::self()->currentDesktop(window->output()) : nullptr;
+    Facet::facet_focus_update(m_focus, state, change, uintptr_t(m_activeWindow), uintptr_t(current), desktops.constData(), desktops.size());
 }
 
-void FocusChain::updateWindowInChain(Window *window, FocusChain::Change change, Chain &chain)
+static void moveRelative(Facet::Focus *focus, Window *window, Window *reference, bool before)
 {
-    if (change == MakeFirst) {
-        makeFirstInChain(window, chain);
-    } else if (change == MakeLast) {
-        makeLastInChain(window, chain);
-    } else {
-        insertWindowIntoChain(window, chain);
-    }
-}
-
-void FocusChain::insertWindowIntoChain(Window *window, Chain &chain)
-{
-    if (window->isDeleted()) {
-        return;
-    }
-    if (chain.contains(window)) {
-        return;
-    }
-    if (m_activeWindow && m_activeWindow != window && !chain.empty() && chain.last() == m_activeWindow) {
-        // Add it after the active window
-        chain.insert(chain.size() - 1, window);
-    } else {
-        // Otherwise add as the first one
-        chain.append(window);
-    }
+    const auto desktops = window->desktops();
+    const Facet::FocusWindow state{uintptr_t(window), window->wantsTabFocus(), window->isDeleted()};
+    Facet::facet_focus_move(focus, state, uintptr_t(reference), before, desktops.constData(), desktops.size(), [](uintptr_t a, uintptr_t b) {
+        return Window::belongToSameApplication(reinterpret_cast<Window *>(a), reinterpret_cast<Window *>(b));
+    });
 }
 
 void FocusChain::moveAfterWindow(Window *window, Window *reference)
 {
-    if (window->isDeleted()) {
-        return;
-    }
-    if (!window->wantsTabFocus()) {
-        return;
-    }
-    if (reference == window) {
-        return;
-    }
-
-    for (auto it = m_desktopFocusChains.begin();
-         it != m_desktopFocusChains.end();
-         ++it) {
-        if (!window->isOnDesktop(it.key())) {
-            continue;
-        }
-        moveAfterWindowInChain(window, reference, it.value());
-    }
-    moveAfterWindowInChain(window, reference, m_mostRecentlyUsed);
+    moveRelative(m_focus, window, reference, false);
 }
 
 void FocusChain::moveBeforeWindow(Window *window, Window *reference)
 {
-    if (window->isDeleted()) {
-        return;
-    }
-    if (!window->wantsTabFocus()) {
-        return;
-    }
-    if (reference == window) {
-        return;
-    }
-
-    for (auto it = m_desktopFocusChains.begin();
-         it != m_desktopFocusChains.end();
-         ++it) {
-        if (!window->isOnDesktop(it.key())) {
-            continue;
-        }
-        moveBeforeWindowInChain(window, reference, it.value());
-    }
-    moveBeforeWindowInChain(window, reference, m_mostRecentlyUsed);
-}
-
-void FocusChain::moveAfterWindowInChain(Window *window, Window *reference, Chain &chain)
-{
-    if (window->isDeleted()) {
-        return;
-    }
-    if (!chain.contains(reference)) {
-        return;
-    }
-    if (Window::belongToSameApplication(reference, window)) {
-        chain.removeAll(window);
-        chain.insert(chain.indexOf(reference), window);
-    } else {
-        chain.removeAll(window);
-        for (int i = 0; i < chain.size(); ++i) {
-            if (Window::belongToSameApplication(reference, chain.at(i))) {
-                chain.insert(i, window);
-                break;
-            }
-        }
-    }
-}
-
-void FocusChain::moveBeforeWindowInChain(Window *window, Window *reference, Chain &chain)
-{
-    if (window->isDeleted()) {
-        return;
-    }
-    if (!chain.contains(reference)) {
-        return;
-    }
-    if (Window::belongToSameApplication(reference, window)) {
-        chain.removeAll(window);
-        chain.insert(chain.indexOf(reference) + 1, window);
-    } else {
-        chain.removeAll(window);
-        for (int i = chain.size() - 1; i >= 0; --i) {
-            if (Window::belongToSameApplication(reference, chain.at(i))) {
-                chain.insert(i + 1, window);
-                break;
-            }
-        }
-    }
+    moveRelative(m_focus, window, reference, true);
 }
 
 Window *FocusChain::firstMostRecentlyUsed() const
 {
-    if (m_mostRecentlyUsed.isEmpty()) {
-        return nullptr;
-    }
-    return m_mostRecentlyUsed.first();
+    return reinterpret_cast<Window *>(Facet::facet_focus_first(m_focus));
 }
 
 Window *FocusChain::nextMostRecentlyUsed(Window *reference) const
 {
-    if (m_mostRecentlyUsed.isEmpty()) {
-        return nullptr;
-    }
-    const int index = m_mostRecentlyUsed.indexOf(reference);
-    if (index == -1) {
-        return m_mostRecentlyUsed.first();
-    }
-    if (index == 0) {
-        return m_mostRecentlyUsed.last();
-    }
-    return m_mostRecentlyUsed.at(index - 1);
+    return reinterpret_cast<Window *>(Facet::facet_focus_next(m_focus, uintptr_t(reference)));
 }
 
-// copied from activation.cpp
-bool FocusChain::isUsableFocusCandidate(Window *c, Window *prev) const
+bool FocusChain::isUsableFocusCandidate(Window *window, Window *prev) const
 {
-    return c != prev && c->isShown() && c->isOnCurrentDesktop() && c->isOnCurrentActivity() && (!m_separateScreenFocus || c->isOnOutput(prev ? prev->output() : workspace()->activeOutput()));
+    const auto output = prev ? prev->output() : workspace()->activeOutput();
+    return Facet::facet_focus_usable(candidate(uintptr_t(window), uintptr_t(output), false, m_separateScreenFocus), window == prev, m_separateScreenFocus);
 }
 
 Window *FocusChain::nextForDesktop(Window *reference, VirtualDesktop *desktop) const
 {
-    auto it = m_desktopFocusChains.constFind(desktop);
-    if (it == m_desktopFocusChains.constEnd()) {
-        return nullptr;
-    }
-    const auto &chain = it.value();
-    for (int i = chain.size() - 1; i >= 0; --i) {
-        auto window = chain.at(i);
-        if (isUsableFocusCandidate(window, reference)) {
-            return window;
-        }
-    }
-    return nullptr;
+    const auto output = reference ? reference->output() : workspace()->activeOutput();
+    return reinterpret_cast<Window *>(Facet::facet_focus_select(m_focus, uintptr_t(desktop), uintptr_t(reference), false, m_separateScreenFocus, uintptr_t(output), candidate));
 }
 
-void FocusChain::makeFirstInChain(Window *window, Chain &chain)
+bool FocusChain::contains(Window *window) const
 {
-    if (window->isDeleted()) {
-        return;
-    }
-    chain.removeAll(window);
-    chain.append(window);
-}
-
-void FocusChain::makeLastInChain(Window *window, Chain &chain)
-{
-    if (window->isDeleted()) {
-        return;
-    }
-    chain.removeAll(window);
-    chain.prepend(window);
+    return Facet::facet_focus_contains(m_focus, uintptr_t(window), 0, true);
 }
 
 bool FocusChain::contains(Window *window, VirtualDesktop *desktop) const
 {
-    auto it = m_desktopFocusChains.constFind(desktop);
-    if (it == m_desktopFocusChains.constEnd()) {
-        return false;
-    }
-    return it.value().contains(window);
+    return Facet::facet_focus_contains(m_focus, uintptr_t(window), uintptr_t(desktop), false);
 }
 
 } // namespace
