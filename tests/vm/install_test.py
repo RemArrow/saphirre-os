@@ -84,16 +84,30 @@ def install(vm, scenario, bundles):
     say(vm.name, f"installed in {time.time() - started:.0f}s")
 
 
-def bright_pixels(vm, wait=0):
-    """How much text is below the logo of the boot picture."""
-    end = time.time() + wait
-    while True:
-        picture = Image.open(vm.shot(SHOTS / f"{vm.name}-2-password.png")).convert("L")
-        width, height = picture.size
-        bright = sum(picture.crop((0, height // 2 + 10, width, height // 2 + 100)).histogram()[160:])
-        if bright > 100 or time.time() > end:
-            return bright
+def boot_picture(vm):
+    """How much is written in the two lines below the logo, the question and the answer. None if something else is on the
+    screen, for example the boot menu."""
+    picture = Image.open(vm.shot(SHOTS / f"{vm.name}-2-password.png")).convert("RGB")
+    width, height = picture.size
+    corners = [picture.getpixel((x, y)) for x in (2, width - 3) for y in (2, height - 3)]
+    if any(abs(a - b) > 4 for corner in corners for a, b in zip(corner, (8, 15, 29))):  # design/plymouth
+        return None
+    lines = [(height // 2 + 22, height // 2 + 39), (height // 2 + 56, height // 2 + 82)]
+    return [sum(picture.crop((0, top, width, bottom)).convert("L").histogram()[150:]) for top, bottom in lines]
+
+
+def unlock_disk(vm):
+    end = time.time() + 90
+    while not (before := boot_picture(vm)) or before[0] < 40:
+        assert time.time() < end, "nobody asks for the password"
         time.sleep(1)
+    # The keys someone with a German keyboard would press: Y and Z trade places.
+    # This only works if the chosen layout is active this early.
+    vm.type(DISK_PASSWORD.translate(str.maketrans("yz", "zy")))
+    time.sleep(1)
+    after = boot_picture(vm)
+    assert after and after[1] > before[1] + 40, f"typing the password shows nothing: {before} {after}"
+    vm.type("\n")
 
 
 def boot_installed(vm, scenario, menu=()):
@@ -103,13 +117,7 @@ def boot_installed(vm, scenario, menu=()):
         for k in menu[1:]:
             vm.key(*k)
     if scenario == "encrypted":
-        assert bright_pixels(vm, wait=60) > 100, "nobody asks for the password"
-        # The keys someone with a German keyboard would press: Y and Z trade places.
-        # This only works if the chosen layout is active this early.
-        vm.type(DISK_PASSWORD.translate(str.maketrans("yz", "zy")))
-        time.sleep(1)
-        assert bright_pixels(vm) > 200, "typing the password shows nothing"
-        vm.type("\n")
+        unlock_disk(vm)
     vm.wait(r"facet login: ?$", 120)
     vm.send(USER + "\n")
     vm.wait(r"(Password|Passwort): ?$", 15)

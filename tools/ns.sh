@@ -5,6 +5,7 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -x "$BUILDER/usr/bin/pacman" ]] || die "no build environment yet; run tools/setup-builder.sh"
+spare_the_rest "$0" "$@"
 # In a sandbox that forbids the helpers for more users there is only root. That is enough to compile and test.
 users=--map-auto; unshare --map-auto --map-root-user true 2>/dev/null || users=
 shared=; [[ "$MAIN" == "$WORK" ]] || shared="ccache core core.sfs cargo-home"
