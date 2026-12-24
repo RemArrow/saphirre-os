@@ -25,9 +25,10 @@ FIRST_STEPS = {
     "podman-compose": "mkdir -p pc && cd pc && printf 'services:\\n  a:\\n    image: alpine\\n    command: echo compose ok\\n' > compose.yaml && podman-compose up 2>&1 | grep 'compose ok'",
     "distrobox": "distrobox create --yes --name box --image alpine >/dev/null 2>&1; distrobox enter box -- grep -c Alpine /etc/os-release",
     "makepkg": "mkdir -p mp && cd mp && printf 'pkgname=t\\npkgver=1\\npkgrel=1\\narch=(any)\\npackage() { :; }\\n' > PKGBUILD && makepkg -f >/dev/null 2>&1 && ls t-1-1-any.pkg.tar.zst",
-    "git, gh, rg, fd, jq, nvim": "git --version && gh --version | head -1 && rg --version | head -1 && fd --version && jq --version && nvim --version | head -1",
+    "git, gh, rg, fd, jq, nvim": "for i in git gh rg fd jq nvim; do $i --version >/dev/null || exit 1; done; echo all here",
     "Codex": "codex --version",
     "Claude Code asks first": "claude --version </dev/null 2>&1 | grep 'in a terminal once'",
+    "Claude Code needs an answer": "script -qec 'claude --version' /dev/null </dev/null 2>&1 | tail -3; ! test -e ~/.local/bin/claude",
     "Claude Code": "printf 'y\\n' | script -qec 'claude --version' /dev/null | tail -1 | grep 'Claude Code' && claude --version </dev/null",
 }
 

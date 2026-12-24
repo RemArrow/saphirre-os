@@ -6,7 +6,7 @@ if [[ ! -x "$real" ]]; then
   if [[ "$(id -u)" == 0 ]]; then echo "Start this as yourself, without sudo." >&2; exit 1; fi
   if [[ ! -t 0 ]]; then echo "Claude Code is not here yet. Run 'claude' in a terminal once to fetch it." >&2; exit 1; fi
   echo "Claude Code is not here yet. It is made by Anthropic, is not open source, and needs an account with them."
-  read -rp "Download it from claude.ai into ~/.local? [Y/n] " yes
+  read -rp "Download it from claude.ai into ~/.local? [Y/n] " yes || exit 1 # nobody there to answer
   [[ -z "$yes" || "$yes" == [Yy]* ]] || exit 1
   script="$(curl -fsSL https://claude.ai/install.sh)" || { echo "The download did not work. Are you online?" >&2; exit 1; }
   bash -c "$script" || exit 1

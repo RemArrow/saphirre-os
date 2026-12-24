@@ -18,7 +18,7 @@ def main():
         boot_installed(vm, "uefi")
         have = lambda: json.loads(vm.run("cat /etc/saphirre/bundles.json 2>/dev/null || echo {}"))
         there = lambda *names: [n for n in names if vm.run(f"pacman -Qq {n} >/dev/null 2>&1 && echo yes", check=False) == "yes"]
-        assert there("saphirre-pip", "saphirre-rices", "nodejs") == []
+        assert there("saphirre-pip", "saphirre-rices", "openai-codex") == []
 
         # No network: what is here gets added, the rest fails cleanly, and only what worked is noted down.
         vm.run("nmcli networking off")
@@ -30,12 +30,12 @@ def main():
         # The network is back: one that is here and one from Arch in a single call.
         vm.run("nmcli networking on; for i in $(seq 40); do curl -fsI https://archive.archlinux.org >/dev/null && break; sleep 1; done", 60)
         out = vm.run("saphirre-bundle add --noconfirm coding-agents rices 2>&1", 400)
-        assert there("saphirre-rices", "nodejs", "npm") == ["saphirre-rices", "nodejs", "npm"], out
-        assert set(have()) == {"pip", "rices", "coding-agents"} and "nodejs" in have()["coding-agents"], have()
+        assert there("saphirre-rices", "openai-codex") == ["saphirre-rices", "openai-codex"], out
+        assert set(have()) == {"pip", "rices", "coding-agents"} and "openai-codex" in have()["coding-agents"], have()
         say("bundles", "two sets added together, one of them downloaded")
 
         out = vm.run("saphirre-bundle remove --noconfirm pip coding-agents 2>&1", 90)
-        assert there("saphirre-pip", "nodejs", "npm", "saphirre-rices") == ["saphirre-rices"], out
+        assert there("saphirre-pip", "openai-codex", "saphirre-rices") == ["saphirre-rices"], out
         assert set(have()) == {"rices"}, have()
         assert vm.run("saphirre-bundle list | grep -c '^\\[x\\]'") == "1"
         say("bundles", "removed again, the third one stays")

@@ -13,6 +13,7 @@ conflicts=(saphirre-desktop-defaults)
 replaces=(saphirre-desktop-defaults)
 backup=(etc/xdg/{kcminputrc,kded6rc,kdeglobals,konsolerc,kscreenlockerrc,ksplashrc,kwinrc,plasmarc,plasmashellrc})
 options=(!debug)
+install=saphirre-shell.install
 
 package() {
   bash "$startdir/install.sh" "$pkgdir" /work/target/release

@@ -70,7 +70,7 @@ def main():
             "game mode": ("gamemoderun sleep 4 & sleep 2; gamemoded -s", "is active"),
             "performance display": ("mangohud --version", "0."),
             "Lutris": ("lutris --version", "lutris-"),
-            "Proton outside of Steam": ("umu-run --help | head -1", "umu"),
+            "Proton outside of Steam": ("command -v umu-run && umu-run --help >/dev/null && echo starts", "starts"),
             "32-bit graphics drivers": ("ls /usr/lib32/libvulkan_{radeon,intel,nouveau}.so | wc -l", "3"),
         }
         for what, (command, want) in games.items():

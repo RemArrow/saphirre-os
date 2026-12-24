@@ -1,0 +1,8 @@
+post_remove() {
+  # The hook in this package put our session in the place of KDE's own (see session/). Without us it has to start again.
+  local session=/usr/share/wayland-sessions/plasma.desktop
+  if grep -qs '^Exec=/usr/bin/saphirre-session' $session; then
+    sed -i -e 's|^Exec=.*|Exec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland|' \
+      -e 's|^Name=.*|Name=Plasma (Wayland)|' -e '/^Comment=/d' $session
+  fi
+}
