@@ -236,6 +236,7 @@ case $name in
       /^qreal PointerInputRedirection::edgeBarrier(/,/^}/p; /^QPointF PointerInputRedirection::applyEdgeBarrier(/,/^}/p'
     sed -n "$functions" "$out"/original/{window,pointer_input}.cpp > "$out/areas-old.inc"
     sed -n "$functions" "$ours"/{window,pointer_input}.cpp > "$out/areas-new.inc" ;;
+  tree) . "$ROOT/tests/facet/tree.sh" ;;
   scene)
     new="core/rect.cpp core/region.cpp"
     itemgeometry
@@ -280,6 +281,7 @@ esac
     local compiler="g++ -std=c++23"; [[ ${*: -1} == *.c ]] && compiler=gcc
     count=$((count + 1)); $compiler $flags -o "part$count.o" -c "$@" & jobs+=($!)
   }
+  if [[ $name == tree ]]; then for side in old new; do /usr/lib/qt6/moc "tree-$side.h" -o "moc_tree-$side.cpp"; done; fi
   if [[ $name == gestures ]]; then
     /usr/lib/qt6/moc -DKWin=Original original/gestures.h -o original/moc_gestures.cpp
     /usr/lib/qt6/moc gestures.h -o moc_gestures.cpp

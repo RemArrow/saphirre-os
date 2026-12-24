@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "scene/surfaceitem.h"
@@ -11,6 +12,8 @@
 #include "scene/texture.h"
 
 using namespace std::chrono_literals;
+
+#include "facet/surface.h"
 
 namespace KWin
 {
@@ -107,16 +110,17 @@ void SurfaceItem::setBufferSize(const QSize &size)
     }
 }
 
+static Facet::Surface mapping(const SurfaceItem *surface)
+{
+    return {surface->bufferSourceBox(), surface->bufferSize(), surface->destinationSize(), surface->bufferTransform().kind()};
+}
+
 RegionF SurfaceItem::mapFromBuffer(const Region &region) const
 {
-    const RectF sourceBox = m_bufferToSurfaceTransform.map(m_bufferSourceBox, m_bufferSize);
-    const qreal xScale = m_destinationSize.width() / sourceBox.width();
-    const qreal yScale = m_destinationSize.height() / sourceBox.height();
-
+    const auto surface = mapping(this);
     RegionF result;
-    for (RectF rect : region.rects()) {
-        const RectF r = m_bufferToSurfaceTransform.map(rect, m_bufferSize).translated(-sourceBox.topLeft());
-        result += RectF(r.x() * xScale, r.y() * yScale, r.width() * xScale, r.height() * yScale).toAlignedRect();
+    for (const Rect &rect : region.rects()) {
+        result += Facet::facet_surface_damage(surface, rect);
     }
     return result;
 }
@@ -125,40 +129,27 @@ void SurfaceItem::addDamage(const Region &region)
 {
     const auto now = std::chrono::steady_clock::now();
     if (m_lastDamage) {
-        if (!m_accumulatedTimeDiffs) {
-            m_accumulatedTimeDiffs = 0ns;
-        }
-
+        int64_t total = m_accumulatedTimeDiffs.value_or(0ns).count();
         const auto diff = now - *m_lastDamage;
-        *m_accumulatedTimeDiffs += diff;
-        m_lastDamageTimeDiffs.push_back(diff);
-
-        if (m_lastDamageTimeDiffs.size() > 100) {
-            *m_accumulatedTimeDiffs -= m_lastDamageTimeDiffs.front();
+        const auto oldest = m_lastDamageTimeDiffs.empty() ? 0ns : m_lastDamageTimeDiffs.front();
+        if (Facet::facet_surface_sample(total, diff.count(), oldest.count(), m_lastDamageTimeDiffs.size())) {
             m_lastDamageTimeDiffs.pop_front();
         }
+        m_lastDamageTimeDiffs.push_back(diff);
+        m_accumulatedTimeDiffs = std::chrono::nanoseconds(total);
     }
     m_lastDamage = now;
     for (auto &[device, damage] : m_damage) {
         damage += region;
     }
 
-    const RectF sourceBox = m_bufferToSurfaceTransform.map(m_bufferSourceBox, m_bufferSize);
-    const qreal xScale = sourceBox.width() / m_destinationSize.width();
-    const qreal yScale = sourceBox.height() / m_destinationSize.height();
-    const RegionF logicalDamage = mapFromBuffer(region);
-
+    const auto surface = mapping(this);
+    const RegionF damage = mapFromBuffer(region);
     const auto views = scene()->views();
     for (RenderView *view : views) {
-        RegionF viewDamage = logicalDamage;
-        const qreal viewScale = view->scale();
-        if (xScale != viewScale || yScale != viewScale) {
-            // Simplified version of ceil(ceil(0.5 * output_scale / surface_scale) / output_scale)
-            const int xPadding = std::ceil(0.5 / xScale);
-            const int yPadding = std::ceil(0.5 / yScale);
-            viewDamage = viewDamage.grownBy(QMarginsF(xPadding, yPadding, xPadding, yPadding));
-        }
-        scheduleRepaint(view, viewDamage);
+        QPoint pad;
+        Facet::facet_surface_padding(surface, view->scale(), pad);
+        scheduleRepaint(view, pad.isNull() ? damage : damage.grownBy(QMarginsF(pad.x(), pad.y(), pad.x(), pad.y())));
     }
 
     Q_EMIT damaged();
@@ -210,26 +201,10 @@ WindowQuadList SurfaceItem::buildQuads(ItemRenderer *renderer) const
     WindowQuadList quads;
     quads.reserve(region.rects().size());
 
-    const RectF sourceBox = m_bufferToSurfaceTransform.map(m_bufferSourceBox, m_bufferSize);
-    const qreal xScale = sourceBox.width() / m_destinationSize.width();
-    const qreal yScale = sourceBox.height() / m_destinationSize.height();
-
+    const auto surface = mapping(this);
     for (const RectF &rect : region.rects()) {
-        WindowQuad quad;
-
-        const QPointF bufferTopLeft = (m_bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.left() * xScale, rect.top() * yScale), sourceBox.size())).toPoint();
-        const QPointF bufferTopRight = (m_bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.right() * xScale, rect.top() * yScale), sourceBox.size())).toPoint();
-        const QPointF bufferBottomRight = (m_bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.right() * xScale, rect.bottom() * yScale), sourceBox.size())).toPoint();
-        const QPointF bufferBottomLeft = (m_bufferSourceBox.topLeft() + m_surfaceToBufferTransform.map(QPointF(rect.left() * xScale, rect.bottom() * yScale), sourceBox.size())).toPoint();
-
-        quad[0] = WindowVertex(rect.topLeft(), bufferTopLeft);
-        quad[1] = WindowVertex(rect.topRight(), bufferTopRight);
-        quad[2] = WindowVertex(rect.bottomRight(), bufferBottomRight);
-        quad[3] = WindowVertex(rect.bottomLeft(), bufferBottomLeft);
-
-        quads << quad;
+        Facet::facet_surface_quad(surface, rect, quads.emplaceBack());
     }
-
     return quads;
 }
 
@@ -272,15 +247,12 @@ std::optional<std::chrono::nanoseconds> SurfaceItem::recursiveFrameTimeEstimatio
 
 std::optional<std::chrono::nanoseconds> SurfaceItem::frameTimeEstimation() const
 {
-    if (!m_accumulatedTimeDiffs) {
+    if (!m_lastDamage) {
         return std::nullopt;
     }
-    if (std::chrono::steady_clock::now() - *m_lastDamage > 100ms) {
-        // the surface seems to have stopped rendering entirely
-        return std::nullopt;
-    } else {
-        return *m_accumulatedTimeDiffs / m_lastDamageTimeDiffs.size();
-    }
+    const auto idle = std::chrono::steady_clock::now() - *m_lastDamage;
+    const auto estimate = Facet::facet_surface_estimate(m_accumulatedTimeDiffs.value_or(0ns).count(), m_lastDamageTimeDiffs.size(), idle.count());
+    return estimate < 0 ? std::nullopt : std::optional(std::chrono::nanoseconds(estimate));
 }
 
 bool SurfaceItem::hasAlphaChannel() const

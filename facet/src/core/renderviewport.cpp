@@ -1,14 +1,22 @@
 /*
     SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@gmail.com>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "core/renderviewport.h"
 #include "core/pixelgrid.h"
 #include "core/rendertarget.h"
 
+#include "facet/view.h"
+
 namespace KWin
 {
+
+static Facet::View coordinates(const RenderViewport &viewport)
+{
+    return {viewport.renderRect(), viewport.scale(), viewport.renderOffset()};
+}
 
 static QMatrix4x4 createProjectionMatrix(const RenderTarget &renderTarget, const QRect &rect, const QPoint &renderOffset)
 {
@@ -16,9 +24,8 @@ static QMatrix4x4 createProjectionMatrix(const RenderTarget &renderTarget, const
 
     ret.scale(1, -1); // flip the y axis back
     ret *= renderTarget.transform().toMatrix();
-    // TODO change the "offset" to a device-local viewport rect?
-    ret.scale((renderTarget.transformedSize().width() - 2 * renderOffset.x()) / double(renderTarget.transformedSize().width()),
-              (renderTarget.transformedSize().height() - 2 * renderOffset.y()) / double(renderTarget.transformedSize().height()));
+    const auto scale = Facet::facet_projection_scale(renderTarget.transformedSize(), renderOffset);
+    ret.scale(scale.x(), scale.y());
     ret.scale(1, -1); // undo ortho() flipping the y axis
 
     ret.ortho(rect);
@@ -29,7 +36,7 @@ RenderViewport::RenderViewport(const RectF &renderRect, double scale, const Rend
     : m_transform(renderTarget.transform())
     , m_transformBounds(m_transform.map(renderTarget.size()))
     , m_renderRect(renderRect)
-    , m_scaledRenderRect(renderRect.scaled(scale).rounded())
+    , m_scaledRenderRect(Facet::facet_scaled_rect({renderRect, scale, renderOffset}))
     , m_renderOffset(renderOffset)
     , m_projectionMatrix(createProjectionMatrix(renderTarget, m_scaledRenderRect, renderOffset))
     , m_scale(scale)
@@ -78,17 +85,17 @@ QSize RenderViewport::deviceSize() const
 
 RectF RenderViewport::mapToDeviceCoordinates(const RectF &logicalGeometry) const
 {
-    return logicalGeometry.translated(-m_renderRect.topLeft()).scaled(m_scale).translated(m_renderOffset);
+    return Facet::facet_view_map(coordinates(*this), logicalGeometry, Facet::Mapping::ToDevice);
 }
 
 Rect RenderViewport::mapToDeviceCoordinatesAligned(const RectF &logicalGeometry) const
 {
-    return mapToDeviceCoordinates(logicalGeometry).roundedOut();
+    return Facet::facet_view_aligned(coordinates(*this), logicalGeometry, Facet::Mapping::ToDevice);
 }
 
 Rect RenderViewport::mapToDeviceCoordinatesAligned(const Rect &logicalGeometry) const
 {
-    return RectF(logicalGeometry).translated(-m_renderRect.topLeft()).scaled(m_scale).roundedOut().translated(m_renderOffset);
+    return Facet::facet_view_aligned(coordinates(*this), logicalGeometry, Facet::Mapping::ToDevice, false, true);
 }
 
 Region RenderViewport::mapToDeviceCoordinatesAligned(const Region &logicalGeometry) const
@@ -102,21 +109,17 @@ Region RenderViewport::mapToDeviceCoordinatesAligned(const Region &logicalGeomet
 
 RectF RenderViewport::mapFromDeviceCoordinates(const RectF &deviceGeometry) const
 {
-    return deviceGeometry.translated(-m_renderOffset).scaled(1.0 / m_scale).translated(m_renderRect.topLeft());
+    return Facet::facet_view_map(coordinates(*this), deviceGeometry, Facet::Mapping::FromDevice);
 }
 
 Rect RenderViewport::mapFromDeviceCoordinatesAligned(const Rect &deviceGeometry) const
 {
-    return deviceGeometry.translated(-m_renderOffset).scaled(1.0 / m_scale).translated(m_renderRect.topLeft()).toAlignedRect();
+    return Facet::facet_view_aligned(coordinates(*this), deviceGeometry, Facet::Mapping::FromDevice);
 }
 
 Rect RenderViewport::mapFromDeviceCoordinatesContained(const Rect &deviceGeometry) const
 {
-    return deviceGeometry
-        .translated(-m_renderOffset)
-        .scaled(1.0 / m_scale)
-        .translated(m_renderRect.topLeft())
-        .roundedIn();
+    return Facet::facet_view_aligned(coordinates(*this), deviceGeometry, Facet::Mapping::FromDevice, true);
 }
 
 Region RenderViewport::mapFromDeviceCoordinatesAligned(const Region &deviceGeometry) const
@@ -139,31 +142,22 @@ Region RenderViewport::mapFromDeviceCoordinatesContained(const Region &deviceGeo
 
 RectF RenderViewport::mapToRenderTarget(const RectF &logicalGeometry) const
 {
-    const RectF deviceGeometry = logicalGeometry
-                                     .scaled(m_scale)
-                                     .translated(-m_scaledRenderRect.topLeft() + m_renderOffset);
-    return m_transform.map(deviceGeometry, m_transformBounds);
+    return Facet::facet_view_map(coordinates(*this), logicalGeometry, Facet::Mapping::ToTarget, false, m_transform.kind(), m_transformBounds);
 }
 
 Rect RenderViewport::mapToRenderTarget(const Rect &logicalGeometry) const
 {
-    const Rect deviceGeometry = logicalGeometry
-                                    .scaled(m_scale)
-                                    .rounded()
-                                    .translated(-m_scaledRenderRect.topLeft() + m_renderOffset);
-    return m_transform.map(deviceGeometry, m_transformBounds);
+    return Facet::facet_view_map(coordinates(*this), logicalGeometry, Facet::Mapping::ToTarget, true, m_transform.kind(), m_transformBounds).rounded();
 }
 
 QPoint RenderViewport::mapToRenderTarget(const QPoint &logicalGeometry) const
 {
-    const QPoint devicePoint = logicalGeometry * m_scale - m_scaledRenderRect.topLeft() + m_renderOffset;
-    return m_transform.map(devicePoint, m_transformBounds);
+    return Facet::facet_target_point(coordinates(*this), logicalGeometry, true, m_transform.kind(), m_transformBounds).toPoint();
 }
 
 QPointF RenderViewport::mapToRenderTarget(const QPointF &logicalGeometry) const
 {
-    const QPointF devicePoint = logicalGeometry * m_scale - m_scaledRenderRect.topLeft() + m_renderOffset;
-    return m_transform.map(devicePoint, m_transformBounds);
+    return Facet::facet_target_point(coordinates(*this), logicalGeometry, false, m_transform.kind(), m_transformBounds);
 }
 
 Region RenderViewport::mapToRenderTarget(const Region &logicalGeometry) const
@@ -177,27 +171,22 @@ Region RenderViewport::mapToRenderTarget(const Region &logicalGeometry) const
 
 RectF RenderViewport::mapToRenderTargetTexture(const RectF &logicalGeometry) const
 {
-    return logicalGeometry
-        .scaled(m_scale)
-        .translated(-m_scaledRenderRect.topLeft() + m_renderOffset);
+    return Facet::facet_view_map(coordinates(*this), logicalGeometry, Facet::Mapping::ToTexture, false);
 }
 
 Rect RenderViewport::mapToRenderTargetTexture(const Rect &logicalGeometry) const
 {
-    return logicalGeometry
-        .scaled(m_scale)
-        .rounded()
-        .translated(-m_scaledRenderRect.topLeft() + m_renderOffset);
+    return Facet::facet_view_map(coordinates(*this), logicalGeometry, Facet::Mapping::ToTexture, true).rounded();
 }
 
 QPoint RenderViewport::mapToRenderTargetTexture(const QPoint &logicalGeometry) const
 {
-    return logicalGeometry * m_scale - m_scaledRenderRect.topLeft() + m_renderOffset;
+    return Facet::facet_target_point(coordinates(*this), logicalGeometry, true).toPoint();
 }
 
 QPointF RenderViewport::mapToRenderTargetTexture(const QPointF &logicalGeometry) const
 {
-    return logicalGeometry * m_scale - m_scaledRenderRect.topLeft() + m_renderOffset;
+    return Facet::facet_target_point(coordinates(*this), logicalGeometry, false);
 }
 
 Region RenderViewport::mapToRenderTargetTexture(const Region &logicalGeometry) const

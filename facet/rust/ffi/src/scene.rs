@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod paint;
+mod surface;
+mod tree;
+mod view;
+
 use crate::{slice, slice_mut};
 use facet_geometry::quads::{Quad, Vertex};
 use facet_geometry::{Point, Rect};

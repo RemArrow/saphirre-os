@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2022 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "scene/scene.h"
@@ -16,6 +17,8 @@
 #include "scene/itemrenderer.h"
 #include "scene/surfaceitem.h"
 #include "scene/windowitem.h"
+
+#include "facet/tree.h"
 
 namespace KWin
 {
@@ -110,12 +113,12 @@ Rect RenderView::deviceRect() const
 
 QSize RenderView::deviceSize() const
 {
-    return (viewport().size() * scale()).toSize();
+    return Facet::facet_device_rect({viewport(), scale(), {}}).size();
 }
 
 RectF RenderView::mapToDeviceCoordinates(const RectF &logicalGeometry) const
 {
-    return logicalGeometry.translated(-viewport().topLeft()).scaled(scale()).translated(m_renderOffset);
+    return Facet::facet_view_map({viewport(), scale(), m_renderOffset}, logicalGeometry, Facet::Mapping::ToDevice);
 }
 
 Rect RenderView::mapToDeviceCoordinatesAligned(const Rect &logicalGeometry) const
@@ -130,10 +133,7 @@ Rect RenderView::mapToDeviceCoordinatesAligned(const RectF &logicalGeometry) con
 
 Rect RenderView::mapToDeviceCoordinatesContained(const Rect &logicalGeometry) const
 {
-    const RectF ret = RectF(logicalGeometry).translated(-viewport().topLeft()).scaled(scale());
-    return Rect(QPoint(std::ceil(ret.left()), std::ceil(ret.top())),
-                QPoint(std::floor(ret.right()), std::floor(ret.bottom())))
-        .translated(m_renderOffset);
+    return Facet::facet_view_aligned({viewport(), scale(), m_renderOffset}, logicalGeometry, Facet::Mapping::ToDevice, true, true);
 }
 
 Region RenderView::mapToDeviceCoordinatesAligned(const Region &logicalGeometry) const
@@ -156,12 +156,12 @@ Region RenderView::mapToDeviceCoordinatesContained(const Region &logicalGeometry
 
 RectF RenderView::mapFromDeviceCoordinates(const RectF &deviceGeometry) const
 {
-    return deviceGeometry.translated(-m_renderOffset).scaled(1.0 / scale()).translated(viewport().topLeft());
+    return Facet::facet_view_map({viewport(), scale(), m_renderOffset}, deviceGeometry, Facet::Mapping::FromDevice);
 }
 
 Rect RenderView::mapFromDeviceCoordinatesAligned(const Rect &deviceGeometry) const
 {
-    return deviceGeometry.translated(-m_renderOffset).scaled(1.0 / scale()).translated(viewport().topLeft()).toAlignedRect();
+    return mapFromDeviceCoordinates(deviceGeometry).toAlignedRect();
 }
 
 Region RenderView::mapFromDeviceCoordinatesAligned(const Region &deviceGeometry) const
@@ -410,22 +410,8 @@ uint ItemView::refreshRate() const
 
 RectF ItemView::calculateViewport(const RectF &itemRect) const
 {
-    const RectF snapped = snapToPixels(itemRect, scale());
-    const auto recommendedSizes = m_layer ? m_layer->recommendedSizes() : QList<QSize>{};
-    if (!recommendedSizes.empty()) {
-        const auto bufferSize = itemRect.scaled(scale()).size();
-        auto bigEnough = recommendedSizes | std::views::filter([bufferSize](const auto &size) {
-            return size.width() >= bufferSize.width() && size.height() >= bufferSize.height();
-        });
-        const auto it = std::ranges::min_element(bigEnough, [](const auto &left, const auto &right) {
-            return left.width() * left.height() < right.width() * right.height();
-        });
-        if (it != bigEnough.end()) {
-            const auto logicalSize = QSizeF(*it) / scale();
-            return m_item->mapToView(RectF(snapped.topLeft(), logicalSize), this);
-        }
-    }
-    return m_item->mapToView(snapped, this);
+    const auto sizes = m_layer ? m_layer->recommendedSizes() : QList<QSize>{};
+    return m_item->mapToView(Facet::facet_viewport(itemRect, scale(), sizes.constData(), sizes.size()), this);
 }
 
 bool ItemView::isVisible() const
@@ -550,16 +536,8 @@ RectF ItemTreeView::viewport() const
 
 SurfaceItem *ItemTreeView::scanoutCandidate() const
 {
-    if (dynamic_cast<SurfaceItem *>(m_item.get())) {
-        const bool visibleChildren = std::ranges::any_of(m_item->childItems(), [](Item *child) {
-            return child->isVisible();
-        });
-        if (visibleChildren) {
-            return {};
-        }
-        return static_cast<SurfaceItem *>(m_item.get());
-    }
-    return {};
+    auto surface = dynamic_cast<SurfaceItem *>(m_item.get());
+    return surface && Facet::facet_item_scanout(Facet::tree, surface) ? surface : nullptr;
 }
 
 static void accumulateRepaints(Item *item, ItemTreeView *view, Region *repaints)

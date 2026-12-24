@@ -6,6 +6,10 @@
 pub mod atlas;
 pub mod border;
 pub mod mesh;
+pub mod paint;
+pub mod surface;
+pub mod tree;
+pub mod view;
 pub mod shadow;
 #[cfg(test)]
 mod tests;
