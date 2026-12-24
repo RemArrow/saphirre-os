@@ -87,8 +87,7 @@ case $name in
     git -C "$ROOT" show "$original:facet/src/effect/animationeffect.cpp" > "$out/original/animationeffect.cpp"
     functions='/^#define RELATIVE_XY/,/^ .*meta))}/p; /^static [a-zA-Z0-9_: ]* \(known\|change\|running\|xCoord\|yCoord\|fixOvershoot\)(/,/^}/p; /^static inline float geometryCompensation(/,/^}/p
       /^[a-z]* AnimationEffect::\(validate\|metaData\|setMetaData\|clipRect\|interpolated\|progress\|paintWindow\|updateLayerRepaints\)(/,/^}/p; /^Rect AnimationEffect::clipRect(/,/^}/p'
-    # The correction that is explained at the top of animate.cpp.
-    sed -n "$functions" "$out/original/animationeffect.cpp" | sed '/::updateLayerRepaints()/,/^}/s/if (!anim.isOneDimensional()) {/if (true) {/' > "$out/animate-old.inc"
+    sed -n "$functions" "$out/original/animationeffect.cpp" > "$out/animate-old.inc"
     sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/animate-new.inc" ;;
   lamp)
     itemgeometry
@@ -166,6 +165,13 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       /^std::shared_ptr<OutputMode> OutputConfigurationStore::chooseMode(/,/^}/p; /^double OutputConfigurationStore::chooseScale(/,/^}/p'
     sed -n "$functions" "$out/original/outputconfigurationstore.cpp" > "$out/displays-old.inc"
     sed -n "$functions" "$ours/outputconfigurationstore.cpp" > "$out/displays-new.inc" ;;
+  screens)
+    new=core/rect.cpp
+    for file in workspace placementtracker; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    functions='/^LogicalOutput \*Workspace::findOutput(LogicalOutput \*reference, Direction/,/^}/p; /^PlacementTracker::WindowData PlacementTracker::dataForWindow(/,/^}/p; /^void PlacementTracker::restore(/,/^}/p'
+    sed -n '/^    struct WindowData/,/^    };/p' "$ours/placementtracker.h" > "$out/screens-data.inc"
+    sed -n "$functions" "$out"/original/{workspace,placementtracker}.cpp > "$out/screens-old.inc"
+    sed -n "$functions" "$ours"/{workspace,placementtracker}.cpp > "$out/screens-new.inc" ;;
   quads)
     itemgeometry
     git -C "$ROOT" show "$original:facet/src/scene/itemgeometry.cpp" > "$out/original/itemgeometry.cpp"

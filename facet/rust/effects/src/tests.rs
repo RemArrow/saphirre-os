@@ -143,7 +143,7 @@ mod animate {
 
     fn pair(x: f32, y: f32) -> Pair { Pair { at: [x, y], given: true } }
     fn change(attribute: Attribute, meta: u32, from: Pair, to: Pair) -> Change { Change { attribute, meta: Meta(meta), from, to } }
-    fn started(change: Change) -> Running { Running { change, overshoots: [false; 2] } }
+    fn started(change: Change) -> Running { Running { change, reaches: [0.0, 1.0] } }
 
     #[test]
     fn missing_values_come_from_the_window() {
@@ -212,14 +212,21 @@ mod animate {
 
         // Twice as large around the middle, and in both directions, although both values are the same.
         let grows = started(change(Attribute::Scale, 0, pair(1.0, 1.0), pair(2.0, 2.0)));
-        assert_eq!(of(&[grows]).1, Rect::new(990.0, 40.0, 1430.0, 280.0));
-        let springs = Running { overshoots: [false, true], ..started(change(Attribute::Scale, LEFT | TOP, pair(0.0, 0.0), pair(1.0, 1.0))) };
+        assert_eq!(of(&[grows]).1, Rect::new(979.0, 29.0, 1421.0, 271.0));
+        let springs = Running { reaches: [0.0, 1.1], ..started(change(Attribute::Scale, LEFT | TOP, pair(0.0, 0.0), pair(1.0, 1.0))) };
         let area = of(&[springs]).1;
-        assert!((area.right - area.left - 220.0 * 1.1).abs() < 0.001 && area.left == shadow.left, "{area:?}");
+        assert!((area.left - 1088.0).abs() < 0.001 && (area.right - 1332.0).abs() < 0.001, "{area:?}");
 
-        // Both ends, and a bit more.
         let slides = started(change(Attribute::Translation, 0, pair(0.0, 0.0), pair(100.0, 0.0)));
-        assert_eq!(of(&[slides]).1, Rect::new(1090.0 - 11.0, 90.0 - 1.0, 1410.0 + 11.0, 210.0 + 1.0));
+        assert_eq!(of(&[slides]).1, Rect::new(1089.0, 89.0, 1411.0, 211.0));
+        // Something small that moves, which once was nowhere at all.
+        let shrinks = started(change(Attribute::Scale, 0, pair(0.05, 0.05), pair(0.1, 0.1)));
+        let area = of(&[shrinks, slides]).1;
+        assert!(area.left < 1189.0 && area.right > 1311.0 && area.top < 144.0 && area.bottom > 156.0, "{area:?}");
+        // A window without a height can't be made higher by a factor.
+        let flat = Rect::new(1100.0, 100.0, 1300.0, 100.0);
+        let taller = started(change(Attribute::Size, 0, pair(100.0, 100.0), pair(200.0, 200.0)));
+        assert_eq!(extent(&[taller], &flat, &flat).0, Extent::AllScreens);
     }
 }
 

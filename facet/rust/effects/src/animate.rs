@@ -203,8 +203,8 @@ impl Change {
 #[derive(Clone, Copy, Debug)]
 pub struct Running {
     pub change: Change,
-    /// Whether its curve goes beyond the start or the target for a moment.
-    pub overshoots: [bool; 2],
+    /// The lowest and highest progress on its curve. Some go beyond the start or the target for a moment.
+    pub reaches: [f64; 2],
 }
 
 #[repr(C)]
@@ -229,54 +229,31 @@ pub fn extent(running: &[Running], frame: &Rect<f64>, expanded: &Rect<f64>) -> (
     } else if has(Attribute::Rotation) {
         return (Extent::AllScreens, nowhere);
     }
-    let (mut scale, mut by) = ([1.0_f32; 2], [0.0_f32; 2]);
-    let mut places = Vec::new();
-    for Running { change, overshoots } in running {
-        let ends = [&change.from, &change.to];
-        match change.attribute {
-            Attribute::Translation | Attribute::Position => places.extend([0, 1].map(|end| {
-                let [x, y] = [0, 1].map(|axis| {
-                    let to = f64::from(ends[end].at[axis]);
-                    if change.attribute == Attribute::Translation {
-                        to
-                    } else if ends.iter().all(|pair| pair.at[axis] >= 0.0) {
-                        to - anchor(frame, axis, change.meta.anchor(end))
-                    } else {
-                        0.0
-                    }
-                });
-                expanded.translated(x, y)
-            })),
-            Attribute::Scale | Attribute::Size => {
-                for axis in 0..2 {
-                    let [from, to] = [0, 1].map(|end| ends[end].at[axis] * if overshoots[end] { 1.1 } else { 1.0 });
-                    let mut most = if from < to { to } else { from };
-                    if most >= 0.0 {
-                        if change.attribute == Attribute::Size {
-                            most = (f64::from(most) / length(frame, axis)) as f32;
-                        }
-                        scale[axis] *= most;
-                        by[axis] = (f64::from(by[axis]) + f64::from(compensation(change.meta, axis, most)) * length(frame, axis)) as f32;
-                    }
-                }
-            }
-            _ => {}
+    // Everything moves and scales evenly with its own progress, so the window is furthest out when each animation is at one
+    // of its ends. These are all the ways to combine them.
+    let mut states = vec![([0.0; 2], [1.0; 2])];
+    for Running { change, reaches } in running {
+        if !matches!(change.attribute, Attribute::Translation | Attribute::Position | Attribute::Scale | Attribute::Size) {
+            continue;
         }
+        if states.len() == 64 {
+            return (Extent::AllScreens, nowhere); // Nobody does that.
+        }
+        let ends = reaches.map(|progress| change.motion(progress, progress as f32, frame));
+        states = states.iter().flat_map(|(by, scale)| ends.map(|end| ([by[0] + end.by.x, by[1] + end.by.y], [scale[0] * end.scale.x, scale[1] * end.scale.y]))).collect();
     }
-    if places.is_empty() {
-        places.push(*expanded);
+    if states.len() == 1 {
+        return (Extent::Window, *expanded);
     }
-    let [scale_x, scale_y, x, y] = [scale[0], scale[1], by[0], by[1]].map(f64::from);
-    let grown = |r: &Rect<f64>| Rect::new(r.left, r.top, r.left + length(r, 0) * scale_x, r.top + length(r, 1) * scale_y).translated(x, y);
-    let mut all = grown(&places[0]);
-    if places.len() > 1 {
-        all = places[1..].iter().fold(all, |all, place| all.united(&grown(place)));
-        // Curves may go a bit further than both ends.
-        let [x, y] = [0, 1].map(|axis| {
-            let (now, before) = (length(&all, axis), length(expanded, axis));
-            110.0 * (now - before) / 100.0 + 1.0 - now + before
-        });
-        all = Rect::new(all.left - x, all.top - y, all.right + x, all.bottom + y);
+    let [(left, right), (top, bottom)] = [0, 1].map(|axis| {
+        let (corner, (start, end)) = (along(frame, axis).0, along(expanded, axis));
+        let edges = states.iter().flat_map(|(by, scale)| [start, end].map(|edge| corner + by[axis] + (edge - corner) * scale[axis]));
+        edges.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), edge| (low.min(edge), high.max(edge)))
+    });
+    if ![left, top, right, bottom].iter().all(|edge| edge.is_finite()) {
+        return (Extent::AllScreens, nowhere); // Something has no size yet.
     }
+    // One pixel for soft edges and rounding.
+    let all = Rect::new(left - 1.0, top - 1.0, right + 1.0, bottom + 1.0);
     (Extent::Window, all)
 }

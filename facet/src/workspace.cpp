@@ -25,6 +25,7 @@
 #include "cursor.h"
 #include "dbusinterface.h"
 #include "effect/effecthandler.h"
+#include "facet/displays.h"
 #include "facet/placement.h"
 #include "facet/stack.h"
 #include "focuschain.h"
@@ -1211,57 +1212,15 @@ LogicalOutput *Workspace::findOutput(const QString &name) const
 
 LogicalOutput *Workspace::findOutput(LogicalOutput *reference, Direction direction, bool wrapAround) const
 {
-    QList<LogicalOutput *> relevantOutputs;
-    std::copy_if(m_outputs.begin(), m_outputs.end(), std::back_inserter(relevantOutputs), [reference, direction](LogicalOutput *output) {
-        switch (direction) {
-        case DirectionEast:
-        case DirectionWest:
-            // filter for outputs on same horizontal line
-            return output->geometry().top() < reference->geometry().bottom() && output->geometry().bottom() > reference->geometry().top();
-        case DirectionSouth:
-        case DirectionNorth:
-            // filter for outputs on same vertical line
-            return output->geometry().left() < reference->geometry().right() && output->geometry().right() > reference->geometry().left();
-        default:
-            // take all outputs
-            return true;
-        }
-    });
-
-    std::sort(relevantOutputs.begin(), relevantOutputs.end(), [direction](const LogicalOutput *o1, const LogicalOutput *o2) {
-        switch (direction) {
-        case DirectionEast:
-        case DirectionWest:
-            // order outputs from left to right
-            return o1->geometry().center().x() < o2->geometry().center().x();
-        case DirectionSouth:
-        case DirectionNorth:
-            // order outputs from top to bottom
-            return o1->geometry().center().y() < o2->geometry().center().y();
-        default:
-            // order outputs from top to bottom, then left to right
-            // case 1: o1 is above o2
-            // case 2: o1 is not below o2, and o1 is left of o2
-            return o1->geometry().y() + o1->geometry().height() <= o2->geometry().top() || (o1->geometry().top() < o2->geometry().y() + o2->geometry().height() && o1->geometry().left() < o2->geometry().left());
-        }
-    });
-
-    const int index = relevantOutputs.indexOf(reference);
-    Q_ASSERT(index != -1);
-    switch (direction) {
-    case DirectionEast:
-    case DirectionSouth:
-    case DirectionNext:
-        // go forward in the list
-        return relevantOutputs[wrapAround ? (index + 1) % relevantOutputs.count() : std::min(index + 1, (int)relevantOutputs.count() - 1)];
-    case DirectionWest:
-    case DirectionNorth:
-    case DirectionPrev:
-        // go backward in the list
-        return relevantOutputs[wrapAround ? (index + relevantOutputs.count() - 1) % relevantOutputs.count() : std::max(index - 1, 0)];
-    default:
-        Q_UNREACHABLE();
+    const qsizetype from = m_outputs.indexOf(reference);
+    if (from < 0) {
+        return reference;
     }
+    QVarLengthArray<Rect, 8> screens;
+    for (const LogicalOutput *output : m_outputs) {
+        screens.append(output->geometry());
+    }
+    return m_outputs[Facet::facet_display_neighbor(screens.constData(), screens.size(), from, direction, wrapAround)];
 }
 
 static bool wantsToManage(const BackendOutput *output)

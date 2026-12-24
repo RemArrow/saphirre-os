@@ -587,20 +587,16 @@ void AnimationEffect::triggerRepaint()
 
 static Facet::Running running(const AniData &anim)
 {
-    switch (anim.timeLine.easingCurve().type()) {
-    case QEasingCurve::InOutElastic:
-    case QEasingCurve::InOutBack:
-        return {change(anim), true, true};
-    case QEasingCurve::InElastic:
-    case QEasingCurve::OutInElastic:
-    case QEasingCurve::OutBack:
-        return {change(anim), false, true};
-    case QEasingCurve::OutElastic:
-    case QEasingCurve::InBack:
-        return {change(anim), true, false};
-    default:
-        return {change(anim), false, false};
+    Facet::Running result{change(anim), 0, 1};
+    // Most curves stay between the start and the target.
+    if (const QEasingCurve curve = anim.timeLine.easingCurve(); curve.type() >= QEasingCurve::InElastic) {
+        for (int i = 0; i <= 128; ++i) {
+            const qreal value = curve.valueForProgress(i / 128.0);
+            result.lowest = std::min(result.lowest, value);
+            result.highest = std::max(result.highest, value);
+        }
     }
+    return result;
 }
 
 void AnimationEffect::updateLayerRepaints()
@@ -611,13 +607,13 @@ void AnimationEffect::updateLayerRepaints()
         if (!rect.isNull()) {
             continue;
         }
-        std::vector<Facet::Running> started;
+        std::vector<Facet::Running> visible;
         for (const AniData &anim : data) {
-            if (anim.startTime <= clock()) {
-                started.push_back(running(anim));
+            if (anim.startTime <= clock() || anim.waitAtSource) {
+                visible.push_back(running(anim));
             }
         }
-        switch (Facet::facet_animation_extent(started.data(), started.size(), window->frameGeometry(), window->expandedGeometry(), rect)) {
+        switch (Facet::facet_animation_extent(visible.data(), visible.size(), window->frameGeometry(), window->expandedGeometry(), rect)) {
         case Facet::Extent::Nothing:
         case Facet::Extent::Window:
             break;

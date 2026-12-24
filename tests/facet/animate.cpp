@@ -1,8 +1,9 @@
 // Animates windows with KWin's original code and with ours. Both are cut out of animationeffect.cpp and get simple
 // stand-ins for the rest. See tests/facet/compare.sh.
 //
-// The original redraws too little when a window grows evenly in both directions, or turns while something else happens to
-// it. The first is corrected in it for this comparison, and the second left out.
+// How a window is painted has to be the same. The area that is drawn again only has to hold everything that is painted: the
+// original leaves something out when a window grows evenly in both directions, turns while something else happens to it, has
+// a shadow and grows, or follows a curve that goes far beyond its target.
 #include <QtCore>
 #include <QtGui>
 #include <cmath>
@@ -31,17 +32,12 @@ struct ShaderBinder
 {
     ShaderBinder(GLShader *) { }
 };
-struct Curve
-{
-    QEasingCurve::Type kind;
-    QEasingCurve::Type type() const { return kind; }
-};
 struct TimeLine
 {
-    double at;
-    Curve curve;
+    double at; // on the curve
+    QEasingCurve curve;
     double value() const { return at; }
-    Curve easingCurve() const { return curve; }
+    QEasingCurve easingCurve() const { return curve; }
 };
 struct AniData
 {
@@ -166,7 +162,8 @@ static FPx2 value(Types::Attribute attribute)
 
 int main()
 {
-    int redrawn = 0, screens = 0, scenes = 0, moved = 0, clipped = 0, completed = 0;
+    int redrawn = 0, screens = 0, scenes = 0, moved = 0, clipped = 0, completed = 0, missed = 0;
+    double sizeBefore = 0, sizeAfter = 0;
     const auto count = [](bool same, const char *what) {
         if (!same && ++differences <= 10) {
             printf("differs: %s\n", what);
@@ -181,7 +178,6 @@ int main()
         Before::AnimationEffect before;
         After::AnimationEffect after;
         std::vector<AniData> animations;
-        bool turns = false;
         for (int i = roll(3) ? 1 : 1 + roll(4); i > 0; --i) {
             AniData anim;
             // At times one that doesn't exist, which a script can ask for.
@@ -194,7 +190,8 @@ int main()
             anim.to = value(anim.attribute);
             anim.startTime = roll(6) ? 999 : roll(2) ? 1000 : 1200;
             anim.waitAtSource = roll(2);
-            anim.timeLine = {roll(5) ? roll(-0.1, 1.1) : roll(2), {curves[roll(9)]}};
+            const QEasingCurve curve(curves[roll(9)]);
+            anim.timeLine = {curve.valueForProgress(roll(5) ? roll(0.0, 1.0) : roll(2)), curve};
 
             AniData other = anim;
             const bool target = roll(8) == 0; // as when an animation gets a new target
@@ -202,7 +199,6 @@ int main()
             after.validate(other.attribute, other.meta, target ? nullptr : &other.from, &other.to, &window);
             completed += !same(anim.from, FPx2()) || !same(anim.to, FPx2());
             count(anim.meta == other.meta && same(anim.from, other.from) && same(anim.to, other.to), "completed");
-            turns |= anim.attribute == Types::Rotation && anim.startTime <= 1000;
             animations.push_back(anim);
         }
 
@@ -217,25 +213,44 @@ int main()
         count(one == two, "painted");
         count(seen == theEffects.seen, "clipped");
 
-        if (turns && animations.size() > 1) {
-            continue;
-        }
         before.updateLayerRepaints();
         after.updateLayerRepaints();
         const RectF area = before.d->m_animations[&window].second, ours = after.d->m_animations[&window].second;
-        redrawn += !area.isNull();
-        screens += turns;
-        scenes += before.d->m_needSceneRepaint;
-        count(before.d->m_needSceneRepaint == after.d->m_needSceneRepaint, "everything redrawn");
-        // A script's unknown attribute redraws the window, which costs next to nothing.
-        const bool unknown = std::ranges::any_of(animations, [](const AniData &anim) { return anim.attribute > Types::ShaderUniform; });
-        count(unknown || before.d->m_needSceneRepaint || (area.left() == ours.left() && area.top() == ours.top() && area.right() == ours.right() && area.bottom() == ours.bottom()), "redrawn");
+        const bool scene = before.d->m_needSceneRepaint;
+        count(scene == after.d->m_needSceneRepaint, "everything redrawn");
+        redrawn += !ours.isNull();
+        scenes += scene;
+        // Turned windows are somewhere on the screens.
+        const bool turned = two.angle != 0;
+        screens += turned && !scene;
+        if (scene) {
+            continue;
+        }
+        if (turned) {
+            count(ours == RectF(QPointF(), theEffects.virtualScreenSize()), "turned");
+        } else if (two != WindowPaintData()) {
+            // Scaled around the corner of its frame
+            const auto place = [&](double edge, double corner, double by, double scale) { return corner + by + (edge - corner) * scale; };
+            const double x[]{place(window.expanded.left(), window.frame.left(), two.translation.x(), two.xScale()), place(window.expanded.right(), window.frame.left(), two.translation.x(), two.xScale())};
+            const double y[]{place(window.expanded.top(), window.frame.top(), two.translation.y(), two.yScale()), place(window.expanded.bottom(), window.frame.top(), two.translation.y(), two.yScale())};
+            const auto holds = [&](const RectF &area) {
+                return area.left() < std::ranges::min(x) + 0.01 && area.right() > std::ranges::max(x) - 0.01 && area.top() < std::ranges::min(y) + 0.01 && area.bottom() > std::ranges::max(y) - 0.01;
+            };
+            count(holds(ours), "redrawn");
+            if (holds(area)) {
+                sizeBefore += area.width() * area.height();
+                sizeAfter += ours.width() * ours.height();
+            } else {
+                missed++;
+            }
+        }
     }
+    printf("The area to redraw holds everything, and is %.1f %% as large as KWin's where that does, too. KWin's leaves something out %d times.\n", 100 * sizeAfter / sizeBefore, missed);
     printf("1000000 windows: %d values completed, %d changed, %d clipped, %d redrawn, %d of them everywhere, %d with all others: %d differ\n\n", completed, moved, clipped, redrawn, screens, scenes, differences);
 
     printTimesHeader();
     EffectWindow window{RectF(300, 300, 900, 700), RectF(260, 260, 980, 780)};
-    AniData grows{Types::Scale, FPx2(0.8), FPx2(1.0), {0.4, {QEasingCurve::OutCubic}}, 0, 999, false}, moves{Types::Position, FPx2(300, 300), FPx2(600, 500), {0.4, {QEasingCurve::OutCubic}}, 0x63, 999, false};
+    AniData grows{Types::Scale, FPx2(0.8), FPx2(1.0), {0.4, QEasingCurve(QEasingCurve::OutCubic)}, 0, 999, false}, moves{Types::Position, FPx2(300, 300), FPx2(600, 500), {0.4, QEasingCurve(QEasingCurve::OutCubic)}, 0x63, 999, false};
     Before::AnimationEffect before;
     After::AnimationEffect after;
     before.d->m_animations[&window] = after.d->m_animations[&window] = {{grows, moves}, RectF()};
