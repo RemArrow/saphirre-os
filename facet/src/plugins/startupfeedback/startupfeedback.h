@@ -76,7 +76,6 @@ private:
     QString m_currentStartup;
     QMap<QString, Startup> m_startups;
     bool m_active;
-    int m_frame;
     int m_progress;
     AnimationClock m_clock;
     std::unique_ptr<ImageItem> m_item;

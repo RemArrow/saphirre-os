@@ -90,6 +90,40 @@ case $name in
     # The correction that is explained at the top of animate.cpp.
     sed -n "$functions" "$out/original/animationeffect.cpp" | sed '/::updateLayerRepaints()/,/^}/s/if (!anim.isOneDimensional()) {/if (true) {/' > "$out/animate-old.inc"
     sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/animate-new.inc" ;;
+  fold)
+    sed -n '/^    static double interpolate(/,/^    }/p' "$ours/effect/effect.h" > "$out/interpolate.inc"
+    itemgeometry
+    new="core/rect.cpp core/region.cpp" here=quads-new.cpp
+    sed -n '/^WindowQuad WindowQuad::makeSubQuad/,/^void RenderGeometry::copy/{/^void RenderGeometry/!p}' "$ours/scene/itemgeometry.cpp" > "$out/quads-new.inc"
+    printf '#include "facet/quads.h"\nnamespace KWin {\n#include "quads-new.inc"\n}\n' > "$out/quads-new.cpp"
+    for file in glide sheet fallapart slidingpopups; do
+      git -C "$ROOT" show "$original:facet/src/plugins/$file/$file.cpp" > "$out/original/$file.cpp"
+      functions='/^void .*Effect::apply(/,/^}/p; /^[a-zA-Z]* SlidingPopupsEffect::\(setupAnimData\|damagedLogicalArea\|paintWindow\)(/,/^}/p'
+      sed -n "$functions" "$out/original/$file.cpp" >> "$out/fold-old.inc"
+      sed -n "$functions" "$ours/plugins/$file/$file.cpp" >> "$out/fold-new.inc"
+    done ;;
+  pointer)
+    for effect in mouseclick mousemark magnifier trackmouse startupfeedback; do
+      git -C "$ROOT" show "$original:facet/src/plugins/$effect/$effect.cpp" > "$out/$effect"
+    done
+    sed -n '/^float MouseClickEffect::compute/,/^}/p; /^bool MouseClickEffect::is\(Pressed\|Released\)/,/^}/p' "$out/mouseclick" > "$out/click.inc"
+    sed -n '/static const int num_segments/,/vbo->setVertices/{/GLVertexBuffer\|vbo->/!p}' "$out/mouseclick" > "$out/circle.inc"
+    sed -n '/float frameAlpha = /,+1p; /const int step =/p; /const int radius = /,+2p' "$out/mouseclick" | head -6 | sed '/for (auto/d;s/dirtyRegion +=/dirtyRegion =/' > "$out/rings.inc"
+    sed -n '/^MouseMarkEffect::Mark MouseMarkEffect::createArrow/,/^}/p' "$out/mousemark" > "$out/arrow.inc"
+    sed -n '/Rect repaint = /,+2p' "$out/mousemark" | sed 's/Rect(std::min/Rect(QPointF(std::min/;s/pos2.y()),$/pos2.y())).toPoint(),/;s/std::max(pos.x/QPointF(std::max(pos.x/;s/pos2.y()));$/pos2.y())).toPoint());/' > "$out/mark.inc"
+    sed -n '/^const int FRAME_WIDTH/p; /^Rect MagnifierEffect::/,/^}/p' "$out/magnifier" > "$out/lens.inc"
+    sed -n '/double diff =/,/^    }$/{/^    }$/!p}; /RectF srcArea/,+2p; /RectF areaF/,/vbo->setVertices/{/vbo->/!p}' "$out/magnifier" > "$out/frame.inc"
+    sed -n '/^static const int BOUNCE_DURATION/,/^    0, 1/p; /^QPointF StartupFeedbackEffect::feedbackOffset/,/^}/p' "$out/startupfeedback" > "$out/offset.inc"
+    sed -n '/m_progress = .*BOUNCE_DURATION/,/transform.translate/p; /m_frame = qRound/p' "$out/startupfeedback" > "$out/bounce.inc"
+    sed -n '/    m_angle = /p; /void TrackMouseEffect::toggle()/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/toggle.inc"
+    sed -n '/void TrackMouseEffect::slotMouseChanged/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/track.inc" ;;
+  slideback)
+    git -C "$ROOT" archive "$original:facet/src/plugins/slideback" motionmanager.{h,cpp} slideback.cpp | tar -x -C "$out/original"
+    for side in old new; do
+      dir="$out/original"; [[ $side == new ]] && dir="$ours/plugins/slideback"
+      sed '/^#/d; /^namespace KWin$/,+1d; /^} .. namespace/d' "$dir"/motionmanager.{h,cpp} > "$out/motion-$side.inc"
+      sed -n '/^[A-Za-z]* SlideBackEffect::\(windowRaised\|getSlideDestination\|isWindowUsable\|intersects\|getModalGroupGeometry\)(/,/^}/p' "$dir/slideback.cpp" >> "$out/slideback-$side.inc"
+    done ;;
   lamp)
     itemgeometry
     new="core/rect.cpp core/region.cpp" here=quads-new.cpp

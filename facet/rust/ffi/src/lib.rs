@@ -3,6 +3,11 @@
 //! It only translates. Everything that decides something lives in the other crates, which have no unsafe code.
 #![deny(unsafe_op_in_unsafe_fn)]
 mod animate;
+mod screen;
+mod night;
+mod slideback;
+mod pointer;
+mod fold;
 mod area;
 mod color;
 mod cursor;

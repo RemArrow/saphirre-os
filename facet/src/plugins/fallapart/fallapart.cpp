@@ -7,14 +7,11 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/fold.h"
 #include "fallapart.h"
 #include "effect/effecthandler.h"
 // KConfigSkeleton
 #include "fallapartconfig.h"
-
-#include <QEasingCurve>
-
-#include <cmath>
 
 using namespace std::chrono_literals;
 
@@ -65,57 +62,8 @@ void FallApartEffect::apply(EffectWindow *w, int mask, WindowPaintData &data, Wi
 {
     auto animationIt = windows.constFind(w);
     if (animationIt != windows.constEnd() && isRealWindow(w)) {
-        QEasingCurve easing(QEasingCurve::InCubic);
-        const qreal t = easing.valueForProgress(animationIt->progress);
-        // Request the window to be divided into cells
         quads = quads.makeGrid(blockSize);
-        int cnt = 0;
-        for (WindowQuad &quad : quads) {
-            // make fragments move in various directions, based on where
-            // they are (left pieces generally move to the left, etc.)
-            QPointF p1(quad[0].x(), quad[0].y());
-            double xdiff = 0;
-            if (p1.x() < w->width() / 2) {
-                xdiff = -(w->width() / 2 - p1.x()) / w->width() * 100;
-            }
-            if (p1.x() > w->width() / 2) {
-                xdiff = (p1.x() - w->width() / 2) / w->width() * 100;
-            }
-            double ydiff = 0;
-            if (p1.y() < w->height() / 2) {
-                ydiff = -(w->height() / 2 - p1.y()) / w->height() * 100;
-            }
-            if (p1.y() > w->height() / 2) {
-                ydiff = (p1.y() - w->height() / 2) / w->height() * 100;
-            }
-            double modif = t * 64;
-            srandom(cnt); // change direction randomly but consistently
-            xdiff += (rand() % 21 - 10);
-            ydiff += (rand() % 21 - 10);
-            for (int j = 0;
-                 j < 4;
-                 ++j) {
-                quad[j].move(quad[j].x() + xdiff * modif, quad[j].y() + ydiff * modif);
-            }
-            // also make the fragments rotate around their center
-            QPointF center((quad[0].x() + quad[1].x() + quad[2].x() + quad[3].x()) / 4,
-                           (quad[0].y() + quad[1].y() + quad[2].y() + quad[3].y()) / 4);
-            double adiff = (rand() % 720 - 360) / 360. * 2 * M_PI; // spin randomly
-            for (int j = 0;
-                 j < 4;
-                 ++j) {
-                double x = quad[j].x() - center.x();
-                double y = quad[j].y() - center.y();
-                double angle = atan2(y, x);
-                angle += animationIt->progress * adiff;
-                double dist = sqrt(x * x + y * y);
-                x = dist * cos(angle);
-                y = dist * sin(angle);
-                quad[j].move(center.x() + x, center.y() + y);
-            }
-            ++cnt;
-        }
-        data.multiplyOpacity(interpolate(1.0, 0.0, t));
+        data.multiplyOpacity(Facet::facet_fall(quads.data(), quads.size(), QPointF(w->width(), w->height()), animationIt->progress));
     }
 }
 

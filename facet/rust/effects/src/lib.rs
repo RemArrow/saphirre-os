@@ -4,6 +4,11 @@
 //! What makes effects move.
 #![forbid(unsafe_code)]
 pub mod animate;
+pub mod screen;
+pub mod night;
+pub mod slideback;
+pub mod pointer;
+pub mod fold;
 pub mod expo;
 pub mod lamp;
 pub mod notice;

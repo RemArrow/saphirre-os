@@ -134,12 +134,6 @@ private:
     std::unique_ptr<EffectFrame> createEffectFrame(const QPoint &pos, const QString &text);
     inline void drawCircle(const RenderViewport &viewport, const QColor &color, float cx, float cy, float r);
 
-    inline bool isReleased(Qt::MouseButtons button, Qt::MouseButtons buttons, Qt::MouseButtons oldButtons);
-    inline bool isPressed(Qt::MouseButtons button, Qt::MouseButtons buttons, Qt::MouseButtons oldButtons);
-
-    inline float computeRadius(const MouseClickMouseEvent *click, int ring);
-    inline float computeAlpha(const MouseClickMouseEvent *click, int ring);
-
     void repaint();
 
     void drawCircleGl(const RenderViewport &viewport, const QColor &color, float cx, float cy, float r);

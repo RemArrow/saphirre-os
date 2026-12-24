@@ -9,6 +9,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/pointer.h"
 #include "plugins/trackmouse/trackmouse.h"
 #include "effect/effecthandler.h"
 #include "plugins/trackmouse/trackmouseconfig.h"
@@ -48,6 +49,9 @@ RotatingArcsItem::RotatingArcsItem(Item *parentItem)
 
 void RotatingArcsItem::rotate(qreal angle)
 {
+    if (!m_outerArcItem || !m_innerArcItem) {
+        return;
+    }
     m_outerArcItem->setTransform(
         QTransform()
             .translate(m_outerArcItem->size().width() / 2, m_outerArcItem->size().height() / 2)
@@ -106,7 +110,7 @@ void TrackMouseEffect::reconfigure(ReconfigureFlags)
 void TrackMouseEffect::postPaintScreen()
 {
     QTime t = QTime::currentTime();
-    m_angle = ((t.second() % 4) * 90.0) + (t.msec() / 1000.0 * 90.0);
+    m_angle = Facet::facet_arc_angle(t.second(), t.msec());
     m_rotatingArcsItem->rotate(m_angle);
 
     effects->postPaintScreen();
@@ -115,23 +119,7 @@ void TrackMouseEffect::postPaintScreen()
 void TrackMouseEffect::toggle()
 {
     const bool needMouseEventsOld = needMouseEvents();
-    switch (m_state) {
-    case State::ActivatedByModifiers:
-        m_state = State::ActivatedByShortcut;
-        break;
-
-    case State::ActivatedByShortcut:
-        m_state = State::Inactive;
-        break;
-
-    case State::Inactive:
-        m_state = State::ActivatedByShortcut;
-        break;
-
-    default:
-        Q_UNREACHABLE();
-        break;
-    }
+    m_state = State(Facet::facet_track(int(m_state), true, false));
 
     const bool needMouseEventsNew = needMouseEvents();
     if (needMouseEventsNew && !needMouseEventsOld) {
@@ -153,26 +141,7 @@ void TrackMouseEffect::slotMouseChanged(const QPointF &, const QPointF &,
                                         Qt::MouseButtons, Qt::MouseButtons,
                                         Qt::KeyboardModifiers modifiers, Qt::KeyboardModifiers)
 {
-    switch (m_state) {
-    case State::ActivatedByModifiers:
-        if (modifiers != m_modifiers) {
-            m_state = State::Inactive;
-        }
-        break;
-
-    case State::ActivatedByShortcut:
-        break;
-
-    case State::Inactive:
-        if (modifiers == m_modifiers) {
-            m_state = State::ActivatedByModifiers;
-        }
-        break;
-
-    default:
-        Q_UNREACHABLE();
-        break;
-    }
+    m_state = State(Facet::facet_track(int(m_state), false, modifiers == m_modifiers));
 
     if (m_state == State::Inactive) {
         m_rotatingArcsItem.reset();
