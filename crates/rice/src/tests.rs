@@ -98,7 +98,8 @@ fn dangerous_archives_are_refused_and_leave_nothing() {
     let t = Temp::new();
     let p = t.places();
     let good = GOOD.as_bytes();
-    let cases: &[(&str, &[(&str, E, &[u8])])] = &[
+    type Entry<'a> = (&'a str, E, &'a [u8]);
+    let cases: &[(&str, &[Entry])] = &[
         ("climbing out", &[("x/rice.toml", E::Regular, good), ("x/../../../out", E::Regular, b"!")]),
         ("absolute path", &[("/tmp/out", E::Regular, b"!")]),
         ("symlink", &[("x/rice.toml", E::Regular, good), ("x/preview.png", E::Symlink, b"")]),

@@ -51,6 +51,12 @@ Item {
     Keys.onReturnPressed: press(false)
     Keys.onSpacePressed: press(false)
     Keys.onMenuPressed: menu.open(button)
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+            menu.open(button);
+            event.accepted = true;
+        }
+    }
 
     KSvg.FrameSvgItem {
         anchors { fill: parent; margins: 2 }
@@ -64,7 +70,7 @@ Item {
     }
     Kirigami.Icon {
         id: icon
-        readonly property int side: Math.round(Math.min(tasks.thickness, tasks.slot * 1.2, button.labelled ? 999 : button.width) * 0.58)
+        readonly property int side: Math.round(Math.min(tasks.thickness, tasks.slot * 1.2, button.labelled ? 999 : tasks.vertical ? button.height : button.width) * 0.58)
         width: side
         height: side
         x: button.labelled ? Kirigami.Units.largeSpacing : Math.round((button.width - width) / 2)
@@ -113,7 +119,7 @@ Item {
         subText: button.model.IsLauncher ? button.model.GenericName : ""
         textFormat: Text.PlainText
         mainItem: pictures ? button.preview : null
-        onContainsMouseChanged: if (containsMouse) button.preview.button = button
+        onAboutToShow: if (pictures) button.preview.button = button
         Connections {
             target: button.preview
             enabled: tip.containsMouse || button.preview.button === button
@@ -177,6 +183,16 @@ Item {
         }
     }
     onXChanged: place.restart()
+    onYChanged: place.restart()
     onWidthChanged: place.restart()
+    onHeightChanged: place.restart()
+    Connections {
+        target: button.tasks
+        // The panel moved or changed its length.
+        function onWidthChanged() { place.restart(); }
+        function onHeightChanged() { place.restart(); }
+        function onXChanged() { place.restart(); }
+        function onYChanged() { place.restart(); }
+    }
     Component.onCompleted: place.restart()
 }

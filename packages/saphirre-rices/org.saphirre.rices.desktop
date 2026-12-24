@@ -8,13 +8,18 @@ Icon=preferences-desktop-theme-global
 Categories=Qt;KDE;Settings;DesktopSettings;
 Keywords=theme;colour;color;wallpaper;look;appearance;rice;
 StartupNotify=true
-Actions=next;back;
+Actions=next;wallpaper;back;
 X-KDE-Shortcuts=Meta+Alt+R
 
 [Desktop Action next]
 Name=Next Rice
 Exec=saphirre-rice next
 X-KDE-Shortcuts=Meta+Alt+N
+
+[Desktop Action wallpaper]
+Name=Next Wallpaper
+Exec=saphirre-rice wallpaper next
+X-KDE-Shortcuts=Meta+Alt+W
 
 [Desktop Action back]
 Name=Undo Last Switch

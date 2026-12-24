@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import QtCore
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -51,6 +52,8 @@ Item {
 
     FileDialog {
         id: pictures
+        title: qsTr("Choose a wallpaper")
+        currentFolder: StandardPaths.writableLocation(StandardPaths.PicturesLocation)
         nameFilters: [qsTr("Pictures (*.png *.jpg *.jpeg *.webp *.svg)")]
         onAccepted: page.wallpaper = page.engine.path_of(selectedFile)
     }

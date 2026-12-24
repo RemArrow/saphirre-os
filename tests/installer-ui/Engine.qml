@@ -21,9 +21,7 @@ QtObject {
         uefi: true, locales: ["de_DE.UTF-8", "en_GB.UTF-8", "en_US.UTF-8", "fr_FR.UTF-8", "ja_JP.UTF-8", "pt_BR.UTF-8"],
         layouts: [{ id: "us", name: "English (US)", variants: [{ id: "dvorak", name: "English (Dvorak)" }] }, { id: "de", name: "German", variants: [] }],
         timezones: ["America/New_York", "Europe/Berlin", "UTC"],
-        bundles: [{ id: "gaming", name: "Gaming", detail: "Steam, Lutris, controller support and performance tools", default: true, parent: null },
-                  { id: "dev", name: "Development", detail: "Compilers, Python, Node, Rust, containers and Git tools", default: true, parent: null },
-                  { id: "coding-agents", name: "Claude Code and Codex", detail: "AI coding tools for the terminal; you sign in with your own account", default: false, parent: "dev" }],
+        bundles: [/*BUNDLES*/],
         disks: [
             { path: "/dev/nvme0n1", id: "a", model: "Samsung SSD 990 PRO 1TB", size: 1000204886016, table: "gpt", removable: false, blocked: "",
               largest_free: { start: 1, size: 214748364800 },

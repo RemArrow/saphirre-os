@@ -6,6 +6,12 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -x "$WORK/core/usr/bin/kwin_wayland" ]] || die "build the ISO first"
+# Old programs with new files around them give puzzling results.
+bin="$WORK/target/release"; oldest="$(ls -t "$bin"/saphirre-{rice,rices} 2>/dev/null | tail -1)"
+if [[ ! -x "$bin/saphirre-rice" || ! -x "$bin/saphirre-rices" || -n "$(find "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
+  "$ROOT/tools/cargo.sh" build --release -p saphirre-rice -p saphirre-rices
+  touch "$bin"/saphirre-{rice,rices}
+fi
 script="$(realpath --relative-to="$ROOT" "${1:?which script?}")"; shift
 name="$(basename "$script")-$$"
 mkdir -p "$OUT/preview" "$WORK/preview/$name"

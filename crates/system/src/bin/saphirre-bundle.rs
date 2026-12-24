@@ -32,18 +32,26 @@ fn main() -> Result<()> {
                 wanted.extend(bundle::driver_packages(&bundle::display_devices()).iter().map(|s| s.to_string()));
             }
             let bundles = if names.is_empty() && flag("--hardware") { vec![] } else { bundle::check_ids(&names)? };
-            wanted.extend(bundles.iter().flat_map(|b| b.packages.clone()));
             let mut installed: HashSet<String> = run("pacman", &["-Qq"])?.lines().map(str::to_string).collect();
-            if !wanted.is_empty() {
-                packages::update_and_add(&wanted, noconfirm, None)?;
-            }
-            for b in &bundles {
+            let mut done = |b: &bundle::Bundle| {
                 let new = bundle::introduced(b, &installed);
                 installed.extend(new.iter().cloned());
                 have.entry(b.id.clone()).or_default().extend(new);
                 b.notes.iter().for_each(|n| println!("{n}"));
+                bundle::save(&have)
+            };
+            // What came with the system first: it works without internet, whatever happens to the rest.
+            let (here, online): (Vec<_>, Vec<_>) = bundles.iter().partition(|b| b.packages.iter().all(|p| packages::shipped(p).is_some()));
+            let files: Vec<String> = here.iter().flat_map(|b| &b.packages).filter_map(|p| packages::shipped(p)).collect();
+            if !files.is_empty() {
+                packages::pacman(&["-U", "--needed"], &files, noconfirm, None)?;
+                here.into_iter().try_for_each(&mut done)?;
             }
-            bundle::save(&have)?;
+            wanted.extend(online.iter().flat_map(|b| b.packages.clone()));
+            if !wanted.is_empty() {
+                packages::update_and_add(&wanted, noconfirm, None)?;
+            }
+            online.into_iter().try_for_each(&mut done)?;
         }
         Some("remove") => {
             require_root()?;

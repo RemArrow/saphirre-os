@@ -19,8 +19,15 @@ FocusScope {
     readonly property int tile: Kirigami.Units.gridUnit * 6
     property int category: Plasmoid.configuration.startWithAll ? 1 : 0
 
-    Layout.minimumWidth: rail.width + tile * Plasmoid.configuration.columns + Kirigami.Units.largeSpacing * 3
-    Layout.minimumHeight: header.height + footer.height + tile * Plasmoid.configuration.rows + Kirigami.Units.largeSpacing * 2
+    readonly property bool rtl: Application.layoutDirection === Qt.RightToLeft
+    // As many as wanted, or as fit on this screen.
+    readonly property int aside: rail.width + Kirigami.Units.largeSpacing * 3
+    readonly property int above: header.height + footer.height + Kirigami.Units.largeSpacing * 2
+    readonly property int columns: Math.max(3, Math.min(Plasmoid.configuration.columns, Math.floor((launcher.Screen.width * 0.94 - aside) / tile)))
+    readonly property int rows: Math.max(2, Math.min(Plasmoid.configuration.rows, Math.floor((launcher.Screen.height * 0.86 - above) / tile)))
+
+    Layout.minimumWidth: aside + tile * columns
+    Layout.minimumHeight: above + tile * rows
     Layout.preferredWidth: Layout.minimumWidth
     Layout.preferredHeight: Layout.minimumHeight
     Layout.maximumWidth: Layout.minimumWidth
@@ -33,6 +40,7 @@ FocusScope {
     }
 
     function reset() {
+        hits.pending = false;
         search.clear();
         category = Plasmoid.configuration.startWithAll ? 1 : 0;
         grid.currentIndex = -1;
@@ -73,11 +81,12 @@ FocusScope {
     // Categories
     Facet {
         id: rail
+        anchors.left: parent.left
         width: Kirigami.Units.gridUnit * 10
         height: parent.height
         color: Rice.raised
         size: Math.max(0, Rice.size - Rice.border)
-        cuts: Facet.TopLeft | Facet.BottomLeft
+        cuts: popup.rtl ? Facet.TopRight | Facet.BottomRight : Facet.TopLeft | Facet.BottomLeft
 
         ListView {
             id: categories
@@ -91,7 +100,8 @@ FocusScope {
             PC3.ScrollBar.vertical: PC3.ScrollBar {}
             Keys.onUpPressed: choose(-1)
             Keys.onDownPressed: choose(1)
-            Keys.onRightPressed: grid.take()
+            Keys.onRightPressed: if (!popup.rtl) grid.take()
+            Keys.onLeftPressed: if (popup.rtl) grid.take()
             Keys.onReturnPressed: grid.take()
 
             function choose(step: int) {
@@ -152,18 +162,30 @@ FocusScope {
             id: search
             anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Kirigami.Units.largeSpacing }
             height: Kirigami.Units.gridUnit * 2
-            leftPadding: glass.width + Kirigami.Units.largeSpacing * 2
+            readonly property int beside: glass.width + Kirigami.Units.largeSpacing * 2
+            leftPadding: popup.rtl ? Kirigami.Units.largeSpacing : beside
+            rightPadding: popup.rtl ? beside : Kirigami.Units.largeSpacing
             focus: true
             placeholderText: i18n("Search apps, files and settings")
             Accessible.role: Accessible.EditableText
             Accessible.searchEdit: true
             onTextChanged: {
+                hits.pending = false;
+                patience.expired = false;
+                patience.restart();
                 popup.launcher.query = text;
                 hits.currentIndex = 0;
             }
             Keys.onDownPressed: popup.searching ? hits.step(1) : grid.take()
             Keys.onUpPressed: if (popup.searching) hits.step(-1)
             onAccepted: if (popup.searching) hits.start()
+            Keys.onMenuPressed: hits.openMenu()
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                    hits.openMenu();
+                    event.accepted = true;
+                }
+            }
 
             Kirigami.Icon {
                 id: glass
@@ -201,15 +223,17 @@ FocusScope {
         Keys.onReturnPressed: if (currentIndex >= 0) popup.run(model, currentIndex, "", null)
         Keys.onEnterPressed: if (currentIndex >= 0) popup.run(model, currentIndex, "", null)
         Keys.onMenuPressed: if (currentItem) menu.open(currentItem)
-        Keys.onLeftPressed: event => {
-            if (currentIndex % Plasmoid.configuration.columns === 0) {
+        Keys.onLeftPressed: popup.rtl ? moveCurrentIndexLeft() : towardsRail()
+        Keys.onRightPressed: popup.rtl ? towardsRail() : moveCurrentIndexRight()
+        Keys.onUpPressed: currentIndex < popup.columns ? search.forceActiveFocus(Qt.BacktabFocusReason) : moveCurrentIndexUp()
+
+        function towardsRail() {
+            if (currentIndex % popup.columns === 0) {
                 categories.forceActiveFocus(Qt.BacktabFocusReason);
             } else {
-                moveCurrentIndexLeft();
+                popup.rtl ? moveCurrentIndexRight() : moveCurrentIndexLeft();
             }
         }
-        Keys.onUpPressed: currentIndex < Plasmoid.configuration.columns ? search.forceActiveFocus(Qt.BacktabFocusReason) : moveCurrentIndexUp()
-
         function take() {
             if (count > 0) {
                 currentIndex = Math.max(0, currentIndex);
@@ -252,9 +276,45 @@ FocusScope {
             currentIndex = Math.max(0, Math.min(count - 1, currentIndex + by));
             positionViewAtIndex(currentIndex, ListView.Contain);
         }
+        // What Enter starts belongs to the text that is there now, so it waits for that search, but not for its slowest part.
+        property bool pending: false
         function start() {
-            if (count > 0) {
+            if (popup.launcher.results.querying && !patience.expired) {
+                pending = true;
+            } else if (count > 0) {
+                pending = false;
                 popup.run(model, Math.max(0, currentIndex), "", null);
+            }
+        }
+        function openMenu() {
+            if (popup.searching && currentItem) {
+                menu.open(currentItem);
+            }
+        }
+        Connections {
+            target: popup.launcher.results
+            function onQueryingChanged() {
+                if (hits.pending && !popup.launcher.results.querying) {
+                    hits.start();
+                }
+            }
+        }
+        Timer {
+            id: patience
+            property bool expired: false
+            interval: 600
+            onTriggered: {
+                expired = true;
+                if (hits.pending) {
+                    hits.start();
+                }
+            }
+        }
+        // The focus stays in the search field, so a screen reader has to be told.
+        onCurrentItemChanged: if (popup.searching && currentItem) Qt.callLater(tell)
+        function tell() {
+            if (currentItem) {
+                search.Accessible.announce(currentItem.Accessible.name);
             }
         }
 

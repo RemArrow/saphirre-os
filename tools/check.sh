@@ -13,13 +13,15 @@ scripts() {
   while read -r f; do python3 -m json.tool "$f" >/dev/null || bad=1; done < <(git ls-files '*.json')
   return $bad
 }
-rust() { "$ROOT/tools/cargo.sh" test --workspace && "$ROOT/tools/cargo.sh" clippy --workspace --all-targets -- -D warnings; }
-start rust rust
+# Half the processors each, and their own folders, so that they don't wait for each other.
+half=$(( ($(nproc) + 1) / 2 ))
+start tests "$ROOT/tools/cargo.sh" test --workspace -j $half
+TARGET=target-lint start clippy "$ROOT/tools/cargo.sh" clippy --workspace --all-targets -j $half -- -D warnings
 rices() { # Every rice we ship is valid and readable, and can be turned into themes.
   local r rice="$WORK/target/release/saphirre-rice" bad=0
   "$ROOT/tools/cargo.sh" build --release -p saphirre-rice || return 1
   for r in rices/*/; do "$rice" check "$r" || bad=1; done
-  "$rice" build rices "$logs/rices" || bad=1
+  "$rice" build rices "$logs/built-rices" || bad=1
   return $bad
 }
 start rices rices

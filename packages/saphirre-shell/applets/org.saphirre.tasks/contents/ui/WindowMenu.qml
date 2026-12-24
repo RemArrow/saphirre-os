@@ -13,6 +13,9 @@ Item {
     required property TaskManager.TasksModel windows
     required property TaskManager.VirtualDesktopInfo desktops
     property var entries: []
+    // Gone with its window.
+    property Item target: null
+    onTargetChanged: if (!target) menu.close()
 
     // KDE's own wording, so its translations apply.
     function tr(text: string): string {
@@ -20,11 +23,14 @@ Item {
     }
 
     function open(button: Item) {
-        const m = button.model, w = windows, at = button.at(), url = m.LauncherUrlWithoutIcon;
+        const m = button.model, w = windows, url = m.LauncherUrlWithoutIcon, geometry = w.screenGeometry;
+        target = button;
         const list = [];
         const add = (text, icon, run, extra) => list.push(Object.assign({ text, icon, run }, extra));
+        // Asked for when it is used: windows come and go while the menu is open.
+        const on = act => () => { if (target) act(target.at()); };
         if (m.CanLaunchNewInstance || m.IsLauncher) {
-            add(m.IsLauncher ? tr("Open") : tr("Open New Window"), "window-new", () => w.requestNewInstance(at));
+            add(m.IsLauncher ? tr("Open") : tr("Open New Window"), "window-new", on(at => w.requestNewInstance(at)));
         }
         if (String(url) !== "") {
             const pinned = w.launcherPosition(url) !== -1;
@@ -37,24 +43,24 @@ Item {
             if (m.IsVirtualDesktopsChangeable && ids.length > 1) {
                 add(tr("Move to Desktop"), "virtual-desktops", null, { below: names.map((name, i) => ({
                     text: name, checkable: true, checked: m.VirtualDesktops.indexOf(ids[i]) >= 0 && !m.IsOnAllVirtualDesktops,
-                    run: () => w.requestVirtualDesktops(at, [ids[i]]),
+                    run: on(at => w.requestVirtualDesktops(at, [ids[i]])),
                 })).concat([{ type: "separator" }, {
                     text: tr("All Desktops"), checkable: true, checked: m.IsOnAllVirtualDesktops,
-                    run: () => w.requestVirtualDesktops(at, m.IsOnAllVirtualDesktops ? [desktops.currentDesktop] : []),
+                    run: on(at => w.requestVirtualDesktops(at, m.IsOnAllVirtualDesktops ? [desktops.currentDesktopByScreenGeometry(geometry)] : [])),
                 }]) });
             }
             if (m.IsMinimizable) {
-                add(tr("Minimize"), "window-minimize", () => w.requestToggleMinimized(at), { checkable: true, checked: m.IsMinimized });
+                add(tr("Minimize"), "window-minimize", on(at => w.requestToggleMinimized(at)), { checkable: true, checked: m.IsMinimized });
             }
             if (m.IsMaximizable) {
-                add(tr("Maximize"), "window-maximize", () => w.requestToggleMaximized(at), { checkable: true, checked: m.IsMaximized });
+                add(tr("Maximize"), "window-maximize", on(at => w.requestToggleMaximized(at)), { checkable: true, checked: m.IsMaximized });
             }
-            add(tr("Keep Above Others"), "window-keep-above", () => w.requestToggleKeepAbove(at), { checkable: true, checked: m.IsKeepAbove });
+            add(tr("Keep Above Others"), "window-keep-above", on(at => w.requestToggleKeepAbove(at)), { checkable: true, checked: m.IsKeepAbove });
             if (m.IsFullScreenable) {
-                add(tr("Fullscreen"), "view-fullscreen", () => w.requestToggleFullScreen(at), { checkable: true, checked: m.IsFullScreen });
+                add(tr("Fullscreen"), "view-fullscreen", on(at => w.requestToggleFullScreen(at)), { checkable: true, checked: m.IsFullScreen });
             }
             list.push({ type: "separator" });
-            add(m.IsGroupParent ? tr("Close All") : tr("Close"), "window-close", () => w.requestClose(at), { enabled: m.IsClosable });
+            add(m.IsGroupParent ? tr("Close All") : tr("Close"), "window-close", on(at => w.requestClose(at)), { enabled: m.IsClosable });
         }
         entries = list;
         menu.visualParent = button;

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import QtCore
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -62,6 +63,8 @@ T.ApplicationWindow {
 
     FileDialog {
         id: openFile
+        title: qsTr("Add a rice")
+        currentFolder: StandardPaths.writableLocation(StandardPaths.HomeLocation)
         property string path
         nameFilters: [qsTr("Rices (*.rice)")]
         onAccepted: {
@@ -71,6 +74,7 @@ T.ApplicationWindow {
     }
     FileDialog {
         id: saveFile
+        title: qsTr("Share this rice")
         property string rice
         fileMode: FileDialog.SaveFile
         defaultSuffix: "rice"
@@ -149,6 +153,7 @@ T.ApplicationWindow {
                                 Qt.openUrlExternally("file://" + modelData.file);
                             } else if (name === "export") {
                                 saveFile.rice = modelData.id;
+                                saveFile.selectedFile = `${StandardPaths.writableLocation(StandardPaths.HomeLocation)}/${modelData.id}.rice`;
                                 saveFile.open();
                             } else {
                                 window.question = {

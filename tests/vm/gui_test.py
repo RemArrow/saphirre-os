@@ -84,6 +84,8 @@ def main():
         gui.shot("finished")
         done = vm.run("ls /run/saphirre-target; findmnt /run/saphirre-target; journalctl -b --no-pager | grep -i 'saphirre-install.*error' | tail -3", check=False)
         say(NAME, f"installer stopped after {time.time() - started:.0f}s {done}")
+        print(vm.run("""mount -o ro,subvol=@ $(blkid -t TYPE=btrfs -o device | head -1) /mnt && cat /mnt/etc/saphirre/bundles.json &&
+            ls /mnt/usr/bin/saphirre-rices /mnt/usr/share/plasma/plasmoids; umount /mnt""", 30, check=False))
         if bundles:
             print(vm.run('''mount -o ro,subvol=@ $(blkid -t TYPE=btrfs -o device | head -1) /mnt && cd /mnt &&
                 ls usr/bin/{steam,lutris,wine,rustup,podman,go,node,nvim,gamescope}; head -c 300 etc/saphirre/bundles.json; ls var/lib/pacman/local | wc -l; cd /; umount /mnt''', 30, check=False))
@@ -105,8 +107,8 @@ def main():
 
 
 def untick(gui):
-    """Both bundle cards are ticked at first; Space on each one clears it."""
-    for k in ("spc", "tab", "spc"):
+    """Clears the two big bundles, keeps Rices and ticks Pip: those come with the system and need no internet."""
+    for k in ("spc", "tab", "spc", "tab", "tab", "spc"):
         gui.vm.key(k)
     time.sleep(0.5)
 

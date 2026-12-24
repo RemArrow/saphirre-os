@@ -68,7 +68,7 @@ TestCase {
         const got = JSON.parse(engine.started)
         compare(got.disk, "/dev/nvme0n1"); compare(got.disk_id, "a"); compare(got.mode, "erase")
         compare(got.encryption, "shortenoughnow"); compare(got.username, "zoe"); compare(got.full_name, "Zoe Example")
-        compare(got.bundles.join(), "dev,coding-agents"); compare(got.locale, "en_US.UTF-8"); compare(got.layout, "us")
+        compare(got.bundles.join(), "dev,coding-agents,rices"); compare(got.locale, "en_US.UTF-8"); compare(got.layout, "us")
         engine.step_title = "Copying Saphirre"; engine.step_index = 2; engine.step_total = 7; engine.progress = 0.42
         shot("6-running")
         engine.state = "failed"; engine.message = "mkfs.btrfs failed: the disk reported an error"

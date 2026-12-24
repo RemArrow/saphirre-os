@@ -12,6 +12,7 @@ saphirre-rice: change the whole look of the desktop
       --keep-panels   leave your panels as they are
       --allow-code    needed for full rices, which contain programs
   next | prev         switch to the next or previous rice
+  wallpaper [prev]    only change the wallpaper, to the next or previous one
   back                return to the look before the last switch
   install FILE        add a .rice file or a folder; --replace overwrites
   export NAME [FILE]  save a rice as one file, to share it
@@ -64,6 +65,10 @@ fn run() -> Result<()> {
             println!("{}", rices[to].m.name);
         }
         "back" => apply::back(&Places::new()?)?,
+        "wallpaper" => {
+            let forward = match words.get(1) { None | Some(&"next") => true, Some(&"prev") => false, Some(o) => bail!("wallpaper next or prev, not {o}") };
+            println!("{}", saphirre_rice::wallpaper::step(&Places::new()?, forward)?.display());
+        }
         "install" => {
             let r = share::install(&Places::new()?, Path::new(word(1, "file")?), flag("--replace"))?;
             println!("Added {}. To use it: saphirre-rice apply {}", r.m.name, r.id);

@@ -2,7 +2,7 @@
 """Mouse and keyboard for the preview: speaks KWin's fake-input protocol directly.
 
   input.py move X Y | click X Y [left|right|middle] [COUNT] | drag X1 Y1 X2 Y2 | wheel X Y STEPS
-  input.py key ctrl+a [KEY...] | type TEXT | wait SECONDS
+  input.py key ctrl+a [KEY...] | hold KEY... | type TEXT | wait SECONDS
 Several commands can be chained with "--".
 """
 import os, socket, struct, sys, time
@@ -88,6 +88,12 @@ class Input:
         for c in reversed(codes):
             self.send(4, 10, struct.pack("<II", c, 0))
         time.sleep(0.02)
+
+    def hold(self, *names):
+        """Press keys and leave them down until this program ends."""
+        for n in names:
+            self.send(4, 10, struct.pack("<II", KEYS[n], 1))
+            time.sleep(0.05)
 
     def key(self, *chords):
         for chord in chords:

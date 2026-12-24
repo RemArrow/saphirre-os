@@ -49,7 +49,7 @@ pub fn find(p: &Places, id: &str) -> Result<Rice> {
     bail!("there is no rice called {id}; see: saphirre-rice list")
 }
 
-fn quiet(program: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn quiet(program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program).args(args).stdin(Stdio::null()).output().with_context(|| format!("could not start {program}"))?;
     ensure!(out.status.success(), "{program} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -98,7 +98,7 @@ fn tidy(p: &Places, keep: &[String]) {
 
 fn plasma_running() -> bool { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell"]).is_ok() }
 
-fn script(text: &str) -> Result<String> { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", text]) }
+pub(crate) fn script(text: &str) -> Result<String> { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", text]) }
 
 /// Plasma writes its panels to disk up to ten seconds late, but at once when a widget goes.
 fn write_layout() {

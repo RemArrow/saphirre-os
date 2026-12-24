@@ -2,10 +2,13 @@
 
 An Arch-based desktop OS for development and gaming, built to be riced.
 
-**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. The desktop is still KDE Plasma with Saphirre's look; Saphirre's own shell comes next.
+**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. The desktop is Saphirre's own on KDE Plasma's engine; the window manager is still KDE's KWin.
 
 ## What works
 
+- Saphirre's own launcher, task bar, window switcher, lock screen and log-out screen
+- Rices: one file changes the colours, corners, window frames, panels, wallpaper, apps, terminal and editor together, and going back undoes exactly that. Switch, make and share them in the Rices window (Meta+Alt+R) or with `saphirre-rice`; see `docs/RICES.md`
+- Pip, an optional pixel pet for the panel
 - Live desktop with a graphical installer, on UEFI and older BIOS machines
 - Erase a disk, use its unallocated space next to another system (UEFI only), or pick partitions yourself; optional disk encryption
 - A snapshot before every package change. Pick one in the boot menu to start it, then run `sudo saphirre-snapshot restore ID` to keep it
@@ -30,6 +33,8 @@ tools/build-iso.sh          # out/saphirre-DATE-x86_64.iso   (--release: smaller
 ```sh
 tools/check.sh                             # unit tests, lints, installer screens
 tools/check-packages.sh                    # do all bundles and drivers resolve on the pinned date?
+tools/preview.sh tests/shell/switch.sh     # the real desktop without a screen or a VM; pictures land in out/preview/
+tests/vm/all.sh                            # everything below, two machines at a time
 tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
 tests/vm/update_test.py                    # update across several days, then go back
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard
@@ -42,8 +47,9 @@ The VM tests need KVM, QEMU, edk2-ovmf and about 4 GB of free memory each. Pictu
 
 - `docs/DESIGN.md`: what was decided and why
 - `iso/`: package lists and the pinned Arch date; `channel/stable`: the date updates move to
-- `packages/`: Saphirre's own packages
-- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `installer`; `installer-ui`)
+- `packages/`: Saphirre's own packages; `saphirre-shell` is the desktop, `saphirre-rices` and `saphirre-pip` are optional
+- `rices/`: the looks that come with the system
+- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `rice`: turns a rice into themes and switches; `rices-ui`: its window; `installer`; `installer-ui`)
 - `qml/`, `design/`: shared interface components, palette, logo, wallpapers, boot splash
 
 License: GPL-3.0-or-later. Saphirre OS is not affiliated with Arch Linux or KDE.

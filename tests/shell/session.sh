@@ -5,7 +5,8 @@ size=$1 script=$2; shift 2
 export TAG="${1:-$(basename "$script" .sh)}"
 export HOME=/root USER=root SHELL=/bin/bash LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/0 OUT=/src/out/preview
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6
-export XDG_DATA_DIRS=/usr/share XDG_CONFIG_DIRS=/etc/xdg XDG_MENU_PREFIX=plasma-
+# The first folder is what a chosen global theme brings along; a real login sets this too.
+export XDG_DATA_DIRS=/usr/share XDG_CONFIG_DIRS=$HOME/.config/kdedefaults:/etc/xdg XDG_MENU_PREFIX=plasma-
 export QT_QPA_PLATFORM=wayland KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
 export QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="${QT_LOGGING_RULES:-}"
 [[ -z "${SOFTWARE:-}" ]] || export LIBGL_ALWAYS_SOFTWARE=1
@@ -19,7 +20,7 @@ cat > /tmp/inner.sh <<'I'
   wait_for() { for _ in $(seq 100); do "$@" >/dev/null 2>&1 && return; sleep 0.1; done; echo "timed out: $*"; return 1; }
   dbus-update-activation-environment --all 2>/dev/null
   kbuildsycoca6 2>/dev/null
-  [[ -n "${NO_SHELL:-}" ]] || { plasmashell --no-respawn >"$OUT/$TAG-shell.log" 2>&1 & wait_for qdbus6 org.kde.plasmashell /PlasmaShell; }
+  [[ -n "${NO_SHELL:-}" ]] || { plasmashell --no-respawn ${REVERSE:+-reverse} >"$OUT/$TAG-shell.log" 2>&1 & wait_for qdbus6 org.kde.plasmashell /PlasmaShell; }
   # A mouse that stays plugged in. Without one, windows would never hear that the mouse left them.
   python3 /src/tests/shell/input.py wait 1000 &
   . "/src/$SCRIPT"
@@ -28,4 +29,4 @@ export SCRIPT=$script
 export W="${size%x*}" H="${size#*x}" ARGS="$*"
 timeout "${LIMIT:-100}" dbus-run-session -- bash -c '
   pipewire >/dev/null 2>&1 & wireplumber >/dev/null 2>&1 &
-  exec kwin_wayland --virtual --output-count "${OUTPUTS:-1}" --width "$W" --height "$H" --no-lockscreen --no-global-shortcuts --exit-with-session "bash /tmp/inner.sh $ARGS"' >"$OUT/$TAG.log" 2>&1
+  exec kwin_wayland --virtual --output-count "${OUTPUTS:-1}" --width "$W" --height "$H" --no-lockscreen --exit-with-session "bash /tmp/inner.sh $ARGS"' >"$OUT/$TAG.log" 2>&1

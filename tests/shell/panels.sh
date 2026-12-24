@@ -21,14 +21,14 @@ shell "$get"'
   const t = q.addWidget("org.saphirre.tasks"); put(t, ["General"], "launchers", ["applications:b.desktop"]); put(t, ["Saphirre"], "placed", "yes");
   const own = new Panel(); own.screen = 1; own.location = "left"; own.addWidget("org.kde.plasma.trash");'
 sleep 1
-start="0:bottom:launcher(7) panelspacer tasks(a) panelspacer systemtray clock(11) clock(15)
+start="0:bottom:launcher(7) panelspacer tasks(a) panelspacer pip systemtray clock(11) clock(15)
 1:bottom:tasks(b)
 1:left:trash"
 is "as set up" "$start"
 ok "onyx applies" saphirre-rice apply onyx; sleep 2; shot onyx 1
-is "each bar keeps its apps, the launcher its columns, and the user's clock and panel stay" "0:top:launcher(7) appmenu panelspacer tasks(a) panelspacer pager clock(15) systemtray clock(9)
+is "each bar keeps its apps, the launcher its columns, and the user's clock and panel stay" "0:top:launcher(7) appmenu panelspacer tasks(a) panelspacer pager pip clock(15) systemtray clock(9)
 1:left:trash
-1:top:launcher() appmenu panelspacer tasks(b) panelspacer pager systemtray clock(9)"
+1:top:launcher() appmenu panelspacer tasks(b) panelspacer pager pip systemtray clock(9)"
 more() { shell "$get"'const p = panels().filter(p => p.screen === 0)[0], t = p.widgets("org.kde.plasma.systemtray")[0];
   print(get(t, ["General"], "hiddenItems") + " " + get(t, ["Applets", icon(t), "Configuration", "Test"], "kept") + " " + p.widgets("org.saphirre.launcher")[0].globalShortcut)'; }
 ok "the tray keeps its hidden icons, the launcher its shortcut" test "$(more | grep .)" = "org.kde.plasma.volume 5 Meta+Z"; more
@@ -43,6 +43,6 @@ shell "$get"'panels().forEach(p => p.remove()); const p = new Panel(); p.locatio
   put(p.widgets("org.kde.plasma.icontasks")[0], ["General"], "launchers", ["applications:c.desktop"]);'
 sleep 1
 ok "emerald applies" saphirre-rice apply emerald; sleep 2
-ok "KDE's widgets are replaced, the user's isn't" grep -qx "0:bottom:launcher() tasks(c) trash systemtray clock([0-9]*)" <<<"$(see)"; see
+ok "KDE's widgets are replaced, the user's isn't" grep -qx "0:bottom:launcher() tasks(c) pip trash systemtray clock([0-9]*)" <<<"$(see)"; see
 ok "the desktop is still running" qdbus6 org.kde.plasmashell /PlasmaShell
 [[ $bad == 0 ]] && echo "PASS" || echo "FAILED"

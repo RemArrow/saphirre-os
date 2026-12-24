@@ -1,6 +1,6 @@
 .pragma library
 
-var catRows: [
+var catRows = [
     "..o..........o..",
     ".obo........obo.",
     ".obpo......opbo.",
@@ -16,7 +16,7 @@ var catRows: [
     "..oooooooooooo.."
 ]
 function bodyFor(look) { return look === "cat" ? catRows : bodyRows }
-var bodyRows: [
+var bodyRows = [
     "..oo........oo..",
     ".okko......obbo.",
     ".okkko....obbbo.",
@@ -31,12 +31,12 @@ var bodyRows: [
     ".obbllllllllbbo.",
     "..oooooooooooo.."
 ]
-var feet: ({
+var feet = ({
     stand: "...oo......oo...",
     a:     "..oo........oo..",
     b:     "....oo....oo...."
 })
-var shapes: ({
+var shapes = ({
     z:     ["ooo", ".o.", "ooo"],
     heart: [".o.o.", "ooooo", ".ooo.", "..o.."],
     bang:  ["o", "o", "o", ".", "o"],
@@ -51,7 +51,7 @@ var shapes: ({
 })
 
 // 8 px wide, sitting between the ears with the bottom row at body row 3
-var hats: ({
+var hats = ({
     santa:    ["......ww", "...rrrww", "..rrrr..", ".rrrrrr.", "wwwwwwww", "wwwwwwww"],
     party:    ["...yy...", "...pp...", "...cc...", "..pppp..", "..cccc..", ".pppppp."],
     crown:    ["y..yy..y", "yy.yy.yy", "yyyyyyyy", "yyryycyy"],
@@ -63,7 +63,7 @@ var hats: ({
     dino:      ["...d....", "..dd..d.", ".dddddd.", "dddddddd"],
     nightcap: ["......ww", "..bbbbww", ".bbbbbb.", "bbbbbbbb", "wwwwwwww"]
 })
-var things: ({
+var things = ({
     ball:   [".rr.", "rrwr", "rrrr", ".rr."],
     cookie: [".dd.", "dkdd", "dddk", ".dd."],
     bed:      ["b.................", "bb................", "bb................", "bb................", "bbwwwwppppppppppp.", "bbwwwwpppppppppppb", "bbbbbbbbbbbbbbbbbb", "bb..............bb"],

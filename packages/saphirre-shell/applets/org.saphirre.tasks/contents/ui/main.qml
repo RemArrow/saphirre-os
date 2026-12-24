@@ -30,7 +30,9 @@ PlasmoidItem {
     Layout.preferredWidth: vertical ? -1 : Math.max(slot, list.wanted)
     Layout.preferredHeight: vertical ? Math.max(slot, list.wanted) : -1
 
-    // Meta+1 to Meta+9 come in here.
+    // For Saphirre.Desktop's TaskBar, which gets Meta+1 to Meta+9 and the launcher's "Pin to Task Manager".
+    readonly property bool oneScreen: Plasmoid.configuration.thisScreen
+    readonly property bool busy: model.activeTask.valid
     function activateTaskAtIndex(index: int) {
         const at = model.makeModelIndex(index);
         if (at.valid) {
@@ -39,7 +41,6 @@ PlasmoidItem {
         }
     }
 
-    // For Saphirre.Desktop's TaskBar.
     function isPinned(launcher: string): bool {
         return model.launcherPosition(launcher) !== -1;
     }
@@ -56,10 +57,10 @@ PlasmoidItem {
     TaskManager.ActivityInfo { id: activities }
     TaskManager.TasksModel {
         id: model
-        virtualDesktop: desktops.currentDesktop
         activity: activities.currentActivity
         screenGeometry: Plasmoid.containment.screenGeometry
-        filterByVirtualDesktop: Plasmoid.configuration.thisDesktop
+        // The one on this screen: each can show another.
+        filterByCurrentVirtualDesktop: Plasmoid.configuration.thisDesktop
         filterByScreen: Plasmoid.configuration.thisScreen
         filterByActivity: true
         filterHidden: true

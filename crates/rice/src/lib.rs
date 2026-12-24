@@ -12,6 +12,7 @@ pub mod style;
 pub mod svg;
 pub mod theme;
 pub mod undo;
+pub mod wallpaper;
 pub mod window;
 
 use anyhow::Result;

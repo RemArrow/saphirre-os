@@ -23,6 +23,7 @@ PlasmaCore.Dialog {
         visible = true;
         requestActivate();
         cards.forceActiveFocus();
+        Qt.callLater(cards.show, 0);
     }
 
     type: PlasmaCore.Dialog.PopupMenu

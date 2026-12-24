@@ -44,6 +44,7 @@ Item {
     property var bug: null       // visiting butterfly
     property real rub: 0         // cursor distance rubbed over Pip
     property bool sleeping: false
+    property int skipped: 0
     property bool hovered: false
     property real hoverX: 0
     property real targetX: -1
@@ -73,8 +74,8 @@ Item {
         enabled: stage.active
         function onPerform(action, detail) { stage.perform(action, detail) }
     }
-    onActiveChanged: if (showing) canvas.requestPaint()
-    onShowingChanged: if (showing) canvas.requestPaint()
+    onActiveChanged: if (showing) compose()
+    onShowingChanged: if (showing) { frame = []; compose() }
 
     function goToBed() {
         if (homey) setAction("tobed", 1e9); else setAction("sleep", 1e9)
@@ -804,7 +805,12 @@ Item {
         }
         sleeping = p.action === "sleep"
         petX = p.x
-        canvas.requestPaint()
+        // Sitting still, only things like snow move, one pixel in about four ticks. A blink is short, so it always counts.
+        var calm = speed === 0 && p.hopY === 0 && !hovered && ["sit", "sleep", "look", "study", "box"].indexOf(p.action) >= 0
+        if (!calm || ++skipped >= 4 || p.blink === -1) {
+            skipped = 0
+            compose()
+        }
     }
 
     // ------------------------------------------------------------- drawing
@@ -812,15 +818,79 @@ Item {
     function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
     function css(c) { return "rgb(" + Math.round(c[0] * 255) + "," + Math.round(c[1] * 255) + "," + Math.round(c[2] * 255) + ")" }
 
+    // A sprite as horizontal strips of one colour: [x, y, length, letter]. Worked out once per sprite.
+    readonly property var known: new WeakMap()
+    function strips(rowsArr) {
+        var out = known.get(rowsArr)
+        if (out) return out
+        out = []
+        for (var r = 0; r < rowsArr.length; r++)
+            for (var k = 0; k < rowsArr[r].length; k++) {
+                var from = k, letter = rowsArr[r][k]
+                while (rowsArr[r][k + 1] === letter) k++
+                if (letter !== "." && letter !== " ") out.push([from, r, k - from + 1, letter])
+            }
+        known.set(rowsArr, out)
+        return out
+    }
+
+    // Most ticks change nothing that can be seen, so a frame is noted down first and only painted when it differs from the last.
+    // Neighbouring pixels of one colour become one rectangle.
+    property var frame: []
+    function same(a, b) {
+        if (a.length !== b.length) return false
+        for (var i = 0; i < a.length; i++)
+            for (var k = 0; k < a[i].length; k++)
+                if (a[i][k] !== b[i][k]) return false
+        return true
+    }
+    readonly property var recorder: ({
+        ops: [], fillStyle: "", globalAlpha: 1,
+        fillRect: function (x, y, w, h) {
+            var last = this.ops[this.ops.length - 1], color = String(this.fillStyle)
+            if (last && last[0] === color && last[1] === this.globalAlpha && last[3] === y && last[5] === h && last[2] + last[4] === x) last[4] += w
+            else this.ops.push([color, this.globalAlpha, x, y, w, h])
+        },
+        clearRect: function () {},
+        save: function () { this.ops.push(["save"]) },
+        restore: function () { this.ops.push(["restore"]) },
+        translate: function (x, y) { this.ops.push(["translate", x, y]) },
+        rotate: function (a) { this.ops.push(["rotate", a]) }
+    })
+    function compose() {
+        recorder.ops = []
+        recorder.globalAlpha = 1
+        draw(recorder)
+        if (same(recorder.ops, frame)) return
+        frame = recorder.ops
+        canvas.requestPaint()
+    }
+    function paint(ctx) {
+        ctx.clearRect(0, 0, width, height)
+        var color = "", alpha = -1
+        for (var i = 0; i < frame.length; i++) {
+            var op = frame[i]
+            if (op.length === 6) {
+                if (op[0] !== color) ctx.fillStyle = color = op[0]
+                if (op[1] !== alpha) ctx.globalAlpha = alpha = op[1]
+                ctx.fillRect(op[2], op[3], op[4], op[5])
+            } else {
+                if (op.length === 1) ctx[op[0]](); else if (op.length === 2) ctx[op[0]](op[1]); else ctx[op[0]](op[1], op[2])
+                color = ""; alpha = -1
+            }
+        }
+        ctx.globalAlpha = 1
+    }
+
     function draw(ctx) {
         ctx.clearRect(0, 0, width, height)
         var s = cell
 
         function px(x, y, col) { ctx.fillStyle = col; ctx.fillRect(Math.round(x) * s, Math.round(y) * s, s, s) }
         function shape(rowsArr, x, y, col) {
-            for (var r = 0; r < rowsArr.length; r++)
-                for (var k = 0; k < rowsArr[r].length; k++)
-                    if (rowsArr[r][k] === "o") px(x + k, y + r, col)
+            var all = stage.strips(rowsArr), left = Math.round(x), top = Math.round(y)
+            for (var i = 0; i < all.length; i++)
+                if (all[i][3] === "o") { ctx.fillStyle = col; ctx.fillRect((left + all[i][0]) * s, (top + all[i][1]) * s, all[i][2] * s, s) }
         }
 
         function drawParts() {
@@ -861,9 +931,11 @@ Item {
         var seated = a === "sit" || a === "sleep" || a === "cower" || a === "box" || a === "study"
 
         function sprite(rowsArr, x, y, colors) {
-            for (var r = 0; r < rowsArr.length; r++)
-                for (var k = 0; k < rowsArr[r].length; k++)
-                    if (rowsArr[r][k] !== ".") px(x + k, y + r, colors[rowsArr[r][k]])
+            var all = stage.strips(rowsArr), left = Math.round(x), top = Math.round(y)
+            for (var i = 0; i < all.length; i++) {
+                ctx.fillStyle = colors[all[i][3]]
+                ctx.fillRect((left + all[i][0]) * s, (top + all[i][1]) * s, all[i][2] * s, s)
+            }
         }
 
         ctx.save()
@@ -874,11 +946,8 @@ Item {
             ctx.translate(-(ox + 8) * s, -(oy + 7) * s)
         }
 
-        for (var r = 0; r < body.length; r++)
-            for (var k = 0; k < 16; k++) {
-                var ch = body[r][k]
-                if (ch !== ".") px(ox + k, oy + r, pal[ch])
-            }
+        var k
+        sprite(body, ox, oy, pal)
         if (!seated) {
             var f = (a === "walk" || a === "run" || a === "panic" || a === "trudge" || a === "chase" || a === "carry" || a === "stalk" || a === "zoom" || a === "sugar" || a === "tobed" || (a === "fish" && p.walk)) && !(hovered && (a === "walk" || a === "trudge"))
                     ? (p.frame ? Art.feet.a : Art.feet.b) : Art.feet.stand
@@ -1029,7 +1098,7 @@ Item {
     Canvas {
         id: canvas
         anchors.fill: parent
-        onPaint: if (stage.showing) stage.draw(getContext("2d"))
+        onPaint: if (stage.showing) stage.paint(getContext("2d"))
     }
 
     Rectangle {

@@ -45,8 +45,17 @@ Codex: visual design, QML styling, icons, wallpapers, boot splash, docs, simpler
 - During a restore the first menu entry starts the snapshot itself, because the system and its boot files don't match for a moment.
 - A running snapshot refuses package changes and has `/boot` read-only: the kernels there belong to the installed system.
 
+## How the desktop is put together
+- The engine is Plasma's (panels, tray, notifications); every visible part is ours: `saphirre-shell` holds the shell package, the launcher and task bar, the window switcher, and the QML module `Saphirre.Desktop`.
+- `saphirre-rice` turns one `rice.toml` into everything KDE and the apps read. Shapes and colours exist once, in the rice; nothing in QML has a colour of its own.
+- Switching replaces the panels a rice placed and copies the settings of their widgets into new ones. Moving live widgets breaks their settings in Plasma 6.8, so that is never done.
+- Undo compares three states of every settings file (before the switch, after it, now) and only takes back what the switch changed.
+- The Rices window and Pip are optional packages. They lie on the installed system in `/usr/share/saphirre/packages`, so the installer and `saphirre-bundle` can add them without internet.
+- `tools/preview.sh` runs the real compositor and desktop from the last image build without a screen, so desktop changes can be tried in seconds. The VM tests remain the final word.
+
 ## Open before the public release
 - A signed package repository for Saphirre's own packages. Until then an installed system gets Arch updates, but not ours.
+- Updates for the optional packages in `/usr/share/saphirre/packages` also need that repository.
 - The update channel is a file in this repository, so `saphirre-update` can't reach it while the repository is private.
 - Compositor freeze: 6.8.2 was agreed, but the pinned Arch date ships KWin 6.8.4. Freeze Facet at what we ship.
 - Shrinking existing partitions from the installer. Alongside installs need unallocated space for now.

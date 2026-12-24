@@ -11,6 +11,8 @@ my-rice/
   shell/           full rices only: replaces files of the Saphirre shell package
 ```
 
+The easy way to make one is **Make your own** in the Rices window: pick a colour and a few shapes, and the rest is worked out so that text stays readable. Everything in this file can then be changed by hand in `~/.local/share/saphirre/rices/`.
+
 The folder name is the rice's id: lowercase letters, digits and dashes.
 
 ## Two kinds
@@ -78,7 +80,7 @@ align = "center"                 # start | center | end, when length = "fit"
 hide = "never"                   # never | auto | dodge
 start = ["launcher"]             # left or top
 middle = ["tasks"]
-end = ["tray", "clock"]          # right or bottom
+end = ["pip", "tray", "clock"]   # right or bottom; Pip only shows up if he is installed
 ```
 
 Everything except `format`, `kind`, `name`, `mode` and `[colors]` can be left out; the values above are the defaults, except that light rices default to the `breeze` icons and that `[[panel]]` is optional. Up to four panels. A wallpaper is either a file or an installed one, not both.
@@ -86,7 +88,7 @@ Everything except `format`, `kind`, `name`, `mode` and `[colors]` can be left ou
 Text on every background it is used on needs a contrast of at least 4.5. `saphirre-rice check` tests this for all colour pairs and says which one is too low.
 
 ## Widgets a theme may place
-`launcher`, `tasks`, `tray`, `clock`, `desktops`, `spacer`, `line`, `media`, `trash`, `show-desktop`, `windows` (a list of open windows), `menu` (the app's menu bar), `pip` (if installed).
+`launcher`, `tasks`, `tray`, `clock`, `desktops`, `spacer`, `line`, `media`, `trash`, `show-desktop`, `windows` (a list of open windows), `menu` (the app's menu bar), `pip` (the panel pet, if installed).
 
 ## For people writing QML
 Never write a colour or a corner size in a file. Take colours from `Kirigami.Theme`, shapes from `KSvg.FrameSvgItem` (`dialogs/background`, `widgets/button`, `widgets/viewitem`, `widgets/lineedit`, ...) and the rest from the singleton in `import Saphirre.Desktop`:
@@ -101,3 +103,20 @@ Never write a colour or a corner size in a file. Take colours from `Kirigami.The
 
 `Facet { }` in the same module is a filled shape with the rice's corners: `color`, `borderColor`, `borderWidth`, `size`, and `cuts` (which corners: `Facet.TopLeft | Facet.BottomRight`, default all).
 All of it changes live when the rice changes.
+
+## Switching
+```sh
+saphirre-rice list                 # * is the one in use
+saphirre-rice apply onyx           # --keep-panels leaves the panels alone
+saphirre-rice wallpaper            # only the next wallpaper; also from ~/Pictures/Wallpapers
+saphirre-rice back                 # undo the last switch; again to redo it
+saphirre-rice new mine             # a copy of the one in use, to change by hand
+saphirre-rice check FOLDER         # mistakes and text that is hard to read
+saphirre-rice export mine          # one .rice file to share
+saphirre-rice install FILE
+```
+In the Rices window: Meta+Alt+R opens it, Meta+Alt+N switches to the next rice, Meta+Alt+W changes only the wallpaper, Meta+Alt+B goes back.
+
+When a rice brings its own panels, the new ones take over what you did to the old ones: pinned apps, settings of each widget, hidden tray icons, shortcuts and widgets you added. Panels you added yourself stay. A second screen that had a copy of the panel gets one again.
+
+Going back only takes back what the switch changed. Settings you changed since then stay.

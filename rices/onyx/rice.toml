@@ -40,4 +40,4 @@ speed = 0
 edge = "top"
 size = 36
 start = ["launcher", "menu"]
-end = ["desktops", "tray", "clock"]
+end = ["desktops", "pip", "tray", "clock"]

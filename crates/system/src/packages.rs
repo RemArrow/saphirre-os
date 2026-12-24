@@ -35,6 +35,21 @@ pub fn pacman(args: &[&str], packages: &[String], noconfirm: bool, env: Option<&
     Ok(())
 }
 
+/// Saphirre's own optional packages come with the system, so they need no internet.
+const SHIPPED: &str = "/usr/share/saphirre/packages";
+
+/// The name in a file name like saphirre-pip-1.0-1-any.pkg.tar.zst.
+fn package_name(file: &str) -> Option<&str> {
+    let mut parts = file.strip_suffix(".pkg.tar.zst")?.rsplitn(4, '-');
+    parts.nth(3)
+}
+
+/// The file of `package`, if it came with the system.
+pub fn shipped(package: &str) -> Option<String> {
+    let found = fs::read_dir(SHIPPED).ok()?.flatten().find(|e| e.file_name().to_str().and_then(package_name) == Some(package))?;
+    Some(found.path().to_string_lossy().into_owned())
+}
+
 /// Update everything and add `packages`. Downloads first, and repeats that when a server
 /// stalls: pacman gives up on all files as soon as one of them does. Nothing is
 /// installed before every file is here.
@@ -58,6 +73,13 @@ pub fn update_and_add(packages: &[String], noconfirm: bool, env: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_name_in_a_file_name() {
+        assert_eq!(package_name("saphirre-pip-1.0-1-any.pkg.tar.zst"), Some("saphirre-pip"));
+        assert_eq!(package_name("saphirre-pip-1.0-1-any.pkg.tar.zst.sig"), None);
+        assert_eq!(package_name("pip.pkg.tar.zst"), None);
+    }
 
     #[test]
     fn retries_until_it_works_but_not_forever() {

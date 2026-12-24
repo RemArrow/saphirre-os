@@ -93,7 +93,7 @@ impl Default for Panel {
         let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
         Panel {
             edge: Edge::Bottom, size: 44, floating: false, length: Length::Fill, align: Place::Center, hide: Hide::Never,
-            start: list(&["launcher"]), middle: list(&["tasks"]), end: list(&["tray", "clock"]),
+            start: list(&["launcher"]), middle: list(&["tasks"]), end: list(&["pip", "tray", "clock"]),
         }
     }
 }

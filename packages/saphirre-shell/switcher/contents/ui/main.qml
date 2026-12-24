@@ -102,13 +102,14 @@ KWin.TabBoxSwitcher {
                     snapMode: GridView.SnapToRow
                     PlasmaComponents.ScrollBar.vertical: PlasmaComponents.ScrollBar {}
 
+                    // While the switcher closes its parts go one by one, hence the question marks.
                     delegate: MouseArea {
                         id: tile
                         required property int index
                         required property var model
                         readonly property bool selected: GridView.isCurrentItem
-                        width: grid.cellWidth
-                        height: grid.cellHeight
+                        width: (grid?.cellWidth ?? 0)
+                        height: (grid?.cellHeight ?? 0)
                         hoverEnabled: true
                         focus: selected
                         Accessible.name: model.caption
@@ -120,7 +121,7 @@ KWin.TabBoxSwitcher {
                         Facet {
                             id: plate
                             anchors.fill: parent
-                            anchors.margins: frame.gap / 2
+                            anchors.margins: (frame?.gap ?? 0) / 2
                             color: tile.selected ? Rice.selected : tile.containsMouse ? Rice.raised : Rice.base
                             borderColor: tile.selected ? Kirigami.Theme.focusColor : Rice.line
                             borderWidth: tile.selected ? Math.max(2, Rice.border) : Rice.border
@@ -129,8 +130,8 @@ KWin.TabBoxSwitcher {
 
                         KWin.WindowThumbnail {
                             anchors.fill: plate
-                            anchors.margins: frame.gap
-                            anchors.bottomMargin: grid.captionHeight
+                            anchors.margins: (frame?.gap ?? 0)
+                            anchors.bottomMargin: (grid?.captionHeight ?? 0)
                             wId: tile.model.windowId
                         }
 
@@ -138,8 +139,8 @@ KWin.TabBoxSwitcher {
                             anchors.left: plate.left
                             anchors.right: plate.right
                             anchors.bottom: plate.bottom
-                            anchors.margins: frame.gap
-                            spacing: frame.gap
+                            anchors.margins: (frame?.gap ?? 0)
+                            spacing: (frame?.gap ?? 0)
 
                             Kirigami.Icon {
                                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
@@ -159,7 +160,7 @@ KWin.TabBoxSwitcher {
                             id: closeButton
                             anchors.top: plate.top
                             anchors.right: plate.right
-                            width: Math.max(implicitWidth, frame.unit * 2.5)
+                            width: Math.max(implicitWidth, (frame?.unit ?? 0) * 2.5)
                             height: width
                             visible: tile.model.closeable && typeof tabBox.model.close === "function"
                                 && (tile.containsMouse || hovered || Kirigami.Settings.tabletMode
@@ -176,9 +177,9 @@ KWin.TabBoxSwitcher {
                     anchors.top: grid.bottom
                     anchors.left: grid.left
                     anchors.right: grid.right
-                    height: grid.count > 1 ? frame.unit * 2 : 0
+                    height: grid.count > 1 ? (frame?.unit ?? 0) * 2 : 0
                     visible: height > 0
-                    spacing: frame.gap
+                    spacing: (frame?.gap ?? 0)
 
                     PlasmaComponents.Label {
                         Layout.fillWidth: true

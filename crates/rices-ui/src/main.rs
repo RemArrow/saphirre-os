@@ -1,9 +1,11 @@
 mod engine;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+use cxx_qt_lib_extras::QApplication;
 
 fn main() {
-    let mut app = QGuiApplication::new();
+    // Not QGuiApplication: KDE's own file dialog is made of widgets.
+    let mut app = QApplication::new();
     if let Some(mut app) = app.as_mut() {
         app.as_mut().set_application_name(&QString::from("Rices"));
         QGuiApplication::set_desktop_file_name(&QString::from("org.saphirre.rices"));

@@ -35,4 +35,4 @@ title-height = 36
 [[panel]]
 size = 48
 start = ["launcher", "desktops"]
-end = ["media", "tray", "clock"]
+end = ["media", "pip", "tray", "clock"]

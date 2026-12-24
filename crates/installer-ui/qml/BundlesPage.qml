@@ -9,7 +9,7 @@ Page {
     property var ticked: ({})
     readonly property var chosen: info.bundles.filter(b => ticked[b.id] && (!b.parent || ticked[b.parent])).map(b => b.id)
     title: qsTr("What will you use it for?")
-    intro: qsTr("These are downloaded during the install. You can add or remove them later, and leaving all of them out gives you a small, plain system.")
+    intro: qsTr("Gaming and Development are downloaded during the install, the rest is already here. You can add or remove all of them later; without them you get a small, plain system.")
     Component.onCompleted: {
         const t = {}
         info.bundles.forEach(b => t[b.id] = b.default)

@@ -1,0 +1,7 @@
+{
+  "id": "rices",
+  "name": "Rices",
+  "detail": "A window to switch, make and share looks for the whole desktop",
+  "default": true,
+  "packages": ["saphirre-rices"]
+}

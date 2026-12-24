@@ -1,0 +1,8 @@
+{
+  "id": "pip",
+  "name": "Pip",
+  "detail": "A pixel pet that lives in your panel and reacts to your computer",
+  "default": false,
+  "packages": ["saphirre-pip"],
+  "notes": ["Pip shows up in new panels. To add him to the one you have: log in again, right-click the panel, choose Add or Manage Widgets, then Pip."]
+}
