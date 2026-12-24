@@ -45,20 +45,19 @@ fn main() -> Result<()> {
             };
             // What came with the system first: it works without internet, whatever happens to the rest.
             let (here, online): (Vec<_>, Vec<_>) = bundles.iter().partition(|b| b.packages.iter().all(|p| packages::shipped(p).is_some()));
-            let files: Vec<String> = here.iter().flat_map(|b| &b.packages).filter_map(|p| packages::shipped(p)).collect();
-            if !files.is_empty() {
-                packages::pacman(&["-U", "--needed"], &files, noconfirm, None)?;
+            let ours: Vec<String> = here.iter().flat_map(|b| b.packages.clone()).collect();
+            if !ours.is_empty() {
+                packages::add_ours(&ours, noconfirm)?;
                 here.into_iter().try_for_each(&mut done)?;
             }
             // The others can need both. Ours go last, because they build on what gets downloaded.
             let (ours, theirs): (Vec<_>, Vec<_>) = online.iter().flat_map(|b| b.packages.clone()).partition(|p| packages::shipped(p).is_some());
             wanted.extend(theirs);
             if !wanted.is_empty() {
-                packages::update_and_add(&wanted, noconfirm, None)?;
+                packages::update_and_add(&wanted, noconfirm, false)?;
             }
-            let files: Vec<String> = ours.iter().filter_map(|p| packages::shipped(p)).collect();
-            if !files.is_empty() {
-                packages::pacman(&["-U", "--needed"], &files, noconfirm, None)?;
+            if !ours.is_empty() {
+                packages::add_ours(&ours, noconfirm)?;
             }
             online.into_iter().try_for_each(&mut done)?;
         }

@@ -461,7 +461,7 @@ pub fn install(c: &Config) -> Result<()> {
         configure(c, &st)?;
         step(3);
         chroot(&["pacman-key", "--init"])?;
-        chroot(&["pacman-key", "--populate", "archlinux"])?;
+        chroot(&["pacman-key", "--populate"])?;
         step(4);
         install_boot(c, &st)?;
         step(5);

@@ -1,7 +1,7 @@
 # Maintainer: RemArrow
 pkgname=saphirre-rices
 pkgver=0.1.0
-pkgrel=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
 pkgdesc="A window to switch, make and share rices for the Saphirre desktop"
 arch=(x86_64)
 url="https://github.com/RemArrow/saphirre-os"

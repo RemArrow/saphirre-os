@@ -30,6 +30,7 @@ rices() { # Every rice we ship is valid and readable, and can be turned into the
 start rices rices
 start scripts scripts
 start installer-screens "$ROOT/tests/installer-ui/run.sh"
+start repo "$ROOT/tests/repo.sh"
 start design python3 design/tests/check_assets.py
 failed=0
 for n in "${!pids[@]}"; do

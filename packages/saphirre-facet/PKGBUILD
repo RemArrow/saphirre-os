@@ -2,7 +2,7 @@
 # KWin with parts rewritten in Rust; the source is in facet/. The dependencies are those of Arch's kwin package.
 pkgname=saphirre-facet
 pkgver=6.8.4
-pkgrel=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
 pkgdesc="Saphirre's compositor: KWin, being ported to Rust"
 arch=(x86_64)
 url="https://github.com/RemArrow/saphirre-os"

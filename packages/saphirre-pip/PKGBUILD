@@ -1,6 +1,6 @@
 pkgname=saphirre-pip
 pkgver=1.0
-pkgrel=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
 pkgdesc="Pip, a pixel pet for the Plasma panel"
 arch=(any)
 license=(GPL-3.0-or-later)

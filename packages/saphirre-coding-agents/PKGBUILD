@@ -1,7 +1,7 @@
 # Maintainer: RemArrow
 pkgname=saphirre-coding-agents
 pkgver=0.1.0
-pkgrel=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
 pkgdesc="Fetches Claude Code from its maker the first time you start it"
 arch=(any)
 url="https://github.com/RemArrow/saphirre-os"

@@ -1,0 +1,5 @@
+post_install() {
+  # While an image is built there is no list of trusted keys yet. The installer makes it.
+  if pacman-key -l > /dev/null 2>&1; then pacman-key --populate saphirre; fi
+}
+post_upgrade() { post_install; }

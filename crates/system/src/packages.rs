@@ -1,5 +1,5 @@
 //! Running pacman so that one stalled download doesn't throw the rest away.
-use crate::channel;
+use crate::{channel, run, snapshot};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::process::Command;
@@ -50,24 +50,48 @@ pub fn shipped(package: &str) -> Option<String> {
     Some(found.path().to_string_lossy().into_owned())
 }
 
+/// Installs optional packages of ours: the newest from our server, or else the ones that came with the system.
+pub fn add_ours(packages: &[String], noconfirm: bool) -> Result<()> {
+    let listed = |p: &String| run("pacman", &["-Si", &format!("saphirre/{p}")]).is_ok();
+    if packages.iter().all(listed) && fs::read_to_string(channel::PACKAGES).is_ok_and(|l| channel::reachable(&l)) {
+        let names: Vec<String> = packages.iter().map(|p| format!("saphirre/{p}")).collect();
+        return pacman(&["-S", "--needed"], &names, noconfirm, None);
+    }
+    let files: Vec<String> = packages.iter().filter_map(|p| shipped(p)).collect();
+    pacman(&["-U", "--needed"], &files, noconfirm, None)
+}
+
 /// Update everything and add `packages`. Downloads first, and repeats that when a server
 /// stalls: pacman gives up on all files as soon as one of them does. Nothing is
-/// installed before every file is here.
-pub fn update_and_add(packages: &[String], noconfirm: bool, env: Option<&str>) -> Result<()> {
+/// installed before every file is here. `new_date`: the snapshot date was just moved, and a snapshot of the system made.
+pub fn update_and_add(packages: &[String], noconfirm: bool, new_date: bool) -> Result<()> {
+    let mut conf = fs::read_to_string("/etc/pacman.conf").context("reading pacman.conf")?;
+    // A missing server would stop everything else, too. Without a new date there is nothing new on it that has to come along.
+    let mut args: Vec<&str> = vec![];
+    if fs::read_to_string(channel::PACKAGES).is_ok_and(|l| !channel::reachable(&l)) {
+        if new_date {
+            // The compositor is built for one version of Qt. With the wrong one there is no desktop.
+            bail!("Saphirre's own packages can't be reached");
+        }
+        println!("Saphirre's own packages can't be reached right now. Going on with the others.");
+        conf = channel::without_ours(&conf);
+        fs::write(channel::OTHER_CONF, &conf)?;
+        args = vec!["--config", channel::OTHER_CONF];
+    }
     let mut tries = 0;
     retry(8, Duration::from_secs(3), || {
         tries += 1;
-        if tries <= 3 {
-            return pacman(&["-Syuw", "--needed"], packages, true, None);
+        if tries == 4 {
+            // Maybe the mirror itself is the problem. The archive has everything.
+            let (conf, list) = channel::archive_only(&conf, &fs::read_to_string(channel::MIRRORLIST)?);
+            fs::write(channel::ARCHIVE_LIST, list)?;
+            fs::write(channel::OTHER_CONF, conf)?;
+            args = vec!["--config", channel::OTHER_CONF];
         }
-        // Maybe the mirror itself is the problem. The archive has everything.
-        let (conf, list) = channel::archive_only(&fs::read_to_string("/etc/pacman.conf")?, &fs::read_to_string(channel::MIRRORLIST)?);
-        fs::write(channel::ARCHIVE_LIST, list)?;
-        fs::write(channel::ARCHIVE_CONF, conf)?;
-        pacman(&["--config", channel::ARCHIVE_CONF, "-Syuw", "--needed"], packages, true, None)
+        pacman(&[&args[..], &["-Syuw", "--needed"]].concat(), packages, true, None)
     })
     .context("the downloads did not finish")?;
-    pacman(&["-Su", "--needed"], packages, noconfirm, env)
+    pacman(&[&args[..], &["-Su", "--needed"]].concat(), packages, noconfirm, new_date.then_some(snapshot::DONE_ENV))
 }
 
 #[cfg(test)]

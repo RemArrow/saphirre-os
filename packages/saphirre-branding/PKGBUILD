@@ -1,6 +1,6 @@
 pkgname=saphirre-branding
 pkgver=1.0
-pkgrel=2
+pkgrel=${SAPHIRRE_PKGREL:-2}
 pkgdesc="Saphirre OS artwork, boot themes and Qt Quick controls"
 arch=('any')
 license=('GPL-3.0-or-later')

@@ -24,6 +24,10 @@ cat > "$WORK/mirrorlist" <<LIST
 CacheServer = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch
 Server = https://archive.archlinux.org/repos/$SNAPSHOT/\$repo/os/\$arch
 LIST
+cat > "$WORK/packages-list" <<LIST
+# Managed by saphirre-update.
+Server = https://github.com/RemArrow/saphirre-os/releases/download/packages-${SNAPSHOT//\//.}
+LIST
 
 # Runs inside the build environment, before every layer's own script.
 PRELUDE='
@@ -62,17 +66,18 @@ if [[ "$(cat "$WORK/base.key" 2>/dev/null)" != "$base_key" ]]; then
   echo "$base_key" > "$WORK/base.key"
 fi
 
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/{saphirre-{base,branding,facet,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '
     rm -rf /work/core; cp -a --reflink=auto /work/base /work/core; enter /work/core
     # The 4 says yes to replacing kwin.
-    add --ask 4 saphirre-base saphirre-branding saphirre-facet saphirre-shell paru
+    add --ask 4 saphirre-base saphirre-branding saphirre-facet saphirre-keyring saphirre-shell paru
     # Optional, and small: ticked in the installer or added later, both without internet.
     install -Dm644 -t $R/usr/share/saphirre/packages /work/repo/saphirre-{rices,pip,console,coding-agents}-*.pkg.tar.zst
     install -m644 /src/iso/pacman.conf $R/etc/pacman.conf
     install -m644 /work/mirrorlist $R/etc/pacman.d/saphirre-mirrorlist
+    install -m644 /work/packages-list $R/etc/pacman.d/saphirre-packages
     printf "[Daemon]\nTheme=saphirre\n" > $R/etc/plymouth/plymouthd.conf
     chroot $R systemctl preset-all
     ln -sfn ../run/systemd/resolve/stub-resolv.conf $R/etc/resolv.conf

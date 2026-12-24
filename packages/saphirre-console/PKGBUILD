@@ -1,7 +1,7 @@
 # Maintainer: RemArrow
 pkgname=saphirre-console
 pkgver=0.1.0
-pkgrel=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
 pkgdesc="Console mode for Saphirre OS: Steam on the whole screen, made for a controller"
 arch=(any)
 url="https://github.com/RemArrow/saphirre-os"

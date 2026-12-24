@@ -5,8 +5,8 @@
 
 Uses the disk left by "install_test.py uefi" (or alongside), without changing it. Downloads real updates.
 """
-import subprocess, sys, time
-from vm import VM
+import io, os, shutil, subprocess, sys, tarfile, time
+from vm import ROOT, VM
 from install_test import DISKS, SHOTS, boot_installed, check_system, say, vm_args
 
 NEW = sys.argv[1] if len(sys.argv) > 1 else "2026/12/22"
@@ -20,6 +20,40 @@ def channel(vm, text):
     vm.run(f"""mkdir -p /run/ch; echo '{text}' > /run/ch/stable; echo http://127.0.0.1:8099/stable > /etc/saphirre/channel
         pgrep -f 'http.server 8099' >/dev/null || (setsid python3 -m http.server 8099 --bind 127.0.0.1 -d /run/ch >/dev/null 2>&1 </dev/null &)
         for i in $(seq 20); do curl -fs http://127.0.0.1:8099/stable >/dev/null && break; sleep 0.3; done""", 20)
+
+
+def releases():
+    """Our own packages for both dates, signed with a key for this test. The newer ones contain a newer keyring package."""
+    box = ROOT / ".build/test-updates"
+    shutil.rmtree(box, ignore_errors=True)
+    (box / "work").mkdir(parents=True)
+    (box / "keyring").mkdir()
+    main = ROOT / ".build/main"
+    (box / "work/main").write_text(main.read_text() if main.exists() else str(ROOT / ".build"))
+    shutil.copytree(ROOT / ".build/repo", box / "work/repo")
+    env = os.environ | {"SAPHIRRE_WORK": str(box / "work"), "SAPHIRRE_KEYS": str(box / "keys"), "SAPHIRRE_KEYRING": str(box / "keyring"),
+                        "SAPHIRRE_RELEASES": str(box / "served")}
+    (box / "served").mkdir()
+    repo = lambda *a: subprocess.run([ROOT / "tools/repo.sh", *a], env=env, check=True, stdout=subprocess.DEVNULL)
+    repo("key")
+    repo("build", OLD)
+    old = next((box / "work/repo").glob("saphirre-keyring-*.zst"))
+    with tarfile.open(old) as a, tarfile.open(old.with_name("saphirre-keyring-99-1-any.pkg.tar.zst"), "w:zst") as b:
+        for member in a:
+            data = a.extractfile(member).read() if member.isreg() else b""
+            if member.name == ".PKGINFO":
+                data = b"\n".join(b"pkgver = 99-1" if l.startswith(b"pkgver") else l for l in data.split(b"\n"))
+            if member.name.endswith("saphirre-revoked"):
+                data += b"\n"  # something has to be different
+            member.size = len(data) if member.isreg() else 0
+            b.addfile(member, io.BytesIO(data))
+    old.unlink()
+    repo("build", NEW)
+    subprocess.run(["gpgconf", "--homedir", box / "keys", "--kill", "gpg-agent"])
+    shutil.copy(box / "keyring/saphirre.gpg", box / "served/key")
+    # A date that Arch's archive does not have.
+    (box / "served/packages-2027.12.31").symlink_to("packages-" + NEW.replace("/", "."))
+    return box / "served"
 
 
 def main():
@@ -44,12 +78,31 @@ def main():
         channel(vm, "2026/12/01")
         assert "Up to date" in vm.run("saphirre-update --check"), "would have moved backwards"
 
+        # Our own packages must come along, or there may be no desktop afterwards.
+        ours = "cat /etc/pacman.d/saphirre-packages; pacman -Q saphirre-keyring"
+        channel(vm, NEW)
+        vm.run("sed -i 's|^Server.*|Server = http://127.0.0.1:9/packages-2026.12.16|' /etc/pacman.d/saphirre-packages")
+        out = vm.run("saphirre-update --noconfirm 2>&1", 60, check=False)
+        assert "Nothing was changed" in out and vm.run(DATE) == f"Snapshot: {OLD}", out
+        # Without a new date, the rest goes on without them.
+        channel(vm, OLD)
+        out = vm.run("saphirre-update --noconfirm 2>&1", 180, check=False)
+        assert "Going on with the others" in out and "nothing to do" in out, out
+        say(vm.name, "our own packages missing: no new date, but updates still work")
+        served = vm.serve(releases())
+        vm.run(f"sed -i 's|^Server.*|Server = {served}/packages-2026.12.16|' /etc/pacman.d/saphirre-packages")
+        out = vm.run("pacman -Sy 2>&1", 120, check=False)
+        assert "unknown trust" in out or "invalid" in out or "could not be looked up" in out or "missing required" in out, "took packages with a foreign key: " + out
+        vm.run(f"curl -fsS {served}/key | pacman-key --add - && pacman-key --lsign-key 'Saphirre OS packages'", 60)
+        vm.run("pacman -Sy", 120)
+        before_ours = vm.run(ours)
+
         # An update that can't finish must leave everything as it was.
         channel(vm, "2027/12/31")
         out = vm.run("saphirre-update --noconfirm 2>&1", 180, check=False)
         assert "the update did not finish" in out, out
         vm.run("test ! -e /var/lib/pacman/db.lck")
-        assert vm.run(DATE) == f"Snapshot: {OLD}"
+        assert vm.run(DATE) == f"Snapshot: {OLD}" and vm.run(ours) == before_ours
         vm.run("pacman -Sy && pacman -Si linux-zen >/dev/null", 120)
         say(vm.name, "a failed update changes nothing")
 
@@ -59,6 +112,7 @@ def main():
         out = vm.run("saphirre-update --noconfirm 2>&1", 1200, check=False)
         assert vm.run(DATE) == f"Snapshot: {NEW}", out[-2500:]
         assert "Up to date" in vm.run("saphirre-update --check")
+        assert "saphirre-keyring 99-1" in vm.run(ours) and "packages-" + NEW.replace("/", ".") in vm.run(ours), vm.run(ours)
         assert out.count("Saved snapshot") == 1, "made more than one snapshot"
         changed = vm.run("pacman -Q | sha256sum") != before.splitlines()[1]
         assert changed, "nothing was updated"
@@ -82,6 +136,7 @@ def main():
         vm = VM(**args)
         boot_installed(vm, "uefi")
         assert vm.run("pacman -Q linux-zen; pacman -Q | sha256sum") == before, "the old packages are not back"
+        assert vm.run(ours) == before_ours, "our own packages are not back"
         assert vm.run(DATE) == f"Snapshot: {OLD}", "went back, but still points at the newer date"
         bad += check_system(vm, "uefi")
         assert not bad, "see the problems above"

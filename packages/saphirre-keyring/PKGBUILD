@@ -1,0 +1,15 @@
+# Maintainer: RemArrow
+pkgname=saphirre-keyring
+pkgver=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
+pkgdesc="The key that signs Saphirre's own packages"
+arch=(any)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(pacman)
+install=saphirre-keyring.install
+
+package() {
+  # Only the public half, made by "tools/repo.sh key".
+  install -Dm644 -t "$pkgdir/usr/share/pacman/keyrings" "$startdir"/saphirre{.gpg,-trusted,-revoked}
+}

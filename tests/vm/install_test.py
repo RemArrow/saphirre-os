@@ -129,6 +129,7 @@ def check_system(vm, scenario):
         "microcode in the boot image": ("for i in /boot/initramfs-*.img; do grep -acE 'kernel/x86/microcode/(GenuineIntel|AuthenticAMD).bin' $i | sed 's/[1-9][0-9]*/yes/'; done | sort -u", "yes"),
         "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),
         "own boot entry": (UEFI_ENTRY if scenario != "bios" else "echo 1", "1"),
+        "our key": ("pacman-key --list-keys 'Saphirre OS packages' 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "bios":

@@ -1,7 +1,7 @@
 # Built from the upstream release; Arch does not package paru. Based on the AUR recipe by its author, Morgan.
 pkgname=paru
 pkgver=2.2.1
-pkgrel=1
+pkgrel=${SAPHIRRE_PKGREL:-1}
 pkgdesc='Feature packed AUR helper'
 url='https://github.com/morganamilo/paru'
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Morganamilo/paru/archive/v$pkgver.tar.gz")
