@@ -29,7 +29,7 @@ Agreed 2026-12-23. Saphirre VROS (the headset project) is separate; nothing from
 ## Order
 1. ISO that boots and installs in a VM, running the original KWin. Done 2026-12-23
 2. Saphirre desktop: shell, rice system, default look, optional rice switcher and Pip. Done 2026-12-24
-3. Facet: KWin replaced with Rust piece by piece
+3. Facet: KWin replaced with Rust piece by piece. Ships since 2026-12-24 with the first thirteen pieces in Rust, about 3 % of the code; the rest follows next to the steps below
 4. Gaming and Dev bundles, console mode
 5. Install on the good PC, then public release. v1 = a week of coding and gaming without booting anything else; C++ may remain
 6. Plasma, then Frameworks, then the apps, as normal updates
