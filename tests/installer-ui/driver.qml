@@ -53,6 +53,16 @@ TestCase {
         verify(!byText("Install").enabled, "must confirm first")
         shot("5-install")
         click("Yes, delete everything on Samsung SSD 990 PRO 1TB")
+        verify(byText("Install").enabled)
+        // A confirmation is for one target only.
+        click("Back"); click("Back"); click("Back")
+        click("Install alongside what's there, in 215 GB of unused space")
+        click("Continue"); click("Continue"); click("Continue")
+        verify(!byText("Install").enabled, "the old confirmation must be gone")
+        click("Back"); click("Back"); click("Back"); click("Erase this disk and use all of it")
+        click("Continue"); click("Continue"); click("Continue")
+        verify(!byText("Install").enabled)
+        click("Yes, delete everything on Samsung SSD 990 PRO 1TB")
         click("Install")
         const engine = win.engineForTests
         const got = JSON.parse(engine.started)

@@ -211,8 +211,9 @@ def start_windows(args):
     time.sleep(4)
     for k in ("up", "ret"):  # up from the first entry wraps around to the last
         vm.key(k)
-    time.sleep(10)
-    vm.shot(SHOTS / "alongside-4-windows.png")
+    # The firmware says what it starts.
+    vm.wait(r'starting Boot\w+ "Windows Boot Manager"', 45)
+    say(vm.name, "the other system starts from the menu")
 
 
 def vm_args(name):

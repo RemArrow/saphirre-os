@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Cut the power at many random moments while the boot menu and snapshots change.
 
-  tests/vm/powercut_test.py [CUTS [DISK]]     default 25 uefi
+  tests/vm/powercut_test.py [--fresh] [CUTS [DISK]]     default 25 uefi
+                                                        --fresh: with the tools as last compiled
 
 Uses the disk left by "install_test.py uefi", without changing it. While the system keeps
 making and deleting snapshots, the disk is frozen at random moments. Every frozen disk must
@@ -12,8 +13,9 @@ from pathlib import Path
 from vm import VM
 from install_test import DISKS, boot_installed, say, vm_args
 
-CUTS = int(sys.argv[1]) if len(sys.argv) > 1 else 25
-BASE = sys.argv[2] if len(sys.argv) > 2 else "uefi"
+ARGS = [a for a in sys.argv[1:] if a != "--fresh"]
+CUTS = int(ARGS[0]) if ARGS else 25
+BASE = ARGS[1] if len(ARGS) > 1 else "uefi"
 PLACES = ["EFI/saphirre/limine.conf", "limine/limine.conf", "limine.conf"]  # Limine's order
 
 
@@ -75,6 +77,8 @@ def main():
     frozen = []
     with VM(**(args | {"disks": [first], "vars_file": efi_vars})) as vm:
         boot_installed(vm, "uefi")
+        if "--fresh" in sys.argv:
+            vm.load_tools()
         vm.run("""cat > /run/busy.sh <<'S'
 while :; do
   n=$(saphirre-snapshot create busy | grep -o '[0-9]*$'); echo 3 > /proc/sys/vm/drop_caches

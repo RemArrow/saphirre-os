@@ -83,6 +83,18 @@ class VM:
             if "return" in reply:
                 return reply["return"]
 
+    def load_tools(self):
+        """Use the command line tools as last compiled, instead of the ones on the disk."""
+        folder = ROOT / ".build/target/release"
+        server = subprocess.Popen([sys.executable, "-m", "http.server", "0", "--bind", "127.0.0.1", "-d", str(folder)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=os.environ | {"PYTHONUNBUFFERED": "1"})
+        try:
+            port = re.search(r"port (\d+)", server.stdout.readline())[1]
+            self.run(f"cd /usr/bin && for t in boot bundle snapshot update; do curl -fsS -o saphirre-$t http://10.0.2.2:{port}/saphirre-$t; done; sync; cd /", 60)
+        finally:
+            server.terminate()
+            server.wait()
+
     # --- serial console
     ESCAPES = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[()][A-Z0-9]|[=>])")
 

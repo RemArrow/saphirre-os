@@ -32,6 +32,7 @@ tools/check.sh                             # unit tests, lints, installer screen
 tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
 tests/vm/update_test.py                    # update across several days, then go back
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard
+tests/vm/powercut_test.py                  # cut the power at random moments; the boot menu must survive
 ```
 
 The VM tests need KVM, QEMU, edk2-ovmf and about 4 GB of free memory each. Pictures land in `out/vm-shots/`.

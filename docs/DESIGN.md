@@ -41,3 +41,13 @@ Codex: visual design, QML styling, icons, wallpapers, boot splash, docs, simpler
 - Built inside an unprivileged user namespace. No host root, no archiso.
 - Two squashfs layers. `core.sfs` is exactly the system that gets installed. `live.sfs` adds only what the live session needs (installer, live user). The live boot stacks them with overlayfs; the installer unpacks `core.sfs` alone, so nothing from the live session leaks into an install and no network is needed for the core.
 - Limine reads only FAT and ISO9660, so kernels live on the ESP. Snapshots keep the kernel they need there, stored once per unique file.
+- Replacing a file by rename is not safe against power loss on FAT. Everything on the ESP that gets replaced goes through `replace_on_fat`, and the menu is kept in every place Limine looks. `tests/vm/powercut_test.py` checks this.
+- During a restore the first menu entry starts the snapshot itself, because the system and its boot files don't match for a moment.
+- A running snapshot refuses package changes and has `/boot` read-only: the kernels there belong to the installed system.
+
+## Open before the public release
+- A signed package repository for Saphirre's own packages. Until then an installed system gets Arch updates, but not ours.
+- The update channel is a file in this repository, so `saphirre-update` can't reach it while the repository is private.
+- Compositor freeze: 6.8.2 was agreed, but the pinned Arch date ships KWin 6.8.4. Freeze Facet at what we ship.
+- Shrinking existing partitions from the installer. Alongside installs need unallocated space for now.
+- Secure Boot.

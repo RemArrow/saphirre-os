@@ -84,6 +84,9 @@ fn sync_dir(path: &Path) -> Result<()> {
 /// Put a staged file in place. Survives a power cut once this returns.
 pub fn commit(tmp: &Path, path: &Path) -> Result<()> {
     std::fs::rename(tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    // FAT keeps a file's size in the folder, and the renamed entry starts out with size
+    // zero. Saving the file fills it in, so that has to come before saving the folder.
+    std::fs::File::open(path)?.sync_all()?;
     sync_dir(path)
 }
 
