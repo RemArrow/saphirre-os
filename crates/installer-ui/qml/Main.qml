@@ -19,6 +19,7 @@ Window {
     readonly property bool busy: backend.state === "running"
     readonly property bool finished: backend.state === "done"
     readonly property Page page: pages.count ? pages.itemAt(step)?.item ?? null : null
+    onStepChanged: Qt.callLater(() => win.page?.enter())
     onClosing: close => { if (busy) close.accepted = false }
 
     Engine {

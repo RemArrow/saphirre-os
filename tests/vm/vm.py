@@ -1,5 +1,5 @@
 """Run Saphirre in a QEMU virtual machine and drive it: serial console, keyboard, mouse, screenshots."""
-import base64, gzip, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
+import atexit, base64, gzip, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +16,8 @@ class Timeout(Exception):
 
 
 class VM:
+    current = None  # the one started last
+
     def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True):
         self.name, self.dir = name, Path(tempfile.mkdtemp(prefix=f"saphirre-{name}-"))
         self.log = open(OUT / f"vm-{name}.log", "ab")
@@ -42,6 +44,8 @@ class VM:
                      "-device", "usb-storage,drive=stick,removable=on,bootindex=0"]
         self._wait_for_memory(memory)
         self.proc = subprocess.Popen(args, stdout=self.log, stderr=self.log)
+        VM.current = self
+        atexit.register(self.close)  # whatever happens, leave no virtual machine behind
         self.serial = self._connect("serial")
         self.qmp_file = self._connect("qmp").makefile("rw")
         json.loads(self.qmp_file.readline())
@@ -160,10 +164,13 @@ class VM:
             else:
                 self.key(names.get(c, c))
 
-    def click(self, x, y, width=1280, height=800):
+    def move(self, x, y, width=1280, height=800):
         pos = [{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / m)}} for a, v, m in (("x", x, width), ("y", y, height))]
         self.qmp("input-send-event", events=pos)
         time.sleep(0.1)
+
+    def click(self, x, y):
+        self.move(x, y)
         for down in (True, False):
             self.qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
             time.sleep(0.08)

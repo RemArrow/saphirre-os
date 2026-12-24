@@ -17,11 +17,11 @@ CutPanel {
         : primary ? Theme.accentText : destructive ? Theme.danger : Theme.text
 
     Accessible.ignored: true
-    color: !control.enabled ? Theme.base
+    color: !control.enabled ? (quiet ? resting : Theme.base)
         : primary ? Qt.darker(Theme.accent, held ? 1.32 : hot ? 1.1 : 1)
         : held ? Qt.darker(Theme.selected, 1.1)
         : hot ? Theme.raised : selected ? Theme.selected : resting
-    lineColor: !control.enabled ? Theme.line : destructive ? Theme.danger
+    lineColor: !control.enabled ? (quiet ? "transparent" : Theme.line) : destructive ? Theme.danger
         : held || selected || hot ? Theme.focus
         : primary ? color : quiet ? "transparent" : Theme.line
     Behavior on color {

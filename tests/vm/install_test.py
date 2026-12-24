@@ -5,7 +5,7 @@
 
 --installed skips the installation and goes on with the disk from the last run.
 """
-import json, sys, time, traceback
+import json, re, sys, time, traceback
 from pathlib import Path
 from vm import OUT, VM, Timeout, latest_iso, new_disk
 
@@ -32,7 +32,10 @@ def make_windows_like(vm):
     """A disk that already has another system and free space after it."""
     vm.run("""printf 'label: gpt\\nsize=100MiB,type=U\\nsize=4GiB,type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\\n' | sfdisk -q /dev/vda
         udevadm settle; mkfs.fat -F32 -n OTHER /dev/vda1 >/dev/null; mkfs.ntfs -q -Q -L Windows /dev/vda2
-        mkdir -p /tmp/w; mount /dev/vda1 /tmp/w; mkdir -p /tmp/w/EFI/Microsoft; echo other > /tmp/w/EFI/Microsoft/keep; umount /tmp/w""", 60)
+        mkdir -p /tmp/w; mount /dev/vda1 /tmp/w; mkdir -p /tmp/w/EFI/Microsoft/Boot
+        cp /usr/share/limine/BOOTX64.EFI /tmp/w/EFI/Microsoft/Boot/bootmgfw.efi
+        printf 'interface_branding: PRETEND WINDOWS\\n/Pretend Windows\\n    protocol: efi\\n    path: boot():/none\\n' > /tmp/w/EFI/Microsoft/Boot/limine.conf
+        umount /tmp/w; efibootmgr -q --create --disk /dev/vda --part 1 --label 'Windows Boot Manager' --loader '\\EFI\\Microsoft\\Boot\\bootmgfw.efi'""", 60)
     return vm.run("sha256sum < /dev/vda2; sha256sum < /dev/vda1", 60)
 
 
@@ -84,8 +87,9 @@ def boot_installed(vm, scenario, menu=()):
     if scenario == "encrypted":
         time.sleep(14)
         vm.shot(SHOTS / f"{vm.name}-2-password.png")
-        # US key positions typed on a German layout only differ for y, z and symbols.
-        vm.type(DISK_PASSWORD + "\n")
+        # The keys someone with a German keyboard would press: Y and Z trade places.
+        # This only works if the chosen layout is active this early.
+        vm.type(DISK_PASSWORD.translate(str.maketrans("yz", "zy")) + "\n")
     vm.wait(r"facet login: ?$", 120)
     vm.send(USER + "\n")
     vm.wait(r"(Password|Passwort): ?$", 15)
@@ -144,8 +148,9 @@ def check_system(vm, scenario):
 def snapshot_round_trip(vm_args, vm, scenario):
     """Install a package, break the system, start the automatic snapshot from the boot menu, restore it."""
     vm.run("echo before > /etc/marker; saphirre-snapshot create by hand", 90)
+    vm.run("pacman -Q tree && pacman -R --noconfirm tree", 60, check=False)
     out = vm.run("pacman -Sy --noconfirm tree", 180)
-    assert "Saved snapshot 2" in out, out
+    number = re.search(r"Saved snapshot (\d+)", out)[1]
     listed = vm.run("saphirre-snapshot list")
     assert "by hand" in listed and "before package changes" in listed, listed
     vm.run("which tree; echo after > /etc/marker; rm /usr/bin/kwin_wayland; sync")
@@ -153,13 +158,13 @@ def snapshot_round_trip(vm_args, vm, scenario):
     # Menu: Saphirre OS, backup kernel, Snapshots (folded). Open it and take the newest.
     vm = VM(**vm_args)
     boot_installed(vm, scenario, menu=[("down",), ("down",), ("ret",), ("down",), ("ret",)])
-    assert "saphirre.snapshot=2" in vm.run("cat /proc/cmdline"), "did not start the newest snapshot"
+    assert f"saphirre.snapshot={number}" in vm.run("cat /proc/cmdline"), "did not start the newest snapshot"
     assert vm.run("cat /etc/marker") == "before"
     vm.run("test -x /usr/bin/kwin_wayland; test ! -e /usr/bin/tree; touch /etc/can-write")
-    out = vm.run("saphirre-snapshot restore 2", 120)
+    out = vm.run(f"saphirre-snapshot restore {number}", 120)
     say(vm.name, out.splitlines()[-1])
     # The desktop side has to work in a snapshot too, on its throwaway overlay.
-    vm.run("systemctl is-active plasmalogin; for i in $(seq 30); do pgrep -f plasma-login-greeter && exit 0; sleep 1; done; exit 1", 45)
+    vm.run("systemctl is-active plasmalogin && timeout 40 sh -c 'until pgrep -f [p]lasma-login-greeter; do sleep 1; done'", 45)
     time.sleep(6)
     vm.shot(SHOTS / f"{vm.name}-3-snapshot.png")
     vm.close()
@@ -168,7 +173,7 @@ def snapshot_round_trip(vm_args, vm, scenario):
     assert "saphirre.snapshot=" not in vm.run("cat /proc/cmdline")
     assert vm.run("cat /etc/marker") == "before"
     vm.run("test -x /usr/bin/kwin_wayland; test ! -e /etc/can-write; test ! -e /usr/bin/tree")
-    assert "before going back to 2" in vm.run("saphirre-snapshot list")
+    assert f"before going back to {number}" in vm.run("saphirre-snapshot list")
     # Not locked, and the boot files on /boot belong to this system again.
     vm.run("pacman -Sy --noconfirm tree", 180)
     vm.run("for i in /boot/vmlinuz-*; do p=${i##*/vmlinuz-}; m=$(grep -lx $p /usr/lib/modules/*/pkgbase); cmp $i ${m%pkgbase}vmlinuz || exit 1; done")
@@ -195,6 +200,18 @@ def scenario(name, bundles=(), installed=False):
     check_installed(name, args)
 
 
+def start_windows(args):
+    """Pick the other system, the last entry in the menu. It is a stand-in that shows PRETEND WINDOWS."""
+    VM.current.run("grep -A2 '^/Windows Boot Manager' /boot/EFI/saphirre/limine.conf; sync")
+    VM.current.close()
+    vm = VM(**args)
+    time.sleep(4)
+    for k in ("up", "ret"):  # up from the first entry wraps around to the last
+        vm.key(k)
+    time.sleep(10)
+    vm.shot(SHOTS / "alongside-4-windows.png")
+
+
 def vm_args(name):
     return dict(name=name, disks=[DISKS / f"{name}.qcow2"], uefi=name != "bios", vars_file=DISKS / f"{name}-vars.fd")
 
@@ -210,15 +227,17 @@ def check_installed(name, args):
         vm = snapshot_round_trip(args, vm, name)
         say(name, "snapshot saved, booted and restored")
         bad += check_system(vm, name)
+        if name == "alongside":
+            start_windows(args)
         assert not bad, "see the problems above"
     except BaseException:
         try:
-            vm.shot(SHOTS / f"{name}-failure.png")
+            VM.current.shot(SHOTS / f"{name}-failure.png")
         except Exception:
             pass
         raise
     finally:
-        vm.close()
+        VM.current.close()
 
 
 if __name__ == "__main__":

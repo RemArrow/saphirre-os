@@ -42,6 +42,7 @@ TestCase {
         shot("2-disk-encrypted")
         verify(byText("Continue").enabled); click("Continue")
         verify(!byText("Continue").enabled)
+        verify(field("Your name").activeFocus, "a new page must take the keyboard")
         type("Your name", "Zoe Example"); compare(field("Username").text, "zoe")
         type("Password", "pw1"); type("Repeat the password", "pw")
         verify(!byText("Continue").enabled)

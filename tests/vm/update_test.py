@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Update an installed system to a newer tested date, then go back.
+
+  tests/vm/update_test.py [DATE [DISK]]     default 2026/12/22 uefi
+
+Uses the disk left by "install_test.py uefi" (or alongside), without changing it. Downloads real updates.
+"""
+import subprocess, sys, time
+from vm import VM
+from install_test import DISKS, SHOTS, boot_installed, check_system, say, vm_args
+
+NEW = sys.argv[1] if len(sys.argv) > 1 else "2026/12/22"
+BASE = sys.argv[2] if len(sys.argv) > 2 else "uefi"
+OLD = "2026/12/16"
+DATE = "grep -o 'Snapshot: .*' /etc/pacman.d/saphirre-mirrorlist"
+
+
+def channel(vm, text):
+    """Pretend the update channel says this."""
+    vm.run(f"""mkdir -p /run/ch; echo '{text}' > /run/ch/stable; echo http://127.0.0.1:8099/stable > /etc/saphirre/channel
+        pgrep -f 'http.server 8099' >/dev/null || (setsid python3 -m http.server 8099 --bind 127.0.0.1 -d /run/ch >/dev/null 2>&1 </dev/null &)
+        for i in $(seq 20); do curl -fs http://127.0.0.1:8099/stable >/dev/null && break; sleep 0.3; done""", 20)
+
+
+def main():
+    args = vm_args(BASE) | {"name": "update"}
+    disk, efi_vars = DISKS / "update.qcow2", DISKS / "update-vars.fd"
+    disk.unlink(missing_ok=True)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", str(args["disks"][0]), "-F", "qcow2", str(disk)], check=True)
+    efi_vars.write_bytes(args["vars_file"].read_bytes())
+    args |= {"disks": [disk], "vars_file": efi_vars}
+
+    vm = VM(**args)
+    try:
+        boot_installed(vm, "uefi")
+        channel(vm, "<html>not a date")
+        assert "not a snapshot date" in vm.run("saphirre-update --check 2>&1", 30, check=False)
+        channel(vm, "2026/12/01")
+        assert "Up to date" in vm.run("saphirre-update --check"), "would have moved backwards"
+
+        # An update that can't finish must leave everything as it was.
+        channel(vm, "2027/12/31")
+        out = vm.run("saphirre-update --noconfirm 2>&1", 180, check=False)
+        assert "the update did not finish" in out, out
+        assert vm.run(DATE) == f"Snapshot: {OLD}"
+        vm.run("pacman -Sy && pacman -Si linux-zen >/dev/null", 120)
+        say(vm.name, "a failed update changes nothing")
+
+        channel(vm, NEW)
+        assert f"{OLD} to {NEW}" in vm.run("saphirre-update --check")
+        before, started = vm.run("pacman -Q linux-zen; pacman -Q | sha256sum"), time.time()
+        out = vm.run("saphirre-update --noconfirm 2>&1", 1200, check=False)
+        assert vm.run(DATE) == f"Snapshot: {NEW}", out[-2500:]
+        assert "Up to date" in vm.run("saphirre-update --check")
+        assert out.count("Saved snapshot") == 1, "made more than one snapshot"
+        changed = vm.run("pacman -Q | sha256sum") != before.splitlines()[1]
+        assert changed, "nothing was updated"
+        say(vm.name, f"updated in {time.time() - started:.0f}s; {before.splitlines()[0]} -> {vm.run('pacman -Q linux-zen')}")
+        vm.run("sync")
+        vm.close()
+
+        vm = VM(**args)
+        boot_installed(vm, "uefi")
+        bad = check_system(vm, "uefi")
+        say(vm.name, "the updated system starts, kernel " + vm.run("uname -r"))
+        time.sleep(8)
+        vm.shot(SHOTS / "update-1-login.png")
+        vm.close()
+
+        vm = VM(**args)
+        boot_installed(vm, "uefi", menu=[("down",), ("down",), ("ret",), ("down",), ("ret",)])
+        number = vm.run("grep -o 'saphirre.snapshot=[0-9]*' /proc/cmdline | cut -d= -f2")
+        vm.run(f"saphirre-snapshot restore {number}", 120)
+        vm.close()
+        vm = VM(**args)
+        boot_installed(vm, "uefi")
+        assert vm.run("pacman -Q linux-zen; pacman -Q | sha256sum") == before, "the old packages are not back"
+        assert vm.run(DATE) == f"Snapshot: {OLD}", "went back, but still points at the newer date"
+        bad += check_system(vm, "uefi")
+        assert not bad, "see the problems above"
+        say(vm.name, "PASS")
+    finally:
+        VM.current.close()
+
+
+main()

@@ -1,13 +1,47 @@
 # Saphirre OS
 
-An Arch-based desktop OS for development and gaming, built to be riced. Early development: nothing here is ready to install on a real machine yet.
+An Arch-based desktop OS for development and gaming, built to be riced.
+
+**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. The desktop is still KDE Plasma with Saphirre's look; Saphirre's own shell comes next.
+
+## What works
+
+- Live desktop with a graphical installer, on UEFI and older BIOS machines
+- Erase a disk, use its unallocated space next to another system (UEFI only), or pick partitions yourself; optional disk encryption
+- A snapshot before every package change. Pick one in the boot menu to start it, then run `sudo saphirre-snapshot restore ID` to keep it
+- Updates that follow a tested date of the Arch archive: `sudo saphirre-update`
+- Optional software sets: `saphirre-bundle list`
+
+Installing next to another system needs 30 GB that no partition uses yet. The installer does not shrink partitions; do that first, for example in Windows' Disk Management.
+Secure Boot has to be off.
+
+## Build it
+
+Needs any Linux with `unshare`, `curl`, `zstd`, about 25 GB of disk space, and subuids for your user. No root.
+
+```sh
+tools/setup-builder.sh      # once: an Arch build environment in .build/
+tools/build-packages.sh     # Saphirre's own packages
+tools/build-iso.sh          # out/saphirre-DATE-x86_64.iso   (--release: smaller, slower)
+```
+
+## Test it
+
+```sh
+tools/check.sh                             # unit tests, lints, installer screens
+tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
+tests/vm/update_test.py                    # update across several days, then go back
+tests/vm/gui_test.py                       # install through the window with mouse and keyboard
+```
+
+The VM tests need KVM, QEMU, edk2-ovmf and about 4 GB of free memory each. Pictures land in `out/vm-shots/`.
+
+## Where things are
 
 - `docs/DESIGN.md`: what was decided and why
-- `iso/`: ISO definition and the pinned Arch snapshot date
+- `iso/`: package lists and the pinned Arch date; `channel/stable`: the date updates move to
 - `packages/`: Saphirre's own packages
-- `crates/`: Rust code (installer, snapshots, updates, and later the KDE port)
-- `qml/`: shared interface components
-- `design/`: palette, logo, wallpapers, boot splash
-- `tools/`: build and test scripts (no root needed)
+- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `installer`; `installer-ui`)
+- `qml/`, `design/`: shared interface components, palette, logo, wallpapers, boot splash
 
 License: GPL-3.0-or-later. Saphirre OS is not affiliated with Arch Linux or KDE.

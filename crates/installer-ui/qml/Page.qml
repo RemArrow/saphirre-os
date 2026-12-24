@@ -11,6 +11,9 @@ ColumnLayout {
     default property alias content: body.data
     spacing: 4 * Theme.space
 
+    /// Puts the keyboard on the first control, so people can start typing right away.
+    function enter() { body.nextItemInFocusChain(true)?.forceActiveFocus(Qt.TabFocusReason) }
+
     Text {
         text: page.title
         color: Theme.text
