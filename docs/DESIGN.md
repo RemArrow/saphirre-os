@@ -29,8 +29,8 @@ Agreed 2026-12-23. Saphirre VROS (the headset project) is separate; nothing from
 ## Order
 1. ISO that boots and installs in a VM, running the original KWin. Done 2026-12-23
 2. Saphirre desktop: shell, rice system, default look, optional rice switcher and Pip. Done 2026-12-24
-3. Facet: KWin replaced with Rust piece by piece. Ships since 2026-12-24 with the first thirteen pieces in Rust, about 3 % of the code; the rest follows next to the steps below
-4. Gaming and Dev bundles, console mode
+3. Facet: KWin replaced with Rust piece by piece. Ships since 2026-12-24; the rest follows next to the steps below
+4. Gaming and Dev bundles, console mode, signed updates of our own packages, guide. Done 2026-12-24
 5. Install on the good PC, then public release. v1 = a week of coding and gaming without booting anything else; C++ may remain
 6. Plasma, then Frameworks, then the apps, as normal updates
 
@@ -57,15 +57,32 @@ Codex: visual design, QML styling, icons, wallpapers, boot splash, docs, simpler
 - `facet/` is KWin's source. The commit "Import KWin 6.8.4, unchanged" is the original, so `git diff` from there shows everything we changed. 6.8.2 was agreed; 6.8.4 is what the pinned Arch date ships, with two more rounds of fixes.
 - `facet/rust` is a Cargo workspace without outside dependencies. The crates that decide something contain no unsafe code. `ffi` is the border: C functions, declared for C++ in `ffi/include/facet`. It becomes a static library inside `libkwin.so`, and inside `kwin_wayland` for the effects. Nobody else can call it.
 - A piece is ported by moving its logic to Rust and leaving the C++ class as a thin shell with the same functions. Everything around it, and KWin's own tests, stay as they are.
-- In Rust so far: regions, colors and brightness curves, turned displays, mouse pointer files, frame timing, gestures, window placement, snapping, which window is above which, keeping windows on screen, the pointer's barriers between displays, the default mode and scale of displays, the window parts that bending effects move, and the physics of wobbly windows. That replaces about 6,700 of KWin's 250,000 lines. The port goes on next to the later steps, piece by piece, and v1 will still contain C++.
+- In Rust so far: regions, colours, brightness curves and the whole colour pipeline, turned displays, mouse pointer files, frame timing, gestures, window placement, snapping, which window is above which, the order of Alt+Tab, virtual desktops and the way between them, the layout of the overview, tiles, keeping windows on screen, screen edges and hot corners, the pointer's barriers between displays, the default mode and scale of displays, bounce, slow, sticky and mouse keys, the window parts that bending effects move, and the physics of wobbly windows. That replaces about 9,500 of KWin's 250,000 lines with 5,200 lines of Rust and 1,300 of C++ around them. The port goes on next to the later steps, piece by piece, and v1 will still contain C++.
+- Headers that effects are compiled against keep their classes exactly as they are, so effects made for Arch's KWin work with ours.
 - Every piece is checked in three ways: its own unit tests, KWin's unchanged tests (`tools/facet.sh test`; it leaves out five that want input devices or a pretend graphics card), and `tests/facet/compare.sh`, which runs the original C++ next to ours on random input. Where ours differs on purpose, the comparison says so at the top.
-- Mistakes of KWin's found and fixed on the way: a slide whose client gives no offset used whatever was in memory, which could leave a popup stuck; a swipe that ends as a pinch is cancelled; a pinch that never moved no longer triggers something; barriers between displays forget old pressure; window rules that go in a circle no longer hang; displays with only interlaced modes no longer crash. Worth offering to KDE.
+- Mistakes of KWin's found and fixed on the way: a slide whose client gives no offset used whatever was in memory, which could leave a popup stuck; a swipe that ends as a pinch is cancelled; a pinch that never moved no longer triggers something; barriers between displays forget old pressure; window rules that go in a circle no longer hang; displays with only interlaced modes no longer crash; neither do tiles whose smallest size is more than half the screen. Worth offering to KDE.
 - The package is `saphirre-facet`. It replaces Arch's `kwin` and installs the same files, except for two private headers whose contents are Rust now.
 
+## How updates work
+- One line in `channel/stable` is the date everybody follows, for example `2026/12/16`. `saphirre-update` reads it from GitHub, saves a snapshot, points pacman at Arch's archive of that day and at our release `packages-2026.12.16`, and updates. If that fails, both point at the old day again. `-2` after a date means that only our own packages changed.
+- Our packages are signed with one key, made on the maintainer's computer and never uploaded. Its public half is the package `saphirre-keyring`. pacman takes nothing of ours without that signature.
+- The compositor is built for one version of Qt, so a new date is refused while our packages for it can't be reached. Without a new date, Arch's packages still update.
+- pacman refuses to install anything while it misses one of its lists. The image therefore ships all of them, ours signed, and adding a bundle right after the installation needs no refresh.
+- `tools/advance.sh` moves the date: it builds everything for the new day and runs every check, and publishes only after a person has looked at the pictures. `docs/RELEASING.md` has the steps.
+
+## How the bundles and console mode work
+- A bundle is a list of packages, installed by the installer or later by `saphirre-bundle`. The installer also adds the driver that the graphics card needs.
+- Console mode is a second session for the login screen: gamescope runs Steam's controller interface alone on the screen. `saphirre-session` switches between it and the desktop, and Steam's own "Switch to Desktop" calls the same command.
+- When console mode ends within a minute twice in a row, the session gives up on it and shows the desktop with a message.
+
+## What the installer leaves alone
+It uses free space or a whole disk, and does not shrink partitions. We tried: when `ntfsresize` was interrupted at a random moment, half of the Windows partitions could not be opened any more without a repair from Windows, and it can't handle BitLocker at all. The installer explains how to make room with Windows' own tool, which can do both.
+
 ## Open before the public release
-- A signed package repository for Saphirre's own packages. Until then an installed system gets Arch updates, but not ours.
-- Updates for the optional packages in `/usr/share/saphirre/packages` also need that repository.
-- The update channel is a file in this repository, so `saphirre-update` can't reach it while the repository is private.
-- Facet has to be rebuilt whenever the pinned Arch date moves to a new Qt or KDE Frameworks.
-- Shrinking existing partitions from the installer. Alongside installs need unallocated space for now.
+- The repository has to be public. Until then `saphirre-update` reaches neither the channel nor our packages.
+- The first `packages-DATE` release, and an image next to it.
+- A week on the good PC (step 5).
+
+## Later
 - Secure Boot.
+- Our own mirror instead of Arch's archive, if there are real users.
