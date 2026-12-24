@@ -89,7 +89,7 @@ def main():
         until("Steam's window", "pgrep -f steamwebhelper >/dev/null && echo yes", 600)
         time.sleep(45)
         shot("4-steam")
-        print(vm.run(f"grep -iE 'error|warn|selecting|mode' /home/{USER}/.local/state/saphirre/console.log | head -30", check=False))
+        print(vm.run(f"grep -aiE 'error|warn|selecting|mode' /home/{USER}/.local/state/saphirre/console.log | head -30", check=False))
 
         # Steam's "Switch to Desktop".
         user("steamos-session-select plasma", 60)
