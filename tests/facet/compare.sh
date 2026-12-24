@@ -204,6 +204,17 @@ case $name in
     sed -i '/^Q_DECLARE_METATYPE(std::/d' "$out/original/effect/globals.h" # once is enough
     # Here the original looks at a text that it has already given back.
     sed -i 's/m_chipset = tokens.at(3).mid(1, -1);/const QByteArray kept = tokens.at(3).mid(1, -1); m_chipset = kept;/' "$out/original/opengl/glplatform.cpp" ;;
+  motion)
+    old="effect/timeline.cpp shakedetector.cpp" new="core/rect.cpp core/region.cpp" here="timeline.cpp shakedetector.cpp"
+    git -C "$ROOT" archive "$original:facet/src" effect/timeline.cpp effect/timeline.h plugins/zoom/zoom.cpp | tar -x -C "$out/original"
+    git -C "$ROOT" archive "$original:facet/src/plugins/shakecursor" shakedetector.cpp shakedetector.h | tar -x -C "$out/original"
+    command cp -f "$ours"/effect/timeline.cpp "$ours"/plugins/shakecursor/shakedetector.{cpp,h} "$out"
+    # Without the functions that ask a display for the time.
+    sed -i '/(const RenderView \*view)$/,/^}/d; /#include "\(core\/renderdevice\|scene\/scene\)\.h"/d' "$out/original/effect/timeline.cpp" "$out/timeline.cpp"
+    # All that a shaken pointer needs to know about events, once for each side.
+    printf '#include <QPointF>\n#include <chrono>\nnamespace KWin {\nstruct PointerMotionEvent { QPointF position; std::chrono::microseconds timestamp; };\n}\n' > "$out/input_event.h"
+    sed -n '/^void ZoomEffect::prePaintScreen/,/^}/p' "$out/original/plugins/zoom/zoom.cpp" > "$out/zoom-old.inc"
+    sed -n '/^void ZoomEffect::prePaintScreen/,/^}/p' "$ours/plugins/zoom/zoom.cpp" > "$out/zoom-new.inc" ;;
   *) die "nothing to compare for $name, only for: $pieces" ;;
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet

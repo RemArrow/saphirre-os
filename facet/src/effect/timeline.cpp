@@ -6,6 +6,7 @@
 
 #include "effect/timeline.h"
 #include "core/renderdevice.h"
+#include "facet/motion.h"
 #include "scene/scene.h"
 
 using namespace std::chrono_literals;
@@ -24,31 +25,10 @@ void AnimationClock::reset()
 
 std::chrono::milliseconds AnimationClock::tick(std::chrono::nanoseconds timestamp, uint refreshRate)
 {
-    std::chrono::milliseconds delta = std::chrono::milliseconds::zero();
-    if (m_lastTimestamp) {
-        if (timestamp < m_lastTimestamp) {
-            return 0ms;
-        }
-        delta = std::chrono::duration_cast<std::chrono::milliseconds>(timestamp - *m_lastTimestamp);
-        if (delta == 0ms) {
-            // don't progress with a difference of 0ms, or it'll round away everything
-            return 0ms;
-        }
-    }
-
-    // Prevent the delta time from getting too big to minimize stuttering. If we have missed a frame,
-    // that is not good. But, breaking a smooth motion is worse than showing a frame for more than one
-    // vblank interval.
-    if (refreshRate) {
-        const uint minRefreshRate = std::min(refreshRate, 60000u);
-        const auto maximumDeltaTime = std::chrono::milliseconds(1000000) / minRefreshRate;
-        delta = std::min(delta, maximumDeltaTime);
-    }
-
-    Q_ASSERT(delta >= std::chrono::milliseconds::zero());
-    m_lastTimestamp = timestamp;
-
-    return delta;
+    Facet::Clock clock{m_lastTimestamp.value_or(0ns).count(), m_lastTimestamp.has_value()};
+    const auto delta = Facet::facet_clock_tick(clock, timestamp.count(), refreshRate);
+    m_lastTimestamp = std::chrono::nanoseconds(clock.last);
+    return std::chrono::milliseconds(delta);
 }
 
 std::chrono::milliseconds AnimationClock::tick(const RenderView *view)
@@ -59,23 +39,15 @@ std::chrono::milliseconds AnimationClock::tick(const RenderView *view)
 class Q_DECL_HIDDEN TimeLine::Data : public QSharedData
 {
 public:
-    AnimationClock clock;
-    std::chrono::milliseconds duration;
-    Direction direction;
+    Facet::Timeline time;
     QEasingCurve easingCurve;
-
-    std::chrono::milliseconds elapsed = std::chrono::milliseconds::zero();
-    bool done = false;
-    RedirectMode sourceRedirectMode = RedirectMode::Relaxed;
-    RedirectMode targetRedirectMode = RedirectMode::Strict;
 };
 
 TimeLine::TimeLine(std::chrono::milliseconds duration, Direction direction)
     : d(new Data)
 {
     Q_ASSERT(duration > std::chrono::milliseconds::zero());
-    d->duration = duration;
-    d->direction = direction;
+    d->time = {.duration = duration.count(), .backward = direction == Backward};
 }
 
 TimeLine::TimeLine(const TimeLine &other)
@@ -87,28 +59,17 @@ TimeLine::~TimeLine() = default;
 
 qreal TimeLine::progress() const
 {
-    return static_cast<qreal>(d->elapsed.count()) / d->duration.count();
+    return qreal(d->time.elapsed) / d->time.duration;
 }
 
 qreal TimeLine::value() const
 {
-    const qreal t = progress();
-    return d->easingCurve.valueForProgress(
-        d->direction == Backward ? 1.0 - t : t);
+    return d->easingCurve.valueForProgress(Facet::facet_timeline_position(d->time));
 }
 
 void TimeLine::advance(std::chrono::nanoseconds timestamp, uint refreshRate)
 {
-    if (d->done) {
-        return;
-    }
-
-    d->elapsed += d->clock.tick(timestamp, refreshRate);
-    if (d->elapsed >= d->duration) {
-        d->elapsed = d->duration;
-        d->done = true;
-        d->clock.reset();
-    }
+    Facet::facet_timeline_advance(d->time, timestamp.count(), refreshRate);
 }
 
 void TimeLine::advance(const RenderView *view)
@@ -118,77 +79,39 @@ void TimeLine::advance(const RenderView *view)
 
 std::chrono::milliseconds TimeLine::elapsed() const
 {
-    return d->elapsed;
+    return std::chrono::milliseconds(d->time.elapsed);
 }
 
 void TimeLine::setElapsed(std::chrono::milliseconds elapsed)
 {
     Q_ASSERT(elapsed >= std::chrono::milliseconds::zero());
-    if (elapsed == d->elapsed) {
-        return;
-    }
-
-    reset();
-
-    d->elapsed = elapsed;
-
-    if (d->elapsed >= d->duration) {
-        d->elapsed = d->duration;
-        d->done = true;
-        d->clock.reset();
-    }
+    Facet::facet_timeline_set_elapsed(d->time, elapsed.count());
 }
 
 std::chrono::milliseconds TimeLine::duration() const
 {
-    return d->duration;
+    return std::chrono::milliseconds(d->time.duration);
 }
 
 void TimeLine::setDuration(std::chrono::milliseconds duration)
 {
     Q_ASSERT(duration > std::chrono::milliseconds::zero());
-    if (duration == d->duration) {
-        return;
-    }
-    d->elapsed = std::chrono::milliseconds(qRound(progress() * duration.count()));
-    d->duration = duration;
-    if (d->elapsed == d->duration) {
-        d->done = true;
-        d->clock.reset();
-    }
+    Facet::facet_timeline_set_duration(d->time, duration.count());
 }
 
 TimeLine::Direction TimeLine::direction() const
 {
-    return d->direction;
+    return d->time.backward ? Backward : Forward;
 }
 
 void TimeLine::setDirection(TimeLine::Direction direction)
 {
-    if (d->direction == direction) {
-        return;
-    }
-
-    d->direction = direction;
-
-    if (d->elapsed > std::chrono::milliseconds::zero()
-        || d->sourceRedirectMode == RedirectMode::Strict) {
-        d->elapsed = d->duration - d->elapsed;
-    }
-
-    if (d->done && d->targetRedirectMode == RedirectMode::Relaxed) {
-        d->done = false;
-    }
-
-    if (d->elapsed >= d->duration) {
-        d->done = true;
-        d->clock.reset();
-    }
+    Facet::facet_timeline_set_direction(d->time, direction == Backward);
 }
 
 void TimeLine::toggleDirection()
 {
-    setDirection(d->direction == Forward ? Backward : Forward);
+    setDirection(d->time.backward ? Forward : Backward);
 }
 
 QEasingCurve TimeLine::easingCurve() const
@@ -208,40 +131,37 @@ void TimeLine::setEasingCurve(QEasingCurve::Type type)
 
 bool TimeLine::running() const
 {
-    return d->elapsed != std::chrono::milliseconds::zero()
-        && d->elapsed != d->duration;
+    return d->time.elapsed != 0 && d->time.elapsed != d->time.duration;
 }
 
 bool TimeLine::done() const
 {
-    return d->done;
+    return d->time.done;
 }
 
 void TimeLine::reset()
 {
-    d->clock.reset();
-    d->elapsed = std::chrono::milliseconds::zero();
-    d->done = false;
+    Facet::facet_timeline_reset(d->time);
 }
 
 TimeLine::RedirectMode TimeLine::sourceRedirectMode() const
 {
-    return d->sourceRedirectMode;
+    return d->time.strictSource ? RedirectMode::Strict : RedirectMode::Relaxed;
 }
 
 void TimeLine::setSourceRedirectMode(RedirectMode mode)
 {
-    d->sourceRedirectMode = mode;
+    d->time.strictSource = mode == RedirectMode::Strict;
 }
 
 TimeLine::RedirectMode TimeLine::targetRedirectMode() const
 {
-    return d->targetRedirectMode;
+    return d->time.strictTarget ? RedirectMode::Strict : RedirectMode::Relaxed;
 }
 
 void TimeLine::setTargetRedirectMode(RedirectMode mode)
 {
-    d->targetRedirectMode = mode;
+    d->time.strictTarget = mode == RedirectMode::Strict;
 }
 
 TimeLine &TimeLine::operator=(const TimeLine &other)

@@ -11,6 +11,7 @@ mod effects;
 mod gestures;
 mod gpu;
 mod keys;
+mod motion;
 mod placement;
 mod pipeline;
 mod policy;

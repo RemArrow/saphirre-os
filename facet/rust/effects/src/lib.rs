@@ -4,5 +4,10 @@
 //! What makes effects move.
 #![forbid(unsafe_code)]
 pub mod expo;
+pub mod shake;
+#[cfg(test)]
+mod tests;
+pub mod time;
 mod wobble;
+pub mod zoom;
 pub use wobble::{Settings, Sheet};

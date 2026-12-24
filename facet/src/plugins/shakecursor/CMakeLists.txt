@@ -12,6 +12,7 @@ kconfig_add_kcfg_files(shakecursor
 
 target_link_libraries(shakecursor PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
 )

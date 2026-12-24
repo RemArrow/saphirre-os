@@ -6,15 +6,19 @@
 
 #pragma once
 
-#include <QPointF>
+#include <QtTypes>
 
 #include <chrono>
-#include <deque>
+#include <memory>
 
 namespace KWin
 {
 
 struct PointerMotionEvent;
+namespace Facet
+{
+struct Shake;
+}
 
 /**
  * The ShakeDetector type provides a way to detect pointer shake gestures.
@@ -38,13 +42,7 @@ public:
     void setSensitivity(qreal sensitivity);
 
 private:
-    struct HistoryItem
-    {
-        QPointF position;
-        std::chrono::microseconds timestamp;
-    };
-
-    std::deque<HistoryItem> m_history;
+    const std::unique_ptr<Facet::Shake, void (*)(Facet::Shake *)> m_shake;
     std::chrono::milliseconds m_interval = std::chrono::milliseconds(1000);
     qreal m_sensitivity = 4;
 };

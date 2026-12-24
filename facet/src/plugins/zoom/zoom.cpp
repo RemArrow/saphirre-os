@@ -14,6 +14,7 @@
 #include "core/renderviewport.h"
 #include "cursor.h"
 #include "effect/effecthandler.h"
+#include "facet/motion.h"
 #include "focustracker.h"
 #include "opengl/glutils.h"
 #include "textcarettracker.h"
@@ -208,12 +209,8 @@ void ZoomEffect::prePaintScreen(ScreenPrePaintData &data)
     if (m_zoom != m_targetZoom) {
         const int time = m_clock.tick(data.view).count();
 
-        const float zoomDist = std::abs(m_targetZoom - m_sourceZoom);
-        if (m_targetZoom > m_zoom) {
-            m_zoom = std::min(m_zoom + ((zoomDist * time) / animationTime(std::chrono::milliseconds(int(150 * m_zoomFactor))).count()), m_targetZoom);
-        } else {
-            m_zoom = std::max(m_zoom - ((zoomDist * time) / animationTime(std::chrono::milliseconds(int(150 * m_zoomFactor))).count()), m_targetZoom);
-        }
+        const auto total = animationTime(std::chrono::milliseconds(int(150 * m_zoomFactor)));
+        m_zoom = Facet::facet_zoom_step(m_zoom, m_targetZoom, m_sourceZoom, time, total.count());
     }
 
     if (m_zoom == 1.0) {
@@ -241,76 +238,31 @@ void ZoomEffect::prePaintScreen(ScreenPrePaintData &data)
     }
 
     // mouse-tracking allows navigation of the zoom-area using the mouse.
-    switch (m_mouseTracking) {
-    case MouseTrackingProportional:
-        m_xTranslation = -int(trackPoint.x() * (m_zoom - 1.0));
-        m_yTranslation = -int(trackPoint.y() * (m_zoom - 1.0));
-        m_prevPoint = m_cursorPoint;
-        break;
-    case MouseTrackingCentered:
-        m_prevPoint = m_cursorPoint;
-        m_xTranslation = std::min(0, std::max(int(screenSize.width() - screenSize.width() * m_zoom), int(screenSize.width() / 2 - trackPoint.x() * m_zoom)));
-        m_yTranslation = std::min(0, std::max(int(screenSize.height() - screenSize.height() * m_zoom), int(screenSize.height() / 2 - trackPoint.y() * m_zoom)));
-        break;
-    case MouseTrackingCenteredStrict:
-        m_prevPoint = m_cursorPoint;
-        m_xTranslation = int(screenSize.width() / 2 - trackPoint.x() * m_zoom);
-        m_yTranslation = int(screenSize.height() / 2 - trackPoint.y() * m_zoom);
-        break;
-    case MouseTrackingDisabled:
-        m_xTranslation = std::min(0, std::max(int(screenSize.width() - screenSize.width() * m_zoom), int(screenSize.width() / 2 - m_prevPoint.x() * m_zoom)));
-        m_yTranslation = std::min(0, std::max(int(screenSize.height() - screenSize.height() * m_zoom), int(screenSize.height() / 2 - m_prevPoint.y() * m_zoom)));
-        break;
-    case MouseTrackingPush: {
-        if (m_zoom != m_prevZoom && m_zoom > 1.0) {
-            // zoom towards the pointer by keeping it at the same place on the screen
-            const QPoint anchor = trackPoint + (m_prevPoint - trackPoint) * ((m_prevZoom - 1.0) / (m_zoom - 1.0));
-            m_prevPoint.setX(std::clamp(anchor.x(), 0, screenSize.width()));
-            m_prevPoint.setY(std::clamp(anchor.y(), 0, screenSize.height()));
-        }
-        m_prevZoom = m_zoom;
-
-        // touching an edge of the screen moves the zoom-area in that direction.
-        const int x = trackPoint.x() * m_zoom - m_prevPoint.x() * (m_zoom - 1.0);
-        const int y = trackPoint.y() * m_zoom - m_prevPoint.y() * (m_zoom - 1.0);
-        const int threshold = 4;
-        const RectF currScreen = effects->screenAt(QPoint(x, y))->geometry();
-
-        // bounds of the screen the cursor's on
-        const int screenTop = currScreen.top();
-        const int screenLeft = currScreen.left();
-        const int screenRight = currScreen.right();
-        const int screenBottom = currScreen.bottom();
-        
-        // figure out whether we have adjacent displays in all 4 directions
+    QPoint translation;
+    if (m_mouseTracking == MouseTrackingPush) {
+        Facet::Push push{m_prevZoom, m_prevPoint, QPoint(m_xMove, m_yMove)};
+        const QPoint at = Facet::facet_zoom_aim(push, m_zoom, trackPoint, screenSize);
+        const Rect screen = effects->screenAt(at)->geometry();
         // We pan within the screen in directions where there are no adjacent screens.
-        const bool adjacentLeft = screenExistsAt(QPoint(screenLeft - 1, y));
-        const bool adjacentRight = screenExistsAt(QPoint(screenRight + 1, y));
-        const bool adjacentTop = screenExistsAt(QPoint(x, screenTop - 1));
-        const bool adjacentBottom = screenExistsAt(QPoint(x, screenBottom + 1));
-
-        m_xMove = m_yMove = 0;
-        if (x < screenLeft + threshold && !adjacentLeft) {
-            m_xMove = (x - threshold - screenLeft) / m_zoom;
-        } else if (x > screenRight - threshold && !adjacentRight) {
-            m_xMove = (x + threshold - screenRight) / m_zoom;
+        const Facet::Neighbours neighbours{
+            .left = screenExistsAt(QPoint(screen.left() - 1, at.y())),
+            .top = screenExistsAt(QPoint(at.x(), screen.top() - 1)),
+            .right = screenExistsAt(QPoint(screen.right() + 1, at.y())),
+            .bottom = screenExistsAt(QPoint(at.x(), screen.bottom() + 1)),
+        };
+        translation = Facet::facet_zoom_push(push, at, screen, neighbours);
+        m_prevZoom = push.zoom;
+        m_prevPoint = push.fixed;
+        m_xMove = push.movement.x();
+        m_yMove = push.movement.y();
+    } else {
+        translation = Facet::facet_zoom_translation(m_mouseTracking, m_zoom, m_mouseTracking == MouseTrackingDisabled ? m_prevPoint : trackPoint, screenSize);
+        if (m_mouseTracking != MouseTrackingDisabled) {
+            m_prevPoint = m_cursorPoint;
         }
-        if (y < screenTop + threshold && !adjacentTop) {
-            m_yMove = (y - threshold - screenTop) / m_zoom;
-        } else if (y > screenBottom - threshold && !adjacentBottom) {
-            m_yMove = (y + threshold - screenBottom) / m_zoom;
-        }
-        if (m_xMove) {
-            m_prevPoint.setX(m_prevPoint.x() + m_xMove);
-        }
-        if (m_yMove) {
-            m_prevPoint.setY(m_prevPoint.y() + m_yMove);
-        }
-        m_xTranslation = -int(m_prevPoint.x() * (m_zoom - 1.0));
-        m_yTranslation = -int(m_prevPoint.y() * (m_zoom - 1.0));
-        break;
     }
-    }
+    m_xTranslation = translation.x();
+    m_yTranslation = translation.y();
 
     effects->prePaintScreen(data);
 }

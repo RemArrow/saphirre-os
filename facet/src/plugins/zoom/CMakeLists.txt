@@ -12,6 +12,7 @@ kconfig_add_kcfg_files(zoom zoomconfig.kcfgc)
 
 target_link_libraries(zoom PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
     KF6::GlobalAccel
