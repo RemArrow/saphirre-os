@@ -122,7 +122,7 @@ def main():
         assert "the update did not finish" in out, out
         vm.run("test ! -e /var/lib/pacman/db.lck")
         assert vm.run(DATE) == f"Snapshot: {OLD}" and vm.run(ours) == before_ours
-        vm.run("pacman -Sy && pacman -Si linux-zen >/dev/null", 120)
+        vm.run("pacman -Si linux-zen >/dev/null && pacman -Sy", 120)  # the package lists are still there too
         say(vm.name, "a failed update changes nothing")
 
         channel(vm, NEW)

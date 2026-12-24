@@ -4,16 +4,19 @@ use saphirre_system::{channel, packages, require_root, run, snapshot, write_atom
 use std::{fs, path::Path};
 
 const CHANNEL_CONF: &str = "/etc/saphirre/channel";
-const SYNC_DB: &str = "/var/lib/pacman/sync";
+const LISTS: &str = "/var/lib/pacman/sync";
+const OLD_LISTS: &str = "/var/lib/pacman/sync-before-update";
 
-/// pacman skips a package list that is older than the one it has, so after going
-/// back to an earlier date the newer lists have to go.
-fn forget_package_lists() {
-    if let Ok(entries) = fs::read_dir(SYNC_DB) {
-        for e in entries.flatten() {
-            let _ = fs::remove_file(e.path());
-        }
-    }
+/// Keeps pacman's package lists, together with their times: it skips a list that is older than the one it has.
+fn keep_package_lists() -> Result<()> {
+    let _ = fs::remove_dir_all(OLD_LISTS); // left behind by a power cut
+    fs::create_dir_all(LISTS)?;
+    run("cp", &["-a", LISTS, OLD_LISTS]).map(drop).context("keeping the package lists")
+}
+
+fn restore_package_lists() -> Result<()> {
+    fs::remove_dir_all(LISTS)?;
+    fs::rename(OLD_LISTS, LISTS).context("going back to the old package lists")
 }
 
 fn main() -> Result<()> {
@@ -58,13 +61,15 @@ fn main() -> Result<()> {
     // Before the date changes, so that going back also goes back to the old date.
     let s = snapshot::create(&format!("before update to {latest}"), true)?;
     println!("Saved snapshot {}", s.id);
+    keep_package_lists()?;
     write_atomic(Path::new(channel::PACKAGES), new.as_bytes())?;
     write_atomic(Path::new(channel::MIRRORLIST), channel::mirrorlist(&latest).as_bytes())?;
     if let Err(e) = packages::update_and_add(&[], noconfirm, true) {
         write_atomic(Path::new(channel::MIRRORLIST), list.as_bytes())?;
         write_atomic(Path::new(channel::PACKAGES), ours.as_bytes())?;
-        forget_package_lists();
+        restore_package_lists()?;
         return Err(e.context("the update did not finish"));
     }
+    let _ = fs::remove_dir_all(OLD_LISTS);
     Ok(())
 }
