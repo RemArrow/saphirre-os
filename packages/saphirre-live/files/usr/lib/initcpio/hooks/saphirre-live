@@ -4,12 +4,27 @@
 run_hook() {
     [ -n "$(getarg saphirre.live)" ] && mount_handler=saphirre_live_mount
 }
+# blkid's own search skips a disk that also has partitions, which is what a USB
+# stick written from the image looks like. So ask about every device in turn.
+saphirre_find_disk() {
+    local sys dev
+    for sys in /sys/class/block/*; do
+        dev="/dev/${sys##*/}"
+        [ "$(blkid -p -s LABEL -o value "$dev" 2>/dev/null)" = "$1" ] || continue
+        [ "$(blkid -p -s TYPE -o value "$dev" 2>/dev/null)" = iso9660 ] && echo "$dev" && return 0
+    done
+    return 1
+}
 saphirre_live_mount() {
-    local newroot="$1" d=/run/saphirre label dev
+    local newroot="$1" d=/run/saphirre label dev tries=60
     label="$(getarg saphirre.live)"
-    dev="/dev/disk/by-label/$label"
     msg ":: Looking for the Saphirre disk..."
-    if ! poll_device "$dev" 30; then
+    until dev="$(saphirre_find_disk "$label")"; do
+        tries=$((tries - 1))
+        [ $tries -gt 0 ] || break
+        sleep 0.5
+    done
+    if [ -z "$dev" ]; then
         err "Can't find the Saphirre USB stick or disc ($label)."
         echo "Try another USB port, or write the image to the stick again."
         launch_interactive_shell

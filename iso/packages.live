@@ -2,3 +2,4 @@
 gptfdisk
 parted
 arch-install-scripts
+squashfs-tools

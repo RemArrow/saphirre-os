@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Saphirre
+Comment=Put Saphirre OS on this computer
+Exec=saphirre-installer-ui
+Icon=saphirre
+Categories=System;
+StartupNotify=true

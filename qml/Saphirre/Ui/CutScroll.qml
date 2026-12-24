@@ -9,15 +9,17 @@ T.ScrollView {
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
     padding: Theme.space
-    rightPadding: verticalBar.visible ? Theme.target : padding
-    bottomPadding: horizontalBar.visible ? Theme.target : padding
+    // Fixed, because padding that follows the bars' visibility changes the content
+    // size, which changes whether the bars are visible.
+    rightPadding: 5 * Theme.space
     Accessible.name: qsTr("Scrollable content")
     background: ControlFrame {
         control: view
         quiet: true
         resting: "transparent"
         held: verticalBar.pressed || horizontalBar.pressed
-        focused: view.activeFocus
+        // The view has focus whenever something inside it does, so only the bars show it.
+        focused: false
         anchors.fill: parent
         anchors.margins: Theme.space
     }

@@ -8,6 +8,8 @@ T.Button {
     property string detail
     property url iconSource
     property string badge
+    // Only one card of the group can be picked.
+    property bool exclusive: false
     checkable: true
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
@@ -82,6 +84,6 @@ T.Button {
                 wrapMode: Text.Wrap
             }
         }
-        OptionMark { checked: card.checked }
+        OptionMark { checked: card.checked; radio: card.exclusive }
     }
 }

@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Install Saphirre in a VM and check the result.
+
+  tests/vm/install_test.py SCENARIO...     scenarios: uefi bios encrypted alongside
+"""
+import json, sys, time, traceback
+from pathlib import Path
+from vm import OUT, VM, Timeout, latest_iso, new_disk
+
+USER, PASSWORD, DISK_PASSWORD = "sam", "correct horse", "battery staple"
+SHOTS = OUT / "vm-shots"
+DISKS = OUT / "vm-disks"
+
+
+def say(name, text):
+    print(f"[{time.strftime('%H:%M:%S')}] {name}: {text}", flush=True)
+
+
+def boot_live(vm):
+    """Pick 'show messages' in the boot menu, which also turns on the serial console."""
+    time.sleep(6 if hasattr(vm, "vars") else 4)
+    vm.shot(SHOTS / f"{vm.name}-0-menu.png")
+    vm.key("down"), vm.key("down"), vm.key("ret")
+    vm.wait(r"root@saphirre[^\n]*[#$] ?$", 90)
+    vm.shell_ready()
+
+
+def make_windows_like(vm):
+    """A disk that already has another system and free space after it."""
+    vm.run("""printf 'label: gpt\\nsize=100MiB,type=U\\nsize=4GiB,type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\\n' | sfdisk -q /dev/vda
+        udevadm settle; mkfs.fat -F32 -n OTHER /dev/vda1 >/dev/null; mkfs.ntfs -q -Q -L Windows /dev/vda2
+        mkdir -p /tmp/w; mount /dev/vda1 /tmp/w; mkdir -p /tmp/w/EFI/Microsoft; echo other > /tmp/w/EFI/Microsoft/keep; umount /tmp/w""", 60)
+    return vm.run("sha256sum < /dev/vda2; sha256sum < /dev/vda1", 60)
+
+
+def install(vm, scenario, bundles):
+    probe = json.loads(vm.run("saphirre-install probe", 30))
+    disk = next(d for d in probe["disks"] if d["path"] == "/dev/vda")
+    assert not any("usb" in d["model"].lower() or d["path"] == "/dev/sda" for d in probe["disks"]), "the live stick is offered as a target"
+    assert disk["blocked"] == "", disk
+    assert len(probe["layouts"]) > 50 and len(probe["locales"]) > 100 and len(probe["timezones"]) > 200
+    config = {
+        "disk": "/dev/vda", "disk_id": disk["id"], "mode": "alongside" if scenario == "alongside" else "erase",
+        "locale": "de_DE.UTF-8", "layout": "de", "variant": "", "timezone": "Europe/Berlin",
+        "full_name": "Sam Example", "username": USER, "password": PASSWORD, "hostname": "facet",
+        "bundles": bundles, "extra_cmdline": "console=tty0 console=ttyS0,115200",
+    }
+    if scenario == "encrypted":
+        config["encryption"] = DISK_PASSWORD
+    # The wrong disk ID must stop the install before anything is written.
+    wrong = json.dumps(config | {"disk_id": "other"})
+    before = vm.run("sfdisk --dump /dev/vda 2>/dev/null | sha256sum")
+    out = vm.run(f"saphirre-install run <<'J'\n{wrong}\nJ", 30, check=False)
+    assert "not the disk you picked" in out, out
+    assert vm.run("sfdisk --dump /dev/vda 2>/dev/null | sha256sum") == before
+    started = time.time()
+    out = vm.run(f"saphirre-install run <<'J'\n{json.dumps(config)}\nJ", 1500 if bundles else 420, check=False)
+    events = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+    assert events and events[-1]["type"] == "done", "\n".join(out.splitlines()[-15:])
+    for e in events:
+        if e["type"] == "warning":
+            say(vm.name, "warning: " + e["text"])
+    if bundles:
+        assert not any(e["type"] == "warning" for e in events), "bundles did not install"
+    assert vm.run("findmnt /run/saphirre-target", check=False) == "", "target still mounted"
+    say(vm.name, f"installed in {time.time() - started:.0f}s")
+
+
+def boot_installed(vm, scenario, menu=()):
+    if menu:
+        time.sleep(4 if hasattr(vm, "vars") else 3)
+        vm.key(*menu[0])
+        for k in menu[1:]:
+            vm.key(*k)
+    if scenario == "encrypted":
+        time.sleep(14)
+        vm.shot(SHOTS / f"{vm.name}-2-password.png")
+        # US key positions typed on a German layout only differ for y, z and symbols.
+        vm.type(DISK_PASSWORD + "\n")
+    vm.wait(r"facet login: ?$", 120)
+    vm.send(USER + "\n")
+    vm.wait(r"(Password|Passwort): ?$", 15)
+    vm.send(PASSWORD + "\n")
+    vm.wait(r"\$ ?$", 20)
+    vm.shell_ready()
+    vm.send("sudo -k; sudo -S -p sudo-pw bash\n")
+    vm.wait("sudo-pw", 10)
+    vm.send(PASSWORD + "\n")
+    time.sleep(0.5)
+    vm.shell_ready()
+    assert vm.run("id -u") == "0"
+
+
+def check_system(vm, scenario):
+    checks = {
+        "name": ("grep -c '^ID=saphirre$' /etc/os-release", "1"),
+        "root is btrfs @": ("findmnt -no FSROOT /", "/@"),
+        "home is separate": ("findmnt -no FSROOT /home", "/@home"),
+        "language": ("cat /etc/locale.conf", "LANG=de_DE.UTF-8"),
+        "keymap": ("grep KEYMAP /etc/vconsole.conf", "KEYMAP=de-latin1" ),
+        "time zone": ("readlink /etc/localtime", "../usr/share/zoneinfo/Europe/Berlin"),
+        "no live user": ("getent passwd live | wc -l", "0"),
+        "no installer": ("ls /usr/bin/saphirre-install* 2>/dev/null | wc -l", "0"),
+        "no passwordless sudo": ("ls /etc/sudoers.d", "10-wheel"),
+        "root is locked": ("passwd -S root | cut -d' ' -f2", "L"),
+        "both kernels": ("ls /boot/vmlinuz-* | xargs -n1 basename | tr '\\n' ' '", "vmlinuz-linux-lts vmlinuz-linux-zen"),
+        "running zen": ("uname -r | grep -c zen", "1"),
+        "zram": ("swapon --noheadings --show=NAME", "/dev/zram0"),
+        "desktop": ("systemctl is-active plasmalogin", "active"),
+        "package files intact": ("pacman -Qkq 2>/dev/null | head -5", ""),
+        "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
+    }
+    if scenario == "encrypted":
+        checks["encrypted"] = ("lsblk -no TYPE $(findmnt -no SOURCE --nofsroot /)", "crypt")
+    bad = []
+    for what, (cmd, want) in checks.items():
+        got = vm.run(cmd, 60, check=False)
+        if what == "keymap":
+            ok = got.startswith("KEYMAP=de")
+        else:
+            ok = got == want
+        if not ok:
+            bad.append(f"{what}: wanted {want!r}, got {got!r}")
+    failed = vm.run("systemctl --failed --no-legend --plain | awk '{print $1}'")
+    if failed:
+        bad.append(f"failed services: {failed}\n" + vm.run(f"journalctl -b --no-pager -n 15 -u {failed.split()[0]}", check=False))
+    assert not bad, "\n".join(bad)
+
+
+def snapshot_round_trip(vm_args, vm, scenario):
+    """Save, break the system, boot the snapshot from the menu, restore, and check it is whole again."""
+    vm.run("echo before > /etc/marker; saphirre-snapshot create test", 60)
+    vm.run("echo after > /etc/marker; rm /usr/bin/kwin_wayland; sync")
+    vm.close()
+    # Menu: Saphirre OS, backup kernel, Snapshots (folded). Open it and take the newest.
+    vm = VM(**vm_args)
+    boot_installed(vm, scenario, menu=[("down",), ("down",), ("right",), ("down",), ("ret",)])
+    vm.shot(SHOTS / f"{vm.name}-3-snapshot.png")
+    assert "saphirre.snapshot=" in vm.run("cat /proc/cmdline"), "did not boot the snapshot"
+    assert vm.run("cat /etc/marker") == "before"
+    vm.run("test -x /usr/bin/kwin_wayland; touch /etc/can-write")
+    out = vm.run("saphirre-snapshot restore $(saphirre-snapshot list | awk 'END{print $1}')", 60)
+    say(vm.name, out.splitlines()[0])
+    vm.close()
+    vm = VM(**vm_args)
+    boot_installed(vm, scenario)
+    assert "saphirre.snapshot=" not in vm.run("cat /proc/cmdline")
+    assert vm.run("cat /etc/marker") == "before"
+    vm.run("test -x /usr/bin/kwin_wayland; test ! -e /etc/can-write")
+    return vm
+
+
+def scenario(name, bundles=()):
+    DISKS.mkdir(exist_ok=True)
+    (OUT / f"vm-{name}.log").unlink(missing_ok=True)
+    disk, uefi = new_disk(DISKS / f"{name}.qcow2"), name != "bios"
+    vars_file = DISKS / f"{name}-vars.fd"
+    vars_file.unlink(missing_ok=True)
+    args = dict(name=name, disks=[disk], uefi=uefi, vars_file=vars_file)
+    with VM(**args, iso=latest_iso()) as vm:
+        boot_live(vm)
+        say(name, "live system is up")
+        others = make_windows_like(vm) if name == "alongside" else None
+        install(vm, name, list(bundles))
+        if others:
+            assert vm.run("sha256sum < /dev/vda2; sha256sum < /dev/vda1", 60) == others, "the other system's partitions changed"
+            say(name, "the other system's partitions are untouched")
+    vm = VM(**args)
+    try:
+        boot_installed(vm, name)
+        say(name, "installed system is up")
+        check_system(vm, name)
+        time.sleep(8)
+        vm.shot(SHOTS / f"{name}-2-login.png")
+        vm = snapshot_round_trip(args, vm, name)
+        check_system(vm, name)
+        say(name, "snapshot saved, booted and restored")
+    except BaseException:
+        try:
+            vm.shot(SHOTS / f"{name}-failure.png")
+        except Exception:
+            pass
+        raise
+    finally:
+        vm.close()
+
+
+if __name__ == "__main__":
+    failed = []
+    for name in sys.argv[1:] or ["uefi", "bios", "encrypted", "alongside"]:
+        try:
+            scenario(name)
+            say(name, "PASS")
+        except Exception as e:
+            failed.append(name)
+            say(name, f"FAIL {type(e).__name__}: {e}")
+            if not isinstance(e, (AssertionError, Timeout)):
+                traceback.print_exc()
+    sys.exit(bool(failed))

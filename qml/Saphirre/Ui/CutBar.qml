@@ -16,7 +16,8 @@ T.ScrollBar {
     Keys.onRightPressed: increase()
     contentItem: Item {
         CutPanel {
-            anchors.centerIn: parent
+            x: bar.vertical ? parent.width - width - Theme.space : 0
+            y: bar.vertical ? 0 : parent.height - height - Theme.space
             width: bar.vertical ? 8 : parent.width
             height: bar.vertical ? parent.height : 8
             chamfer: Theme.chamferSmall

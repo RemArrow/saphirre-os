@@ -1,0 +1,16 @@
+# Maintainer: RemArrow
+pkgname=saphirre-installer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Graphical installer for Saphirre OS"
+arch=(x86_64)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(arch-install-scripts btrfs-progs cryptsetup dosfstools efibootmgr gcc-libs parted qt6-base qt6-declarative qt6-svg
+  saphirre-base saphirre-branding squashfs-tools sudo xkeyboard-config)
+options=(!debug)
+
+package() {
+  install -Dm755 -t "$pkgdir/usr/bin" /work/target/release/saphirre-install /work/target/release/saphirre-installer-ui
+  install -Dm644 -t "$pkgdir/usr/share/applications" "$startdir/saphirre-installer.desktop"
+}

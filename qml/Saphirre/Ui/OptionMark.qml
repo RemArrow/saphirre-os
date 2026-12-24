@@ -15,6 +15,8 @@ Item {
         color: mark.fill
         lineColor: mark.borderColor
         chamfer: Theme.chamferSmall
+        implicitWidth: 22
+        implicitHeight: 22
         Accessible.ignored: true
         Item {
             anchors.centerIn: parent
