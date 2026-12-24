@@ -16,8 +16,9 @@ def close_to(p, color, by=14):
     return all(abs(a - b) <= by for a, b in zip(p, color))
 
 
-def find(picture, color, box, minimum):
-    """Middle of the pixels with this colour inside box, or None."""
+def find(picture, color):
+    """Middle of the bottom right button with this colour, or None."""
+    box, minimum = (900, 560, 1140, 745), 300 if color == ACCENT else 40  # the red one is only an outline
     img = Image.open(picture).convert("RGB")
     hits = [(x, y) for y in range(box[1], box[3], 2) for x in range(box[0], box[2], 2) if close_to(img.getpixel((x, y)), color)]
     if len(hits) < minimum:
@@ -37,7 +38,7 @@ class Gui:
         """Press the coloured button at the bottom right of the window, once it is there."""
         end = time.time() + timeout
         while time.time() < end:
-            if at := find(self.vm.shot(SHOTS / f"{NAME}-look.png"), color, (900, 560, 1140, 745), 300):
+            if at := find(self.vm.shot(SHOTS / f"{NAME}-look.png"), color):
                 self.shot(what)
                 self.vm.click(*at)
                 self.vm.move(60, 400)  # off the button, which changes colour under the mouse
@@ -77,7 +78,7 @@ def main():
         while time.time() - started < (2400 if bundles else 420):
             time.sleep(5)
             picture = vm.shot(SHOTS / f"{NAME}-look.png")
-            if find(picture, ACCENT, (900, 560, 1140, 745), 300) or find(picture, DANGER, (900, 560, 1140, 745), 300):
+            if find(picture, ACCENT) or find(picture, DANGER):
                 break
         gui.shot("finished")
         done = vm.run("ls /run/saphirre-target; findmnt /run/saphirre-target; journalctl -b --no-pager | grep -i 'saphirre-install.*error' | tail -3", check=False)

@@ -33,6 +33,12 @@ def main():
     vm = VM(**args)
     try:
         boot_installed(vm, "uefi")
+        # A lock left by a power cut must be gone after a restart.
+        vm.run("touch /var/lib/pacman/db.lck; sync")
+        vm.close()
+        vm = VM(**args)
+        boot_installed(vm, "uefi")
+        vm.run("test ! -e /var/lib/pacman/db.lck")
         channel(vm, "<html>not a date")
         assert "not a snapshot date" in vm.run("saphirre-update --check 2>&1", 30, check=False)
         channel(vm, "2026/12/01")
@@ -42,6 +48,7 @@ def main():
         channel(vm, "2027/12/31")
         out = vm.run("saphirre-update --noconfirm 2>&1", 180, check=False)
         assert "the update did not finish" in out, out
+        vm.run("test ! -e /var/lib/pacman/db.lck")
         assert vm.run(DATE) == f"Snapshot: {OLD}"
         vm.run("pacman -Sy && pacman -Si linux-zen >/dev/null", 120)
         say(vm.name, "a failed update changes nothing")
