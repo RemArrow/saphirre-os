@@ -70,8 +70,9 @@ struct Block
 };
 
 // Defined in core/colorpipeline.cpp. Lookup tables stay with the step they come from.
-Step pack(const ColorOp &op);
-ColorOp::Operation unpack(const Operation &op);
+// Exported because KWin's test with a pretend graphics card compiles the DRM backend a second time.
+KWIN_EXPORT Step pack(const ColorOp &op);
+KWIN_EXPORT ColorOp::Operation unpack(const Operation &op);
 
 extern "C" {
 bool facet_blocks_assign(const Block *blocks, size_t blockCount, const Step *steps, size_t stepCount, void *context, void (*add)(void *context, size_t block, size_t step, const Operation &op));

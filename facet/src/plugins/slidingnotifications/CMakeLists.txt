@@ -11,4 +11,5 @@ target_sources(slidingnotifications PRIVATE
 
 target_link_libraries(slidingnotifications PRIVATE
     kwin
+    facet
 )

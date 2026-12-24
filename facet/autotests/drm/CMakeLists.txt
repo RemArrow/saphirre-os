@@ -49,6 +49,7 @@ target_link_libraries(LibDrmTest
     gbm::gbm
     Libdrm::Libdrm
     kwin
+    facet
 )
 target_include_directories(LibDrmTest
     PUBLIC
