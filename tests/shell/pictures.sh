@@ -1,5 +1,5 @@
 # The pictures in the README: real windows, neatly placed, with one rice per run.
-#   tools/preview.sh tests/shell/pictures.sh RICE     then docs/pictures/make.sh
+#   tools/preview.sh tests/shell/pictures.sh RICE     then copy the good ones from out/preview to docs/pictures
 sed -i 's/^root:x:0:0:[^:]*/root:x:0:0:Sam/' /etc/passwd # the launcher shows the name
 place() { # CLASS X Y WIDTH HEIGHT
   local n id; n=$(date +%s%N)
