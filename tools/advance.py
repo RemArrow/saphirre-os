@@ -33,7 +33,7 @@ STEPS = [
     Step("signatures", ["tools/repo.sh", "check", "out/packages-DAY"], "pacman would refuse our packages."),
     Step("image", ["tools/build-iso.sh", "--release"], "Arch's packages for this date don't go together. Usually fixed by a later date."),
     Step("quick-checks", ["tools/check.sh"], "A unit test or a check of our own files fails."),
-    Step("software-sets", ["tools/check-packages.sh"], "A software set or graphics driver can't be installed. Was a package renamed?"),
+    Step("software-sets", ["tools/check-packages.sh"], "A software set or graphics driver can't be installed. Was a package renamed? Or one of our programs doesn't find a library, because it was not built again."),
     Step("nvidia", ["tools/check-nvidia.sh"], "NVIDIA's driver does not compile for one of the kernels. Wait for a later date."),
     Step("facet-tests", ["tools/facet.sh", "test"], "KWin's own tests fail with the new libraries."),
     Step("facet-compare", ["tests/facet/compare.sh"], "A piece in Rust no longer does the same as the original."),

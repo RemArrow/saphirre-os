@@ -45,7 +45,11 @@ case $what in
     pacman_conf > "$WORK/pacman.conf"
     inside 'grep -vE "^\s*(#|$)" /src/iso/packages.facet | pacman --config /work/pacman.conf -Sy --noconfirm --needed -' ;;
   build)
-    mkdir -p "$WORK/facet" "$WORK/ccache"
+    # Headers from packages are older than what was built with them, so ninja misses that they are new. Then everything
+    # is built again, which the compiler cache makes short.
+    built_with="$(inside 'pacman -Q' | sha256sum)"
+    [[ "$(cat "$WORK/facet/built-with" 2>/dev/null)" == "$built_with" ]] || rm -rf "${WORK:?}/facet"
+    mkdir -p "$WORK/facet" "$WORK/ccache"; echo "$built_with" > "$WORK/facet/built-with"
     # The same options as Arch's package, plus the tests, so that what we test is what we ship. One processor stays free.
     inside 'cd /work/facet; export CCACHE_DIR=/work/ccache CCACHE_MAXSIZE=4G CARGO_HOME=/work/cargo-home
       . /etc/makepkg.conf; export CFLAGS CXXFLAGS LDFLAGS
