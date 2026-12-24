@@ -1,0 +1,43 @@
+# Saphirre OS design
+
+Agreed 2026-12-23. Saphirre VROS (the headset project) is separate; nothing from it belongs here.
+
+## Decisions
+| Area | Decision |
+|---|---|
+| Audience | Public release; daily use, mainly development and gaming |
+| Hardware | 64-bit PCs, Intel/AMD/NVIDIA, UEFI and legacy BIOS; touch and pen; reference machine is an Intel UHD 620 laptop |
+| Base | Classic Arch, pacman, btrfs with a snapshot before each update, rollback from the boot menu |
+| Updates | Every system is pinned to a dated Arch archive snapshot. The date moves weekly after automated tests pass, with a fast lane for security fixes. Move to our own mirror if there are real users |
+| Boot | Limine; linux-zen, with linux-lts as backup |
+| Compositor | **Facet** (`saphirre-facet`): KWin 6.8.2 ported to Rust in place, piece by piece. KWin's C++ tests stay unchanged as the check. Upstream frozen except security and serious fixes |
+| Rust scope | Everything KDE makes (KWin, Plasma, Frameworks, core apps) ends up in Rust. Qt and QML stay |
+| Shell | Own cut-gem desktop and rice system on the ported Plasma engine. Every visible part is QML |
+| Windows | Floating, behaves like KDE |
+| Layout | Bottom panel: launcher left, tasks middle, tray and clock right. A rice can move or replace anything |
+| Rices | A folder. *Themes* are data only and always safe. *Full rices* may contain QML and show a warning before install |
+| Look | Cut gem: near-black blue, one vivid sapphire accent, angled corners, solid surfaces. No blur by default |
+| Installer | Own graphical installer, five screens: language and keyboard, disk, account, bundles, install. Manual partitioning behind Advanced. Encryption is a tick box. Secure Boot off for v1 |
+| Bundles | Gaming and Dev, ticked by default. Claude Code and Codex are an unticked option in Dev |
+| AI | None in the desktop, no AI bundle |
+| Apps | Firefox, Dolphin, Konsole, Kate, Gwenview, Ark, Spectacle. Optional: rice switcher, Pip |
+| Package tools | pacman, Flatpak, paru |
+| Gaming | Optional console mode session that starts Steam directly |
+| Privacy | No telemetry |
+| License | GPL-3.0-or-later; keep KDE's copyright notices and credit them |
+
+## Order
+1. ISO that boots and installs in a VM, running the original KWin (Plasma's own shell is the stand-in until step 2)
+2. Saphirre desktop: shell, rice system, default look, optional rice switcher and Pip
+3. Facet: KWin replaced with Rust piece by piece
+4. Gaming and Dev bundles, console mode
+5. Install on the good PC, then public release. v1 = a week of coding and gaming without booting anything else; C++ may remain
+6. Plasma, then Frameworks, then the apps, as normal updates
+
+## Who does what
+Codex: visual design, QML styling, icons, wallpapers, boot splash, docs, simpler tests. Claude: everything else. Each reviews the other's code. Nothing is merged until it boots in the VM.
+
+## How the image is put together
+- Built inside an unprivileged user namespace. No host root, no archiso.
+- Two squashfs layers. `core.sfs` is exactly the system that gets installed. `live.sfs` adds only what the live session needs (installer, live user). The live boot stacks them with overlayfs; the installer unpacks `core.sfs` alone, so nothing from the live session leaks into an install and no network is needed for the core.
+- Limine reads only FAT and ISO9660, so kernels live on the ESP. Snapshots keep the kernel they need there, stored once per unique file.
