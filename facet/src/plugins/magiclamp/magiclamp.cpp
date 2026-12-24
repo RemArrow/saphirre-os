@@ -74,10 +74,10 @@ void MagicLampEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPr
     effects->prePaintWindow(view, w, data);
 }
 
-static Facet::LampSurroundings surroundings(EffectWindow *w, const Rect &icon)
+static Facet::LampSurroundings surroundings(EffectWindow *w, const Rect &icon, const QPoint &pointer)
 {
     if (!icon.isValid()) {
-        return {.pointer = cursorPos().toPoint()};
+        return {.pointer = pointer};
     }
     const auto stackingOrder = effects->stackingOrder();
     for (EffectWindow *window : stackingOrder) {
@@ -103,7 +103,7 @@ void MagicLampEffect::apply(EffectWindow *w, int mask, WindowPaintData &data, Wi
         const qreal progress = (*animationIt).timeLine.value();
         const Rect geo = w->frameGeometry().toRect();
         const Rect icon = w->iconGeometry().toRect();
-        const Facet::LampGoal goal = Facet::facet_lamp_aim(geo, icon, surroundings(w, icon));
+        const Facet::LampGoal goal = Facet::facet_lamp_aim(geo, icon, surroundings(w, icon, cursorPos().toPoint()));
         quads = quads.makeGrid(40);
         Facet::facet_lamp_bend(quads.data(), quads.size(), geo, goal, progress);
     }

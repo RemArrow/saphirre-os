@@ -36,7 +36,6 @@ struct Effects
 };
 static Effects theEffects, *effects = &theEffects;
 static QPointF thePointer;
-static QPointF cursorPos() { return thePointer; }
 struct WindowPaintData
 {
 };
@@ -58,6 +57,7 @@ struct Animation
             Right,                                                                         \
         };                                                                                 \
         QHash<EffectWindow *, Animation> m_animations;                                     \
+        static QPointF cursorPos() { return thePointer; }                                  \
         void apply(EffectWindow *w, int mask, WindowPaintData &data, WindowQuadList &quads); \
     };
 namespace Before
