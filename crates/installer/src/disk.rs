@@ -226,7 +226,7 @@ pub fn alongside_script(disk: &Disk, ids: &NewIds, sector: u64) -> Result<String
     let r = disk
         .largest_free
         .filter(|r| r.size >= MIN_SPACE)
-        .context("There isn't enough unused space on this disk. Shrink a partition from the other system first; Saphirre needs 30 GB.")?;
+        .context("There isn't enough unused space on this disk. Make a partition smaller from the other system first; Saphirre needs 30 GB.")?;
     let (esp, root) = (r.start + MIB, r.start + MIB + ESP_SIZE);
     let s = |b: u64| b / sector;
     Ok(format!(

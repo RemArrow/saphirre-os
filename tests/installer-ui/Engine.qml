@@ -27,6 +27,9 @@ QtObject {
               largest_free: { start: 1, size: 214748364800 },
               partitions: [{ path: "/dev/nvme0n1p1", size: 104857600, fstype: "vfat", label: "", about: "Boot partition" },
                            { path: "/dev/nvme0n1p3", size: 780000000000, fstype: "ntfs", label: "Games", about: "Windows (NTFS)" }] },
+            { path: "/dev/nvme1n1", id: "d", model: "KINGSTON SNV2S500G", size: 500107862016, table: "gpt", removable: false, blocked: "", largest_free: null,
+              partitions: [{ path: "/dev/nvme1n1p1", size: 104857600, fstype: "vfat", label: "", about: "Boot partition" },
+                           { path: "/dev/nvme1n1p3", size: 499000000000, fstype: "BitLocker", label: "", about: "Windows (BitLocker)" }] },
             { path: "/dev/sda", id: "b", model: "WDC WD10EZEX", size: 1000204886016, table: "dos", removable: false, blocked: "", largest_free: null, partitions: [] },
             { path: "/dev/sdb", id: "c", model: "USB Flash Drive", size: 16008609792, table: "dos", removable: true, blocked: "This disk is too small (30 GB needed)", largest_free: null, partitions: [] }]
     })

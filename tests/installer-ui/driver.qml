@@ -22,7 +22,7 @@ TestCase {
     function byText(s) { const hit = i => (i.text === s || i.title === s) && i.clicked !== undefined
         const f = find(win.contentItem, i => hit(i) && i.kind !== undefined) ?? find(win.contentItem, hit); verify(f, "no control: " + s); return f }
     function field(s) { const f = find(win.contentItem, i => i.label === s && i.echoMode !== undefined); verify(f, "no field: " + s); return f }
-    function click(s) { const b = byText(s); mouseClick(b, b.width / 2, b.height / 2); wait(120) }
+    function click(s) { const b = byText(s); if (b.enabled) b.forceActiveFocus(); wait(30); mouseClick(b, b.width / 2, b.height / 2); wait(120) }
     function type(s, text) { const f = field(s); f.forceActiveFocus(); for (const c of text) keyClick(c); wait(30) }
     function shot(n) { wait(200); const img = grabImage(win.contentItem); img.save(t.out + "/" + n + ".png") }
 
@@ -33,7 +33,15 @@ TestCase {
         wait(500)
         shot("1-language"); click("Continue")
         verify(!byText("Continue").enabled, "no disk picked yet")
+        click("KINGSTON SNV2S500G")
+        verify(!byText("Install alongside what's there (needs 30 GB of unused space)").enabled)
+        click("How to make room")
+        verify(find(win.contentItem, i => (i.text ?? "").includes("Shrink Volume")), "no explanation")
+        shot("2-disk-full")
+        click("WDC WD10EZEX")
+        verify(!find(win.contentItem, i => i.text === "How to make room"), "an old or empty disk has nothing to make room on")
         click("Samsung SSD 990 PRO 1TB")
+        verify(!find(win.contentItem, i => i.text === "How to make room"), "there already is room")
         shot("2-disk")
         click("Encrypt the disk with a password")
         type("Disk password", "short")

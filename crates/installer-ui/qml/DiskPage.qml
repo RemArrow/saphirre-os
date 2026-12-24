@@ -10,6 +10,12 @@ Page {
     readonly property var disk: chosen >= 0 ? info.disks[chosen] : null
     readonly property real minimum: 30 * 1024 * 1024 * 1024
     readonly property bool roomBeside: info.uefi && !!disk && disk.table === "gpt" && !!disk.largest_free && disk.largest_free.size >= minimum
+    // Windows moves its own files out of the way safely, also with BitLocker. A tool from outside can't, and one that gets
+    // interrupted leaves a disk that Windows has to repair.
+    readonly property bool roomPossible: info.uefi && !!disk && !roomBeside && disk.table === "gpt" && disk.size >= 2 * minimum
+                                         && disk.partitions.some(p => p.size >= minimum)
+    readonly property bool hasWindows: !!disk && disk.partitions.some(p => p.fstype === "ntfs" || p.fstype === "BitLocker")
+    property bool explained: false
     property bool advanced: false
     readonly property string mode: manual.checked ? "manual" : beside.checked ? "alongside" : "erase"
     readonly property string rootPart: rootBox.currentValue ?? ""
@@ -38,7 +44,7 @@ Page {
             text: p.path.replace("/dev/", "") + "  " + size(p.size) + "  " + (p.label || p.about)
         }))
     }
-    onDiskChanged: { erase.checked = true; advanced = false }
+    onDiskChanged: { erase.checked = true; advanced = false; explained = false }
     Component.onCompleted: {
         const usable = info.disks.map((d, i) => i).filter(i => !info.disks[i].blocked)
         if (usable.length === 1) chosen = usable[0]
@@ -69,8 +75,34 @@ Page {
             enabled: page.roomBeside
             text: page.roomBeside
                 ? qsTr("Install alongside what's there, in %1 of unused space").arg(page.size(page.disk.largest_free.size))
-                : page.info.uefi ? qsTr("Install alongside what's there (needs 30 GB of unused space)")
-                                 : qsTr("Install alongside what's there (needs a computer that starts in UEFI mode)")
+                : !page.info.uefi ? qsTr("Install alongside what's there (needs a computer that starts in UEFI mode)")
+                : page.disk?.table === "gpt" || !page.disk?.partitions.length ? qsTr("Install alongside what's there (needs 30 GB of unused space)")
+                : qsTr("Install alongside what's there (needs a disk with a GPT partition table)")
+        }
+        CutButton {
+            visible: page.roomPossible && !page.explained
+            text: qsTr("How to make room")
+            Layout.leftMargin: 8 * Theme.space
+            onClicked: { page.explained = true; how.forceActiveFocus() }
+        }
+        Text {
+            id: how
+            visible: page.roomPossible && page.explained
+            text: page.hasWindows
+                ? qsTr("Windows can make room by itself, and your files stay where they are:\n\n"
+                     + "1.  Start Windows. Right-click the Start button and pick Disk Management.\n"
+                     + "2.  Right-click the largest partition, usually C:, and pick Shrink Volume.\n"
+                     + "3.  Enter 100000 MB, or at least 35000, and click Shrink. Leave the new space empty.\n"
+                     + "4.  Shut Windows down and start this installer again.\n\n"
+                     + "Does Windows offer too little? Open Terminal as administrator, run  powercfg /h off , restart, and try again.")
+                : qsTr("Make a backup first. Then make a partition at least 35 GB smaller with the disk program of the system that is there, "
+                     + "leave the new space empty, and start this installer again.")
+            color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            Layout.fillWidth: true
+            Layout.leftMargin: 8 * Theme.space
         }
         CutRadio { id: manual; visible: page.advanced; text: qsTr("Choose partitions myself") }
     }
