@@ -8,6 +8,7 @@ set -euo pipefail
 pieces="region color transform cursor timing gestures placement snapping stacking displays quads wobble areas"
 ours="${OURS:-$ROOT/facet/src}"
 export TARGET=target-facet
+one_at_a_time light
 if [[ $# == 0 ]]; then
   "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
   mkdir -p "$ROOT/out"

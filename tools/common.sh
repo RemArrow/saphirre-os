@@ -3,12 +3,21 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${SAPHIRRE_WORK:-$ROOT/.build}"
 OUT="$ROOT/out"
+# A second working copy (see tools/worktree.sh) borrows the big folders of the first one.
+MAIN="$WORK"; [[ ! -f "$WORK/main" ]] || MAIN="$(<"$WORK/main")"
 SNAPSHOT="$(tr -d '[:space:]' < "$ROOT/iso/snapshot")"
-BUILDER="$WORK/builder"
-CACHE="$WORK/cache"
+BUILDER="$MAIN/builder"
+CACHE="$MAIN/cache"
 mkdir -p "$WORK" "$OUT" "$CACHE/pkg"
 
 msg() { printf '\e[1;34m==>\e[0m %s\n' "$*"; }
+# one_at_a_time heavy|light: waits until no other working copy does the same, so that the computer keeps enough memory.
+one_at_a_time() {
+  [[ -z "${SAPHIRRE_LOCKED:-}" && "$ROOT" != /src ]] || return 0
+  [[ -e "$MAIN/$1.lock" ]] || touch "$MAIN/$1.lock"
+  exec 9< "$MAIN/$1.lock"; flock -n 9 || { msg "Waiting for another build or test"; flock 9; }
+  export SAPHIRRE_LOCKED=1
+}
 die() { printf '\e[1;31merror:\e[0m %s\n' "$*" >&2; exit 1; }
 
 # pacman_conf [EXTRA] > file

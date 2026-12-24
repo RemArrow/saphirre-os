@@ -39,6 +39,7 @@ desktop_tests() {
   chmod -R u+rwX "$WORK/preview/$name"; rm -rf "${WORK:?}/preview/${name:?}"
   [[ $failed == 0 ]] && ! grep '^FAILED: ' "$WORK/facet-tests-desktop.log"
 }
+case $what in build|test|run|stage) one_at_a_time heavy ;; esac
 case $what in
   deps)
     pacman_conf > "$WORK/pacman.conf"
