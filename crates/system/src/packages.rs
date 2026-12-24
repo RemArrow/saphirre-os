@@ -1,5 +1,7 @@
 //! Running pacman so that one stalled download doesn't throw the rest away.
+use crate::channel;
 use anyhow::{Context, Result, bail};
+use std::fs;
 use std::process::Command;
 use std::time::Duration;
 
@@ -37,8 +39,19 @@ pub fn pacman(args: &[&str], packages: &[String], noconfirm: bool, env: Option<&
 /// stalls: pacman gives up on all files as soon as one of them does. Nothing is
 /// installed before every file is here.
 pub fn update_and_add(packages: &[String], noconfirm: bool, env: Option<&str>) -> Result<()> {
-    retry(6, Duration::from_secs(3), || pacman(&["-Syuw", "--needed"], packages, true, None))
-        .context("the downloads did not finish")?;
+    let mut tries = 0;
+    retry(8, Duration::from_secs(3), || {
+        tries += 1;
+        if tries <= 3 {
+            return pacman(&["-Syuw", "--needed"], packages, true, None);
+        }
+        // Maybe the mirror itself is the problem. The archive has everything.
+        let (conf, list) = channel::archive_only(&fs::read_to_string("/etc/pacman.conf")?, &fs::read_to_string(channel::MIRRORLIST)?);
+        fs::write(channel::ARCHIVE_LIST, list)?;
+        fs::write(channel::ARCHIVE_CONF, conf)?;
+        pacman(&["--config", channel::ARCHIVE_CONF, "-Syuw", "--needed"], packages, true, None)
+    })
+    .context("the downloads did not finish")?;
     pacman(&["-Su", "--needed"], packages, noconfirm, env)
 }
 

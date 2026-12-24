@@ -29,7 +29,6 @@ C
   for repo in core extra multilib; do
     printf '\n[%s]\n' "$repo"
     printf 'CacheServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n'
-    printf 'CacheServer = https://fastly.mirror.pkgbuild.com/$repo/os/$arch\n'
     printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' "$SNAPSHOT"
   done
 }

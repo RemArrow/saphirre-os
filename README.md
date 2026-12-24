@@ -29,6 +29,7 @@ tools/build-iso.sh          # out/saphirre-DATE-x86_64.iso   (--release: smaller
 
 ```sh
 tools/check.sh                             # unit tests, lints, installer screens
+tools/check-packages.sh                    # do all bundles and drivers resolve on the pinned date?
 tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
 tests/vm/update_test.py                    # update across several days, then go back
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard

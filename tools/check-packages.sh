@@ -19,5 +19,9 @@ set -euo pipefail
     mapfile -t l < <(python3 -c "import json,sys; print(*json.load(open(sys.argv[1]))[\"packages\"], sep=\"\n\")" $f)
     all+=("${l[@]}"); try "$(basename $f .json)" "${l[@]}"
   done
+  # The same list as driver_packages() in crates/system/src/bundle.rs.
+  mapfile -t l < <(grep -o "vec!\[\"nvidia[^]]*" /src/crates/system/src/bundle.rs | grep -o "\"[^\"]*\"" | tr -d "\"")
+  [[ ${#l[@]} -gt 3 ]] || { echo "FAIL  no NVIDIA list found"; bad=1; }
+  all+=("${l[@]}"); try "nvidia driver" "${l[@]}"
   try "everything together" "${all[@]}"
   exit $bad'

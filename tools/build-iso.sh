@@ -22,7 +22,6 @@ pacman_conf $'\n[saphirre]\nSigLevel = Optional TrustAll\nServer = file:///work/
 cat > "$WORK/mirrorlist" <<LIST
 # Managed by saphirre-update. Snapshot: $SNAPSHOT
 CacheServer = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch
-CacheServer = https://fastly.mirror.pkgbuild.com/\$repo/os/\$arch
 Server = https://archive.archlinux.org/repos/$SNAPSHOT/\$repo/os/\$arch
 LIST
 
