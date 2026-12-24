@@ -7,21 +7,13 @@ body:
       label: What happened, and what did you expect?
       description: Which steps lead there? Does it happen every time?
     validations: { required: true }
-  - type: input
-    id: version
+  - type: textarea
+    id: report
     attributes:
-      label: Which version?
-      description: "On an installed system: what does saphirre-update --check say? From the stick: the name of the ISO file."
-    validations: { required: true }
+      label: The report about your computer
+      description: "Run saphirre-report in a terminal and drop the file saphirre-report.txt from your home folder here. It says which hardware and versions you have and what went wrong. Read it first: names, addresses and serial numbers are taken out, but something private can be left. Never post passwords or recovery keys."
   - type: textarea
     id: computer
     attributes:
-      label: Which computer?
-      description: Model, processor, graphics card, number of displays. Or which virtual machine.
-    validations: { required: true }
-  - type: textarea
-    id: log
-    attributes:
-      label: Messages
-      description: "What does journalctl -b -p warning show? Read it first: names of files, networks and devices can be in there. Never post passwords or recovery keys."
-      render: text
+      label: If you can't make a report
+      description: Then tell us the version or the name of the ISO file, and your computer, processor, graphics card and displays. Or which virtual machine.

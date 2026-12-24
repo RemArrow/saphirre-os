@@ -13,5 +13,5 @@ options=(!debug)
 package() {
   cp -r --no-preserve=ownership "$startdir/files/." "$pkgdir/"
   find "$pkgdir" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
-  install -Dm755 -t "$pkgdir/usr/bin" /work/target/release/saphirre-{boot,bundle,snapshot,update}
+  install -Dm755 -t "$pkgdir/usr/bin" /work/target/release/saphirre-{boot,bundle,report,snapshot,update}
 }

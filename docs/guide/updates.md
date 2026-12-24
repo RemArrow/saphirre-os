@@ -33,12 +33,12 @@ deleted by itself.
 ## Get help
 
 Report a problem in the [issues of the project](https://github.com/RemArrow/saphirre-os/issues). Say what you did, what you
-expected, and what happened. This helps:
+expected, and what happened. Then add a report, which you make in a terminal:
 
 ```sh
-saphirre-update --check        # which date you have
-pacman -Q | grep saphirre      # which versions of our own parts
-journalctl -b -p warning       # what went wrong since the start
+saphirre-report
 ```
 
-Read it before you send it: names of files, networks and devices can be in there. Never send passwords or recovery keys.
+It writes `saphirre-report.txt` into your home folder: which hardware and versions you have, and what went wrong since the
+start. Names, addresses and serial numbers are taken out, and nothing is sent anywhere. Still, read it before you attach it.
+It also works on the stick, but copy the file to somewhere else there, or it is gone when you turn the computer off.

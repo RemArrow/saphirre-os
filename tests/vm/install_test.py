@@ -131,6 +131,8 @@ def check_system(vm, scenario):
         "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),
         "own boot entry": (UEFI_ENTRY if scenario != "bios" else "echo 1", "1"),
         "our key": (f"LC_ALL=C pacman-key --list-keys {OUR_KEY} 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
+        # Eleven parts, and neither the account nor the computer by name.
+        "report": (f"runuser -l {USER} -c saphirre-report > /dev/null; f=/home/{USER}/saphirre-report.txt; grep -c '^== \\|^Saphirre 20' $f; grep -ciw 'sam\\|example\\|facet' $f; rm $f", "12\n0"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "bios":

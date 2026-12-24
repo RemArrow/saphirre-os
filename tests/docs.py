@@ -29,7 +29,7 @@ for page in pages:
         elif part and part not in heading_ids(to.read_text()):
             bad.append(f"{name}: no heading for {link}")
     code = "\n".join(re.findall(r"`([^`\n]+)`", text) + re.findall(r"^```\w*\n(.*?)^```", text, re.M | re.S))
-    for program, rest in re.findall(r"\b(saphirre-(?:rice|bundle|snapshot|update|session|boot))\b((?: +[\w./=-]+)*)", code):
+    for program, rest in re.findall(r"\b(saphirre-(?:rice|bundle|snapshot|update|report|session|boot))\b((?: +[\w./=-]+)*)", code):
         words, short = rest.split(), program.removeprefix("saphirre-")
         its = next((t for f, t in source.items() if f.endswith((f"bin/{program}.rs", f"crates/{short}/src/main.rs"))), "")
         if not its:
