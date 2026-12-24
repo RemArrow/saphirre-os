@@ -1,6 +1,6 @@
 # Task 7: Pip for everyone
 
-Pip is a pixel critter that lives in a Plasma panel. The original is in `/home/remero/projects/panelpet` (read `README.md` first). It is one person's private version: **read it, never change it**. Make a clean public version here.
+Pip is a pixel critter that lives in a Plasma panel. The original is in a private project next to this one, `../panelpet` (read `README.md` first). It is one person's private version: **read it, never change it**. Make a clean public version here.
 
 Put it in `packages/saphirre-pip/`: `PKGBUILD` (arch `any`, version 1.0, `source=()`, files through `$startdir`, depends `plasma-workspace libplasma ksystemstats libksysguard kirigami saphirre-shell`), `install.sh DEST` (used by the PKGBUILD and by `tools/preview.sh`; see `packages/saphirre-shell/install.sh`) and the widget as `org.saphirre.pip/`. Touch nothing else.
 
