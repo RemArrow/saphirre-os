@@ -108,8 +108,8 @@ def main():
         say(vm.name, "our own packages missing: no new date, but updates still work")
         served = vm.serve(releases())
         vm.run(f"sed -i 's|^Server.*|Server = {served}/{release(OLD)}|' /etc/pacman.d/saphirre-packages")
-        out = vm.run("LC_ALL=C pacman -Sy 2>&1", 120, check=False)
-        assert "unknown trust" in out or "invalid" in out or "could not be looked up" in out or "missing required" in out, "took packages with a foreign key: " + out
+        out = vm.run("LC_ALL=C pacman -Sy 2>&1 </dev/null", 120, check=False)  # it asks whether to import the key
+        assert "unknown trust" in out or "is unknown" in out or "invalid" in out or "could not be looked up" in out or "missing required" in out, "took packages with a foreign key: " + out
         vm.run(f"curl -fsS {served}/key | pacman-key --add - && pacman-key --lsign-key 'Saphirre OS packages'", 60)
         vm.run("pacman -Sy", 120)
         before_ours = vm.run(ours)
