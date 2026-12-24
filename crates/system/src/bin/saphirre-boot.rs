@@ -8,9 +8,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     require_root()?;
-    if snapshot::booted().is_some() {
+    // Between a restore and the restart, /boot belongs to the other system.
+    if snapshot::booted().is_some() || (!force && !snapshot::running_is_current()) {
         return Ok(());
     }
     boot::refresh_loader()?;
-    boot::write_menu(&snapshot::list()?)
+    boot::write_menu(std::path::Path::new("/"), &snapshot::list()?)
 }

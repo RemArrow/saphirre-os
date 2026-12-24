@@ -1,5 +1,5 @@
 """Run Saphirre in a QEMU virtual machine and drive it: serial console, keyboard, mouse, screenshots."""
-import json, os, re, shutil, socket, subprocess, tempfile, time
+import base64, gzip, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -7,12 +7,16 @@ OUT = ROOT / "out"
 OVMF = Path("/usr/share/edk2/x64")
 
 
+# Being stopped from outside must still shut the virtual machine down.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+
 class Timeout(Exception):
     pass
 
 
 class VM:
-    def __init__(self, name, disks, iso=None, uefi=True, memory=3072, cpus=4, vars_file=None, net=True):
+    def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True):
         self.name, self.dir = name, Path(tempfile.mkdtemp(prefix=f"saphirre-{name}-"))
         self.log = open(OUT / f"vm-{name}.log", "ab")
         self.buffer = ""
@@ -31,14 +35,27 @@ class VM:
             args += ["-drive", f"if=none,id=d{i},file={d},format=qcow2,cache=unsafe,discard=unmap",
                      "-device", f"virtio-blk-pci,drive=d{i},serial=TESTDISK{i},bootindex={i + 1}"]
         if iso:
+            # Root shell on the serial port, granted from outside; the image itself has no such login.
+            args += ["-smbios", "type=11,value=io.systemd.credential:agetty.autologin=root"]
             # As a USB stick, the way people will really boot it.
             args += ["-drive", f"if=none,id=stick,file={iso},format=raw,readonly=on",
                      "-device", "usb-storage,drive=stick,removable=on,bootindex=0"]
+        self._wait_for_memory(memory)
         self.proc = subprocess.Popen(args, stdout=self.log, stderr=self.log)
         self.serial = self._connect("serial")
         self.qmp_file = self._connect("qmp").makefile("rw")
         json.loads(self.qmp_file.readline())
         self.qmp("qmp_capabilities")
+
+    @staticmethod
+    def _wait_for_memory(megabytes):
+        """Several tests may run at once; never push the computer into running out of memory."""
+        for _ in range(300):
+            free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) // 1024
+            if free > megabytes + 1000:
+                return
+            time.sleep(1)
+        raise RuntimeError(f"not enough free memory for a virtual machine ({free} MB)")
 
     def _connect(self, name):
         for _ in range(100):
@@ -63,37 +80,50 @@ class VM:
                 return reply["return"]
 
     # --- serial console
+    ESCAPES = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[()][A-Z0-9]|[=>])")
+
+    def _read(self, timeout):
+        """Add whatever the console sent to the buffer."""
+        self.serial.settimeout(max(0.05, timeout))
+        try:
+            data = self.serial.recv(65536)
+        except socket.timeout:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"{self.name}: the VM stopped")
+            return
+        if not data:
+            raise RuntimeError(f"{self.name}: the serial console closed")
+        self.log.write(data)
+        self.log.flush()
+        # Only clean up the end; an escape sequence may have arrived in two pieces.
+        cut = max(0, len(self.buffer) - 300)
+        tail = self.buffer[cut:] + data.decode(errors="replace").replace("\r", "")
+        self.buffer = self.buffer[:cut] + self.ESCAPES.sub("", tail)
+
     def wait(self, pattern, timeout):
-        """Wait for text on the serial console. Returns the match and drops everything up to it."""
+        """Wait for text on the console. Returns the match; drops everything up to its end."""
         end, rx = time.time() + timeout, re.compile(pattern)
+        seen = 0
         while True:
-            if m := rx.search(self.buffer):
+            # Only look at new text, or long output takes forever.
+            if m := rx.search(self.buffer, max(0, seen - 400)):
+                self.before = self.buffer[:m.start()]
                 self.buffer = self.buffer[m.end():]
                 return m
+            seen = len(self.buffer)
             if "job control turned off" in self.buffer or "Kernel panic" in self.buffer:
                 raise RuntimeError(f"{self.name}: boot stopped early:\n{self.buffer[-2500:]}")
-            left = end - time.time()
-            if left <= 0:
+            if time.time() >= end:
                 raise Timeout(f"{self.name}: no {pattern!r} within {timeout}s. Last output:\n{self.buffer[-1500:]}")
-            self.serial.settimeout(min(left, 1))
-            try:
-                data = self.serial.recv(65536)
-            except socket.timeout:
-                if self.proc.poll() is not None:
-                    raise RuntimeError(f"{self.name}: the VM stopped")
-                continue
-            if not data:
-                raise RuntimeError(f"{self.name}: the serial console closed")
-            self.log.write(data)
-            self.log.flush()
-            self.buffer = re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[()][A-Z0-9]|[=>])", "",
-                                 self.buffer + data.decode(errors="replace").replace("\r", ""))
+            self._read(min(end - time.time(), 1))
 
     def send(self, text):
         self.serial.sendall(text.encode())
 
     def shell_ready(self, timeout=20):
         """Quiet the shell so that command output can be read back exactly."""
+        self.send("exec bash --norc --noprofile\n")
+        time.sleep(0.5)
         self.send("stty -echo; PROMPT_COMMAND=; PS0=; PS1=; PS2=; bind 'set enable-bracketed-paste off'; TERM=dumb; echo sh''ell-ready\n")
         self.wait("shell-ready\n", timeout)
 
@@ -101,10 +131,14 @@ class VM:
         """Run a command in the serial shell; returns its output."""
         self.buffer = ""
         self.send(f"{{ {command}\n}} 2>&1; printf '@@%s@@\\n' $?\n")
-        m = self.wait(r"(?s)(.*?)@@(\d+)@@\n", timeout)
-        if check and m[2] != "0":
-            raise RuntimeError(f"{self.name}: {command!r} failed ({m[2]}):\n{m[1]}")
-        return m[1].strip()
+        code = self.wait(r"@@(\d+)@@\n", timeout)[1]
+        if check and code != "0":
+            raise RuntimeError(f"{self.name}: {command!r} failed ({code}):\n{self.before}")
+        return self.before.strip()
+
+    def fetch(self, command, timeout=30):
+        """Like run(), for long output: the serial line only carries about 11 KB/s."""
+        return gzip.decompress(base64.b64decode(self.run(f"(set -o pipefail; {command} | gzip -9 | base64 -w0; echo)", timeout))).decode()
 
     # --- screen, keyboard, mouse
     def shot(self, path):

@@ -53,7 +53,8 @@ pub struct Config {
 }
 
 const RESERVED: &[&str] = &[
-    "root", "bin", "daemon", "mail", "ftp", "http", "nobody", "dbus", "live", "alpm", "polkitd", "git",
+    "root", "bin", "daemon", "mail", "ftp", "http", "nobody", "dbus", "live", "alpm", "polkitd", "git", "wheel", "audio", "video",
+    "input", "storage", "users", "games", "network", "power", "plasmalogin", "flatpak", "avahi", "tss", "uuidd",
 ];
 
 pub fn check_username(name: &str) -> Result<()> {
@@ -63,7 +64,13 @@ pub fn check_username(name: &str) -> Result<()> {
     if !ok {
         bail!("The username must start with a small letter and use only small letters, numbers, - and _.");
     }
-    if RESERVED.contains(&name) || name.starts_with("systemd-") {
+    // Users and groups of the system that is about to be installed. A clash would
+    // otherwise only show up after the disk was erased.
+    let taken = ["passwd", "group"].iter().any(|f| {
+        let text = std::fs::read_to_string(format!("/run/saphirre/core/etc/{f}")).unwrap_or_default();
+        text.lines().any(|l| l.split(':').next() == Some(name))
+    });
+    if taken || RESERVED.contains(&name) || name.starts_with("systemd-") {
         bail!("The system already uses the name \"{name}\". Pick another username.");
     }
     Ok(())

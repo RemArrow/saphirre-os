@@ -2,11 +2,13 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Window
 import Saphirre.Ui
+import Saphirre.Installer
 
 Window {
     id: win
     width: 1000
-    height: 700
+    // Leaves room for the panel on small laptop screens.
+    height: Math.max(minimumHeight, Math.min(700, Screen.height - 130))
     minimumWidth: 760
     minimumHeight: 560
     visible: true

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Install Saphirre in a VM and check the result.
 
-  tests/vm/install_test.py SCENARIO...     scenarios: uefi bios encrypted alongside
+  tests/vm/install_test.py [--installed] SCENARIO...     scenarios: uefi bios encrypted alongside
+
+--installed skips the installation and goes on with the disk from the last run.
 """
 import json, sys, time, traceback
 from pathlib import Path
 from vm import OUT, VM, Timeout, latest_iso, new_disk
 
 USER, PASSWORD, DISK_PASSWORD = "sam", "correct horse", "battery staple"
+UEFI_ENTRY = r"efibootmgr | grep -c '^Boot.*Saphirre OS'"
 SHOTS = OUT / "vm-shots"
 DISKS = OUT / "vm-disks"
 
@@ -34,7 +37,7 @@ def make_windows_like(vm):
 
 
 def install(vm, scenario, bundles):
-    probe = json.loads(vm.run("saphirre-install probe", 30))
+    probe = json.loads(vm.fetch("saphirre-install probe"))
     disk = next(d for d in probe["disks"] if d["path"] == "/dev/vda")
     assert not any("usb" in d["model"].lower() or d["path"] == "/dev/sda" for d in probe["disks"]), "the live stick is offered as a target"
     assert disk["blocked"] == "", disk
@@ -53,6 +56,12 @@ def install(vm, scenario, bundles):
     out = vm.run(f"saphirre-install run <<'J'\n{wrong}\nJ", 30, check=False)
     assert "not the disk you picked" in out, out
     assert vm.run("sfdisk --dump /dev/vda 2>/dev/null | sha256sum") == before
+    # Neither may a disk that is in use.
+    vm.run("""printf 'size=1GiB\\n' | sfdisk -q /dev/vdb; udevadm settle; mkfs.ext4 -q /dev/vdb1; mkdir -p /tmp/busy; mount /dev/vdb1 /tmp/busy""")
+    busy = next(d for d in json.loads(vm.fetch("saphirre-install probe"))["disks"] if d["path"] == "/dev/vdb")
+    assert busy["blocked"] == "This disk is in use", busy
+    out = vm.run(f"saphirre-install run <<'J'\n{json.dumps(config | {'disk': '/dev/vdb', 'disk_id': busy['id']})}\nJ", 30, check=False)
+    assert "in use" in out and vm.run("ls /tmp/busy") == "lost+found", out
     started = time.time()
     out = vm.run(f"saphirre-install run <<'J'\n{json.dumps(config)}\nJ", 1500 if bundles else 420, check=False)
     events = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
@@ -108,6 +117,9 @@ def check_system(vm, scenario):
         "zram": ("swapon --noheadings --show=NAME", "/dev/zram0"),
         "desktop": ("systemctl is-active plasmalogin", "active"),
         "package files intact": ("pacman -Qkq 2>/dev/null | head -5", ""),
+        "microcode in the boot image": ("for i in /boot/initramfs-*.img; do grep -acE 'kernel/x86/microcode/(GenuineIntel|AuthenticAMD).bin' $i | sed 's/[1-9][0-9]*/yes/'; done | sort -u", "yes"),
+        "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),
+        "own boot entry": (UEFI_ENTRY if scenario != "bios" else "echo 1", "1"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "encrypted":
@@ -124,40 +136,55 @@ def check_system(vm, scenario):
     failed = vm.run("systemctl --failed --no-legend --plain | awk '{print $1}'")
     if failed:
         bad.append(f"failed services: {failed}\n" + vm.run(f"journalctl -b --no-pager -n 15 -u {failed.split()[0]}", check=False))
-    assert not bad, "\n".join(bad)
+    for b in bad:
+        say(vm.name, "PROBLEM " + b)
+    return bad
 
 
 def snapshot_round_trip(vm_args, vm, scenario):
-    """Save, break the system, boot the snapshot from the menu, restore, and check it is whole again."""
-    vm.run("echo before > /etc/marker; saphirre-snapshot create test", 60)
-    vm.run("echo after > /etc/marker; rm /usr/bin/kwin_wayland; sync")
+    """Install a package, break the system, start the automatic snapshot from the boot menu, restore it."""
+    vm.run("echo before > /etc/marker; saphirre-snapshot create by hand", 90)
+    out = vm.run("pacman -Sy --noconfirm tree", 180)
+    assert "Saved snapshot 2" in out, out
+    listed = vm.run("saphirre-snapshot list")
+    assert "by hand" in listed and "before package changes" in listed, listed
+    vm.run("which tree; echo after > /etc/marker; rm /usr/bin/kwin_wayland; sync")
     vm.close()
     # Menu: Saphirre OS, backup kernel, Snapshots (folded). Open it and take the newest.
     vm = VM(**vm_args)
-    boot_installed(vm, scenario, menu=[("down",), ("down",), ("right",), ("down",), ("ret",)])
-    vm.shot(SHOTS / f"{vm.name}-3-snapshot.png")
-    assert "saphirre.snapshot=" in vm.run("cat /proc/cmdline"), "did not boot the snapshot"
+    boot_installed(vm, scenario, menu=[("down",), ("down",), ("ret",), ("down",), ("ret",)])
+    assert "saphirre.snapshot=2" in vm.run("cat /proc/cmdline"), "did not start the newest snapshot"
     assert vm.run("cat /etc/marker") == "before"
-    vm.run("test -x /usr/bin/kwin_wayland; touch /etc/can-write")
-    out = vm.run("saphirre-snapshot restore $(saphirre-snapshot list | awk 'END{print $1}')", 60)
-    say(vm.name, out.splitlines()[0])
+    vm.run("test -x /usr/bin/kwin_wayland; test ! -e /usr/bin/tree; touch /etc/can-write")
+    out = vm.run("saphirre-snapshot restore 2", 120)
+    say(vm.name, out.splitlines()[-1])
+    # The desktop side has to work in a snapshot too, on its throwaway overlay.
+    vm.run("systemctl is-active plasmalogin; for i in $(seq 30); do pgrep -f plasma-login-greeter && exit 0; sleep 1; done; exit 1", 45)
+    time.sleep(6)
+    vm.shot(SHOTS / f"{vm.name}-3-snapshot.png")
     vm.close()
     vm = VM(**vm_args)
     boot_installed(vm, scenario)
     assert "saphirre.snapshot=" not in vm.run("cat /proc/cmdline")
     assert vm.run("cat /etc/marker") == "before"
-    vm.run("test -x /usr/bin/kwin_wayland; test ! -e /etc/can-write")
+    vm.run("test -x /usr/bin/kwin_wayland; test ! -e /etc/can-write; test ! -e /usr/bin/tree")
+    assert "before going back to 2" in vm.run("saphirre-snapshot list")
+    # Not locked, and the boot files on /boot belong to this system again.
+    vm.run("pacman -Sy --noconfirm tree", 180)
+    vm.run("for i in /boot/vmlinuz-*; do p=${i##*/vmlinuz-}; m=$(grep -lx $p /usr/lib/modules/*/pkgbase); cmp $i ${m%pkgbase}vmlinuz || exit 1; done")
     return vm
 
 
-def scenario(name, bundles=()):
+def scenario(name, bundles=(), installed=False):
+    if installed:
+        return check_installed(name, vm_args(name))
     DISKS.mkdir(exist_ok=True)
     (OUT / f"vm-{name}.log").unlink(missing_ok=True)
-    disk, uefi = new_disk(DISKS / f"{name}.qcow2"), name != "bios"
-    vars_file = DISKS / f"{name}-vars.fd"
-    vars_file.unlink(missing_ok=True)
-    args = dict(name=name, disks=[disk], uefi=uefi, vars_file=vars_file)
-    with VM(**args, iso=latest_iso()) as vm:
+    disk = new_disk(DISKS / f"{name}.qcow2")
+    args = vm_args(name)
+    args["vars_file"].unlink(missing_ok=True)
+    spare = new_disk(DISKS / f"{name}-spare.qcow2", "32G")
+    with VM(**(args | {"disks": [disk, spare]}), iso=latest_iso()) as vm:
         boot_live(vm)
         say(name, "live system is up")
         others = make_windows_like(vm) if name == "alongside" else None
@@ -165,16 +192,25 @@ def scenario(name, bundles=()):
         if others:
             assert vm.run("sha256sum < /dev/vda2; sha256sum < /dev/vda1", 60) == others, "the other system's partitions changed"
             say(name, "the other system's partitions are untouched")
+    check_installed(name, args)
+
+
+def vm_args(name):
+    return dict(name=name, disks=[DISKS / f"{name}.qcow2"], uefi=name != "bios", vars_file=DISKS / f"{name}-vars.fd")
+
+
+def check_installed(name, args):
     vm = VM(**args)
     try:
         boot_installed(vm, name)
         say(name, "installed system is up")
-        check_system(vm, name)
+        bad = check_system(vm, name)
         time.sleep(8)
         vm.shot(SHOTS / f"{name}-2-login.png")
         vm = snapshot_round_trip(args, vm, name)
-        check_system(vm, name)
         say(name, "snapshot saved, booted and restored")
+        bad += check_system(vm, name)
+        assert not bad, "see the problems above"
     except BaseException:
         try:
             vm.shot(SHOTS / f"{name}-failure.png")
@@ -187,9 +223,10 @@ def scenario(name, bundles=()):
 
 if __name__ == "__main__":
     failed = []
-    for name in sys.argv[1:] or ["uefi", "bios", "encrypted", "alongside"]:
+    names = [a for a in sys.argv[1:] if a != "--installed"]
+    for name in names or ["uefi", "bios", "encrypted", "alongside"]:
         try:
-            scenario(name)
+            scenario(name, installed="--installed" in sys.argv)
             say(name, "PASS")
         except Exception as e:
             failed.append(name)

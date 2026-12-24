@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Saphirre.Ui
+import Saphirre.Installer
 
 Page {
     id: page

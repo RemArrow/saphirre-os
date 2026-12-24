@@ -27,7 +27,7 @@ TestCase {
     function shot(n) { wait(200); const img = grabImage(win.contentItem); img.save(t.out + "/" + n + ".png") }
 
     function test_walkthrough() {
-        const c = Qt.createComponent("Main.qml")
+        const c = Qt.createComponent("Saphirre.Installer", "Main")
         verify(c.status === Component.Ready, c.errorString())
         win = c.createObject(null)
         wait(500)

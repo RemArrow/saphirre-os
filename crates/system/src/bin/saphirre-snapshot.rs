@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use saphirre_system::{boot, is_installed, require_root, snapshot};
+use std::path::Path;
 
 const HELP: &str = "\
 saphirre-snapshot: save and restore the system
@@ -22,13 +23,15 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         // Called by pacman before every transaction.
         Some("pacman-hook") => {
-            if !is_installed() || snapshot::booted().is_some() {
+            // In a running snapshot nothing lasts, so there is nothing to protect.
+            if !is_installed() || snapshot::booted().is_some() || std::env::var_os(snapshot::DONE_ENV).is_some() {
                 return Ok(());
             }
             let s = snapshot::create("before package changes", true)?;
             println!("Saved snapshot {}", s.id);
         }
         Some("list") => {
+            require_root()?;
             let all = snapshot::list()?;
             if all.is_empty() {
                 println!("No snapshots yet.");
@@ -41,19 +44,20 @@ fn main() -> Result<()> {
             require_root()?;
             let reason = if args.len() > 1 { args[1..].join(" ") } else { "made by hand".into() };
             let s = snapshot::create(&reason, false)?;
-            boot::write_menu(&snapshot::list()?)?;
             println!("Saved snapshot {}", s.id);
         }
         Some("restore") => {
             require_root()?;
             let id = id(args.get(1))?;
-            let old = snapshot::restore(id)?;
-            println!("Snapshot {id} will be used after you restart.\nThe system you were using is kept as {old}.");
+            let saved = snapshot::restore(id)?;
+            println!("Snapshot {id} will be used after you restart.\nThe system from before is saved as snapshot {}.", saved.id);
         }
         Some("delete") => {
             require_root()?;
             snapshot::delete(id(args.get(1))?)?;
-            boot::write_menu(&snapshot::list()?)?;
+            if snapshot::running_is_current() {
+                boot::write_menu(Path::new("/"), &snapshot::list()?)?;
+            }
         }
         None | Some("help" | "-h" | "--help") => println!("{HELP}"),
         Some(other) => bail!("unknown command {other}\n\n{HELP}"),

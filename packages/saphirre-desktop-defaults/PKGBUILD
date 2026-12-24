@@ -1,0 +1,40 @@
+pkgname=saphirre-desktop-defaults
+pkgver=1.0
+pkgrel=1
+pkgdesc="Saphirre global theme, application palettes and Plasma desktop defaults"
+arch=('any')
+license=('GPL-3.0-or-later')
+depends=('saphirre-branding>=1.0-2' 'plasma-desktop' 'breeze' 'breeze-icons' 'plasma-integration'
+         'firefox' 'dolphin' 'konsole' 'kate')
+makedepends=('python')
+optdepends=('plasma-login-manager: Saphirre login background')
+backup=(etc/xdg/{kdeglobals,kded6rc,konsolerc,kscreenlockerrc,ksplashrc,kwinrc,plasmarc})
+source=()
+
+build() {
+    python "$startdir/generate.py" "$startdir/../../design/tokens.json" "$srcdir"
+}
+
+check() {
+    python "$startdir/check.py" "$srcdir"
+}
+
+package() {
+    local share="$pkgdir/usr/share"
+    local theme=org.saphirre.desktop
+    local destination="$share/plasma/look-and-feel/$theme"
+    local contents="$destination/contents"
+    local files="$startdir/$theme"
+
+    install -Dm644 "$srcdir"/Saphirre{Dark,Light}.colors -t "$share/color-schemes"
+    install -Dm644 "$files/metadata.json" -t "$destination"
+    install -Dm644 "$files/contents/defaults" -t "$contents"
+    install -Dm644 "$files/contents/layouts/org.kde.plasma.desktop-layout.js" -t "$contents/layouts"
+    install -Dm644 "$files/contents/splash/Splash.qml" "$startdir/../../design/logo/saphirre.svg" \
+        -t "$contents/splash"
+
+    install -Dm644 "$srcdir/kdeglobals" "$startdir/xdg/"*rc -t "$pkgdir/etc/xdg"
+    install -Dm644 "$startdir/plasmalogin.conf" "$pkgdir/usr/lib/plasmalogin/defaults.conf"
+    install -Dm644 "$startdir/Saphirre.profile" "$srcdir/Saphirre.colorscheme" -t "$share/konsole"
+    install -Dm644 "$srcdir"/Saphirre{Dark,Light}.theme -t "$share/org.kde.syntax-highlighting/themes"
+}

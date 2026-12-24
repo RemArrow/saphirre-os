@@ -9,7 +9,7 @@ Page {
     property int chosen: -1
     readonly property var disk: chosen >= 0 ? info.disks[chosen] : null
     readonly property real minimum: 30 * 1024 * 1024 * 1024
-    readonly property bool roomBeside: !!disk && disk.table === "gpt" && !!disk.largest_free && disk.largest_free.size >= minimum
+    readonly property bool roomBeside: info.uefi && !!disk && disk.table === "gpt" && !!disk.largest_free && disk.largest_free.size >= minimum
     property bool advanced: false
     readonly property string mode: manual.checked ? "manual" : beside.checked ? "alongside" : "erase"
     readonly property string rootPart: rootBox.currentValue ?? ""
@@ -69,7 +69,8 @@ Page {
             enabled: page.roomBeside
             text: page.roomBeside
                 ? qsTr("Install alongside what's there, in %1 of unused space").arg(page.size(page.disk.largest_free.size))
-                : qsTr("Install alongside what's there (needs 30 GB of unused space)")
+                : page.info.uefi ? qsTr("Install alongside what's there (needs 30 GB of unused space)")
+                                 : qsTr("Install alongside what's there (needs a computer that starts in UEFI mode)")
         }
         CutRadio { id: manual; visible: page.advanced; text: qsTr("Choose partitions myself") }
     }

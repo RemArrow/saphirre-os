@@ -9,7 +9,14 @@ fn main() {
         QGuiApplication::set_desktop_file_name(&QString::from("saphirre-installer"));
     }
     let mut qml = QQmlApplicationEngine::new();
-    if let Some(qml) = qml.as_mut() {
+    if let Some(mut qml) = qml.as_mut() {
+        // Without this the program would keep running with no window.
+        qml.as_mut()
+            .on_object_creation_failed(|_, _| {
+                eprintln!("the installer window could not be opened");
+                std::process::exit(1);
+            })
+            .release();
         qml.load(&QUrl::from("qrc:/qt/qml/Saphirre/Installer/qml/Main.qml"));
     }
     if let Some(app) = app.as_mut() {

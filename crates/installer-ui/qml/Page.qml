@@ -31,6 +31,7 @@ ColumnLayout {
     }
     CutScroll {
         id: scroll
+        hoverEnabled: false
         focusPolicy: Qt.NoFocus
         contentWidth: availableWidth
         contentHeight: body.implicitHeight + 6

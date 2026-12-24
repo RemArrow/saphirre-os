@@ -93,7 +93,7 @@ pub fn is_uefi() -> bool {
 struct Devices {
     root: String,
     esp: String,
-    /// Partition for the BIOS loader. Only when we created one.
+    /// PARTUUID of the partition for the BIOS loader. Only when we created one.
     bios: Option<String>,
 }
 
@@ -112,8 +112,17 @@ fn find_disk(c: &Config) -> Result<disk::Disk> {
 }
 
 fn partition(c: &Config, d: &disk::Disk) -> Result<Devices> {
+    // Without UEFI there is one place on the disk for a boot loader, and the other
+    // system is using it.
+    if c.mode != Mode::Erase && !is_uefi() {
+        bail!("Keeping another system on this disk needs a computer that starts in UEFI mode.");
+    }
     if c.mode == Mode::Manual {
         let m = c.manual.as_ref().unwrap();
+        let size = |p: &str| d.partitions.iter().find(|x| x.path == p).map_or(0, |x| x.size);
+        if size(&m.root) < disk::MIN_SPACE {
+            bail!("{} is too small; Saphirre needs 30 GB", m.root);
+        }
         let part = |p: &str| {
             d.partitions
                 .iter()
@@ -127,16 +136,15 @@ fn partition(c: &Config, d: &disk::Disk) -> Result<Devices> {
         if part(&m.esp)?.size < 900 * disk::MIB {
             bail!("{} is too small to be the boot partition; it needs at least 1 GB", m.esp);
         }
-        if !is_uefi() {
-            bail!("Manual partitioning needs a computer that starts in UEFI mode.");
-        }
+        check_shared_esp(&m.esp)?;
         return Ok(Devices { root: m.root.clone(), esp: m.esp.clone(), bios: None });
     }
     let ids = NewIds { bios: new_uuid()?, esp: new_uuid()?, root: new_uuid()? };
     if c.mode == Mode::Erase {
         for p in &d.partitions {
-            run("wipefs", &["-a", "-f", &p.path])?;
+            run("wipefs", &["-a", &p.path])?;
         }
+        // -f only gets past the partition table itself; the disk was checked for use above.
         run("wipefs", &["-a", "-f", &c.disk])?;
         run_with_input("sfdisk", &["--wipe", "always", "--wipe-partitions", "always", &c.disk], &disk::erase_script(&ids))?;
     } else {
@@ -150,8 +158,29 @@ fn partition(c: &Config, d: &disk::Disk) -> Result<Devices> {
     Ok(Devices {
         root: by_partuuid(&ids.root)?,
         esp: by_partuuid(&ids.esp)?,
-        bios: Some(by_partuuid(&ids.bios)?),
+        bios: by_partuuid(&ids.bios).map(|_| Some(ids.bios))?,
     })
+}
+
+/// A boot partition that another system uses must have room, and must not hold
+/// files that ours would replace. Checked before anything is formatted.
+fn check_shared_esp(esp: &str) -> Result<()> {
+    let at = "/run/saphirre-esp-check";
+    fs::create_dir_all(at)?;
+    run("mount", &["-o", "ro", esp, at])?;
+    let clash = ["vmlinuz-linux-zen", "vmlinuz-linux-lts", "initramfs-linux-zen.img", "initramfs-linux-lts.img", "amd-ucode.img", "intel-ucode.img", "snapshots", "EFI/saphirre"]
+        .into_iter()
+        .find(|f| Path::new(at).join(f).exists());
+    let free = run("df", &["--output=avail", "-B1", at]);
+    run("umount", &[at])?;
+    if let Some(f) = clash {
+        bail!("{esp} already has a file called {f} from another Linux system. Use a different boot partition.");
+    }
+    let free: u64 = free?.lines().nth(1).and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+    if free < 800 * disk::MIB {
+        bail!("{esp} needs at least 800 MB of free space");
+    }
+    Ok(())
 }
 
 /// Unpack the core system, turning unsquashfs's percentages into progress.
@@ -223,7 +252,9 @@ pub fn cmdline(root_uuid: &str, luks_uuid: Option<&str>, extra: &str) -> String 
 pub fn fstab(root_uuid: &str, esp_uuid: &str) -> String {
     let mut out = String::from("# Made by the Saphirre installer\n");
     for (sub, path) in SUBVOLUMES {
-        out.push_str(&format!("UUID={root_uuid} /{path} btrfs rw,noatime,compress=zstd:1,subvol={sub} 0 0\n"));
+        // Old copies of sudo and friends live in snapshots; nobody should be able to run them.
+        let extra = if *sub == "@snapshots" { ",nosuid,nodev,noexec" } else { "" };
+        out.push_str(&format!("UUID={root_uuid} /{path} btrfs rw,noatime,compress=zstd:1,subvol={sub}{extra} 0 0\n"));
     }
     out.push_str(&format!("UUID={esp_uuid} /boot vfat rw,noatime,fmask=0077,dmask=0077 0 2\n"));
     out
@@ -244,11 +275,12 @@ struct State {
     fs: String,
 }
 
-fn format_and_mount(c: &Config, dev: Devices) -> Result<State> {
+fn format_and_mount(c: &Config, dev: Devices, opened: &mut bool) -> Result<State> {
     let fs_dev = match &c.encryption {
         Some(pass) => {
             run_with_input("cryptsetup", &["luksFormat", "--batch-mode", "--type", "luks2", "--key-file", "-", &dev.root], pass)?;
             run_with_input("cryptsetup", &["open", "--key-file", "-", "--allow-discards", &dev.root, CRYPT], pass)?;
+            *opened = true;
             format!("/dev/mapper/{CRYPT}")
         }
         None => dev.root.clone(),
@@ -268,6 +300,7 @@ fn format_and_mount(c: &Config, dev: Devices) -> Result<State> {
         fs::create_dir_all(&at)?;
         run("mount", &["-o", &format!("noatime,compress=zstd:1,subvol={sub}"), &fs_dev, &at.to_string_lossy()])?;
     }
+    fs::set_permissions(target(".snapshots"), fs::Permissions::from_mode(0o700))?;
     fs::create_dir_all(target("boot"))?;
     run("mount", &["-o", "fmask=0077,dmask=0077", &dev.esp, &target("boot").to_string_lossy()])?;
     Ok(State { dev, fs: fs_dev })
@@ -331,10 +364,10 @@ fn install_boot(c: &Config, st: &State) -> Result<()> {
 
     if !is_uefi() {
         let bios = st.dev.bios.as_ref().context("no BIOS boot partition")?;
-        // limine wants the partition's number on the disk.
-        let name = bios.trim_start_matches("/dev/");
-        let number = fs::read_to_string(format!("/sys/class/block/{name}/partition"))?;
-        write("etc/saphirre/bios-disk", &format!("{} {}\n", c.disk, number.trim()))?;
+        write("etc/saphirre/bios-partition", &format!("{bios}\n"))?;
+    }
+    if c.mode == Mode::Manual {
+        write("etc/saphirre/shared-esp", "")?;
     }
     chroot(&["saphirre-boot", "--force"])?;
     if is_uefi() {
@@ -342,8 +375,14 @@ fn install_boot(c: &Config, st: &State) -> Result<()> {
         let number = fs::read_to_string(format!("/sys/class/block/{name}/partition"))?;
         let made = run("efibootmgr", &["--create", "--disk", &c.disk, "--part", number.trim(), "--label", "Saphirre OS", "--loader", "\\EFI\\saphirre\\limine.efi"]);
         if let Err(e) = made {
-            // Some firmware refuses new entries. EFI/BOOT/BOOTX64.EFI still works.
-            emit(Event::Warning { text: &format!("The firmware did not save a boot entry ({e:#}). The standard boot file is in place, so the disk should still start.") });
+            // Some firmware refuses new entries. EFI/BOOT/BOOTX64.EFI still works, except on
+            // a shared boot partition, where that file belongs to the other system.
+            let hint = if c.mode == Mode::Manual {
+                "Before restarting, add an entry for \\EFI\\saphirre\\limine.efi in your firmware settings, or Saphirre won't start."
+            } else {
+                "The standard boot file is in place, so the disk should still start."
+            };
+            emit(Event::Warning { text: &format!("The firmware did not save a boot entry ({e:#}). {hint}") });
         }
     }
     Ok(())
@@ -367,9 +406,9 @@ fn finish() -> Result<()> {
     Ok(())
 }
 
-fn cleanup() {
+fn cleanup(opened: bool) {
     let _ = run("umount", &["-R", TARGET]);
-    if Path::new("/dev/mapper").join(CRYPT).exists() {
+    if opened {
         let _ = run("cryptsetup", &["close", CRYPT]);
     }
 }
@@ -382,7 +421,11 @@ pub fn install(c: &Config) -> Result<()> {
     if Path::new(TARGET).join("etc").exists() {
         bail!("Another install seems to be running.");
     }
+    if c.encryption.is_some() && Path::new("/dev/mapper").join(CRYPT).exists() {
+        bail!("An encrypted Saphirre disk is already open. Close it first: cryptsetup close {CRYPT}");
+    }
     let disk = find_disk(c)?;
+    let mut opened = false;
     let titles = [
         "Preparing the disk",
         "Copying Saphirre",
@@ -395,7 +438,7 @@ pub fn install(c: &Config) -> Result<()> {
     let step = |i: usize| emit(Event::Step { index: i + 1, total: titles.len(), title: titles[i] });
     let result = (|| {
         step(0);
-        let st = format_and_mount(c, partition(c, &disk)?)?;
+        let st = format_and_mount(c, partition(c, &disk)?, &mut opened)?;
         step(1);
         unpack()?;
         step(2);
@@ -410,7 +453,7 @@ pub fn install(c: &Config) -> Result<()> {
         step(6);
         finish()
     })();
-    cleanup();
+    cleanup(opened);
     result
 }
 

@@ -1,0 +1,10 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Id": "org.saphirre.desktop",
+        "Name": "Saphirre",
+        "Description": "Midnight blue surfaces, sapphire highlights and a fixed bottom panel",
+        "License": "GPL-3.0-or-later",
+        "Authors": [{"Name": "Saphirre OS"}]
+    }
+}

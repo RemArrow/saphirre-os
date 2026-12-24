@@ -1,0 +1,16 @@
+[General]
+ColorScheme=SaphirreDark
+font=Noto Sans,11,-1,5,50,0,0,0,0,0
+menuFont=Noto Sans,11,-1,5,50,0,0,0,0,0
+toolBarFont=Noto Sans,11,-1,5,50,0,0,0,0,0
+smallestReadableFont=Noto Sans,10,-1,5,50,0,0,0,0,0
+
+[Icons]
+Theme=breeze-dark
+
+[KDE]
+LookAndFeelPackage=org.saphirre.desktop
+widgetStyle=Breeze
+
+[WM]
+activeFont=Noto Sans,11,-1,5,57,0,0,0,0,0

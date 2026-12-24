@@ -5,7 +5,11 @@ use std::fs;
 use std::path::Path;
 
 pub const ESP: &str = "/boot";
-const CMDLINE: &str = "/etc/kernel/cmdline";
+const CMDLINE: &str = "etc/kernel/cmdline";
+/// PARTUUID of the BIOS boot partition. Only on machines without UEFI.
+const BIOS_PART: &str = "/etc/saphirre/bios-partition";
+/// Present when the boot partition also holds another system's boot files.
+pub const SHARED_ESP: &str = "/etc/saphirre/shared-esp";
 const COLORS: &str = "/usr/share/saphirre/limine/colors.conf";
 const BACKGROUND: &str = "/usr/share/saphirre/limine/background.png";
 const LIMINE: &str = "/usr/share/limine";
@@ -16,10 +20,17 @@ pub struct Kernel {
     pub version: String,
 }
 
-/// Kernels that are installed and have both boot files on the ESP.
-pub fn kernels() -> Result<Vec<Kernel>> {
+pub fn cmdline(root: &Path) -> Result<String> {
+    let p = root.join(CMDLINE);
+    let text = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    Ok(text.trim().to_string())
+}
+
+/// Kernels installed in `root` that have both boot files on the ESP.
+pub fn kernels(root: &Path) -> Result<Vec<Kernel>> {
     let mut found = Vec::new();
-    for entry in fs::read_dir("/usr/lib/modules").context("reading /usr/lib/modules")? {
+    let modules = root.join("usr/lib/modules");
+    for entry in fs::read_dir(&modules).with_context(|| format!("reading {}", modules.display()))? {
         let dir = entry?.path();
         let Ok(pkgbase) = fs::read_to_string(dir.join("pkgbase")) else {
             continue;
@@ -107,22 +118,30 @@ pub fn render(cmdline: &str, colors: &str, kernels: &[Kernel], snapshots: &[Snap
                 &format!("{}  {}", s.created, s.reason),
                 &format!("/snapshots/{}", k.vmlinuz),
                 &format!("/snapshots/{}", k.initramfs),
-                &snapshot_cmdline(cmdline, s.id),
+                &snapshot_cmdline(&s.cmdline, s.id),
             );
         }
     }
     out
 }
 
-pub fn write_menu(snapshots: &[Snapshot]) -> Result<()> {
-    let kernels = kernels()?;
+/// Write the menu for the system in `root`, plus its snapshots.
+pub fn write_menu(root: &Path, snapshots: &[Snapshot]) -> Result<()> {
+    let kernels = kernels(root)?;
     if kernels.is_empty() {
         bail!("no bootable kernel found in {ESP}; leaving the boot menu unchanged");
     }
-    let cmdline = fs::read_to_string(CMDLINE).with_context(|| format!("reading {CMDLINE}"))?;
     let colors = fs::read_to_string(COLORS).unwrap_or_default();
-    let menu = render(cmdline.trim(), &colors, &kernels, snapshots);
-    write_atomic(&Path::new(ESP).join("limine.conf"), menu.as_bytes())
+    let menu = render(&cmdline(root)?, &colors, &kernels, snapshots);
+    let esp = Path::new(ESP);
+    // Limine first looks next to its own EFI file, so this can't be confused
+    // with another system's configuration.
+    fs::create_dir_all(esp.join("EFI/saphirre"))?;
+    write_atomic(&esp.join("EFI/saphirre/limine.conf"), menu.as_bytes())?;
+    if !Path::new(SHARED_ESP).exists() {
+        write_atomic(&esp.join("limine.conf"), menu.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn copy_if_changed(from: &Path, to: &Path) -> Result<()> {
@@ -134,30 +153,43 @@ fn copy_if_changed(from: &Path, to: &Path) -> Result<()> {
     write_atomic(to, &new)
 }
 
+/// Disk and partition number for a PARTUUID, looked up now: names like /dev/sda
+/// can belong to a different disk after every start.
+fn locate(partuuid: &str) -> Result<(String, String)> {
+    let dev = fs::canonicalize(format!("/dev/disk/by-partuuid/{partuuid}")).context("the BIOS boot partition is missing")?;
+    let name = dev.file_name().unwrap().to_string_lossy().into_owned();
+    let number = fs::read_to_string(format!("/sys/class/block/{name}/partition"))?;
+    let disk = run("lsblk", &["-ndo", "PKNAME", &dev.to_string_lossy()])?;
+    Ok((format!("/dev/{}", disk.trim()), number.trim().to_string()))
+}
+
 /// Copy Limine and its background to the ESP when they changed.
 pub fn refresh_loader() -> Result<()> {
     let esp = Path::new(ESP);
     let lim = Path::new(LIMINE);
-    for (from, to) in [
-        ("BOOTX64.EFI", "EFI/saphirre/limine.efi"),
-        ("BOOTX64.EFI", "EFI/BOOT/BOOTX64.EFI"),
-        ("BOOTIA32.EFI", "EFI/BOOT/BOOTIA32.EFI"),
-    ] {
-        copy_if_changed(&lim.join(from), &esp.join(to))?;
+    copy_if_changed(&lim.join("BOOTX64.EFI"), &esp.join("EFI/saphirre/limine.efi"))?;
+    if !Path::new(SHARED_ESP).exists() {
+        // What firmware starts when it has no saved boot entry.
+        for f in ["BOOTX64.EFI", "BOOTIA32.EFI"] {
+            copy_if_changed(&lim.join(f), &esp.join("EFI/BOOT").join(f))?;
+        }
     }
     if Path::new(BACKGROUND).exists() {
         copy_if_changed(Path::new(BACKGROUND), &esp.join("saphirre-boot.png"))?;
     }
-    // Legacy BIOS: the stage in the disk's boot sector must match limine-bios.sys.
-    if let Ok(target) = fs::read_to_string("/etc/saphirre/bios-disk") {
+    if let Ok(partuuid) = fs::read_to_string(BIOS_PART) {
         let sys = esp.join("limine-bios.sys");
         let new = fs::read(lim.join("limine-bios.sys"))?;
         if fs::read(&sys).ok().as_deref() != Some(&new[..]) {
+            let (disk, number) = locate(partuuid.trim())?;
+            let source = run("findmnt", &["-no", "SOURCE", "--mountpoint", ESP])?;
+            let esp_disk = run("lsblk", &["-ndo", "PKNAME", source.trim()])?;
+            if format!("/dev/{}", esp_disk.trim()) != disk {
+                bail!("the BIOS boot partition and /boot are on different disks; not touching either");
+            }
+            run("limine", &["bios-install", &disk, &number])?;
+            // Written last: if the step above fails, the difference makes the next run try again.
             write_atomic(&sys, &new)?;
-            let args: Vec<&str> = std::iter::once("bios-install")
-                .chain(target.split_whitespace())
-                .collect();
-            run("limine", &args)?;
         }
     }
     Ok(())
@@ -189,6 +221,7 @@ mod tests {
             created: created.into(),
             reason: "before update".into(),
             auto: true,
+            cmdline: format!("{CMD} old=1"),
             kernels: vec![StoredKernel {
                 pkgbase: "linux-zen".into(),
                 vmlinuz: "aa".into(),
@@ -206,6 +239,8 @@ mod tests {
         assert!(pos("(backup kernel)") < pos("/Snapshots"));
         assert!(pos("//2026-12-08") < pos("//2026-12-01"));
         assert!(menu.contains("path: boot():/snapshots/aa"));
+        // A snapshot boots with the options it had, not today's.
+        assert!(menu.contains("subvol=@snapshots/2/root,compress=zstd quiet old=1 saphirre.snapshot=2"));
     }
 
     #[test]
@@ -215,6 +250,7 @@ mod tests {
             created: "x".into(),
             reason: "y".into(),
             auto: false,
+            cmdline: String::new(),
             kernels: vec![],
         };
         assert!(!render(CMD, "", &[kernel("linux-zen")], &[s]).contains("/Snapshots"));

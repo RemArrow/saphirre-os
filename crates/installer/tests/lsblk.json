@@ -1,0 +1,11 @@
+{"blockdevices":[
+ {"path":"/dev/sda","type":"disk","size":1000204886016,"model":"WDC WD10EZEX","serial":"WD-1","wwn":"0x5","pttype":"gpt","ptuuid":"a","fstype":null,"label":null,"parttypename":null,"rm":false,"ro":false,"mountpoints":[null],"children":[
+  {"path":"/dev/sda1","type":"part","size":104857600,"model":null,"serial":null,"wwn":"0x5","pttype":"gpt","ptuuid":"a","fstype":"vfat","label":null,"parttypename":"EFI System","rm":false,"ro":false,"mountpoints":[null]},
+  {"path":"/dev/sda2","type":"part","size":900000000000,"model":null,"serial":null,"wwn":"0x5","pttype":"gpt","ptuuid":"a","fstype":"ntfs","label":"Windows","parttypename":"Microsoft basic data","rm":false,"ro":false,"mountpoints":[null]}]},
+ {"path":"/dev/sdb","type":"disk","size":500107862016,"model":"SSD","serial":"S2","wwn":null,"pttype":"gpt","ptuuid":"b","fstype":null,"label":null,"parttypename":null,"rm":false,"ro":false,"mountpoints":[null],"children":[
+  {"path":"/dev/sdb1","type":"part","size":500000000000,"model":null,"serial":null,"wwn":null,"pttype":"gpt","ptuuid":"b","fstype":"crypto_LUKS","label":null,"parttypename":"Linux filesystem","rm":false,"ro":false,"mountpoints":[null],"children":[
+   {"path":"/dev/mapper/vault","type":"crypt","size":499000000000,"model":null,"serial":null,"wwn":null,"pttype":null,"ptuuid":null,"fstype":"ext4","label":null,"parttypename":null,"rm":false,"ro":false,"mountpoints":[null]}]}]},
+ {"path":"/dev/sdc","type":"disk","size":62008609792,"model":"USB Flash Drive","serial":"S3","wwn":null,"pttype":"dos","ptuuid":"c","fstype":"iso9660","label":"SAPHIRRE_X","parttypename":null,"rm":true,"ro":false,"mountpoints":[null]},
+ {"path":"/dev/nvme0n1","type":"disk","size":512110190592,"model":"KIOXIA","serial":"K4","wwn":"eui.1","pttype":"gpt","ptuuid":"d","fstype":null,"label":null,"parttypename":null,"rm":false,"ro":false,"mountpoints":[null],"children":[
+  {"path":"/dev/nvme0n1p1","type":"part","size":511000000000,"model":null,"serial":null,"wwn":"eui.1","pttype":"gpt","ptuuid":"d","fstype":"btrfs","label":null,"parttypename":"Linux filesystem","rm":false,"ro":false,"mountpoints":["/home","/"]}]}
+]}

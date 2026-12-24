@@ -73,8 +73,10 @@ struct Dev {
 }
 
 impl Dev {
-    fn mounted(&self) -> bool {
-        self.mountpoints.iter().flatten().next().is_some() || self.children.iter().any(Dev::mounted)
+    /// Mounted, used as swap, or opened by something (encryption, LVM, RAID).
+    fn in_use(&self) -> bool {
+        self.mountpoints.iter().flatten().next().is_some()
+            || self.children.iter().any(|c| c.kind != "part" || c.in_use())
     }
     fn has_label(&self, label: &str) -> bool {
         self.label.as_deref() == Some(label) || self.children.iter().any(|c| c.has_label(label))
@@ -114,27 +116,44 @@ pub fn parse_free(text: &str) -> Vec<Region> {
 }
 
 pub fn list() -> Result<Vec<Disk>> {
+    // Without --tree, partitions come out as a flat list next to the disks, and
+    // mounted ones would go unnoticed.
     let json = run(
         "lsblk",
-        &["-J", "-b", "-o", "PATH,TYPE,SIZE,MODEL,SERIAL,WWN,PTTYPE,PTUUID,FSTYPE,LABEL,PARTTYPENAME,RM,RO,MOUNTPOINTS"],
+        &["-J", "-b", "--tree", "-o", "PATH,TYPE,SIZE,MODEL,SERIAL,WWN,PTTYPE,PTUUID,FSTYPE,LABEL,PARTTYPENAME,RM,RO,MOUNTPOINTS"],
     )?;
-    let devs: Lsblk = serde_json::from_str(&json).context("reading lsblk output")?;
     let live = std::fs::read_to_string("/proc/cmdline")
         .unwrap_or_default()
         .split_whitespace()
         .find_map(|w| w.strip_prefix("saphirre.live=").map(str::to_string));
+    let free = |path: &str| run("parted", &["-m", "-s", path, "unit", "B", "print", "free"]).unwrap_or_default();
+    // Counts up for every disk the kernel sees, so a swapped disk never matches.
+    let seq = |path: &str| {
+        let name = path.trim_start_matches("/dev/");
+        std::fs::read_to_string(format!("/sys/class/block/{name}/diskseq")).unwrap_or_default().trim().to_string()
+    };
+    parse(&json, live.as_deref(), free, seq)
+}
+
+fn parse(json: &str, live: Option<&str>, free: impl Fn(&str) -> String, seq: impl Fn(&str) -> String) -> Result<Vec<Disk>> {
+    let devs: Lsblk = serde_json::from_str(json).context("reading lsblk output")?;
+    if devs.blockdevices.iter().any(|d| d.kind == "part") {
+        bail!("could not tell which partitions belong to which disk");
+    }
     let mut disks = Vec::new();
     for d in devs.blockdevices {
         if d.kind != "disk" || d.path.starts_with("/dev/zram") || d.path.starts_with("/dev/fd") || d.size == 0 {
             continue;
         }
-        if live.as_deref().is_some_and(|l| d.has_label(l)) {
+        if live.is_some_and(|l| d.has_label(l)) {
             continue; // the USB stick we are running from
         }
-        let free = run("parted", &["-m", "-s", &d.path, "unit", "B", "print", "free"]).unwrap_or_default();
-        let blocked = if d.ro {
+        let diskseq = seq(&d.path);
+        let blocked = if diskseq.is_empty() {
+            "This disk can't be identified reliably"
+        } else if d.ro {
             "This disk is read-only"
-        } else if d.mounted() {
+        } else if d.in_use() {
             "This disk is in use"
         } else if d.size < MIN_SPACE {
             "This disk is too small (30 GB needed)"
@@ -145,7 +164,7 @@ pub fn list() -> Result<Vec<Disk>> {
             id: [&d.serial, &d.wwn, &d.ptuuid]
                 .iter()
                 .map(|v| v.as_deref().unwrap_or("-").trim())
-                .chain([d.size.to_string().as_str()])
+                .chain([d.size.to_string().as_str(), &diskseq])
                 .collect::<Vec<_>>()
                 .join("|"),
             model: d.model.as_deref().unwrap_or("Disk").trim().to_string(),
@@ -164,7 +183,7 @@ pub fn list() -> Result<Vec<Disk>> {
                     about: describe(c),
                 })
                 .collect(),
-            largest_free: parse_free(&free).into_iter().max_by_key(|r| r.size),
+            largest_free: parse_free(&free(&d.path)).into_iter().max_by_key(|r| r.size),
             blocked: blocked.into(),
             path: d.path,
         });
@@ -228,6 +247,40 @@ mod tests {
             path: "/dev/sda".into(), id: "i".into(), model: "m".into(), size: 500 * GIB, table: table.into(),
             removable: false, partitions: vec![], largest_free: free, blocked: String::new(),
         }
+    }
+
+    const LSBLK: &str = include_str!("../tests/lsblk.json");
+
+    fn disks(live: Option<&str>) -> Vec<Disk> {
+        parse(LSBLK, live, |_| String::new(), |_| "3".into()).unwrap()
+    }
+
+    #[test]
+    fn disks_in_use_are_blocked() {
+        let d = disks(None);
+        let blocked = |p: &str| d.iter().find(|d| d.path == p).unwrap().blocked.as_str();
+        assert_eq!(blocked("/dev/nvme0n1"), "This disk is in use"); // mounted partitions
+        assert_eq!(blocked("/dev/sdb"), "This disk is in use"); // opened LUKS, nothing mounted
+        assert_eq!(blocked("/dev/sda"), ""); // idle Windows disk
+        assert_eq!(d.iter().find(|d| d.path == "/dev/sda").unwrap().partitions.len(), 2);
+    }
+
+    #[test]
+    fn the_live_stick_is_not_offered() {
+        assert!(disks(None).iter().any(|d| d.path == "/dev/sdc"));
+        assert!(!disks(Some("SAPHIRRE_X")).iter().any(|d| d.path == "/dev/sdc"));
+    }
+
+    #[test]
+    fn flat_output_is_refused() {
+        let flat = r#"{"blockdevices":[{"path":"/dev/sda","type":"disk","size":1},{"path":"/dev/sda1","type":"part","size":1}]}"#;
+        assert!(parse(flat, None, |_| String::new(), |_| "1".into()).is_err());
+    }
+
+    #[test]
+    fn replacing_a_disk_changes_its_id() {
+        let id = |s: &'static str| parse(LSBLK, None, |_| String::new(), move |_| s.into()).unwrap()[0].id.clone();
+        assert_ne!(id("3"), id("4"));
     }
 
     #[test]

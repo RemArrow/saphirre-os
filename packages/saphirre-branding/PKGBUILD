@@ -1,6 +1,6 @@
 pkgname=saphirre-branding
 pkgver=1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Saphirre OS artwork, boot themes and Qt Quick controls"
 arch=('any')
 license=('GPL-3.0-or-later')
@@ -16,7 +16,12 @@ package() {
     local module="$repo/qml/Saphirre/Ui"
 
     install -Dm644 "$design/logo/saphirre.svg" -t "$icons/scalable/apps"
-    install -Dm644 "$design/logo/saphirre-symbolic.svg" -t "$icons/symbolic/apps"
+    # Let KDE recolour the launcher on both dark and light panels. Keep the
+    # standalone, path-only logo in share/saphirre/logo unchanged.
+    install -dm755 "$icons/symbolic/apps"
+    sed -e '1a\  <style type="text/css" id="current-color-scheme">.ColorScheme-Text { color: #f4f8ff; }</style>' \
+        -e 's/<path fill="[^"]*"/<path class="ColorScheme-Text" fill="currentColor"/' \
+        "$design/logo/saphirre-symbolic.svg" > "$icons/symbolic/apps/saphirre-symbolic.svg"
     install -Dm644 "$design/logo/"*.svg -t "$share/saphirre/logo"
     install -Dm644 "$design/tokens.json" -t "$share/saphirre"
     install -Dm644 "$design/limine/"{background.png,colors.conf} -t "$share/saphirre/limine"

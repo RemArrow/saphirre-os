@@ -1,10 +1,14 @@
 //! Optional software sets that can be added and removed as a whole.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::{fs, path::Path};
 
 const DIR: &str = "/usr/share/saphirre/bundles";
-const ADDED: &str = "/etc/saphirre/bundles";
+const ADDED: &str = "/etc/saphirre/bundles.json";
+
+/// Bundle name, and the packages that were not on the system before it.
+pub type Added = BTreeMap<String, Vec<String>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,19 +42,36 @@ pub fn find(id: &str) -> Result<Bundle> {
     all()?.into_iter().find(|b| b.id == id).with_context(|| format!("there is no bundle called {id}"))
 }
 
-pub fn added() -> Vec<String> {
-    let text = fs::read_to_string(ADDED).unwrap_or_default();
-    text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()
+pub fn added() -> Result<Added> {
+    match fs::read_to_string(ADDED) {
+        Ok(t) => serde_json::from_str(&t).with_context(|| format!("reading {ADDED}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Added::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {ADDED}")),
+    }
 }
 
-pub fn record(list: &[String]) -> Result<()> {
-    crate::write_atomic(Path::new(ADDED), format!("{}\n", list.join("\n")).as_bytes())
+pub fn save(added: &Added) -> Result<()> {
+    crate::write_atomic(Path::new(ADDED), &serde_json::to_vec_pretty(added)?)
 }
 
-/// Packages to remove with a bundle: those no other added bundle still needs.
-pub fn removable(bundle: &Bundle, others: &[Bundle]) -> Vec<String> {
-    let needed = |p: &String| others.iter().any(|o| o.id != bundle.id && o.packages.contains(p));
-    bundle.packages.iter().filter(|p| !needed(p)).cloned().collect()
+/// Packages of `bundle` that are not installed yet.
+pub fn introduced(bundle: &Bundle, installed: &HashSet<String>) -> Vec<String> {
+    bundle.packages.iter().filter(|p| !installed.contains(*p)).cloned().collect()
+}
+
+/// What to remove with bundle `id`: the packages it brought in, except those
+/// another added bundle lists. Those move over to that bundle.
+pub fn take_out(added: &mut Added, id: &str, all: &[Bundle]) -> Result<Vec<String>> {
+    let mine = added.remove(id).with_context(|| format!("you don't have the bundle {id}"))?;
+    let mut remove = Vec::new();
+    for p in mine {
+        let heir = all.iter().find(|b| added.contains_key(&b.id) && b.packages.contains(&p));
+        match heir {
+            Some(b) => added.get_mut(&b.id).unwrap().push(p),
+            None => remove.push(p),
+        }
+    }
+    Ok(remove)
 }
 
 /// Graphics driver packages for the PCI devices in this machine.
@@ -97,9 +118,19 @@ mod tests {
     }
 
     #[test]
-    fn shared_packages_stay() {
-        let (g, d) = (b("gaming", &["steam", "git"]), b("dev", &["git", "gdb"]));
-        assert_eq!(removable(&g, &[g.clone(), d]), vec!["steam"]);
+    fn shared_and_older_packages_stay() {
+        let all = [b("gaming", &["steam", "git"]), b("dev", &["git", "gdb", "python"])];
+        let mut installed: HashSet<String> = ["python".to_string()].into();
+        let mut added = Added::new();
+        for x in &all {
+            let new = introduced(x, &installed);
+            installed.extend(new.clone());
+            added.insert(x.id.clone(), new);
+        }
+        assert_eq!(added["dev"], ["gdb"]); // python was there before, git came with gaming
+        assert_eq!(take_out(&mut added, "gaming", &all).unwrap(), ["steam"]);
+        assert_eq!(take_out(&mut added, "dev", &all).unwrap(), ["gdb", "git"]);
+        assert!(take_out(&mut added, "dev", &all).is_err());
     }
 
     #[test]

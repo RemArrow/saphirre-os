@@ -4,7 +4,10 @@ use saphirre_installer::{config::Config, install, probe};
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     let result = match cmd.as_str() {
-        "probe" => probe::probe().and_then(|p| Ok(println!("{}", serde_json::to_string(&p)?))),
+        "probe" => probe::probe().and_then(|p| {
+            println!("{}", serde_json::to_string(&p)?);
+            Ok(())
+        }),
         "run" => run(),
         _ => {
             eprintln!("usage: saphirre-install probe | run < config.json");

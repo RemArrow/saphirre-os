@@ -63,12 +63,12 @@ if [[ "$(cat "$WORK/base.key" 2>/dev/null)" != "$base_key" ]]; then
   echo "$base_key" > "$WORK/base.key"
 fi
 
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/saphirre-{base,branding}-*.zst)-$LEVEL"
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/saphirre-{base,branding,desktop-defaults}-*.zst)-$LEVEL"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '
     rm -rf /work/core; cp -a --reflink=auto /work/base /work/core; enter /work/core
-    add saphirre-base saphirre-branding
+    add saphirre-base saphirre-branding saphirre-desktop-defaults
     install -m644 /src/iso/pacman.conf $R/etc/pacman.conf
     install -m644 /work/mirrorlist $R/etc/pacman.d/saphirre-mirrorlist
     printf "[Daemon]\nTheme=saphirre\n" > $R/etc/plymouth/plymouthd.conf
@@ -77,7 +77,7 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     # Empty, not "uninitialized", which would start the systemd setup questions.
     : > $R/etc/machine-id
     echo saphirre > $R/etc/hostname
-    rm -f $R/boot/*.img $R/boot/vmlinuz-* $R/etc/mkinitcpio.d/*.preset
+    rm -f $R/boot/initramfs-*.img $R/boot/vmlinuz-* $R/etc/mkinitcpio.d/*.preset
     leave'
   msg "Compressing the core layer"
   "$ROOT/tools/ns.sh" bash -euc "
