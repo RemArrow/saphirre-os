@@ -125,12 +125,12 @@ class Moving(unittest.TestCase):
     def test_stops_at_the_first_failure_and_says_why(self):
         steps = [advance.Step("one", ["true"], ""), advance.Step("two", ["sh", "-c", "echo the reason; exit 3"], "It means this."),
                  advance.Step("three", ["touch", "too-far"], "")]
-        failed, said = quiet(advance.run, steps, self.root / "logs", self.root)
+        failed, said = quiet(advance.run, steps, self.root / "logs", "2026/12/23", self.root)
         self.assertIs(failed, steps[1])
         self.assertIn("It means this.", said)
         self.assertIn("the reason", said)
         self.assertFalse((self.root / "too-far").exists())
-        self.assertIsNone(quiet(advance.run, steps[:1], self.root / "logs", self.root)[0])
+        self.assertIsNone(quiet(advance.run, steps[:1], self.root / "logs", "2026/12/23", self.root)[0])
 
     def test_dates_have_the_same_order_as_on_the_systems(self):
         stamps = ["2026/12/16", "2026/12/16-2", "2026/12/16-10", "2026/12/17", "2027/01/02"]

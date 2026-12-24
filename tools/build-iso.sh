@@ -29,6 +29,17 @@ cat > "$WORK/packages-list" <<LIST
 Server = https://github.com/RemArrow/saphirre-os/releases/download/packages-${SNAPSHOT//\//.}
 LIST
 
+# Our own packages, as tools/repo.sh signed them. pacman installs nothing at all while one of its lists is missing, so without
+# them the image knows nothing about ours.
+SIGNED="$OUT/packages-${SNAPSHOT//\//.}"
+rm -rf "$WORK/signed"; mkdir -p "$WORK/signed"
+if [[ -f "$SIGNED/saphirre.db.sig" ]]; then
+  cp "$SIGNED"/saphirre.db{,.sig} "$WORK/signed"; cp "$ROOT/iso/pacman.conf" "$WORK/pacman-image.conf"
+else
+  msg "No signed packages (tools/repo.sh build). Systems installed from this image get updates from Arch, but not ours"
+  sed '/^# Saphirre.s own packages/,$d' "$ROOT/iso/pacman.conf" > "$WORK/pacman-image.conf"
+fi
+
 # Runs inside the build environment, before every layer's own script.
 PRELUDE='
   enter() {
@@ -39,7 +50,8 @@ PRELUDE='
     ln -sf /dev/null $R/etc/pacman.d/hooks/90-mkinitcpio-install.hook
   }
   leave() {
-    rm -rf $R/etc/pacman.d/hooks $R/var/lib/pacman/sync $R/var/log/pacman.log
+    # The package lists from Arch stay: they belong to the pinned date, so people can install software right away.
+    rm -rf $R/etc/pacman.d/hooks $R/var/lib/pacman/sync/{saphirre.*,download-*} $R/var/log/pacman.log
     umount -l $R/tmp $R/run $R/dev $R/sys $R/proc
   }
   add() {
@@ -66,7 +78,7 @@ if [[ "$(cat "$WORK/base.key" 2>/dev/null)" != "$base_key" ]]; then
   echo "$base_key" > "$WORK/base.key"
 fi
 
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$ROOT/iso/pacman.conf" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "$WORK/signed"/* "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '
@@ -75,7 +87,7 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     add --ask 4 saphirre-base saphirre-branding saphirre-facet saphirre-keyring saphirre-shell paru
     # Optional, and small: ticked in the installer or added later, both without internet.
     install -Dm644 -t $R/usr/share/saphirre/packages /work/repo/saphirre-{rices,pip,console,coding-agents}-*.pkg.tar.zst
-    install -m644 /src/iso/pacman.conf $R/etc/pacman.conf
+    install -m644 /work/pacman-image.conf $R/etc/pacman.conf
     install -m644 /work/mirrorlist $R/etc/pacman.d/saphirre-mirrorlist
     install -m644 /work/packages-list $R/etc/pacman.d/saphirre-packages
     printf "[Daemon]\nTheme=saphirre\n" > $R/etc/plymouth/plymouthd.conf
@@ -85,7 +97,8 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     : > $R/etc/machine-id
     echo saphirre > $R/etc/hostname
     rm -f $R/boot/initramfs-*.img $R/boot/vmlinuz-* $R/etc/mkinitcpio.d/*.preset
-    leave'
+    leave
+    for f in /work/signed/*; do [[ ! -f $f ]] || install -m644 -t $R/var/lib/pacman/sync $f; done'
   msg "Compressing the core layer"
   "$ROOT/tools/ns.sh" bash -euc "
     rm -f /work/core.sfs
@@ -112,6 +125,9 @@ M
   chroot $R mkinitcpio -k $k -c /tmp/live.conf -g /tmp/live.img
   cp $R/tmp/live.img /work/iso/boot/initramfs.img
   cp $R/usr/lib/modules/$k/vmlinuz /work/iso/boot/vmlinuz
+  # What is in the image, for docs/LICENSES.md.
+  LC_ALL=C pacman -r $R --config /work/pacman-iso.conf -Qi | awk -F" +: " "
+    \$1 == \"Name\" { n = \$2 } \$1 == \"Version\" { v = \$2 } \$1 == \"Licenses\" { printf \"%-40s %-34s %s\n\", n, v, \$2 }" > /work/packages.txt
   leave
   umount -l /work/live/root
   mksquashfs /work/live/upper /work/iso/saphirre/live.sfs -comp zstd -Xcompression-level '"$LEVEL"' -noappend -quiet -no-progress'
@@ -136,5 +152,6 @@ layer image '
     -iso-level 3 /work/iso -o /work/out.iso
   limine bios-install /work/out.iso'
 mv "$WORK/out.iso" "$ISO"
+cp "$WORK/packages.txt" "$OUT/saphirre-$DATE-packages.txt"
 (cd "$OUT" && sha256sum "$(basename "$ISO")" > "$(basename "$ISO").sha256")
 msg "Done: $ISO ($(du -h "$ISO" | cut -f1))"

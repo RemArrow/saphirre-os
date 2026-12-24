@@ -2,8 +2,8 @@
 # The signed repository that installed systems get Saphirre's own packages from. One release per tested date, and
 # published ones never change.
 #   tools/repo.sh key               once: make the key that signs everything
-#   tools/repo.sh build [STAMP]     sign the packages in .build/repo and put them into out/packages-STAMP.
-#                                   Default: the date in iso/snapshot
+#   tools/repo.sh build [STAMP]     sign the packages in .build/repo and put them into out/packages-STAMP. Default: the
+#                                   date in iso/snapshot. Do this before tools/build-iso.sh: the image carries the list
 #   tools/repo.sh check FOLDER      look at a finished folder the way pacman on someone's computer does
 #   tools/repo.sh publish FOLDER [--yes]   show what would be uploaded to GitHub, and with --yes do it
 # The private key stays in SAPHIRRE_KEYS, by default ~/.local/share/saphirre-keys. Whoever has it can put software on
@@ -40,7 +40,8 @@ case $what in
     stamp="${1:-$SNAPSHOT}"; [[ $stamp =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}(-[0-9]+)?$ ]] || die "not a date: $stamp"
     [[ -d "$KEYS" ]] || die "no key; run tools/repo.sh key"
     folder="$RELEASES/packages-${stamp//\//.}"
-    [[ ! -e "$folder" ]] || die "$folder already exists. What was published must not change; use a stamp like $SNAPSHOT-2"
+    [[ ! -e "$folder/.published" ]] || die "$folder is published and must not change; use a stamp like $SNAPSHOT-2"
+    rm -rf "$folder"
     # The release before this one, to leave alone what did not change: nobody has to download that again.
     before="$(ls -d "$RELEASES"/packages-* 2>/dev/null | sort -V | tail -1 || true)"
     unfinished="$folder.new"; rm -rf "$unfinished"; mkdir -p "$unfinished"
@@ -90,7 +91,8 @@ case $what in
     "$0" check "$folder"
     msg "Release $tag, $(ls "$folder" | wc -l) files, $(du -sh "$folder" | cut -f1):"; ls "$folder"
     [[ "${2:-}" == --yes ]] || { msg "Nothing was uploaded. Add --yes to do it"; exit 0; }
-    gh release create "$tag" "$folder"/* --title "Packages for ${tag#packages-}" --latest=false \
+    touch "$folder/.published" # before, because a part of it may get there even if this fails
+    gh release create "$tag" "$folder"/* --title "Packages for ${tag#packages-}" --latest=false --target "$(git -C "$ROOT" rev-parse HEAD)" \
       --notes "Saphirre's own packages, built and tested with Arch Linux of ${tag#packages-}. Installed systems fetch them with saphirre-update." ;;
   *) sed -n '2,/^set/{/^set/!s/^# \{0,1\}//p}' "$0"; exit 1 ;;
 esac

@@ -2,7 +2,7 @@
 
 An Arch-based desktop OS for development and gaming, built to be riced.
 
-**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. The desktop is Saphirre's own on KDE Plasma's engine. The window manager, Facet, is KDE's KWin being ported to Rust piece by piece; most of it is still C++.
+**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. [The guide](docs/guide/README.md) explains installing and using it. The desktop is Saphirre's own on KDE Plasma's engine. The window manager, Facet, is KDE's KWin being ported to Rust piece by piece; most of it is still C++.
 
 ## What works
 
@@ -13,9 +13,10 @@ An Arch-based desktop OS for development and gaming, built to be riced.
 - Erase a disk, use its unallocated space next to another system (UEFI only), or pick partitions yourself; optional disk encryption
 - A snapshot before every package change. Pick one in the boot menu to start it, then run `sudo saphirre-snapshot restore ID` to keep it
 - Updates that follow a tested date of the Arch archive: `sudo saphirre-update`
-- Optional software sets: `saphirre-bundle list`
+- Optional software sets for gaming and development: `saphirre-bundle list`
+- Console mode: Steam on the whole screen for a controller, from the login screen or the desktop, and back without logging in again
 
-Installing next to another system needs 30 GB that no partition uses yet. The installer does not shrink partitions; do that first, for example in Windows' Disk Management.
+Installing next to another system needs 30 GB that no partition uses yet. The installer explains how to make room, but does not shrink partitions itself.
 Secure Boot has to be off.
 
 ## Build it
@@ -26,8 +27,11 @@ Needs any Linux with `unshare`, `curl`, `zstd`, about 40 GB of disk space, and s
 tools/setup-builder.sh      # once: an Arch build environment in .build/
 tools/facet.sh deps         # once: what Facet needs to compile
 tools/build-packages.sh     # Saphirre's own packages. The first time compiles all of Facet, about an hour on a laptop
+tools/repo.sh build         # sign them. Needs your own key, made once with "tools/repo.sh key". Without it, installed systems only get Arch's updates
 tools/build-iso.sh          # out/saphirre-DATE-x86_64.iso   (--release: smaller, slower)
 ```
+
+`tools/worktree.sh NAME` makes a second working copy that shares the build environment. How a release happens: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Test it
 
@@ -38,24 +42,27 @@ tests/facet/compare.sh                     # KWin's original code next to ours, 
 tools/check-packages.sh                    # do all bundles and drivers resolve on the pinned date?
 tools/preview.sh tests/shell/switch.sh     # the real desktop without a screen or a VM; pictures land in out/preview/
 OUTPUTS=2 tools/preview.sh tests/shell/windows.sh   # Facet with real windows on two displays
-tests/vm/all.sh                            # everything below, two machines at a time
+BUNDLES=1 tools/preview.sh tests/shell/look.sh      # the same with every software set installed
+tests/vm/all.sh                            # everything below, two machines at a time; --bundles for the last two
 tests/vm/install_test.py uefi bios         # real installs in QEMU; also: encrypted alongside
 tests/vm/update_test.py                    # update across several days, then go back
 tests/vm/bundle_test.py                    # add and remove software sets, with and without a network
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard
 tests/vm/powercut_test.py                  # cut the power at random moments; the boot menu must survive
+tests/vm/dev_test.py                       # Development: the first steps with every language and tool
+tests/vm/console_test.py                   # Gaming and console mode: Steam's own window, changing over and back
 ```
 
 The VM tests need KVM, QEMU, edk2-ovmf and about 4 GB of free memory each. Pictures land in `out/vm-shots/`.
 
 ## Where things are
 
-- `docs/DESIGN.md`: what was decided and why
+- `docs/DESIGN.md`: what was decided and why; `docs/PORTING.md`: how a piece of KWin becomes Rust; `docs/LICENSES.md`
 - `iso/`: package lists and the pinned Arch date; `channel/stable`: the date updates move to
 - `facet/`: the window manager; `facet/rust` is what has been ported so far
 - `packages/`: Saphirre's own packages; `saphirre-shell` is the desktop, `saphirre-rices` and `saphirre-pip` are optional
 - `rices/`: the looks that come with the system
-- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `rice`: turns a rice into themes and switches; `rices-ui`: its window; `installer`; `installer-ui`)
+- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `rice`: turns a rice into themes and switches; `rices-ui`: its window; `session`: the login session and console mode; `installer`; `installer-ui`)
 - `qml/`, `design/`: shared interface components, palette, logo, wallpapers, boot splash
 
-License: GPL-3.0-or-later. Saphirre OS is not affiliated with Arch Linux or KDE.
+[Helping](CONTRIBUTING.md) · [Security](SECURITY.md) · License: GPL-3.0-or-later, details in [docs/LICENSES.md](docs/LICENSES.md). Saphirre OS is not affiliated with Arch Linux or KDE.

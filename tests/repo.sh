@@ -29,7 +29,7 @@ works "build a release" tools/repo.sh build 2026/12/16
 first="$box/releases/packages-2026.12.16"
 [[ ! -e "$first/saphirre-live-1-5-any.pkg.tar.zst" ]] && ok "leave out what only the image needs" || bad "leave out what only the image needs"
 works "pacman takes it" tools/repo.sh check "$first"
-refused "never change a release" tools/repo.sh build 2026/12/16
+works "build it again before it is published" tools/repo.sh build 2026/12/16
 
 copy; echo x >> "$box/copy/saphirre-one-1-5-any.pkg.tar.zst"; refused "refuse a changed package" tools/repo.sh check "$box/copy"
 copy; rm "$box/copy/saphirre.db.sig"; refused "refuse a list without a signature" tools/repo.sh check "$box/copy"
@@ -50,4 +50,5 @@ works "show what would be uploaded" tools/repo.sh publish "$first"
 [[ ! -e "$box/uploads" ]] && ok "upload nothing without --yes" || bad "upload nothing without --yes"
 works "upload" tools/repo.sh publish "$first" --yes
 grep -q "^release create packages-2026.12.16 .*saphirre.db.sig" "$box/uploads" && ok "all files go up" || bad "all files go up"
+refused "never change what is published" tools/repo.sh build 2026/12/16
 exit $failed

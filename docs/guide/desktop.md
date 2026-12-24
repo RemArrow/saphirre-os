@@ -1,0 +1,50 @@
+# Use the desktop
+
+## Find your way around
+
+| Keys | What they do |
+|---|---|
+| Meta (the Windows key) | Open the launcher: type to find apps, files and settings |
+| Meta+1 to Meta+9 | Go to an app in the task bar |
+| Alt+Tab | Switch windows |
+| Meta+W | See all windows |
+| Meta+E | Open your files |
+| Print | Take a picture of the screen |
+| Meta+L | Lock the screen |
+
+Right-click an app in the launcher and choose **Pin** to keep it at the top. Right-click the panel to change it. Everything
+else is in **System Settings**. Wi-Fi, Bluetooth and sound are at the right end of the panel.
+
+## Get software
+
+Open Konsole, the terminal.
+
+```sh
+pacman -Ss drawing            # search
+sudo pacman -S krita          # install
+sudo pacman -Rs krita         # remove
+```
+
+Before every change the system saves itself, so you can [go back](updates.md).
+
+- **Flatpak** has apps that Arch doesn't: `flatpak install flathub com.spotify.Client`. More on [flathub.org](https://flathub.org).
+- **The AUR** has recipes written by anyone: `paru -S NAME`. Read what it shows you, nobody checks them.
+- **Sets** of software from the installer: `saphirre-bundle list`, then for example `sudo saphirre-bundle add gaming`.
+  `sudo saphirre-bundle remove gaming` takes away what the set brought, except what something else still needs.
+
+## Change the look
+
+A rice changes everything at once: colours, window shapes, panels, wallpaper, apps, terminal and editor.
+
+| Keys | What they do |
+|---|---|
+| Meta+Alt+R | Open the Rices window |
+| Meta+Alt+N | Next rice |
+| Meta+Alt+W | Next wallpaper |
+| Meta+Alt+B | Back to the look before |
+
+**Make your own** starts from one colour. **Add from file…** and the **Share** button on each rice trade them with others.
+Going back only takes back what the switch changed; what you set yourself stays. Some rices contain programs. Saphirre says so before it uses one; only
+agree if you trust who made it. [How a rice is made](../RICES.md)
+
+Pip, a pixel pet for the panel, is optional: `sudo saphirre-bundle add pip`.

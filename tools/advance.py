@@ -29,6 +29,8 @@ STEPS = [
     Step("builder", ["tools/setup-builder.sh"], "The build environment could not move to the new date. Often just the network: try again."),
     Step("facet-needs", ["tools/facet.sh", "deps"], "What Facet is built with is not there on this date."),
     Step("packages", ["tools/build-packages.sh"], "Something of ours no longer compiles. If it is Facet, look for the change in Qt or Frameworks."),
+    Step("sign", ["tools/repo.sh", "build"], "Our packages could not be signed. Is the key here?"),
+    Step("signatures", ["tools/repo.sh", "check", "out/packages-DAY"], "pacman would refuse our packages."),
     Step("image", ["tools/build-iso.sh", "--release"], "Arch's packages for this date don't go together. Usually fixed by a later date."),
     Step("quick-checks", ["tools/check.sh"], "A unit test or a check of our own files fails."),
     Step("software-sets", ["tools/check-packages.sh"], "A software set or graphics driver can't be installed. Was a package renamed?"),
@@ -39,14 +41,15 @@ STEPS = [
 ]
 
 
-def run(steps, logs, root=ROOT):
+def run(steps, logs, day="", root=ROOT):
     """Runs the steps in order. Returns the one that failed, or None."""
     logs.mkdir(parents=True, exist_ok=True)
     for number, step in enumerate(steps, 1):
         log, started = logs / f"{number:02}-{step.name}.log", time.time()
         print(f"{number:2}/{len(steps)} {step.name:14}", end=" ")
         with log.open("wb") as out:
-            code = subprocess.run(step.command, cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
+            command = [part.replace("DAY", day.replace("/", ".")) for part in step.command]
+            code = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
         minutes = (time.time() - started) / 60
         print(f"{'ok' if code == 0 else 'FAILED'}, {minutes:.0f} min")
         if code:
@@ -95,11 +98,7 @@ def ready_to_move():
 
 def move(day):
     with Pin(ROOT, day) as pin:
-        failed = run(STEPS, ROOT / "out/advance")
-        if not failed:
-            failed = run([Step("sign", ["tools/repo.sh", "build", day], "Our packages could not be signed. Is the key here?"),
-                          Step("signatures", ["tools/repo.sh", "check", f"out/packages-{day.replace('/', '.')}"], "pacman would refuse our packages.")],
-                         ROOT / "out/advance/release")
+        failed = run(STEPS, ROOT / "out/advance", day)
         pin.stays = not failed
     if failed:
         sys.exit(f"\nNothing moved. iso/snapshot is back at {pin.before.strip()}, and nobody got anything of this.\n"
@@ -137,6 +136,7 @@ def publish(day):
     release = "packages-" + day.replace("/", ".")
     address = f"{RELEASES}/{release}/saphirre.db.sig"
     if not there(address):
+        git("push", "-q", "origin", "main")  # the release names the commit it was built from
         subprocess.run([ROOT / "tools/repo.sh", "publish", ROOT / "out" / release, "--yes"], check=True)
     for _ in range(20):
         if there(address):
@@ -190,7 +190,7 @@ def main():
         print("\nWould do:")
         for number, step in enumerate(STEPS, 1):
             print(f"{number:2} {' '.join(step.command)}")
-        print("   sign our packages, and commit iso/snapshot. If anything fails, everything goes back.")
+        print("   commit iso/snapshot. If anything fails, everything goes back.")
         return 0
     ready_to_move()
     (ROOT / ".build").mkdir(exist_ok=True)

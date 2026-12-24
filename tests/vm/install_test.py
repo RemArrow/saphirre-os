@@ -129,7 +129,7 @@ def check_system(vm, scenario):
         "microcode in the boot image": ("for i in /boot/initramfs-*.img; do grep -acE 'kernel/x86/microcode/(GenuineIntel|AuthenticAMD).bin' $i | sed 's/[1-9][0-9]*/yes/'; done | sort -u", "yes"),
         "snapshots are private": ("stat -c %a /.snapshots; findmnt -no OPTIONS /.snapshots | grep -c nosuid,nodev,noexec", "700\n1"),
         "own boot entry": (UEFI_ENTRY if scenario != "bios" else "echo 1", "1"),
-        "our key": ("pacman-key --list-keys 'Saphirre OS packages' 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
+        "our key": ("LC_ALL=C pacman-key --list-keys 'Saphirre OS packages' 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "bios":
@@ -157,7 +157,7 @@ def snapshot_round_trip(vm_args, vm, scenario):
     """Install a package, break the system, start the automatic snapshot from the boot menu, restore it."""
     vm.run("echo before > /etc/marker; saphirre-snapshot create by hand", 90)
     vm.run("pacman -Q tree && pacman -R --noconfirm tree", 60, check=False)
-    out = vm.run("pacman -Sy --noconfirm tree", 180)
+    out = vm.run("pacman -S --noconfirm tree", 180)
     number = re.search(r"Saved snapshot (\d+)", out)[1]
     listed = vm.run("saphirre-snapshot list")
     assert "by hand" in listed and "before package changes" in listed, listed
@@ -186,7 +186,7 @@ def snapshot_round_trip(vm_args, vm, scenario):
     vm.run("test -x /usr/bin/kwin_wayland; test ! -e /etc/can-write; test ! -e /usr/bin/tree")
     assert f"before going back to {number}" in vm.run("saphirre-snapshot list")
     # Not locked, and the boot files on /boot belong to this system again.
-    vm.run("pacman -Sy --noconfirm tree", 180)
+    vm.run("pacman -S --noconfirm tree", 180)
     vm.run("for i in /boot/vmlinuz-*; do p=${i##*/vmlinuz-}; m=$(grep -lx $p /usr/lib/modules/*/pkgbase); cmp $i ${m%pkgbase}vmlinuz || exit 1; done")
     return vm
 

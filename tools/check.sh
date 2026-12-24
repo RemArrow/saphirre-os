@@ -31,6 +31,7 @@ start rices rices
 start scripts scripts
 start installer-screens "$ROOT/tests/installer-ui/run.sh"
 start repo "$ROOT/tests/repo.sh"
+start docs python3 tests/docs.py
 start advance python3 -B tests/advance.py
 start design python3 design/tests/check_assets.py
 failed=0

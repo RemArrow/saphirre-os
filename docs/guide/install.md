@@ -1,0 +1,54 @@
+# Install Saphirre
+
+You need a 64-bit PC with an Intel or AMD processor, 30 GB of disk space (100 GB if you play games), and a USB stick of 4 GB
+or more. Computers with Apple's or other ARM chips don't work.
+
+## 1. Make the USB stick
+
+Download the `.iso` file and the `.sha256` file next to it. Check that the download is complete:
+
+- **Windows**, in Terminal: `Get-FileHash .\saphirre-20261216-x86_64.iso`, and compare with the text in the `.sha256` file
+- **macOS**, in Terminal: `shasum -a 256 -c saphirre-20261216-x86_64.iso.sha256`
+- **Linux**: `sha256sum -c saphirre-20261216-x86_64.iso.sha256`
+
+Your file has another date in its name. Then write the image to the stick with [balenaEtcher](https://etcher.balena.io/).
+Everything on the stick gets deleted. Copying the file onto the stick is not enough.
+
+## 2. Make room, if you want to keep Windows
+
+Skip this if Saphirre gets a whole disk.
+
+1. In Windows, right-click the Start button and pick **Disk Management**.
+2. Right-click the largest partition, usually C:, and pick **Shrink Volume**.
+3. Enter 100000 MB, or at least 35000, and click **Shrink**. Leave the new space empty.
+
+If Windows offers too little, open Terminal as administrator, run `powercfg /h off`, restart, and try again.
+
+If Windows encrypts your disk (Settings, Privacy & security, Device encryption), save your recovery key somewhere else first:
+Windows may ask for it after step 3 below. You find it at [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey).
+
+## 3. Start from the stick
+
+1. Restart and open the firmware settings, usually with F2 or Delete right after the computer turns on.
+2. Turn **Secure Boot** off. Saphirre does not support it yet.
+3. Open the boot menu, usually F12, F11 or F8, and pick the stick. If it is listed twice, take the entry with UEFI.
+
+You now see a desktop that runs from the stick. Try your screen, sound, keyboard and Wi-Fi. Nothing on your disks changes
+until you confirm it in the installer. If the screen stays black, start again and pick **Saphirre OS (safe graphics)**.
+
+## 4. Install
+
+The window **Install Saphirre** opens by itself. Connect to the internet first if you want Gaming or Development.
+
+- **Language**: also your keyboard and time zone.
+- **Disk**: pick the disk, then what happens to it.
+  - **Erase this disk and use all of it** deletes everything on it. This is selected at first.
+  - **Install alongside what's there** only uses space that no partition uses. Other systems stay as they are.
+  - **Encrypt the disk with a password** protects your files when someone takes the computer. You type the password at every
+    start, and nobody can recover your files without it.
+- **Account**: your name, and the password for logging in and for changing the system.
+- **Software**: Gaming, Development and Rices are ticked. You can add or remove all of these later.
+- **Install**: read what will happen, confirm, and wait. It takes a few minutes, longer with downloads.
+
+Take the stick out when the computer restarts. If Windows is on another partition, it is in the start menu of Saphirre, or in
+the boot menu from step 3.

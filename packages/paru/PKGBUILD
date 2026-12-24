@@ -7,6 +7,7 @@ url='https://github.com/morganamilo/paru'
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Morganamilo/paru/archive/v$pkgver.tar.gz")
 backup=("etc/paru.conf")
 arch=('x86_64')
+options=(!debug)
 license=('GPL-3.0-or-later')
 makedepends=('cargo' 'gettext')
 depends=('base-devel' 'git>=2.40' 'pacman>=7.1' 'libalpm.so' 'libssl.so' 'libcrypto.so')
