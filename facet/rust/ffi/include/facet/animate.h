@@ -35,9 +35,9 @@ struct Turn
 struct Running
 {
     Change change;
-    // Whether its curve goes beyond the start or the target for a moment
-    bool overshootsStart;
-    bool overshootsTarget;
+    // How far its curve goes. Some go beyond 0 or 1 for a moment.
+    double lowest;
+    double highest;
 };
 enum class Extent {
     Nothing,

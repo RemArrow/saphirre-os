@@ -16,6 +16,7 @@
 */
 
 #include "cursor.h"
+#include "facet/policy.h"
 #include "focuschain.h"
 #include "workspace.h"
 #if KWIN_BUILD_ACTIVITIES
@@ -504,37 +505,19 @@ void Workspace::switchToOutput(LogicalOutput *output)
 // to the same application
 bool Workspace::allowFullClientRaising(const KWin::Window *window, uint32_t time)
 {
-    FocusStealingPreventionLevel level = window->rules()->checkFSP(options->focusStealingPreventionLevel());
-    if (sessionManager()->state() == SessionState::Saving && level <= FocusStealingPreventionLevel::Medium) {
-        return true;
-    }
-    Window *ac = activeWindow();
-    if (level == FocusStealingPreventionLevel::None) {
-        return true;
-    }
-    if (level == FocusStealingPreventionLevel::Extreme) {
-        return false;
-    }
-    if (ac == nullptr || ac->isDesktop()) {
-        qCDebug(KWIN_CORE) << "Raising: No window active, allowing";
-        return true; // no active window -> always allow
-    }
-    // TODO window urgency  -> return true?
-    if (Window::belongToSameApplication(window, ac, Window::SameApplicationCheck::RelaxedForActive)) {
-        qCDebug(KWIN_CORE) << "Raising: Belongs to active application";
-        return true;
-    }
-    if (level == FocusStealingPreventionLevel::High) {
-        return false;
+    const Facet::Claim claim{window->rules()->checkFSP(options->focusStealingPreventionLevel()), time, sessionManager()->state() == SessionState::Saving};
+    const Window *active = activeWindow();
+    if (!active) {
+        return Facet::facet_permission_raise(claim, nullptr);
     }
 #if KWIN_BUILD_X11
-    xcb_timestamp_t user_time = ac->userTime();
-    qCDebug(KWIN_CORE) << "Raising, compared:" << time << ":" << user_time
-                       << ":" << (NET::timestampCompare(time, user_time) >= 0);
-    return NET::timestampCompare(time, user_time) >= 0; // time >= user_time
+    const uint32_t used = active->userTime();
 #else
-    return true;
+    const uint32_t used = time;
 #endif
+    const Facet::Holder holder{FocusStealingPreventionLevel::Medium, used, active->isDesktop(),
+                               Window::belongToSameApplication(window, active, Window::SameApplicationCheck::RelaxedForActive)};
+    return Facet::facet_permission_raise(claim, &holder);
 }
 
 /**
@@ -571,65 +554,46 @@ void Workspace::setActivationToken(const QString &token, UInt32Serial serial, co
     m_activationTokenAppId = appId;
 }
 
-bool Workspace::mayActivate(Window *window, const QString &token) const
+// If it is a fullscreen overlay window, i.e. a window placed above other normal windows,
+// allow window activation even without a token to prevent keyboard focus going to an occluded
+// window. An example of such an overlay window is the logout greeter.
+//
+// If a layer shell surface could be closed by the compositor because it didn't get input
+// focus, then perhaps we wouldn't need this special case.
+static bool coversScreenOf(const Window *window, const Window *active)
 {
-    if (!m_activeWindow) {
-        return true;
+    const auto layerShellWindow = qobject_cast<const LayerShellV1Window *>(window);
+    if (!layerShellWindow || active->output() != window->output()) {
+        return false;
     }
+    const LayerSurfaceV1Interface *layerSurface = layerShellWindow->shellSurface();
+    const auto layer = layerSurface->layer();
+    return (layer == LayerSurfaceV1Interface::TopLayer || layer == LayerSurfaceV1Interface::OverlayLayer)
+        && layerSurface->anchor() == Qt::Edges(Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge | Qt::LeftEdge);
+}
 
-    const FocusStealingPreventionLevel focusStealingPreventionLevel = window->rules()->checkFSP(options->focusStealingPreventionLevel());
-    if (focusStealingPreventionLevel == FocusStealingPreventionLevel::None) {
-        return true;
-    }
-
-    if (m_activeWindow->hasTransient(window, true)) {
-        return true;
-    }
-
-    // If a user clicks the close button in a parent window and a dialog is shown, for example asking
-    // what to do about unsaved changes, we'd like that dialog to be activated. The usage serials
-    // are used to determine whether any of the ancestor windows have been interacted with recently.
+// Whether a window that this one belongs to was the last thing that someone used.
+static bool answersLastInteraction(const Window *window)
+{
     for (const Window *ancestor = window->transientFor(); ancestor; ancestor = ancestor->transientFor()) {
         if (ancestor->lastUsageSerial() >= input()->lastInteractionSerial()) {
             return true;
         }
     }
-
-    if (!m_activationToken.isEmpty() && token == m_activationToken && input()->lastInteractionSerial() <= m_activationTokenSerial) {
-        return true;
-    } else if (focusStealingPreventionLevel == FocusStealingPreventionLevel::Extreme) {
-        // "Extreme" only accepts proper activation tokens
-        return false;
-    }
-    // with focus stealing prevention below "Extreme"
-    // also allow activation if the app id matches with the last activation token
-    if (!m_activationToken.isEmpty()
-        && input()->lastInteractionSerial() <= m_activationTokenSerial
-        && m_activationTokenAppId == window->desktopFileName()) {
-        return true;
-    }
-
-    // If it is a fullscreen overlay window, i.e. a window placed above other normal windows,
-    // allow window activation even without a token to prevent keyboard focus going to an occluded
-    // window. An example of such an overlay window is the logout greeter.
-    //
-    // If a layer shell surface could be closed by the compositor because it didn't get input
-    // focus, then perhaps we wouldn't need this special case.
-    if (const auto layerShellWindow = qobject_cast<LayerShellV1Window *>(window)) {
-        if (m_activeWindow->output() == window->output()) {
-            const LayerSurfaceV1Interface *layerSurface = layerShellWindow->shellSurface();
-            switch (layerSurface->layer()) {
-            case LayerSurfaceV1Interface::BackgroundLayer:
-            case LayerSurfaceV1Interface::BottomLayer:
-                return false;
-            case LayerSurfaceV1Interface::TopLayer:
-            case LayerSurfaceV1Interface::OverlayLayer:
-                return layerSurface->anchor() == Qt::Edges(Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge | Qt::LeftEdge);
-            }
-        }
-    }
-
     return false;
+}
+
+bool Workspace::mayActivate(Window *window, const QString &token) const
+{
+    return !m_activeWindow || Facet::facet_permission_arrival({
+        .level = window->rules()->checkFSP(options->focusStealingPreventionLevel()),
+        .child = m_activeWindow->hasTransient(window, true),
+        .answers = answersLastInteraction(window),
+        .expected = !m_activationToken.isEmpty() && input()->lastInteractionSerial() <= m_activationTokenSerial,
+        .token = token == m_activationToken,
+        .program = m_activationTokenAppId == window->desktopFileName(),
+        .covers = coversScreenOf(window, m_activeWindow),
+    });
 }
 
 bool Workspace::mayActivateOnMap(Window *window)
@@ -642,7 +606,8 @@ bool Workspace::mayActivateOnMap(Window *window)
         }
     }
 
-    if (options->focusStealingPreventionLevel() <= FocusStealingPreventionLevel::Low) {
+    // With the window's rules. KWin's original leaves them out here, so they could not make it stricter for one program.
+    if (window->rules()->checkFSP(options->focusStealingPreventionLevel()) <= FocusStealingPreventionLevel::Low) {
         return true;
     }
 

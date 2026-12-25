@@ -7,6 +7,7 @@
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
+#include "facet/night.h"
 #include "nightlightmanager.h"
 #include "core/backendoutput.h"
 #include "core/colorspace.h"
@@ -32,9 +33,6 @@
 
 namespace KWin
 {
-
-static const int QUICK_ADJUST_DURATION = 2000;
-static const int TEMPERATURE_STEP = 50;
 
 NightLightManager::NightLightManager()
 {
@@ -229,8 +227,8 @@ void NightLightManager::readConfig()
         m_darkLightScheduler.reset();
     }
 
-    m_dayTargetTemperature = std::clamp(settings->dayTemperature(), MIN_TEMPERATURE, DEFAULT_DAY_TEMPERATURE);
-    m_nightTargetTemperature = std::clamp(settings->nightTemperature(), MIN_TEMPERATURE, DEFAULT_DAY_TEMPERATURE);
+    m_dayTargetTemperature = Facet::facet_night_limit(settings->dayTemperature());
+    m_nightTargetTemperature = Facet::facet_night_limit(settings->nightTemperature());
 }
 
 void NightLightManager::resetAllTimers()
@@ -252,9 +250,7 @@ void NightLightManager::cancelAllTimers()
 
 void NightLightManager::resetQuickAdjustTimer(int targetTemperature)
 {
-    int tempDiff = std::abs(targetTemperature - m_currentTemperature);
-    // allow tolerance of one TEMPERATURE_STEP to compensate if a slow update is coincidental
-    if (tempDiff > TEMPERATURE_STEP) {
+    if (const int interval = Facet::facet_night_quick(m_currentTemperature, targetTemperature, bool(m_previewTimer))) {
         cancelAllTimers();
         m_quickAdjustTimer = std::make_unique<QTimer>();
         m_quickAdjustTimer->setSingleShot(false);
@@ -262,10 +258,6 @@ void NightLightManager::resetQuickAdjustTimer(int targetTemperature)
             quickAdjust(targetTemperature);
         });
 
-        int interval = (QUICK_ADJUST_DURATION / (m_previewTimer ? 8 : 1)) / (tempDiff / TEMPERATURE_STEP);
-        if (interval == 0) {
-            interval = 1;
-        }
         m_quickAdjustTimer->start(interval);
     } else {
         resetSlowUpdateTimers();
@@ -278,12 +270,7 @@ void NightLightManager::quickAdjust(int targetTemperature)
         return;
     }
 
-    int nextTemperature;
-    if (m_currentTemperature < targetTemperature) {
-        nextTemperature = std::min(m_currentTemperature + TEMPERATURE_STEP, targetTemperature);
-    } else {
-        nextTemperature = std::max(m_currentTemperature - TEMPERATURE_STEP, targetTemperature);
-    }
+    const int nextTemperature = Facet::facet_night_step(m_currentTemperature, targetTemperature);
     commitGammaRamps(nextTemperature);
 
     if (nextTemperature == targetTemperature) {
@@ -331,22 +318,17 @@ void NightLightManager::resetSlowUpdateTimers()
     // start the current slow update
     m_slowUpdateTimer.reset();
 
-    if (m_currentTemperature == m_targetTemperature) {
+    const int interval = Facet::facet_night_slow(m_currentTemperature, m_targetTemperature, dateTime.msecsTo(m_prev.second));
+    if (interval < 0) {
         return;
     }
-
-    if (dateTime < m_prev.second) {
+    if (interval > 0) {
         m_slowUpdateTimer = std::make_unique<QTimer>();
         m_slowUpdateTimer->setSingleShot(false);
         connect(m_slowUpdateTimer.get(), &QTimer::timeout, this, [this]() {
             slowUpdate(m_targetTemperature);
         });
 
-        // calculate interval such as temperature is changed by TEMPERATURE_STEP K per timer timeout
-        int interval = dateTime.msecsTo(m_prev.second) * TEMPERATURE_STEP / std::abs(m_targetTemperature - m_currentTemperature);
-        if (interval == 0) {
-            interval = 1;
-        }
         m_slowUpdateTimer->start(interval);
     } else {
         commitGammaRamps(m_targetTemperature);
@@ -358,12 +340,7 @@ void NightLightManager::slowUpdate(int targetTemperature)
     if (!m_slowUpdateTimer) {
         return;
     }
-    int nextTemperature;
-    if (m_currentTemperature < targetTemperature) {
-        nextTemperature = std::min(m_currentTemperature + TEMPERATURE_STEP, targetTemperature);
-    } else {
-        nextTemperature = std::max(m_currentTemperature - TEMPERATURE_STEP, targetTemperature);
-    }
+    const int nextTemperature = Facet::facet_night_step(m_currentTemperature, targetTemperature);
     commitGammaRamps(nextTemperature);
     if (nextTemperature == targetTemperature) {
         // stop timer, we reached the target temp
@@ -373,7 +350,7 @@ void NightLightManager::slowUpdate(int targetTemperature)
 
 void NightLightManager::preview(uint previewTemp)
 {
-    previewTemp = std::clamp<uint>(previewTemp, MIN_TEMPERATURE, DEFAULT_DAY_TEMPERATURE);
+    previewTemp = Facet::facet_night_limit(previewTemp);
     resetQuickAdjustTimer((int)previewTemp);
     if (m_previewTimer) {
         m_previewTimer.reset();
@@ -406,7 +383,7 @@ void NightLightManager::stopPreview()
 
 void NightLightManager::updateTargetTemperature()
 {
-    const int targetTemperature = mode() != NightLightMode::Constant && daylight() ? m_dayTargetTemperature : m_nightTargetTemperature;
+    const int targetTemperature = Facet::facet_night_target(m_dayTargetTemperature, m_nightTargetTemperature, mode() == NightLightMode::Constant, daylight());
 
     if (m_targetTemperature == targetTemperature) {
         return;
@@ -439,34 +416,10 @@ void NightLightManager::updateTransitionTimings(const QDateTime &dateTime)
             const auto previousTransition = m_darkLightScheduler->schedule().previousTransition(dateTime);
             const auto nextTransition = m_darkLightScheduler->schedule().nextTransition(dateTime);
 
-            bool passedMorning = false;
-            bool passedEvening = false;
-
-            switch (previousTransition->test(dateTime)) {
-            case KDarkLightTransition::Upcoming:
-                break;
-            case KDarkLightTransition::InProgress:
-            case KDarkLightTransition::Passed:
-                if (previousTransition->type() == KDarkLightTransition::Morning) {
-                    passedMorning = true;
-                } else {
-                    passedEvening = true;
-                }
-            }
-
-            switch (nextTransition->test(dateTime)) {
-            case KDarkLightTransition::Upcoming:
-                break;
-            case KDarkLightTransition::InProgress:
-            case KDarkLightTransition::Passed:
-                if (nextTransition->type() == KDarkLightTransition::Morning) {
-                    passedMorning = true;
-                } else {
-                    passedEvening = true;
-                }
-            }
-
-            setDaylight(passedMorning && !passedEvening);
+            setDaylight(Facet::facet_night_daylight(previousTransition->test(dateTime) != KDarkLightTransition::Upcoming,
+                                                   previousTransition->type() == KDarkLightTransition::Morning,
+                                                   nextTransition->test(dateTime) != KDarkLightTransition::Upcoming,
+                                                   nextTransition->type() == KDarkLightTransition::Morning));
             m_prev = DateTimes(previousTransition->startDateTime(), previousTransition->endDateTime());
             m_next = DateTimes(nextTransition->startDateTime(), nextTransition->endDateTime());
             break;
@@ -489,33 +442,9 @@ bool NightLightManager::daylight() const
 
 int NightLightManager::currentTargetTemperature() const
 {
-    if (!m_running) {
-        return DEFAULT_DAY_TEMPERATURE;
-    }
-
-    if (m_mode == NightLightMode::Constant) {
-        return m_nightTargetTemperature;
-    }
-
     const QDateTime dateTime = QDateTime::currentDateTime();
-
-    auto f = [this, dateTime](int target1, int target2) -> int {
-        if (dateTime <= m_prev.first) {
-            return target1;
-        }
-        if (dateTime >= m_prev.second) {
-            return target2;
-        }
-
-        const double progress = double(m_prev.first.msecsTo(dateTime)) / m_prev.first.msecsTo(m_prev.second);
-        return std::lerp(target1, target2, progress);
-    };
-
-    if (daylight()) {
-        return f(m_nightTargetTemperature, m_dayTargetTemperature);
-    } else {
-        return f(m_dayTargetTemperature, m_nightTargetTemperature);
-    }
+    return Facet::facet_night_temperature(m_dayTargetTemperature, m_nightTargetTemperature, m_running, m_mode == NightLightMode::Constant,
+                                          daylight(), m_prev.first.msecsTo(dateTime), previousTransitionDuration());
 }
 
 void NightLightManager::commitGammaRamps(int temperature)

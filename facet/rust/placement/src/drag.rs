@@ -214,6 +214,79 @@ fn closest(places: impl Iterator<Item = (Point, f64)>) -> Option<Point> {
     places.reduce(|best, other| if other.1 < best.1 { other } else { best }).map(|(place, _)| place)
 }
 
+/// Which edges someone pulls who grabs a window with a key held down, so at any place inside. Each third is a side, and in
+/// the middle it is the closer one of left and right.
+pub fn grip(at: Point, window: Size) -> Gravity {
+    let (x, y) = (at.x.trunc(), at.y.trunc());
+    let left = x < window.width / 3.0;
+    let right = x >= 2.0 * window.width / 3.0;
+    if y < window.height / 3.0 {
+        if left { Gravity::TopLeft } else if right { Gravity::TopRight } else { Gravity::Top }
+    } else if y >= 2.0 * window.height / 3.0 {
+        if left { Gravity::BottomLeft } else if right { Gravity::BottomRight } else { Gravity::Bottom }
+    } else if x < window.width / 2.0 {
+        Gravity::Left
+    } else {
+        Gravity::Right
+    }
+}
+
+/// The directions in which a window is maximized, as in `KWin::MaximizeMode`.
+const VERTICAL: u8 = 1;
+const HORIZONTAL: u8 = 2;
+
+/// What happens to a window that someone pulls while something else holds it in place.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Nothing does, it follows the pointer.
+    Free,
+    /// It leaves its tile.
+    Tile,
+    /// It is maximized in fewer directions.
+    Maximized,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Resize {
+    pub hold: Hold,
+    /// The directions in which it stays maximized.
+    pub maximized: u8,
+    /// Its size when it isn't.
+    pub free: Rect<f64>,
+}
+
+/// `to` is where the pointer pulls the window, `free` where it was before it was maximized.
+pub fn resize_step(to: &Rect<f64>, free: &Rect<f64>, tiled: bool, maximized: u8, gravity: Gravity) -> Resize {
+    if tiled {
+        return Resize { hold: Hold::Tile, maximized, free: *to };
+    }
+    let (left, right) = (to.left, to.right);
+    let (pulled, free) = match gravity.edges() {
+        // Pulling one edge keeps the other direction as it is.
+        [Some(_), None] => (HORIZONTAL, Rect { left, right, ..*free }),
+        [None, Some(_)] => (VERTICAL, Rect { top: to.top, bottom: to.bottom, ..*free }),
+        _ => (HORIZONTAL | VERTICAL, *to),
+    };
+    let hold = if maximized & pulled != 0 { Hold::Maximized } else { Hold::Free };
+    Resize { hold, maximized: maximized & !pulled, free }
+}
+
+/// A maximized window only comes loose if it is moved in that direction. `from` is not `to`.
+pub fn move_step(from: &Rect<f64>, to: &Rect<f64>, tiled: bool, maximized: u8) -> Hold {
+    let (old, new) = (size(from), size(to));
+    let sideways = to.left != from.left || new.width != old.width;
+    let vertical = to.top != from.top || new.height != old.height;
+    if maximized & HORIZONTAL != 0 && sideways || maximized & VERTICAL != 0 && vertical {
+        Hold::Maximized
+    } else if maximized == 0 && tiled {
+        Hold::Tile
+    } else {
+        Hold::Free
+    }
+}
+
 /// What a window becomes when it is dropped at the edge of a screen.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

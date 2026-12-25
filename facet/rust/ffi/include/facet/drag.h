@@ -39,6 +39,20 @@ struct DropEdges
     double corner;
 };
 
+// What happens to a window that someone pulls while something else holds it in place.
+enum class Hold : uint8_t {
+    Free, // nothing does
+    Tile, // it leaves its tile
+    Maximized, // it is maximized in fewer directions
+};
+
+struct ResizeStep
+{
+    Hold hold;
+    uint8_t maximized; // as MaximizeMode
+    RectF free; // its size when it isn't maximized
+};
+
 extern "C" {
 RectF facet_drag_pull(const RectF &window, const QPointF &offset, const QPointF &pointer, Gravity::Kind gravity);
 RectF facet_drag_set_size(const RectF &window, const QSizeF &size, Gravity::Kind gravity);
@@ -47,6 +61,9 @@ RectF facet_drag_move_corner(const RectF &window, const QPointF &to, Gravity::Ki
 bool facet_drag_moved(const DragField &field, const RectF &window, QPointF &place);
 bool facet_drag_resized(const DragField &field, const RectF &window, Gravity::Kind gravity, const QSizeF &least, const QSizeF &most, QPointF &place);
 DropTarget facet_drag_target(int x, int y, const RectF &area, const Rect *others, size_t len, const DropEdges &edges);
+Gravity::Kind facet_drag_grip(const QPointF &at, const QSizeF &window);
+ResizeStep facet_drag_resize_step(const RectF &to, const RectF &free, bool tiled, uint8_t maximized, Gravity::Kind gravity);
+Hold facet_drag_move_step(const RectF &from, const RectF &to, bool tiled, uint8_t maximized);
 }
 
 }

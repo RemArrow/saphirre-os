@@ -13,6 +13,7 @@
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/screen.h"
 #include "opengl/glplatform.h"
 #include "scene/backgroundeffectitem.h"
 #include "scene/decorationitem.h"
@@ -56,34 +57,6 @@ namespace KWin
 {
 
 static const QByteArray s_blurAtomName = QByteArrayLiteral("_KDE_NET_WM_BLUR_BEHIND_REGION");
-
-static QMatrix4x4 colorTransformMatrix(qreal saturation, qreal contrast)
-{
-    QMatrix4x4 saturationMatrix;
-    QMatrix4x4 contrastMatrix;
-
-    if (!qFuzzyCompare(saturation, 1.0)) {
-        const qreal rval = (1.0 - saturation) * 0.2126;
-        const qreal gval = (1.0 - saturation) * 0.7152;
-        const qreal bval = (1.0 - saturation) * 0.0722;
-
-        saturationMatrix = QMatrix4x4(rval + saturation, rval, rval, 0.0,
-                                      gval, gval + saturation, gval, 0.0,
-                                      bval, bval, bval + saturation, 0.0,
-                                      0.0, 0.0, 0.0, 1.0);
-    }
-
-    if (!qFuzzyCompare(contrast, 1.0)) {
-        const float transl = (1.0 - contrast) / 2.0;
-
-        contrastMatrix = QMatrix4x4(contrast, 0.0, 0.0, 0.0,
-                                    0.0, contrast, 0.0, 0.0,
-                                    0.0, 0.0, contrast, 0.0,
-                                    transl, transl, transl, 1.0);
-    }
-
-    return contrastMatrix * saturationMatrix;
-}
 
 BlurEffect::BlurEffect()
 {
@@ -154,7 +127,6 @@ BlurEffect::BlurEffect()
         m_noisePass.noiseTextureSizeLocation = m_noisePass.shader->uniformLocation("noiseTextureSize");
     }
 
-    initBlurStrengthValues();
     reconfigure(ReconfigureAll);
 
 #if KWIN_BUILD_X11
@@ -189,74 +161,18 @@ BlurEffect::~BlurEffect()
     waylandServer()->backgroundEffectManager()->removeBlurCapability();
 }
 
-void BlurEffect::initBlurStrengthValues()
-{
-    // This function creates an array of blur strength values that are evenly distributed
-
-    // The range of the slider on the blur settings UI
-    int numOfBlurSteps = 15;
-    int remainingSteps = numOfBlurSteps;
-
-    /*
-     * Explanation for these numbers:
-     *
-     * The texture blur amount depends on the downsampling iterations and the offset value.
-     * By changing the offset we can alter the blur amount without relying on further downsampling.
-     * But there is a minimum and maximum value of offset per downsample iteration before we
-     * get artifacts.
-     *
-     * The minOffset variable is the minimum offset value for an iteration before we
-     * get blocky artifacts because of the downsampling.
-     *
-     * The maxOffset value is the maximum offset value for an iteration before we
-     * get diagonal line artifacts because of the nature of the dual kawase blur algorithm.
-     *
-     * The expandSize value is the minimum value for an iteration before we reach the end
-     * of a texture in the shader and sample outside of the area that was copied into the
-     * texture from the screen.
-     */
-
-    // {minOffset, maxOffset, expandSize}
-    blurOffsets.append({1.0, 2.0, 10}); // Down sample size / 2
-    blurOffsets.append({2.0, 3.0, 20}); // Down sample size / 4
-    blurOffsets.append({2.0, 5.0, 50}); // Down sample size / 8
-    blurOffsets.append({3.0, 8.0, 150}); // Down sample size / 16
-    // blurOffsets.append({5.0, 10.0, 400}); // Down sample size / 32
-    // blurOffsets.append({7.0, ?.0});       // Down sample size / 64
-
-    float offsetSum = 0;
-
-    for (int i = 0; i < blurOffsets.size(); i++) {
-        offsetSum += blurOffsets[i].maxOffset - blurOffsets[i].minOffset;
-    }
-
-    for (int i = 0; i < blurOffsets.size(); i++) {
-        int iterationNumber = std::ceil((blurOffsets[i].maxOffset - blurOffsets[i].minOffset) / offsetSum * numOfBlurSteps);
-        remainingSteps -= iterationNumber;
-
-        if (remainingSteps < 0) {
-            iterationNumber += remainingSteps;
-        }
-
-        float offsetDifference = blurOffsets[i].maxOffset - blurOffsets[i].minOffset;
-
-        for (int j = 1; j <= iterationNumber; j++) {
-            // {iteration, offset}
-            blurStrengthValues.append({i + 1, blurOffsets[i].minOffset + (offsetDifference / iterationNumber) * j});
-        }
-    }
-}
-
 void BlurEffect::reconfigure(ReconfigureFlags flags)
 {
     BlurConfig::self()->read();
 
-    int blurStrength = BlurConfig::blurStrength() - 1;
-    m_iterationCount = blurStrengthValues[blurStrength].iteration;
-    m_offset = blurStrengthValues[blurStrength].offset;
-    m_expandSize = blurOffsets[m_iterationCount - 1].expandSize;
+    const auto blur = Facet::facet_blur(BlurConfig::blurStrength());
+    m_iterationCount = blur.iterations;
+    m_offset = blur.offset;
+    m_expandSize = blur.expand;
     m_noiseStrength = BlurConfig::noiseStrength();
-    m_colorMatrix = colorTransformMatrix(BlurConfig::saturation() / 100.0, 1.0);
+    float saturation[16];
+    Facet::facet_saturation(BlurConfig::saturation(), saturation);
+    m_colorMatrix = QMatrix4x4(saturation);
     for (auto &[window, data] : m_windows) {
         data.blurItem->setPixelsToExpandRepaintsBelowOpaqueRegions(m_expandSize);
     }
@@ -487,22 +403,8 @@ void BlurEffect::prePaintScreen(ScreenPrePaintData &data)
 
 bool BlurEffect::shouldBlur(const EffectWindow *w, int mask, const WindowPaintData &data) const
 {
-    if (effects->activeFullScreenEffect() && !w->data(WindowForceBlurRole).toBool()) {
-        return false;
-    }
-
-    if (w->isDesktop()) {
-        return false;
-    }
-
-    bool scaled = !qFuzzyCompare(data.xScale(), 1.0) && !qFuzzyCompare(data.yScale(), 1.0);
-    bool translated = data.xTranslation() || data.yTranslation();
-
-    if ((scaled || (translated || (mask & PAINT_WINDOW_TRANSFORMED))) && !w->data(WindowForceBlurRole).toBool()) {
-        return false;
-    }
-
-    return true;
+    return Facet::facet_should_blur(w->isDesktop(), effects->activeFullScreenEffect(), w->data(WindowForceBlurRole).toBool(), mask & PAINT_WINDOW_TRANSFORMED,
+                                    QPointF(data.xScale(), data.yScale()), QPointF(data.xTranslation(), data.yTranslation()));
 }
 
 bool BlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceRegion, WindowPaintData &data)
@@ -578,27 +480,16 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
     const Rect deviceBackgroundRect = viewport.mapToDeviceCoordinates(backgroundRect).rounded();
     const auto opacity = w->opacity() * data.opacity();
 
-    // Get the effective shape that will be actually blurred. It's possible that all of it will be clipped.
-    QList<RectF> effectiveShape;
-    effectiveShape.reserve(blurShape.rects().size());
-    if (deviceRegion != Region::infinite()) {
-        for (const Rect &clipRect : deviceRegion.rects()) {
-            const RectF deviceClipRect = clipRect.translated(-deviceBackgroundRect.topLeft());
-            for (const RectF &shapeRect : blurShape.rects()) {
-                const RectF deviceShapeRect = shapeRect.translated(-backgroundRect.topLeft()).scaled(viewport.scale()).rounded();
-                if (const RectF intersected = deviceClipRect.intersected(deviceShapeRect); !intersected.isEmpty()) {
-                    effectiveShape.append(intersected);
-                }
-            }
-        }
-    } else {
-        for (const RectF &rect : blurShape.rects()) {
-            effectiveShape.append(rect.translated(-backgroundRect.topLeft()).scaled(viewport.scale()).rounded());
-        }
-    }
-    if (effectiveShape.isEmpty()) {
+    // The first 6 vertices are used when downsampling and upsampling offscreen, in logical pixels. The remaining ones are used
+    // when rendering on the screen, in device pixels. It's possible that all of it will be clipped.
+    const auto shape = blurShape.rects();
+    const auto clips = deviceRegion.rects();
+    const auto vertices = Facet::facet_blur_vertices({backgroundRect, scaledBackgroundRect, deviceBackgroundRect, viewport.scale()},
+                                                     shape.data(), shape.size(), clips.data(), clips.size(), deviceRegion == Region::infinite());
+    if (vertices.len == 0) {
         return;
     }
+    const int vertexCount = vertices.len - 6;
 
     // Maybe reallocate offscreen render targets. Keep in mind that the first one contains
     // original background behind the window, it's not blurred.
@@ -613,7 +504,7 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
 
         glClearColor(0, 0, 0, 0);
         for (size_t i = 0; i <= m_iterationCount; ++i) {
-            auto texture = GLTexture::allocate(textureFormat, backgroundRect.size() / (1 << i));
+            auto texture = GLTexture::allocate(textureFormat, Facet::facet_blur_texture(backgroundRect.size(), i));
             if (!texture) {
                 qCWarning(KWIN_BLUR) << "Failed to allocate an offscreen texture";
                 return;
@@ -640,102 +531,13 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
         renderInfo.framebuffers[0]->blitFromRenderTarget(renderTarget, viewport, dirtyRect, dirtyRect.translated(-backgroundRect.topLeft()));
     }
 
-    // Upload the geometry: the first 6 vertices are used when downsampling and upsampling offscreen,
-    // the remaining vertices are used when rendering on the screen.
+    // Nothing in between calls Rust's blur again, so the vertices are still there.
     GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
     vbo->reset();
     vbo->setAttribLayout(std::span(GLVertexBuffer::GLVertex2DLayout), sizeof(GLVertex2D));
 
-    const int vertexCount = effectiveShape.size() * 6;
-    if (auto result = vbo->map<GLVertex2D>(6 + vertexCount)) {
-        auto map = *result;
-
-        size_t vboIndex = 0;
-
-        // The geometry that will be blurred offscreen, in logical pixels.
-        {
-            const RectF localRect = RectF(0, 0, backgroundRect.width(), backgroundRect.height());
-
-            const float x0 = localRect.left();
-            const float y0 = localRect.top();
-            const float x1 = localRect.right();
-            const float y1 = localRect.bottom();
-
-            const float u0 = x0 / backgroundRect.width();
-            const float v0 = 1.0f - y0 / backgroundRect.height();
-            const float u1 = x1 / backgroundRect.width();
-            const float v1 = 1.0f - y1 / backgroundRect.height();
-
-            // first triangle
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x0, y0),
-                .texcoord = QVector2D(u0, v0),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x1, y1),
-                .texcoord = QVector2D(u1, v1),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x0, y1),
-                .texcoord = QVector2D(u0, v1),
-            };
-
-            // second triangle
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x0, y0),
-                .texcoord = QVector2D(u0, v0),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x1, y0),
-                .texcoord = QVector2D(u1, v0),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x1, y1),
-                .texcoord = QVector2D(u1, v1),
-            };
-        }
-
-        // The geometry that will be painted on screen, in device pixels.
-        for (const RectF &rect : effectiveShape) {
-            const float x0 = rect.left();
-            const float y0 = rect.top();
-            const float x1 = rect.right();
-            const float y1 = rect.bottom();
-
-            const float u0 = x0 / scaledBackgroundRect.width();
-            const float v0 = 1.0f - y0 / scaledBackgroundRect.height();
-            const float u1 = x1 / scaledBackgroundRect.width();
-            const float v1 = 1.0f - y1 / scaledBackgroundRect.height();
-
-            // first triangle
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x0, y0),
-                .texcoord = QVector2D(u0, v0),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x1, y1),
-                .texcoord = QVector2D(u1, v1),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x0, y1),
-                .texcoord = QVector2D(u0, v1),
-            };
-
-            // second triangle
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x0, y0),
-                .texcoord = QVector2D(u0, v0),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x1, y0),
-                .texcoord = QVector2D(u1, v0),
-            };
-            map[vboIndex++] = GLVertex2D{
-                .position = QVector2D(x1, y1),
-                .texcoord = QVector2D(u1, v1),
-            };
-        }
-
+    if (auto map = vbo->map<GLVertex2D>(vertices.len)) {
+        std::copy_n(vertices.data, vertices.len, map->data());
         vbo->unmap();
     } else {
         qCWarning(KWIN_BLUR) << "Failed to map vertex buffer";
@@ -758,8 +560,7 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
             const auto &read = renderInfo.framebuffers[i - 1];
             const auto &draw = renderInfo.framebuffers[i];
 
-            const QVector2D halfpixel(0.5 / read->colorAttachment()->width(),
-                                      0.5 / read->colorAttachment()->height());
+            const QVector2D halfpixel(Facet::facet_half_pixel(read->colorAttachment()->size()));
             m_downsamplePass.shader->setUniform(m_downsamplePass.halfpixelLocation, halfpixel);
 
             read->colorAttachment()->bind();
@@ -785,8 +586,7 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
             GLFramebuffer::popFramebuffer();
             const auto &read = renderInfo.framebuffers[i];
 
-            const QVector2D halfpixel(0.5 / read->colorAttachment()->width(),
-                                      0.5 / read->colorAttachment()->height());
+            const QVector2D halfpixel(Facet::facet_half_pixel(read->colorAttachment()->size()));
             m_upsamplePass.shader->setUniform(m_upsamplePass.halfpixelLocation, halfpixel);
 
             read->colorAttachment()->bind();
@@ -808,19 +608,10 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
         GLFramebuffer::popFramebuffer();
         const auto &read = renderInfo.framebuffers[1];
 
-        const QVector2D halfpixel(0.5 / read->colorAttachment()->width(),
-                                  0.5 / read->colorAttachment()->height());
+        const QVector2D halfpixel(Facet::facet_half_pixel(read->colorAttachment()->size()));
 
-        const RectF transformedRect = RectF{
-            w->frameGeometry().x() + data.xTranslation(),
-            w->frameGeometry().y() + data.yTranslation(),
-            w->frameGeometry().width() * data.xScale(),
-            w->frameGeometry().height() * data.yScale(),
-        };
-        const RectF nativeBox = transformedRect
-                                    .scaled(viewport.scale())
-                                    .rounded()
-                                    .translated(-scaledBackgroundRect.topLeft());
+        const RectF nativeBox = Facet::facet_blur_box(w->frameGeometry(), QPointF(data.xScale(), data.yScale()), QPointF(data.xTranslation(), data.yTranslation()),
+                                                      viewport.scale(), scaledBackgroundRect);
         const BorderRadius nativeCornerRadius = cornerRadius.scaled(viewport.scale()).rounded();
 
         m_roundedOnscreenPass.shader->setUniform(m_roundedOnscreenPass.mvpMatrixLocation, projectionMatrix);
@@ -850,8 +641,7 @@ void BlurEffect::blur(const RenderTarget &renderTarget, const RenderViewport &vi
         GLFramebuffer::popFramebuffer();
         const auto &read = renderInfo.framebuffers[1];
 
-        const QVector2D halfpixel(0.5 / read->colorAttachment()->width(),
-                                  0.5 / read->colorAttachment()->height());
+        const QVector2D halfpixel(Facet::facet_half_pixel(read->colorAttachment()->size()));
 
         m_onscreenPass.shader->setUniform(m_onscreenPass.mvpMatrixLocation, projectionMatrix);
         m_onscreenPass.shader->setUniform(m_onscreenPass.colorMatrixLocation, m_colorMatrix);

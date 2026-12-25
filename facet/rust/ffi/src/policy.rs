@@ -4,6 +4,7 @@
 use crate::slice;
 use facet_policy::desktops::{self, Direction, Grid};
 use facet_policy::focus::{Candidate, Change, Focus, Window};
+use facet_policy::permission::{Arrival, Claim, Holder};
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_focus_new() -> Box<Focus> { Box::default() }
@@ -71,3 +72,12 @@ extern "C" fn facet_desktop_neighbor(count: i32, width: i32, index: i32, directi
 extern "C" fn facet_desktop_swipe(count: i32, width: i32, index: i32, horizontal: bool, offset: f64, wrap: bool) -> i32 {
     desktops::swipe(count, width, index, horizontal, offset, wrap)
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_permission_arrival(arrival: &Arrival) -> bool { arrival.allowed() }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_permission_focus(claim: &Claim, holder: Option<&Holder>) -> bool { claim.focus(holder.copied()) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_permission_raise(claim: &Claim, holder: Option<&Holder>) -> bool { claim.raise(holder.copied()) }

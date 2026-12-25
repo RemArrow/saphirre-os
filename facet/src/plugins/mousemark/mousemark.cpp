@@ -9,6 +9,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/pointer.h"
 #include "mousemark.h"
 #include "mousemarklogging.h"
 
@@ -22,8 +23,6 @@
 #include <KGlobalAccel>
 #include <KLocalizedString>
 #include <QAction>
-
-#include <cmath>
 
 namespace KWin
 {
@@ -51,14 +50,12 @@ MouseMarkEffect::~MouseMarkEffect()
 {
 }
 
-static int width_2 = 1;
 void MouseMarkEffect::reconfigure(ReconfigureFlags)
 {
     m_freedraw_modifiers = Qt::KeyboardModifiers();
     m_arrowdraw_modifiers = Qt::KeyboardModifiers();
     MouseMarkConfig::self()->read();
     width = MouseMarkConfig::lineWidth();
-    width_2 = width / 2;
     color = MouseMarkConfig::color();
     color.setAlphaF(1.0);
     if (MouseMarkConfig::freedrawshift()) {
@@ -131,10 +128,7 @@ void MouseMarkEffect::processPoint(qint32 id, const QPointF &pos)
         }
         QPointF pos2 = drawing.last();
         drawing.append(pos);
-        Rect repaint = Rect(std::min(pos.x(), pos2.x()), std::min(pos.y(), pos2.y()),
-                            std::max(pos.x(), pos2.x()), std::max(pos.y(), pos2.y()));
-        repaint.adjust(-width, -width, width, width);
-        effects->addRepaint(repaint);
+        effects->addRepaint(Facet::facet_mark_area(pos, pos2, width));
         break;
     }
     case State::ARROW: {
@@ -308,19 +302,9 @@ void MouseMarkEffect::clearLast()
 
 MouseMarkEffect::Mark MouseMarkEffect::createArrow(QPointF arrow_head, QPointF arrow_tail)
 {
-    Mark ret;
-    double angle = atan2((double)(arrow_tail.y() - arrow_head.y()), (double)(arrow_tail.x() - arrow_head.x()));
-    // Arrow is made of connected lines. Make first one tail, so updates preserve the tail.
-    // Last one is head, so freedraw can continue from it
-    ret += arrow_tail;
-    ret += arrow_head;
-    ret += arrow_head + QPoint(50 * cos(angle + M_PI / 6),
-                               50 * sin(angle + M_PI / 6)); // right one
-    ret += arrow_head;
-    ret += arrow_head + QPoint(50 * cos(angle - M_PI / 6),
-                               50 * sin(angle - M_PI / 6)); // left one
-    ret += arrow_head;
-    return ret;
+    Facet::Arrow arrow;
+    Facet::facet_arrow(arrow_head, arrow_tail, arrow);
+    return Mark(arrow.begin(), arrow.end());
 }
 
 void MouseMarkEffect::screenLockingChanged(bool locked)

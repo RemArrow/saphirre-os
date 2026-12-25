@@ -6,3 +6,4 @@
 
 pub mod desktops;
 pub mod focus;
+pub mod permission;

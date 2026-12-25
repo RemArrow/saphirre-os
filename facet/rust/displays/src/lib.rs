@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Picks sensible settings for a display that nobody has set up yet. A port of parts of KWin's `outputconfigurationstore.cpp`.
+//! Also which screen is next to which, and what becomes of windows when one of them comes or goes.
 #![forbid(unsafe_code)]
+pub mod comeback;
+pub mod neighbors;
 #[cfg(test)]
 mod tests;
 

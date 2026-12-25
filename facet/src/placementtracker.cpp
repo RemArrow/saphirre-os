@@ -8,6 +8,7 @@
 */
 #include "placementtracker.h"
 #include "core/output.h"
+#include "facet/displays.h"
 #include "window.h"
 #include "workspace.h"
 
@@ -90,39 +91,24 @@ void PlacementTracker::restore(const QString &key)
         if (it != dataMap.end()) {
             const WindowData &newData = it.value();
 
-            const auto checkQuickTileMode = [window](QuickTileMode oldMode) {
-                if (window->requestedQuickTileMode() == oldMode) {
-                    return true;
-                }
-                // custom-tiled windows lose their quick tile mode when the output they're on is unplugged
-                // TODO find some nicer way of handling this?
-                return window->requestedQuickTileMode() == QuickTileFlag::None && oldMode == QuickTileFlag::Custom;
+            const auto stateOf = [](const WindowData &data) {
+                return Facet::WindowState{data.interactiveMoveResizeCount, uint8_t(data.maximize), uint8_t(data.quickTile), data.fullscreen};
             };
+            WindowData current = dataForWindow(window);
+            current.fullscreen = window->isFullScreen();
+            const Facet::WindowState now = stateOf(current);
 
+            // The window state may also be what PlacementTracker itself made of it the last time
+            const auto last = m_lastRestoreData.constFind(window);
+            const bool sameOutput = last != m_lastRestoreData.constEnd() && last->outputUuid == current.outputUuid;
+            const Facet::WindowState placed = sameOutput ? stateOf(*last) : now;
+
+            const auto oldData = oldDataMap.constFind(window);
+            const bool outputGone = oldData != oldDataMap.constEnd() && std::ranges::none_of(outputs, [&oldData](const auto output) {
+                return output->uuid() == oldData->outputUuid;
+            });
             // don't touch windows where the user intentionally changed their state
-            bool restore = window->interactiveMoveResizeCount() == newData.interactiveMoveResizeCount
-                && window->requestedMaximizeMode() == newData.maximize
-                && checkQuickTileMode(newData.quickTile)
-                && window->isFullScreen() == newData.fullscreen;
-            if (!restore) {
-                // the logic above can have false negatives if PlacementTracker changed the window state
-                // to prevent that, also restore if the window still has the same state from that
-                if (const auto it = m_lastRestoreData.find(window); it != m_lastRestoreData.end()) {
-                    restore = window->interactiveMoveResizeCount() == it->interactiveMoveResizeCount
-                        && window->requestedMaximizeMode() == it->maximize
-                        && checkQuickTileMode(it->quickTile)
-                        && window->isFullScreen() == it->fullscreen
-                        && window->moveResizeOutput()->uuid() == it->outputUuid;
-                }
-            }
-            if (!restore) {
-                // restore anyways if the output the window was on got removed
-                if (const auto oldData = oldDataMap.find(window); oldData != oldDataMap.end()) {
-                    restore = std::none_of(outputs.begin(), outputs.end(), [&oldData](const auto output) {
-                        return output->uuid() == oldData->outputUuid;
-                    });
-                }
-            }
+            const bool restore = Facet::facet_display_goes_back(now, stateOf(newData), sameOutput ? &placed : nullptr, outputGone);
             if (restore) {
                 window->setQuickTileMode(newData.quickTile, newData.geometry.center());
                 window->setMaximize(newData.maximize & MaximizeMode::MaximizeVertical, newData.maximize & MaximizeMode::MaximizeHorizontal);

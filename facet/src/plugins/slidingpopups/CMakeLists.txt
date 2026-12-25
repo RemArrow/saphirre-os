@@ -14,6 +14,7 @@ kconfig_add_kcfg_files(slidingpopups_SOURCES
 kwin_add_builtin_effect(slidingpopups ${slidingpopups_SOURCES})
 target_link_libraries(slidingpopups PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
 )

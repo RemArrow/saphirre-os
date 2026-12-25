@@ -11,6 +11,7 @@ kconfig_add_kcfg_files(sheet_SOURCES sheetconfig.kcfgc)
 kwin_add_builtin_effect(sheet ${sheet_SOURCES})
 target_link_libraries(sheet PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
 )

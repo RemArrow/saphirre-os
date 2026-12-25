@@ -11,6 +11,7 @@
 */
 
 // own
+#include "facet/fold.h"
 #include "glide.h"
 
 // KConfigSkeleton
@@ -22,9 +23,7 @@
 #include "scene/windowitem.h"
 
 // Qt
-#include <QMatrix4x4>
 #include <QSet>
-#include <qmath.h>
 
 #include <cmath>
 
@@ -95,64 +94,9 @@ void GlideEffect::apply(EffectWindow *window, int mask, WindowPaintData &data, W
     const qreal t = animationIt->second.timeLine.value();
 
     const RectF rect = window->expandedGeometry().translated(-window->pos());
-    const float fovY = std::tan(qDegreesToRadians(60.0f) / 2);
-    const float aspect = rect.width() / rect.height();
-    const float zNear = 0.1f;
-    const float zFar = 100.0f;
-
-    const float yMax = zNear * fovY;
-    const float yMin = -yMax;
-    const float xMin = yMin * aspect;
-    const float xMax = yMax * aspect;
-
-    const float scaleFactor = 1.1 * fovY / yMax;
-
-    QMatrix4x4 matrix;
-    matrix.viewport(rect);
-    matrix.frustum(xMin, xMax, yMax, yMin, zNear, zFar);
-    matrix.translate(xMin * scaleFactor, yMax * scaleFactor, -1.1);
-    matrix.scale((xMax - xMin) * scaleFactor / rect.width(), -(yMax - yMin) * scaleFactor / rect.height(), 0.001);
-    matrix.translate(-rect.x(), -rect.y());
-
-    const qreal angle = interpolate(params.angle.from, params.angle.to, t);
-    const qreal distance = interpolate(params.distance.from, params.distance.to, t);
-    switch (params.edge) {
-    case RotationEdge::Right:
-        matrix.translate(window->width(), window->height() / 2, -distance);
-        matrix.rotate(-angle, 0, 1, 0);
-        matrix.translate(-window->width(), -window->height() / 2);
-        break;
-
-    case RotationEdge::Bottom:
-        matrix.translate(window->width() / 2, window->height(), -distance);
-        matrix.rotate(angle, 1, 0, 0);
-        matrix.translate(-window->width() / 2, -window->height());
-        break;
-
-    case RotationEdge::Left:
-        matrix.translate(0, window->height() / 2, -distance);
-        matrix.rotate(angle, 0, 1, 0);
-        matrix.translate(0, -window->height() / 2);
-        break;
-
-    case RotationEdge::Top:
-    default:
-        matrix.translate(window->width() / 2, 0, -distance);
-        matrix.rotate(-angle, 1, 0, 0);
-        matrix.translate(-window->width() / 2, 0);
-        break;
-    }
-
+    const Facet::Glide glide{params.edge, {params.angle.from, params.angle.to}, {params.distance.from, params.distance.to}, {params.opacity.from, params.opacity.to}};
     quads = quads.makeRegularGrid(20, 20);
-    for (WindowQuad &quad : quads) {
-        for (int i = 0; i < 4; ++i) {
-            const QPointF transformed = matrix.map(QPointF(quad[i].x(), quad[i].y()));
-            quad[i].setX(transformed.x());
-            quad[i].setY(transformed.y());
-        }
-    }
-
-    data.multiplyOpacity(interpolate(params.opacity.from, params.opacity.to, t));
+    data.multiplyOpacity(Facet::facet_glide(quads.data(), quads.size(), rect, QPointF(window->width(), window->height()), glide, t));
 }
 
 void GlideEffect::postPaintScreen()

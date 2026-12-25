@@ -223,12 +223,7 @@ public:
      * Ask the manager to move the window to the target rectangle.
      * Automatically determines scale.
      */
-    inline void moveWindow(EffectWindow *w, QRect target)
-    {
-        // TODO: Scale might be slightly different in the comparison due to rounding
-        moveWindow(w, target.topLeft(),
-                   target.width() / double(w->width()), target.height() / double(w->height()));
-    }
+    void moveWindow(EffectWindow *w, QRect target);
 
     /**
      * Retrieve the current transformed geometry of a registered
@@ -332,23 +327,6 @@ Motion<T>::Motion(const Motion &other)
 template<typename T>
 Motion<T>::~Motion()
 {
-}
-
-template<typename T>
-void Motion<T>::calculate(const int msec)
-{
-    if (m_value == m_target && m_velocity == T()) { // At target and not moving
-        return;
-    }
-
-    // Poor man's time independent calculation
-    int steps = std::max(1, msec / 5);
-    for (int i = 0; i < steps; i++) {
-        T diff = m_target - m_value;
-        T strength = diff * m_strength;
-        m_velocity = (m_smoothness * m_velocity + strength) / (m_smoothness + 1.0);
-        m_value += m_velocity;
-    }
 }
 
 template<typename T>

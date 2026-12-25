@@ -8,6 +8,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/fold.h"
 #include "slidingpopups.h"
 #include "slidingpopupsconfig.h"
 
@@ -131,39 +132,10 @@ bool SlidingPopupsEffect::paintWindow(const RenderTarget &renderTarget, const Re
     }
 
     const AnimationData &animData = m_animationsData[w];
-    const qreal slideLength = (animData.slideLength > 0) ? animData.slideLength : m_slideLength;
-
-    const RectF geo = w->expandedGeometry();
-    const qreal t = animationIt->second.timeLine.value();
-
+    const auto slide = Facet::facet_popup_slide(int(animData.location), w->expandedGeometry(), animData.slideLength, m_slideLength, animationIt->second.timeLine.value());
+    data.multiplyOpacity(slide.opacity);
+    data.translate(slide.x, slide.y);
     Region effectiveRegion = deviceGeometry;
-    switch (animData.location) {
-    case Location::Left:
-        if (slideLength < geo.width()) {
-            data.multiplyOpacity(t);
-        }
-        data.translate(-interpolate(std::min(geo.width(), slideLength), 0.0, t));
-        break;
-    case Location::Top:
-        if (slideLength < geo.height()) {
-            data.multiplyOpacity(t);
-        }
-        data.translate(0.0, -interpolate(std::min(geo.height(), slideLength), 0.0, t));
-        break;
-    case Location::Right:
-        if (slideLength < geo.width()) {
-            data.multiplyOpacity(t);
-        }
-        data.translate(interpolate(std::min(geo.width(), slideLength), 0.0, t));
-        break;
-    case Location::Bottom:
-    default:
-        if (slideLength < geo.height()) {
-            data.multiplyOpacity(t);
-        }
-        data.translate(0.0, interpolate(std::min(geo.height(), slideLength), 0.0, t));
-    }
-
     effectiveRegion &= viewport.mapToDeviceCoordinatesAligned(damagedLogicalArea(w, animData));
 
     return effects->paintWindow(renderTarget, viewport, w, mask, effectiveRegion, data);
@@ -244,40 +216,7 @@ void SlidingPopupsEffect::setupAnimData(EffectWindow *w)
     const RectF windowGeo = w->frameGeometry();
     AnimationData &animData = m_animationsData[w];
 
-    if (animData.offset == -1) {
-        switch (animData.location) {
-        case Location::Left:
-            animData.offset = std::max<qreal>(windowGeo.left() - screenRect.left(), 0);
-            break;
-        case Location::Top:
-            animData.offset = std::max<qreal>(windowGeo.top() - screenRect.top(), 0);
-            break;
-        case Location::Right:
-            animData.offset = std::max<qreal>(screenRect.right() - windowGeo.right(), 0);
-            break;
-        case Location::Bottom:
-        default:
-            animData.offset = std::max<qreal>(screenRect.bottom() - windowGeo.bottom(), 0);
-            break;
-        }
-    }
-    // sanitize
-    switch (animData.location) {
-    case Location::Left:
-        animData.offset = std::max<qreal>(0, animData.offset);
-        break;
-    case Location::Top:
-        animData.offset = std::max<qreal>(0, animData.offset);
-        break;
-    case Location::Right:
-        animData.offset = std::max<qreal>(0, animData.offset);
-        break;
-    case Location::Bottom:
-    default:
-        animData.offset = std::max<qreal>(0, animData.offset);
-        break;
-    }
-
+    animData.offset = Facet::facet_popup_offset(int(animData.location), screenRect, windowGeo, animData.offset);
     animData.slideInDuration = (animData.slideInDuration.count() != 0)
         ? animData.slideInDuration
         : m_slideInDuration;
@@ -394,23 +333,7 @@ void SlidingPopupsEffect::setupInputPanelSlide()
 RectF SlidingPopupsEffect::damagedLogicalArea(EffectWindow *w, const AnimationData animData)
 {
     const RectF screenRect = effects->clientArea(FullScreenArea, w->screen());
-    const RectF geo = w->expandedGeometry();
-
-    switch (animData.location) {
-    case Location::Left:
-        return RectF(QPointF(screenRect.left() + animData.offset, geo.top()),
-                     QPointF(geo.right(), geo.bottom()));
-    case Location::Top:
-        return RectF(QPointF(geo.left(), screenRect.top() + animData.offset),
-                     QPointF(geo.right(), geo.bottom()));
-    case Location::Right:
-        return RectF(QPointF(geo.left(), geo.top()),
-                     QPointF(screenRect.right() - animData.offset, geo.bottom()));
-    case Location::Bottom:
-    default:
-        return RectF(QPointF(geo.left(), geo.top()),
-                     QPointF(geo.right(), screenRect.bottom() - animData.offset));
-    }
+    return Facet::facet_popup_area(int(animData.location), screenRect, w->expandedGeometry(), animData.offset);
 }
 
 bool SlidingPopupsEffect::eventFilter(QObject *watched, QEvent *event)

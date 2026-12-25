@@ -9,4 +9,5 @@ target_sources(slideback PRIVATE
 )
 target_link_libraries(slideback PRIVATE
     kwin
+    facet
 )

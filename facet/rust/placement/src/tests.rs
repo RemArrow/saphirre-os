@@ -165,7 +165,7 @@ fn constraints_that_go_round_in_circles() {
 
 mod drag {
     use crate::Gravity;
-    use crate::drag::{Edges, Field, Size, Target, move_corner, pull, set_size, target};
+    use crate::drag::{Edges, Field, Hold, Size, Target, grip, move_corner, move_step, pull, resize_step, set_size, target};
     use facet_geometry::{Point, Rect};
 
     const SCREEN: Rect<f64> = Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 800.0 };
@@ -230,5 +230,37 @@ mod drag {
         assert_eq!(drop(10, 700), Target { tile: 1 + 8, maximize: false, passing: false });
         // Without tiles, the upper corners maximize as well.
         assert_eq!(target(990, 2, &SCREEN, &right, &Edges { tile: false, ..edges }), Target { tile: 0, maximize: true, passing: false });
+    }
+
+    #[test]
+    fn a_window_is_grabbed_by_the_closest_edge() {
+        let window = Size { width: 900.0, height: 600.0 };
+        let grabbed = |x, y| grip(at(x, y), window);
+        assert_eq!(grabbed(10.0, 10.0), Gravity::TopLeft);
+        assert_eq!(grabbed(450.0, 199.0), Gravity::Top);
+        assert_eq!(grabbed(449.0, 300.0), Gravity::Left);
+        assert_eq!(grabbed(450.0, 300.0), Gravity::Right);
+        assert_eq!(grabbed(600.0, 400.0), Gravity::BottomRight);
+    }
+
+    #[test]
+    fn a_maximized_window_keeps_the_direction_that_nobody_pulls() {
+        let (to, free) = (rect(40.0, 0.0, 1920.0, 1080.0), rect(300.0, 200.0, 900.0, 700.0));
+        let step = resize_step(&to, &free, false, 3, Gravity::Left);
+        assert_eq!((step.hold, step.maximized), (Hold::Maximized, 1));
+        assert_eq!(step.free, Rect { left: 40.0, right: 1920.0, ..free });
+        let step = resize_step(&to, &free, false, 1, Gravity::Left);
+        assert_eq!(step.hold, Hold::Free);
+        let step = resize_step(&to, &free, false, 1, Gravity::TopLeft);
+        assert_eq!((step.hold, step.maximized, step.free), (Hold::Maximized, 0, to));
+    }
+
+    #[test]
+    fn a_window_that_is_maximized_only_in_height_moves_sideways() {
+        let from = rect(100.0, 0.0, 900.0, 1080.0);
+        let sideways = Rect { left: 110.0, right: 910.0, ..from };
+        assert_eq!(move_step(&from, &sideways, true, 1), Hold::Free);
+        assert_eq!(move_step(&from, &sideways, true, 2), Hold::Maximized);
+        assert_eq!(move_step(&from, &sideways, true, 0), Hold::Tile);
     }
 }

@@ -11,6 +11,7 @@
 #include "core/renderbackend.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/screen.h"
 #include "scene/workspacescene.h"
 
 #include <QQmlContext>
@@ -181,17 +182,18 @@ void ShowFpsEffect::prePaintScreen(ScreenPrePaintData &data)
         return;
     }
 
-    uint32_t maximumFps = std::round(data.view->refreshRate() / 1000.0);
-
     auto &screenData = m_data[data.view];
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::nanoseconds elapsed = now - (screenData ? screenData->m_lastFpsTime : std::chrono::steady_clock::time_point());
+    const auto counter = Facet::facet_frame_counter(data.view->viewport(), data.view->refreshRate(), screenData ? screenData->m_newFps : 0, elapsed.count());
     m_currentView = data.view;
     if (!screenData) {
-        screenData = std::make_unique<ShowFpsScreen>(maximumFps);
+        screenData = std::make_unique<ShowFpsScreen>(counter.maximum);
     }
     data.frame->addFeedback(std::make_shared<ShowFpsFeedback>(screenData.get()), PresentationFeedbackFlags{});
 
-    screenData->m_newFps += 1;
-    screenData->setMaximumFps(maximumFps);
+    screenData->m_newFps = counter.frames;
+    screenData->setMaximumFps(counter.maximum);
 
     if (!screenData->m_scene) {
         screenData->m_scene = std::make_unique<OffscreenQuickScene>();
@@ -203,16 +205,14 @@ void ShowFpsEffect::prePaintScreen(ScreenPrePaintData &data)
             screenData->m_scene->loadFromModule(QStringLiteral("org.kde.kwin.showfps"), QStringLiteral("Fallback"), {{QStringLiteral("effect"), QVariant::fromValue(screenData.get())}});
         }
     }
-    auto now = std::chrono::steady_clock::now();
-    if ((now - screenData->m_lastFpsTime) >= std::chrono::milliseconds(1000)) {
+    if (counter.update) {
         screenData->m_fps = screenData->m_newFps;
         screenData->m_newFps = 0;
         screenData->m_lastFpsTime = now;
         Q_EMIT screenData->fpsChanged();
     }
 
-    const auto rect = data.view->viewport();
-    screenData->m_scene->setGeometry(QRect(rect.x() + rect.width() - 300, rect.y(), 300, 150));
+    screenData->m_scene->setGeometry(counter.area);
     screenData->m_scene->update(data.frame);
 }
 

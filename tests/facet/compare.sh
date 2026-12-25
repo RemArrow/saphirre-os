@@ -87,9 +87,72 @@ case $name in
     git -C "$ROOT" show "$original:facet/src/effect/animationeffect.cpp" > "$out/original/animationeffect.cpp"
     functions='/^#define RELATIVE_XY/,/^ .*meta))}/p; /^static [a-zA-Z0-9_: ]* \(known\|change\|running\|xCoord\|yCoord\|fixOvershoot\)(/,/^}/p; /^static inline float geometryCompensation(/,/^}/p
       /^[a-z]* AnimationEffect::\(validate\|metaData\|setMetaData\|clipRect\|interpolated\|progress\|paintWindow\|updateLayerRepaints\)(/,/^}/p; /^Rect AnimationEffect::clipRect(/,/^}/p'
-    # The correction that is explained at the top of animate.cpp.
-    sed -n "$functions" "$out/original/animationeffect.cpp" | sed '/::updateLayerRepaints()/,/^}/s/if (!anim.isOneDimensional()) {/if (true) {/' > "$out/animate-old.inc"
+    sed -n "$functions" "$out/original/animationeffect.cpp" > "$out/animate-old.inc"
     sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/animate-new.inc" ;;
+  fold)
+    sed -n '/^    static double interpolate(/,/^    }/p' "$ours/effect/effect.h" > "$out/interpolate.inc"
+    itemgeometry
+    new="core/rect.cpp core/region.cpp" here=quads-new.cpp
+    sed -n '/^WindowQuad WindowQuad::makeSubQuad/,/^void RenderGeometry::copy/{/^void RenderGeometry/!p}' "$ours/scene/itemgeometry.cpp" > "$out/quads-new.inc"
+    printf '#include "facet/quads.h"\nnamespace KWin {\n#include "quads-new.inc"\n}\n' > "$out/quads-new.cpp"
+    for file in glide sheet fallapart slidingpopups; do
+      git -C "$ROOT" show "$original:facet/src/plugins/$file/$file.cpp" > "$out/original/$file.cpp"
+      functions='/^void .*Effect::apply(/,/^}/p; /^[a-zA-Z]* SlidingPopupsEffect::\(setupAnimData\|damagedLogicalArea\|paintWindow\)(/,/^}/p'
+      sed -n "$functions" "$out/original/$file.cpp" >> "$out/fold-old.inc"
+      sed -n "$functions" "$ours/plugins/$file/$file.cpp" >> "$out/fold-new.inc"
+    done ;;
+  pointer)
+    for effect in mouseclick mousemark magnifier trackmouse startupfeedback; do
+      git -C "$ROOT" show "$original:facet/src/plugins/$effect/$effect.cpp" > "$out/$effect"
+    done
+    sed -n '/^float MouseClickEffect::compute/,/^}/p; /^bool MouseClickEffect::is\(Pressed\|Released\)/,/^}/p' "$out/mouseclick" > "$out/click.inc"
+    sed -n '/static const int num_segments/,/vbo->setVertices/{/GLVertexBuffer\|vbo->/!p}' "$out/mouseclick" > "$out/circle.inc"
+    sed -n '/float frameAlpha = /,+1p; /const int step =/p; /const int radius = /,+2p' "$out/mouseclick" | head -6 | sed '/for (auto/d;s/dirtyRegion +=/dirtyRegion =/' > "$out/rings.inc"
+    sed -n '/^MouseMarkEffect::Mark MouseMarkEffect::createArrow/,/^}/p' "$out/mousemark" > "$out/arrow.inc"
+    sed -n '/Rect repaint = /,+2p' "$out/mousemark" | sed 's/Rect(std::min/Rect(QPointF(std::min/;s/pos2.y()),$/pos2.y())).toPoint(),/;s/std::max(pos.x/QPointF(std::max(pos.x/;s/pos2.y()));$/pos2.y())).toPoint());/' > "$out/mark.inc"
+    sed -n '/^const int FRAME_WIDTH/p; /^Rect MagnifierEffect::/,/^}/p' "$out/magnifier" > "$out/lens.inc"
+    sed -n '/double diff =/,/^    }$/{/^    }$/!p}; /RectF srcArea/,+2p; /RectF areaF/,/vbo->setVertices/{/vbo->/!p}' "$out/magnifier" > "$out/frame.inc"
+    sed -n '/^static const int BOUNCE_DURATION/,/^    0, 1/p; /^QPointF StartupFeedbackEffect::feedbackOffset/,/^}/p' "$out/startupfeedback" > "$out/offset.inc"
+    sed -n '/m_progress = .*BOUNCE_DURATION/,/transform.translate/p; /m_frame = qRound/p' "$out/startupfeedback" > "$out/bounce.inc"
+    sed -n '/    m_angle = /p; /void TrackMouseEffect::toggle()/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/toggle.inc"
+    sed -n '/void TrackMouseEffect::slotMouseChanged/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/track.inc" ;;
+  night)
+    git -C "$ROOT" show "$original:facet/src/plugins/nightlight/nightlightmanager.cpp" > "$out/original/night.cpp"
+    for side in old new; do
+      file="$out/original/night.cpp"; [[ $side == new ]] && file="$ours/plugins/nightlight/nightlightmanager.cpp"
+      sed -n '/^static const int QUICK_ADJUST/p; /^static const int TEMPERATURE_STEP/p
+        /^[a-z]* NightLightManager::\(cancelAllTimers\|resetQuickAdjustTimer\|quickAdjust\|resetSlowUpdateTimers\|slowUpdate\|updateTargetTemperature\|updateTransitionTimings\|currentTargetTemperature\)(/,/^}/p' "$file" |
+        sed 's/QDateTime::currentDateTime()/now/' > "$out/night-$side.inc"
+    done ;;
+  screen)
+    new="core/rect.cpp core/region.cpp"
+    for effect in blur/blur screentransform/screentransform windowview/windowvieweffect showfps/showfpseffect; do
+      git -C "$ROOT" show "$original:facet/src/plugins/$effect.cpp" > "$out/original/$(basename "$effect").cpp"
+    done
+    for side in old new; do
+      dir="$out/original"; [[ $side == new ]] && dir="$out/new" && mkdir "$dir" && command cp "$ours"/plugins/{blur/blur,screentransform/screentransform,windowview/windowvieweffect,showfps/showfpseffect}.cpp "$dir"
+      { sed -n '/^static QMatrix4x4 colorTransformMatrix(/,/^}/p; /^void BlurEffect::initBlurStrengthValues()/,/^}/p; /^bool BlurEffect::shouldBlur(/,/^}/p' "$dir/blur.cpp"
+        echo 'void BlurEffect::reconfigure() {'
+        [[ $side == new ]] || echo '    initBlurStrengthValues();'
+        sed -n '/^    int blurStrength = /,/^    m_colorMatrix = /p; /^    const auto blur = /,/^    m_colorMatrix = /p' "$dir/blur.cpp"
+        # From blur(), everything that isn't OpenGL.
+        echo '} void BlurEffect::blur(const Viewport &viewport, const EffectWindow *w, const Region &deviceRegion, const WindowPaintData &data) {'
+        sed -n '/Compute the effective blur shape/,/Maybe reallocate/p; /    \/\/ Upload the geometry/,/^        vbo->unmap/p; /    \/\/ Nothing in between/,/^        vbo->unmap/p' "$dir/blur.cpp"
+        echo '    }'; sed -n '/^        const RectF transformedRect = /,/translated(-scaled/p; /^        const RectF nativeBox = Facet/,/;$/p' "$dir/blur.cpp"
+        echo '    box = nativeBox; }'; } > "$out/blur-$side.inc"
+      { sed -n '/^qreal transformAngle(/,/^}/p; /^static GLVertexBuffer \*texturedRectVbo(/,/^}/p; /^static [a-zA-Z]* lerp(/,/^}/p' "$dir/screentransform.cpp"
+        echo 'static void gesture(ElectricBorder border, const QPointF &deltaProgress) {'
+        sed -n '/const int maxDelta/,/^    };/{/^    };/!p}; /partialActivate(Facet/p' "$dir/windowvieweffect.cpp"; echo '}'; } > "$out/rotate-$side.inc"
+    done ;;
+  slideback)
+    git -C "$ROOT" archive "$original:facet/src/plugins/slideback" motionmanager.{h,cpp} slideback.cpp | tar -x -C "$out/original"
+    for side in old new; do
+      dir="$out/original"; [[ $side == new ]] && dir="$ours/plugins/slideback"
+      sed '/^#/d; /^namespace KWin$/,+1d; /^} .. namespace/d' "$dir"/motionmanager.{h,cpp} > "$out/motion-$side.inc"
+      sed -n '/^[A-Za-z]* SlideBackEffect::\(windowRaised\|getSlideDestination\|isWindowUsable\|intersects\|getModalGroupGeometry\)(/,/^}/p' "$dir/slideback.cpp" >> "$out/slideback-$side.inc"
+    done ;;
+  endings)
+    sed -n '/^bool AnimationEffect::cancel(/,/^}/p; /^void AnimationEffect::postPaintScreen(/,/^}/p; /^void AnimationEffect::_windowDeleted(/,/^}/p' "$ours/effect/animationeffect.cpp" > "$out/endings-new.inc" ;;
   lamp)
     itemgeometry
     new="core/rect.cpp core/region.cpp" here=quads-new.cpp
@@ -121,6 +184,21 @@ case $name in
     functions='/^static bool canSnap/,/^RectF Workspace::adjustWindowSize/{/^RectF/!p}; /^RectF Workspace::adjustWindowSize/,/^}/p'
     sed -n "$functions" "$out/original/workspace.cpp" > "$out/snapping-old.inc"
     sed -n "$functions" "$ours/workspace.cpp" > "$out/snapping-new.inc" ;;
+  steps)
+    new="core/rect.cpp utils/gravity.cpp"
+    git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
+    { echo 'struct Options {'; sed -n '/^    enum MouseCommand/,/^    };/p' "$ours/options.h"; echo '    bool focusPolicyIsReasonable() const { return true; }
+    bool isClickRaise() const { return true; } };
+static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.inc"
+    functions='/^void Window::updateInteractiveMoveResize(/,/^}/p; /^bool Window::performMousePressCommand(/,/^}/p'
+    sed -n "$functions" "$out/original/window.cpp" > "$out/steps-old.inc"
+    sed -n "$functions" "$ours/window.cpp" > "$out/steps-new.inc" ;;
+  permission)
+    for file in activation x11window; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    functions='/^bool Workspace::allowFullClientRaising(/,/^}/p; /^static bool coversScreenOf(/,/^}/p; /^static bool answersLastInteraction(/,/^}/p
+      /^bool Workspace::mayActivate(/,/^}/p; /^bool Workspace::mayActivateOnMap(/,/^}/p; /^bool X11Window::allowWindowActivation(/,/^}/p'
+    sed -n "$functions" "$out"/original/{activation,x11window}.cpp > "$out/permission-old.inc"
+    sed -n "$functions" "$ours"/{activation,x11window}.cpp > "$out/permission-new.inc" ;;
   stacking)
     for file in workspace layers; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
     functions='/^void Workspace::constrain(/,/^}/p; /^void Workspace::unconstrain(/,/^}/p; /^void Workspace::removeFromStack(/,/^}/p
@@ -151,6 +229,13 @@ case $name in
       /^std::shared_ptr<OutputMode> OutputConfigurationStore::chooseMode(/,/^}/p; /^double OutputConfigurationStore::chooseScale(/,/^}/p'
     sed -n "$functions" "$out/original/outputconfigurationstore.cpp" > "$out/displays-old.inc"
     sed -n "$functions" "$ours/outputconfigurationstore.cpp" > "$out/displays-new.inc" ;;
+  screens)
+    new=core/rect.cpp
+    for file in workspace placementtracker; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    functions='/^LogicalOutput \*Workspace::findOutput(LogicalOutput \*reference, Direction/,/^}/p; /^PlacementTracker::WindowData PlacementTracker::dataForWindow(/,/^}/p; /^void PlacementTracker::restore(/,/^}/p'
+    sed -n '/^    struct WindowData/,/^    };/p' "$ours/placementtracker.h" > "$out/screens-data.inc"
+    sed -n "$functions" "$out"/original/{workspace,placementtracker}.cpp > "$out/screens-old.inc"
+    sed -n "$functions" "$ours"/{workspace,placementtracker}.cpp > "$out/screens-new.inc" ;;
   quads)
     itemgeometry
     git -C "$ROOT" show "$original:facet/src/scene/itemgeometry.cpp" > "$out/original/itemgeometry.cpp"
