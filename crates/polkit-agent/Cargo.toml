@@ -1,0 +1,22 @@
+[package]
+name = "saphirre-polkit-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Asks for a password when something needs an administrator, in place of KDE's polkit-kde-authentication-agent-1"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["process"] }
+saphirre-kde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+x11rb = { workspace = true, features = ["xtest"] }

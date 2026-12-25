@@ -73,10 +73,22 @@ def main():
             ("org.kde.ActivityManager", "/ActivityManager/Activities", "/usr/lib/saphirre/kactivitymanagerd"),
             ("org.kde.xembedsniproxy", "/", "/usr/lib/saphirre/xembedsniproxy"),
             ("org.kde.gmenudbusmenuproxy", "/", "/usr/lib/saphirre/gmenudbusmenuproxy"),
+            ("org.kde.polkit-kde-authentication-agent-1", "/", "/usr/lib/saphirre/polkit-agent"),
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
+        # What needs an administrator asks for the password, in a window that gets the keyboard. The first one is wrong.
+        user("systemd-run --user --quiet --collect bash -c 'pkexec id -un > /tmp/asked 2>&1'")
+        until("the window for the password", "pgrep -f ^/usr/lib/saphirre/polkit-window >/dev/null && echo yes")
+        time.sleep(4)
+        vm.type("no" + PASSWORD + "\n")
+        time.sleep(5)
+        shot("2-password")
+        vm.type(PASSWORD + "\n")
+        until("an administrator", "[ \"$(cat /tmp/asked)\" = root ] && echo yes", 20)
+        until("no window any more", "pgrep -f ^/usr/lib/saphirre/polkit-window >/dev/null || echo yes")
+        say(NAME, "ok: asking for the password")
 
         # What people do before Steam: Windows programs, and the tools that make games faster.
         vm.run("modprobe ntsync")  # loaded at every start from now on

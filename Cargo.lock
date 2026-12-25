@@ -1113,6 +1113,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-polkit-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "rustix",
+ "saphirre-kde",
+ "serde",
+ "serde_json",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-polkit-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "saphirre-kde",
+ "saphirre-polkit-agent",
+ "serde_json",
+]
+
+[[package]]
 name = "saphirre-rice"
 version = "0.1.0"
 dependencies = [

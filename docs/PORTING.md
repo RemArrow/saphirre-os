@@ -28,7 +28,7 @@ Like the code that is there: short, plain names, comments that say why. No abbre
 
 # Porting one of KDE's background services
 
-These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. What they share is in `crates/kde`: settings files, translations, file types, watching files, the clock, and tools for tests.
+These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. `crates/polkit-agent` asks for passwords; its window is a program of its own, `crates/polkit-window`, that only runs while it is needed. What they share is in `crates/kde`: settings files, translations, file types, watching files, the clock, and tools for tests.
 
 ## How
 1. Read the service's source for the version we ship, its D-Bus description, and who calls it. The same name, paths, interfaces, types and signals have to come out.

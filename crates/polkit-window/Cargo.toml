@@ -1,0 +1,20 @@
+[package]
+name = "saphirre-polkit-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The window that asks for a password"
+
+[dependencies]
+anyhow.workspace = true
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+cxx-qt-lib-extras = "0.10"
+saphirre-kde.workspace = true
+saphirre-polkit-agent = { path = "../polkit-agent" }
+serde_json.workspace = true
+
+[build-dependencies]
+cxx-qt-build = "0.10"
