@@ -103,8 +103,12 @@ systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower
             shot("failure")
             raise AssertionError("it doesn't wake up")
 
+        def helped():
+            return int(vm.run("journalctl -b -o cat -u saphirre-power@wakeupsourcehelper | grep -c ^Started || true"))
+
         def sleep(what, kind, start, wake=lambda: None):
             nonlocal slept
+            starts = helped()
             word = what.replace(" ", "")  # no hyphen: on a German keyboard it is elsewhere
             vm.run(f"echo {kind} > /sys/power/mem_sleep")
             vm.send(f"{start}\n")
@@ -148,6 +152,9 @@ systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower
             changed = difference(before, after)
             assert changed < 0.05, f"{what}: {changed:.0%} of the screen looks different"
             until(f"{what}: the network", "[ \"$(nmcli -t -f CONNECTIVITY general)\" != none ] && ip -4 addr show scope global | grep -q inet && echo yes")
+            # KDE's power service only has a part in it if the lid closes: systemctl goes straight to systemd.
+            starts = helped() - starts
+            assert starts == what.startswith("lid"), f"{what}: KDE's power service started our helper {starts} times"
             say(NAME, f"ok: {what}")
 
         sleep("deep", "deep", "systemctl suspend")
@@ -156,9 +163,6 @@ systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower
         sleep("lid light", "s2idle", "systemctl kill -s USR1 laptop", lambda: vm.run("systemctl kill -s USR2 laptop", 60))
         for again in range(3):
             sleep(f"again {again + 1}", "deep", "systemctl suspend")
-        counted = int(vm.run("journalctl -b -o cat -u saphirre-power@wakeupsourcehelper | grep -c ^Started"))
-        # It stays for ten seconds, so one can be enough for two times.
-        assert slept / 2 <= counted <= slept, f"KDE's power service started our helper {counted} times for {slept} times of sleep"
         failed = vm.run("systemctl --failed --no-legend --plain | awk '{print $1}'; coredumpctl --no-legend 2>/dev/null | tail -5", check=False)
         assert not failed, failed
         print(vm.run("journalctl -b -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25", 30, check=False))
