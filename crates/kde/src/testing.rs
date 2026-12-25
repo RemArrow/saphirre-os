@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A service on buses of its own, with files, a time zone and a clock of its own. See tests/services/compare.sh.
+pub mod pretend;
+
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -45,6 +47,8 @@ pub struct World {
     pub session: Bus,
     pub system: Bus,
     pub zone: String,
+    /// More variables for the programs.
+    pub variables: Vec<(String, String)>,
     clock: File,
     child: Option<Child>,
 }
@@ -57,7 +61,7 @@ impl World {
             fs::create_dir_all(folder.join(inside))?;
         }
         let clock = File::options().read(true).write(true).create(true).truncate(true).open(folder.join("clock"))?;
-        let world = Self { session: Bus::new(&folder, "session")?, system: Bus::new(&folder, "sys")?, zone: zone.into(), clock, child: None, folder };
+        let world = Self { session: Bus::new(&folder, "session")?, system: Bus::new(&folder, "sys")?, zone: zone.into(), variables: Vec::new(), clock, child: None, folder };
         world.set_clock(1_800_000_000)?;
         Ok(world)
     }
@@ -69,11 +73,15 @@ impl World {
 
     pub fn read(&self, file: &str) -> Option<String> { fs::read_to_string(self.folder.join(file)).ok() }
 
+    /// The program may have arguments.
     pub fn command(&self, program: &str) -> Command {
-        let mut c = Command::new(program);
+        let mut words = program.split(' ');
+        let mut c = Command::new(words.next().unwrap_or_default());
+        c.args(words);
         c.env("DBUS_SESSION_BUS_ADDRESS", &self.session.address).env("DBUS_SYSTEM_BUS_ADDRESS", &self.system.address);
         c.env("XDG_CONFIG_HOME", self.folder.join("config")).env("XDG_STATE_HOME", self.folder.join("state")).env("XDG_CONFIG_DIRS", self.folder.join("system"));
         c.env("HOME", self.folder.join("home")).env("TZ", &self.zone).env("CLOCK", self.folder.join("clock")).env("LD_PRELOAD", "/tmp/clock.so");
+        c.envs(self.variables.iter().map(|(name, value)| (name, value)));
         c
     }
 

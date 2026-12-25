@@ -5,5 +5,6 @@
 pub mod clock;
 pub mod config;
 pub mod service;
+pub mod text;
 #[cfg(feature = "testing")]
 pub mod testing;

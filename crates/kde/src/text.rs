@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Translations, from the files that KDE's programs bring along.
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::{env, fs};
+
+/// The user's languages, most wanted first. Texts are in American English, so what comes after that doesn't matter.
+pub fn languages() -> Vec<String> {
+    let set = |name| env::var(name).ok().filter(|v| !v.is_empty());
+    let locales: Vec<_> = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(set).collect();
+    // The first one decides if there are translations at all.
+    if locales.first().is_none_or(|l| l == "POSIX" || l.split(['.', '@']).next() == Some("C")) {
+        return Vec::new();
+    }
+    let list = set("LANGUAGE").unwrap_or_default();
+    pick(list.split(':').chain(locales.iter().map(|l| &**l)))
+}
+
+fn pick<'a>(wanted: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for one in wanted {
+        let (name, variant) = one.split_once('@').unwrap_or((one, ""));
+        let name = name.split('.').next().unwrap_or(name);
+        let language = name.split('_').next().unwrap_or(name);
+        let mut add = |place: &str, variant: &str| all.push(if variant.is_empty() { place.into() } else { format!("{place}@{variant}") });
+        add(name, variant);
+        add(language, variant);
+        add(name, "");
+        add(language, "");
+    }
+    if let Some(end) = all.iter().position(|l| matches!(&**l, "en" | "en_US")) {
+        all.truncate(end);
+    }
+    let mut seen = BTreeSet::new();
+    all.retain(|l| !l.is_empty() && seen.insert(l.clone()));
+    all
+}
+
+fn files(name: &str) -> Vec<Vec<u8>> {
+    let folders = env::var("XDG_DATA_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let read = |language: &String| folders.split(':').find_map(|f| fs::read(PathBuf::from(f).join("locale").join(language).join("LC_MESSAGES").join(name)).ok());
+    languages().iter().filter_map(read).collect()
+}
+
+fn part(file: &[u8], at: usize, len: usize) -> Option<&[u8]> { file.get(at..at.checked_add(len)?) }
+
+/// Of one of KDE's programs or libraries.
+#[derive(Default)]
+pub struct Texts(Vec<Vec<u8>>);
+
+impl Texts {
+    pub fn load(domain: &str) -> Self { Self(files(&format!("{domain}.mo"))) }
+
+    pub fn get(&self, context: &str, text: &str) -> String {
+        let key = if context.is_empty() { text.into() } else { format!("{context}\x04{text}") };
+        let found = self.0.iter().filter_map(|f| find(f, key.as_bytes())).find(|t| !t.is_empty());
+        found.map_or_else(|| text.into(), |t| String::from_utf8_lossy(t).into())
+    }
+}
+
+/// The keys are sorted.
+fn find<'a>(file: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let number = |at| part(file, at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let entry = |table: usize, i: usize| part(file, number(table + 8 * i + 4)?, number(table + 8 * i)?);
+    if number(0)? != 0x9504_12de {
+        return None;
+    }
+    let (mut low, mut high, keys, texts) = (0, number(8)?, number(12)?, number(16)?);
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        match entry(keys, middle)?.cmp(key) {
+            std::cmp::Ordering::Equal => return entry(texts, middle),
+            std::cmp::Ordering::Less => low = middle + 1,
+            std::cmp::Ordering::Greater => high = middle,
+        }
+    }
+    None
+}
+
+/// Of a library that has its texts in Qt's format.
+#[derive(Default)]
+pub struct QtTexts(Vec<Vec<u8>>);
+
+impl QtTexts {
+    pub fn load(domain: &str) -> Self { Self(files(&format!("{domain}.qm"))) }
+
+    /// `comment` is what the program says to translators. It belongs to the key, but most files leave it out.
+    pub fn get(&self, comment: &str, text: &str) -> String {
+        self.0.iter().find_map(|f| find_qt(f, comment, text).or_else(|| find_qt(f, "", text))).unwrap_or_else(|| text.into())
+    }
+}
+
+fn find_qt(file: &[u8], comment: &str, text: &str) -> Option<String> {
+    let number = |b: &[u8], at| part(b, at, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let section = |wanted: u8| {
+        let mut at = 16;
+        loop {
+            let (tag, len) = (*file.get(at)?, number(file, at + 1)?);
+            if tag == wanted {
+                return part(file, at + 5, len);
+            }
+            at += 5 + len;
+        }
+    };
+    let (hashes, messages) = (section(0x42)?, section(0x69)?);
+    let hash = text.bytes().chain(comment.bytes()).fold(0u32, |h, b| {
+        let h = (h << 4).wrapping_add(b.into());
+        (h ^ ((h & 0xf000_0000) >> 24)) & 0x0fff_ffff
+    }).max(1) as usize;
+    for entry in hashes.as_chunks::<8>().0.iter().filter(|e| number(*e, 0) == Some(hash)) {
+        let (mut at, mut same, mut found) = (number(entry, 4)?, true, None);
+        loop {
+            let tag = *messages.get(at)?;
+            if !matches!(tag, 3 | 6 | 7 | 8) {
+                break;
+            }
+            let data = part(messages, at + 5, number(messages, at + 1)?)?;
+            match tag {
+                3 => found = found.or(Some(String::from_utf16_lossy(&data.as_chunks().0.iter().map(|&c| u16::from_be_bytes(c)).collect::<Vec<_>>()))),
+                6 => same &= data == text.as_bytes(),
+                8 => same &= data == comment.as_bytes(),
+                _ => {}
+            }
+            at += 5 + data.len();
+        }
+        if same && found.as_ref().is_some_and(|f| !f.is_empty()) {
+            return found;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_of_languages() {
+        let pick = |all: &[&str]| pick(all.iter().copied());
+        assert_eq!(pick(&["", "de_AT.UTF-8"]), ["de_AT", "de"]);
+        assert_eq!(pick(&["sr_RS@latin", "fr", "en_US", "de"]), ["sr_RS@latin", "sr@latin", "sr_RS", "sr", "fr"]);
+        assert_eq!(pick(&["pt", "pt_BR.UTF-8", "pt_BR.UTF-8"]), ["pt", "pt_BR"]);
+        assert_eq!(pick(&["en_GB", "en", "de"]), ["en_GB"]);
+        assert!(pick(&["", "en_US.UTF-8", "de_DE.UTF-8"]).is_empty());
+    }
+
+    #[test]
+    fn catalog() {
+        // Two entries: "a" is "x", and "b" with the context "c" is "y".
+        let mut file: Vec<u8> = [0x9504_12de_u32, 0, 2, 28, 44, 0, 0, 1, 60, 3, 62, 1, 66, 1, 68].iter().flat_map(|n| n.to_le_bytes()).collect();
+        file.extend(b"a\0c\x04b\0x\0y\0");
+        let texts = Texts(vec![file]);
+        assert_eq!([texts.get("", "a"), texts.get("c", "b"), texts.get("", "b"), texts.get("c", "a")], ["x", "y", "b", "a"]);
+        assert_eq!(Texts(vec![b"short".into()]).get("", "a"), "a");
+    }
+
+    #[test]
+    fn qt_catalog() {
+        let part = |tag: u8, data: &[u8]| [&[tag], &(data.len() as u32).to_be_bytes()[..], data].concat();
+        // "a" with the comment "c" is "ä", and "a" alone is "b".
+        let first = [part(3, &[0, 0xe4]), part(8, b"c"), part(6, b"a"), part(7, b"Class"), vec![1]].concat();
+        let second = [part(3, b"\0b"), part(8, b""), part(6, b"a"), vec![1]].concat();
+        let hashes: Vec<u8> = [0x61, first.len(), 0x673, 0].iter().flat_map(|&n| (n as u32).to_be_bytes()).collect();
+        let texts = QtTexts(vec![[vec![0; 16], part(0x42, &hashes), part(0x69, &[first, second].concat())].concat()]);
+        assert_eq!([texts.get("c", "a"), texts.get("", "a"), texts.get("other", "a"), texts.get("", "b")], ["ä", "b", "b", "b"]);
+        assert_eq!(QtTexts(vec![vec![0; 40]]).get("", "a"), "a");
+    }
+}

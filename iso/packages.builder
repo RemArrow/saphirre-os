@@ -6,6 +6,7 @@ libisoburn
 mtools
 dosfstools
 limine
+lm_sensors
 rust
 cmake
 ninja

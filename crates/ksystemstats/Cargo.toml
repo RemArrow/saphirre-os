@@ -1,0 +1,20 @@
+[package]
+name = "saphirre-ksystemstats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Processor, memory, disks, network, graphics card and other numbers for the desktop, in place of KDE's ksystemstats"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+event-listener.workspace = true
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["fs", "system"] }
+saphirre-kde.workspace = true
+serde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

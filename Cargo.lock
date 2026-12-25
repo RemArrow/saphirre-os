@@ -989,6 +989,7 @@ dependencies = [
  "async-io",
  "futures-lite",
  "rustix",
+ "serde",
  "zbus",
 ]
 
@@ -1000,6 +1001,20 @@ dependencies = [
  "futures-lite",
  "jiff",
  "saphirre-kde",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-ksystemstats"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-io",
+ "event-listener",
+ "futures-lite",
+ "rustix",
+ "saphirre-kde",
+ "serde",
  "zbus",
 ]
 
