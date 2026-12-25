@@ -156,6 +156,8 @@ def check_system(vm, scenario):
         "our key": (f"LC_ALL=C pacman-key --list-keys {OUR_KEY} 2>/dev/null | grep -c '\\[ *full *\\]'", "1"),
         # Eleven parts, and neither the account nor the computer by name.
         "report": (f"runuser -l {USER} -c saphirre-report > /dev/null; f=/home/{USER}/saphirre-report.txt; grep -c '^== \\|^Saphirre 20' $f; grep -ciw 'sam\\|example\\|facet' $f; rm $f", "12\n0"),
+        # Docker and others start after this.
+        "network at startup": ("timeout 50 systemctl start network-online.target; systemctl is-active network-online.target", "active"),
         "keyring": ("pacman-key --list-keys 2>/dev/null | grep -c archlinux.org | awk '{print ($1 > 10)}'", "1"),
     }
     if scenario == "bios":

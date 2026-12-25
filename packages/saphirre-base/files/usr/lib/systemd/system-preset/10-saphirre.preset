@@ -8,3 +8,5 @@ enable systemd-resolved.service
 enable fstrim.timer
 enable cups.socket
 enable avahi-daemon.service
+# NetworkManager does this. With both, whatever needs the network at startup waits two minutes for networkd.
+disable systemd-networkd*
