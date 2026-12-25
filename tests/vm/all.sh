@@ -10,8 +10,8 @@ t() { # NAME COMMAND...
   printf '%-5s %-10s %4ss\n' $r "$n" $((SECONDS - from)) | tee -a "$results"
   [[ $r == ok ]]
 }
-# The power cut, room, update and bundle tests start from the disk that the uefi test leaves behind.
-{ t uefi tests/vm/install_test.py uefi && { t powercut tests/vm/powercut_test.py; t room tests/vm/room_test.py; t update tests/vm/update_test.py; t bundles tests/vm/bundle_test.py
+# The power cut, sleep, room, update and bundle tests start from the disk that the uefi test leaves behind.
+{ t uefi tests/vm/install_test.py uefi && { t powercut tests/vm/powercut_test.py; t sleep tests/vm/sleep_test.py; t room tests/vm/room_test.py; t update tests/vm/update_test.py; t bundles tests/vm/bundle_test.py
   [[ "${1:-}" != --bundles ]] || { t dev tests/vm/dev_test.py; t console tests/vm/console_test.py; }; }; } &
 { t gui tests/vm/gui_test.py "$@"; for n in encrypted bios alongside; do t $n tests/vm/install_test.py $n; done; } &
 wait

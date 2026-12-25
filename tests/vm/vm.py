@@ -19,7 +19,7 @@ class VM:
     current = None  # the one started last
     lock = None
 
-    def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True, vulkan=False):
+    def __init__(self, name, disks, iso=None, uefi=True, memory=2560, cpus=4, vars_file=None, net=True, vulkan=False, sleep=False):
         self.vulkan = vulkan
         self.name, self.dir = name, Path(tempfile.mkdtemp(prefix=f"saphirre-{name}-"))
         self.log = open(OUT / f"vm-{name}.log", "ab")
@@ -34,7 +34,10 @@ class VM:
                      "-display", "egl-headless,rendernode=/dev/dri/renderD128", "-vnc", f"unix:{self.dir}/vnc",
                      "-device", "virtio-vga-gl,xres=1280,yres=800,blob=true,venus=true,hostmem=2G"]
         else:
-            args += ["-machine", "q35", "-display", "none", "-device", "virtio-vga,xres=1280,yres=800"]
+            # QEMU empties its virtio card during deep sleep, and nothing in the machine can bring the picture back.
+            args += ["-machine", "q35", "-display", "none", "-device", ("VGA" if sleep else "virtio-vga") + ",xres=1280,yres=800"]
+        if sleep:
+            args += ["-global", "ICH9-LPC.disable_s3=0"]
         args += ["-nic", "user,model=virtio-net-pci" if net else "none"]
         if uefi:
             self.vars = Path(vars_file) if vars_file else self.dir / "vars.fd"

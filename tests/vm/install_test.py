@@ -263,7 +263,8 @@ def vm_args(name):
 def check_printing(vm):
     """A printer in the network, made with the tool that CUPS brings along for this, has to work without being set up."""
     # CUPS calls everything that this computer announces "localhost", and the pretend printer only listens to its own name.
-    vm.run("mkdir -p /tmp/paper; ippeveprinter -n localhost -k -d /tmp/paper -f application/pdf,image/pwg-raster 'Office printer' > /tmp/printer.log 2>&1 &")
+    # In brackets, or the shell says at some later moment that it has ended.
+    vm.run("mkdir -p /tmp/paper; (ippeveprinter -n localhost -k -d /tmp/paper -f application/pdf,image/pwg-raster 'Office printer' > /tmp/printer.log 2>&1 &)")
     vm.run("for i in $(seq 40); do lpstat -e 2>/dev/null | grep -q Office_printer && break; sleep 0.5; done; lpstat -e | grep Office_printer", 30)
     vm.run(f"runuser -u {USER} -- sh -c 'echo Hello paper | lp -d Office_printer'; for i in $(seq 60); do ls /tmp/paper/*.* 2>/dev/null | grep -q . && break; sleep 0.5; done", 45)
     paper = vm.run("sleep 1; ls -s /tmp/paper; tail -3 /tmp/printer.log; kill $(pgrep -x ippeveprinter)", check=False)

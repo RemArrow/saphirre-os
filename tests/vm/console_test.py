@@ -86,7 +86,7 @@ def main():
         old = vm.run("pgrep -f ^/usr/lib/saphirre/modules")
         vm.run(f"kill -s KILL {old}")
         tray = f"{session} status org.kde.StatusNotifierWatcher 2>/dev/null | sed -n 's/^PID=//p'"
-        until("the tray after a crash", f"p=$({tray}); [ -n \"$p\" ] && [ $p != {old} ] && readlink /proc/$p/exe | grep -x /usr/lib/saphirre/modules && echo yes")
+        until("the tray after a crash", f"p=$({tray}); [ -n \"$p\" ] && [ $p != {old} ] && readlink /proc/$p/exe | grep -qx /usr/lib/saphirre/modules && echo yes")
         vm.run(f"{session} call org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.freedesktop.DBus.Peer Ping")
         # What needs an administrator asks for the password, in a window that gets the keyboard. The first one is wrong.
         user("systemd-run --user --quiet --collect bash -c 'pkexec id -un > /tmp/asked 2>&1'")
