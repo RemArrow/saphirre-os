@@ -100,6 +100,17 @@ impl World {
         Ok(bus)
     }
 
+    /// End the program that `start` started, and begin anew with this one.
+    pub fn restart(&mut self, program: &str, name: &str) -> Result<Connection> {
+        self.stop();
+        let bus = self.session.connect()?;
+        let proxy = zbus::blocking::fdo::DBusProxy::new(&bus)?;
+        while proxy.name_has_owner(name.try_into()?)? {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.start(program, name)
+    }
+
     /// Memory of its own and shared with nobody in kB, and time on the processor in ms.
     pub fn cost(&self) -> Result<(u64, u64, u64)> {
         let id = self.child.as_ref().context("not running")?.id();

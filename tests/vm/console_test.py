@@ -67,7 +67,13 @@ def main():
         assert vm.run(f"pgrep -u {USER} -fxc '/usr/bin/saphirre-session desktop'") == "1"
         # KDE's background services that we have written anew answer in its place.
         session = f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) busctl --user"
-        for name, path, program in (("org.kde.NightTime", "/org/kde/NightTime/Manager", "/usr/lib/saphirre/knighttimed"),):
+        for name, path, program in (
+            ("org.kde.NightTime", "/org/kde/NightTime/Manager", "/usr/lib/saphirre/knighttimed"),
+            ("org.kde.ksystemstats1", "/org/kde/ksystemstats1", "/usr/lib/saphirre/ksystemstats"),
+            ("org.kde.ActivityManager", "/ActivityManager/Activities", "/usr/lib/saphirre/kactivitymanagerd"),
+            ("org.kde.xembedsniproxy", "/", "/usr/lib/saphirre/xembedsniproxy"),
+            ("org.kde.gmenudbusmenuproxy", "/", "/usr/lib/saphirre/gmenudbusmenuproxy"),
+        ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
