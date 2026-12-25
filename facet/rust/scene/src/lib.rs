@@ -6,9 +6,13 @@
 pub mod atlas;
 pub mod border;
 pub mod mesh;
+pub mod paint;
 pub mod shadow;
+pub mod surface;
 #[cfg(test)]
 mod tests;
+pub mod tree;
+pub mod view;
 
 use facet_geometry::Rect;
 use facet_geometry::quads::{Quad, Vertex};

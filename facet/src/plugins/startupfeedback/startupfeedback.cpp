@@ -7,6 +7,7 @@
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
+#include "facet/pointer.h"
 #include "startupfeedback.h"
 // Qt
 #include <QApplication>
@@ -40,17 +41,6 @@ Q_LOGGING_CATEGORY(KWIN_STARTUPFEEDBACK, "kwin_effect_startupfeedback", QtWarnin
 namespace KWin
 {
 
-// duration of one bounce animation
-static const int BOUNCE_DURATION = 500;
-// number of key frames for blinking animation
-static const int BLINKING_FRAMES = 5;
-// duration between two key frames in msec
-static const int BLINKING_FRAME_DURATION = 100;
-// duration of one blinking animation
-static const int BLINKING_DURATION = BLINKING_FRAME_DURATION * BLINKING_FRAMES;
-// const int color_to_pixmap[] = { 0, 1, 2, 3, 2, 1 };
-static const int FRAME_TO_BLINKING_COLOR[] = {
-    0, 1, 2, 3, 2, 1};
 static const QColor BLINKING_COLORS[] = {
     Qt::black, Qt::darkGray, Qt::lightGray, Qt::white, Qt::white};
 static const int s_startupDefaultTimeout = 5;
@@ -58,7 +48,6 @@ static const int s_startupDefaultTimeout = 5;
 StartupFeedbackEffect::StartupFeedbackEffect()
     : m_bounceSizesRatio(1.0)
     , m_active(false)
-    , m_frame(0)
     , m_progress(0)
     , m_type(BouncingFeedback)
     , m_cursorSize(24)
@@ -128,26 +117,19 @@ void StartupFeedbackEffect::prePaintScreen(ScreenPrePaintData &data)
         stop();
     }
     if (m_active) {
-        switch (m_type) {
-        case BouncingFeedback: {
-            m_progress = (m_progress + time) % BOUNCE_DURATION;
-            const qreal progressRatio = qreal(m_progress) / BOUNCE_DURATION;
-            const qreal squeeze = std::pow(std::cos((progressRatio - 0.25) * M_PI), 2) * 24 - 12;
-            const QSize bounceSize = QSize(64 + squeeze, 64 - squeeze);
-            QTransform transform;
-            transform.scale(bounceSize.width() / 64.0, bounceSize.height() / 64.0);
-            transform.translate(-bounceSize.width() / 16.0, -bounceSize.height() / 16.0);
-            m_item->setTransform(transform);
-        } break;
-        case BlinkingFeedback: {
-            m_progress = (m_progress + time) % BLINKING_DURATION;
-            m_frame = qRound((qreal)m_progress / (qreal)BLINKING_FRAME_DURATION) % BLINKING_FRAMES;
-            QImage img(1, 1, QImage::Format_ARGB32_Premultiplied);
-            img.fill(BLINKING_COLORS[FRAME_TO_BLINKING_COLOR[m_frame]]);
-            m_blinkItem->setImage(img);
-        } break;
-        default:
-            break; // nothing
+        if (m_type == BouncingFeedback || m_type == BlinkingFeedback) {
+            const auto frame = Facet::facet_feedback(m_progress, time);
+            m_progress = frame.progress;
+            if (m_type == BouncingFeedback) {
+                QTransform transform;
+                transform.scale(frame.scale.x(), frame.scale.y());
+                transform.translate(frame.by.x(), frame.by.y());
+                m_item->setTransform(transform);
+            } else {
+                QImage img(1, 1, QImage::Format_ARGB32_Premultiplied);
+                img.fill(BLINKING_COLORS[frame.color]);
+                m_blinkItem->setImage(img);
+            }
         }
         m_item->setPosition(feedbackOffset());
     }
@@ -277,48 +259,8 @@ QSize StartupFeedbackEffect::feedbackIconSize() const
 
 QPointF StartupFeedbackEffect::feedbackOffset() const
 {
-    int offset;
-    if (m_cursorSize <= 16) {
-        offset = 8 + 7;
-    } else if (m_cursorSize <= 32) {
-        offset = 16 + 7;
-    } else if (m_cursorSize <= 48) {
-        offset = 24 + 7;
-    } else {
-        offset = 32 + 7;
-    }
-
-    QPointF offsetPoint = QPoint(offset, offset);
-
-    // Bound the effect within output with quarter-offset margins
-    const QPointF cursorPoint = cursorPos();
-    const QSize size = feedbackIconSize();
-
-    const RectF outputGeometry = workspace()->outputAt(cursorPoint)->geometryF();
-    const RectF feedbackRect = RectF(cursorPoint.x() + offset, cursorPoint.y() + offset, size.width(), size.height());
-    const qreal margin = offset / 4.0;
-
-    if (feedbackRect.right() > outputGeometry.right() - margin) {
-        offsetPoint.setX(offsetPoint.x() + (outputGeometry.right() - margin - feedbackRect.right()));
-    } else if (feedbackRect.left() < outputGeometry.left() + margin) {
-        offsetPoint.setX(offsetPoint.x() + (outputGeometry.left() + margin - feedbackRect.left()));
-    }
-
-    if (feedbackRect.bottom() > outputGeometry.bottom() - margin) {
-        offsetPoint.setY(offsetPoint.y() + (outputGeometry.bottom() - margin - feedbackRect.bottom()));
-    } else if (feedbackRect.top() < outputGeometry.top() + margin) {
-        offsetPoint.setY(offsetPoint.y() + (outputGeometry.top() + margin - feedbackRect.top()));
-    }
-
-    // Add bounce
-    int yBounceOffset = 0;
-    if (m_type == BouncingFeedback) {
-        const qreal progressRatio = qreal(m_progress) / BOUNCE_DURATION;
-        yBounceOffset = std::sin((progressRatio + 1) * M_PI) * 24 + 8;
-    }
-
-    offsetPoint.setY(offsetPoint.y() + yBounceOffset);
-    return offsetPoint;
+    const QPointF cursor = cursorPos();
+    return Facet::facet_feedback_offset(cursor, m_cursorSize, feedbackIconSize(), workspace()->outputAt(cursor)->geometryF(), m_progress, m_type == BouncingFeedback);
 }
 
 bool StartupFeedbackEffect::isActive() const

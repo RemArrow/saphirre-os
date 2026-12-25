@@ -26,6 +26,7 @@ target_sources(nightlight PRIVATE ${nightlight_xml_SOURCES})
 
 target_link_libraries(nightlight
     kwin
+    facet
     KNightTime
     KF6::ConfigGui
     KF6::GlobalAccel

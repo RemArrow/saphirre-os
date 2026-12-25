@@ -4,7 +4,8 @@
 
     SPDX-FileCopyrightText: 2006 Lubos Lunak <l.lunak@kde.org>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 /*
@@ -83,6 +84,10 @@
 #include <KLocalizedString>
 #include <QAction>
 #include <QtMath>
+
+#include "core/regionbridge.h"
+#include "facet/paint.h"
+#include <QVarLengthArray>
 
 namespace KWin
 {
@@ -189,40 +194,6 @@ Item *WorkspaceScene::cursorItem() const
     return m_cursorItem.get();
 }
 
-struct ClipCorner
-{
-    RectF box;
-    BorderRadius radius;
-};
-
-static std::optional<ClipCorner> calculateClipCorner(Item *item, const std::optional<ClipCorner> &parentClip)
-{
-    if (!item->borderRadius().isNull()) {
-        return ClipCorner{
-            .box = item->rect(),
-            .radius = item->borderRadius(),
-        };
-    } else if (parentClip.has_value()) {
-        return ClipCorner{
-            .box = item->transform().inverted().mapRect(parentClip->box.translated(-item->position())),
-            .radius = parentClip->radius,
-        };
-    } else {
-        return std::nullopt;
-    }
-}
-
-static void maybePushCorners(Item *item, QStack<ClipCorner> &corners)
-{
-    std::optional<ClipCorner> top;
-    if (!corners.isEmpty()) {
-        top = corners.top();
-    }
-    if (const auto clip = calculateClipCorner(item, top)) {
-        corners.push(*clip);
-    }
-}
-
 static bool checkForBlackBackground(Item *background)
 {
     SurfaceItem *surface = qobject_cast<SurfaceItem *>(background);
@@ -245,247 +216,77 @@ static bool checkForBlackBackground(Item *background)
     return nits.lengthSquared() <= (0.1 * 0.1);
 }
 
-static Rect mapToDevice(SceneView *view, Item *item, const RectF &itemLocal)
+// Borrow the scene for a pass. The scratch regions keep the returned spans alive until the next request.
+struct PaintSource
 {
-    const RectF localLogical = item->mapToView(itemLocal, view).translated(-view->viewport().topLeft());
-    return localLogical.scaled(view->scale()).rounded();
-}
+    SceneView *view;
+    RegionF opaque;
+    Region dirty;
 
-static Region mapToDevice(SceneView *view, Item *item, const RegionF &itemLocal)
-{
-    Region ret;
-    for (const RectF &local : itemLocal.rects()) {
-        ret |= mapToDevice(view, item, local);
-    }
-    return ret;
-}
-
-static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque, SceneView *view)
-{
-    if (!item || !item->buffer() || !item->buffer()->dmabufAttributes()) {
-        return false;
-    }
-    const bool updatesQuickly = item->frameTimeEstimation().transform([](const auto t) {
-        return t < std::chrono::nanoseconds(1'000'000'000) / 20;
-    }).value_or(false);
-    if (updatesQuickly) {
-        return true;
-    }
-    // fullscreen with low enough bandwidth requirements are always good to scanout
-    const auto info = FormatInfo::get(item->buffer()->dmabufAttributes()->format);
-    if (!info) {
-        return false;
-    }
-    return isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect());
-}
-
-/**
- * This returns
- * - true if the search is complete and the visible parts of
-          the scene are fully represented in underlays and overlays,
- * - std::nullopt if it can still be continued,
- * - false if the search failed and should be stopped
- */
-static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ssize_t maxTotalCount,
-                                                 Region &occupied, Region &opaque, Region &effected,
-                                                 QList<Item *> &overlays, QList<Item *> &underlays,
-                                                 QStack<ClipCorner> &corners,
-                                                 double opacity, bool &needsCompositedScene)
-{
-    if (opaque.contains(view->deviceRect())) {
-        return true;
-    }
-    if (!item || !item->isVisible() || item->opacity() == 0.0 || item->boundingRect().isEmpty()
-        || !view->viewport().intersects(item->mapToView(item->boundingRect(), view))) {
-        return std::nullopt;
-    }
-    if (item->hasEffects()) {
-        // can't put this item, any children on items below this one
-        // on an overlay/underlay, as we don't know what the effect does
-        effected += mapToDevice(view, item, item->boundingRect());
-        needsCompositedScene = true;
-        return std::nullopt;
-    }
-    opacity *= item->opacity();
-    if (opacity < 1.0) {
-        // TODO make the compositor handle this
-        return std::nullopt;
-    }
-    maybePushCorners(item, corners);
-    auto cleanupCorners = qScopeGuard([&corners]() {
-        if (!corners.isEmpty()) {
-            corners.pop();
-        }
-    });
-
-    const QList<Item *> children = item->sortedChildItems();
-    auto it = children.rbegin();
-    for (; it != children.rend(); it++) {
-        Item *const child = *it;
-        if (child->z() < 0) {
-            break;
-        }
-        if (auto ret = findOverlayCandidates(view, child, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, opacity, needsCompositedScene)) {
-            return ret;
-        }
+    Facet::View coordinates() const
+    {
+        return {view->viewport(), view->scale(), view->renderOffset()};
     }
 
-    const Rect deviceRect = mapToDevice(view, item, item->rect()) & view->deviceRect();
-    // if the item is empty or completely covered, ignore it
-    if (!deviceRect.isEmpty() && !opaque.contains(deviceRect)) {
-        // for the Item to be possibly relevant for over- or underlays, it needs to
-        // - be a SurfaceItem (for now at least)
-        // - use dmabufs
-        // - regularly get updates
-        // - not be covered by any effects
-        // - not have any surface-wide opacity (for now)
-        const Region deviceOpaque = mapToDevice(view, item, item->opaque());
-        SurfaceItem *surfaceItem = dynamic_cast<SurfaceItem *>(item);
-        const bool isOpaque = deviceOpaque.contains(deviceRect);
-        if (!effected.intersects(deviceRect) && isCandidate(surfaceItem, deviceRect, isOpaque, view)) {
-            if (occupied.intersects(deviceRect) || (!corners.isEmpty() && corners.top().radius.clips(item->rect(), corners.top().box))) {
-                if (!isOpaque) {
-                    // only fully opaque items can be used as underlays
-                    return false;
+    Facet::Source source()
+    {
+        return {
+            .context = this,
+            .draws = [](void *context, Item *item, bool holes) {
+                auto view = static_cast<PaintSource *>(context)->view;
+                return view->shouldRenderItem(item) || (holes && view->shouldRenderHole(item));
+            },
+            .rounded = [](Item *item) { return !item->borderRadius().isNull(); },
+            .clips = [](Item *item, const Facet::Corner &corner) {
+                return corner.owner->borderRadius().clips(item->rect(), corner.bounds);
+            },
+            .opaque = [](void *context, Item *item, const Facet::Corner &corner) {
+                auto &area = static_cast<PaintSource *>(context)->opaque;
+                area = item->opaque();
+                if (corner.owner) {
+                    area = corner.owner->borderRadius().clip(area, corner.bounds);
                 }
-                underlays.push_back(surfaceItem);
-            } else {
-                overlays.push_back(surfaceItem);
-            }
-            // if the scene will need to be composited, we need a layer to put it on,
-            // so the max total number of layers is effectively reduced by one
-            const ssize_t effectiveMax = needsCompositedScene ? maxTotalCount - 1 : maxTotalCount;
-            if (overlays.size() + underlays.size() > effectiveMax) {
-                // If we have to repaint the primary plane anyways, it's not going to provide an efficiency
-                // or latency improvement to put some but not all quickly updating surfaces on overlays,
-                // at least not with the current way we use them.
-                return false;
-            }
-        } else {
-            occupied += deviceRect;
-            if (!needsCompositedScene
-                && deviceOpaque.contains(view->deviceRect())
-                && checkForBlackBackground(item)) {
-                opaque = deviceOpaque;
-                // completely black background -> this item can be skipped,
-                // and we don't need to consider any items below it either
-                return true;
-            }
-            needsCompositedScene = true;
-        }
-        opaque += deviceOpaque;
-        if (opaque.contains(view->deviceRect())) {
-            return true;
-        }
+                return Facet::Parts<RectF>{area.rects().data(), size_t(area.rects().size())};
+            },
+            .surface = [](Item *item) -> Facet::Buffer {
+                auto surface = dynamic_cast<SurfaceItem *>(item);
+                auto buffer = surface ? surface->buffer() : nullptr;
+                if (!buffer || !buffer->dmabufAttributes()) {
+                    return {};
+                }
+                const auto info = FormatInfo::get(buffer->dmabufAttributes()->format);
+                const auto interval = surface->frameTimeEstimation();
+                return {true, info ? info->bitsPerPixel : UINT32_MAX, interval ? interval->count() : -1};
+            },
+            .black = checkForBlackBackground,
+            .take = [](void *context, Item *item) {
+                auto self = static_cast<PaintSource *>(context);
+                self->dirty = item->takeDeviceRepaints(self->view);
+                const auto parts = self->dirty.rects();
+                return Facet::Parts<Rect>{parts.data(), size_t(parts.size())};
+            },
+            .background = [](Item *item) -> int64_t {
+                if (auto background = qobject_cast<BackgroundEffectItem *>(item)) {
+                    return background->pixelsToExpandRepaintsBelowOpaqueRegions();
+                }
+                return -1;
+            },
+        };
     }
-
-    for (; it != children.rend(); it++) {
-        Item *const child = *it;
-        if (auto ret = findOverlayCandidates(view, child, maxTotalCount, occupied, opaque, effected, overlays, underlays, corners, opacity, needsCompositedScene)) {
-            return ret;
-        }
-    }
-    return std::nullopt;
-}
+};
 
 static const bool s_forceSoftwareCursor = environmentVariableBoolValue("KWIN_FORCE_SW_CURSOR").value_or(false);
 
 QList<Item *> WorkspaceScene::layerCandidates(ssize_t maxTotalCount) const
 {
-    // This algorithm searches for candidates to put on their own layers.
-    // These are the cases we care about:
-    // - compositing. There are either no quickly updating items, or none
-    //   are suitable for direct scanout.
-    //   This case will return [containerItem]
-    // - fullscreen direct scanout. One or more items cover the entire screen,
-    //   and the scene itself does not have to be rendered at all.
-    //   This case will return for example [overlay, overlay, overlay]
-    // - overlay direct scanout. One or more items update quickly, and can be
-    //   put above the scene.
-    //   This case will return for example [containerItem, overlay, overlay]
-    // - underlay direct scanout. One or more items update quickly and require
-    //   compositing above them (because of a composited item on top, or rounded
-    //   corners)
-    //   This case will return for example [underlay, underlay, containerItem]
-    // - mixed underlay and overlay direct scanout.
-    //   This case will return for example [underlay, containerItem, overlay]
-    //
-    // One notable special case is that the cursor is (currently) always treated
-    // as the highest priority item for an overlay, since its responsiveness
-    // is especially noticeable to users.
-
-    if (effects->blocksDirectScanout()) {
-        return {containerItem()};
-    }
-
-    const auto fallback = [this, maxTotalCount]() {
-        QList<Item *> ret;
-        if (maxTotalCount > 1
-            && !s_forceSoftwareCursor
-            && cursorItem()->isVisible()
-            && painted_delegate->viewport().intersects(cursorItem()->mapToView(cursorItem()->boundingRect(), painted_delegate))) {
-            ret.push_back(cursorItem());
-        }
-        ret.push_back(containerItem());
-        return ret;
-    };
-    Region occupied;
-    Region opaque;
-    Region effected;
-    QList<Item *> overlays;
-    QList<Item *> underlays;
-    QStack<ClipCorner> cornerStack;
-    bool needsCompositedScene = false;
-    std::optional<bool> result;
-
-    const auto overlayItems = m_overlayItem->sortedChildItems();
-    for (Item *item : overlayItems | std::views::reverse) {
-        if (!item->isVisible() || !painted_delegate->viewport().intersects(item->mapToView(item->boundingRect(), painted_delegate))) {
-            continue;
-        }
-        if (item == cursorItem()) {
-            if (s_forceSoftwareCursor) {
-                needsCompositedScene = true;
-                occupied |= mapToDevice(painted_delegate, item, item->boundingRect()) & painted_delegate->deviceRect();
-                continue;
-            }
-            // for the time being, prioritize the cursor above all else,
-            // even while it's not moving
-            overlays.push_back(item);
-            // if the scene will need to be composited, we need a layer to put it on,
-            // so the max total number of layers is effectively reduced by one
-            const ssize_t effectiveMax = needsCompositedScene ? maxTotalCount - 1 : maxTotalCount;
-            if (underlays.size() + overlays.size() > effectiveMax) {
-                return fallback();
-            }
-            continue;
-        }
-        result = findOverlayCandidates(painted_delegate, item, maxTotalCount, occupied, opaque, effected, overlays, underlays, cornerStack, 1.0, needsCompositedScene);
-        if (result.has_value()) {
-            if (*result) {
-                break;
-            } else {
-                return fallback();
-            }
-        }
-    }
-
-    if (!result) {
-        result = findOverlayCandidates(painted_delegate, m_containerItem.get(), maxTotalCount, occupied, opaque, effected, overlays, underlays, cornerStack, 1.0, needsCompositedScene);
-        if (result.has_value() && !*result) {
-            return fallback();
-        }
-    }
-
-    // NOTE the return list needs to be sorted top to bottom
-    QList<Item *> ret;
-    ret.reserve(underlays.size() + 1 + overlays.size());
-    std::ranges::copy(overlays, std::back_inserter(ret));
-    if (needsCompositedScene || (underlays.empty() && overlays.empty())) {
-        ret.push_back(containerItem());
-    }
-    std::ranges::copy(underlays, std::back_inserter(ret));
-    return ret;
+    PaintSource paint{painted_delegate};
+    auto source = paint.source();
+    const Facet::Request request{containerItem(), overlayItem(), cursorItem(), maxTotalCount, s_forceSoftwareCursor, effects->blocksDirectScanout()};
+    QList<Item *> result;
+    Facet::facet_layers(Facet::tree, source, paint.coordinates(), request, &result, [](void *list, Item *const *items, size_t count) {
+        *static_cast<QList<Item *> *>(list) = QList<Item *>(items, items + count);
+    });
+    return result;
 }
 
 static double getDesiredHdrHeadroom(Item *item)
@@ -574,34 +375,6 @@ static void resetRepaintsHelper(Item *item, SceneView *delegate)
     }
 }
 
-static void accumulateRepaints(Item *item, SceneView *view, Region *windowRepaints, Region *accumulatedRepaints, Region *forceTranslucent)
-{
-    const auto childItems = item->sortedChildItems();
-    auto childIt = childItems.begin();
-    for (; childIt != childItems.end() && (*childIt)->z() < 0; childIt++) {
-        accumulateRepaints(*childIt, view, windowRepaints, accumulatedRepaints, forceTranslucent);
-    }
-    if (view->shouldRenderItem(item)) {
-        const Region repaints = item->takeDeviceRepaints(view);
-        *windowRepaints |= repaints;
-        *accumulatedRepaints |= repaints;
-    }
-    if (auto background = qobject_cast<BackgroundEffectItem *>(item)) {
-        const Rect viewRect = view->mapToDeviceCoordinates(item->mapToView(item->rect(), view)).rounded();
-        if (accumulatedRepaints->intersects(viewRect)) {
-            *windowRepaints |= viewRect;
-            *accumulatedRepaints |= viewRect;
-            if (uint32_t pixels = background->pixelsToExpandRepaintsBelowOpaqueRegions()) {
-                *forceTranslucent |= accumulatedRepaints->grownBy(QMargins(pixels, pixels, pixels, pixels)) & viewRect;
-            }
-        }
-    }
-
-    for (; childIt != childItems.end(); childIt++) {
-        accumulateRepaints(*childIt, view, windowRepaints, accumulatedRepaints, forceTranslucent);
-    }
-}
-
 void WorkspaceScene::preparePaintGenericScreen()
 {
     for (WindowItem *windowItem : std::as_const(stacking_order)) {
@@ -620,28 +393,6 @@ void WorkspaceScene::preparePaintGenericScreen()
     }
 }
 
-static void addOpaqueRegionRecursive(SceneView *view, Item *item, const std::optional<ClipCorner> &parentCorner, Region &ret)
-{
-    if (!item->isVisible() || item->opacity() < 1.0) {
-        return;
-    }
-    const std::optional<ClipCorner> corner = calculateClipCorner(item, parentCorner);
-    if (view->shouldRenderItem(item) || view->shouldRenderHole(item)) {
-        RegionF opaque = item->opaque();
-        if (corner.has_value()) {
-            opaque = corner->radius.clip(item->opaque(), corner->box);
-        }
-        const Rect deviceRect = view->mapToDeviceCoordinates(item->mapToView(item->rect(), view)).rounded();
-        for (const RectF &rect : opaque.rects()) {
-            ret |= view->mapToDeviceCoordinates(item->mapToView(rect, view)).rounded() & deviceRect;
-        }
-    }
-    const auto children = item->childItems();
-    for (Item *child : children) {
-        addOpaqueRegionRecursive(view, child, corner, ret);
-    }
-}
-
 void WorkspaceScene::preparePaintSimpleScreen()
 {
     for (WindowItem *windowItem : std::as_const(stacking_order)) {
@@ -651,10 +402,9 @@ void WorkspaceScene::preparePaintSimpleScreen()
 
         effects->prePaintWindow(painted_delegate, windowItem->effectWindow(), data);
 
-        Region opaque;
-        if (window->opacity() == 1.0 && !(data.mask & PAINT_WINDOW_TRANSLUCENT)) {
-            addOpaqueRegionRecursive(painted_delegate, windowItem, std::nullopt, opaque);
-        }
+        PaintSource paint{painted_delegate};
+        auto source = paint.source();
+        auto opaque = RegionBridge::take<Region>(Facet::facet_opaque(Facet::tree, source, paint.coordinates(), windowItem, window->opacity(), data.mask & PAINT_WINDOW_TRANSLUCENT));
         m_paintContext.phase2Data.append(Phase2Data{
             .item = windowItem,
             .deviceRegion = Region{},
@@ -664,42 +414,54 @@ void WorkspaceScene::preparePaintSimpleScreen()
     }
 }
 
+// The regions in the paint context must stay available to effects between passes.
+struct PaintPass
+{
+    QVarLengthArray<Facet::Phase, 48> windows;
+
+    PaintPass(auto &items, SceneView *view, const RenderViewport *viewport = nullptr)
+    {
+        for (auto &data : items) {
+            const bool transformed = data.mask & Scene::PAINT_WINDOW_TRANSFORMED;
+            Rect bounds;
+            if (viewport && !transformed) {
+                bounds = viewport->mapToDeviceCoordinatesAligned(data.item->mapToScene(data.item->boundingRect()));
+            }
+            auto surface = data.item->surfaceItem();
+            windows.push_back(Facet::Phase{
+                data.item, RegionBridge::view(data.deviceRegion), RegionBridge::view(data.deviceOpaque), bounds,
+                transformed, bool(data.mask & Scene::PAINT_WINDOW_TRANSLUCENT), view->shouldRenderItem(surface) || view->shouldRenderHole(surface),
+                &data.deviceRegion, &data.deviceOpaque,
+            });
+        }
+    }
+
+    Facet::Pass pass() const
+    {
+        return {windows.constData(), size_t(windows.size()), [](Region *out, const Rect *parts, size_t count) {
+            if (count < 2) {
+                *out = count ? Region(*parts) : Region();
+            } else {
+                *out = Region::fromSortedRects(QList<Rect>(parts, parts + count));
+            }
+        }};
+    }
+};
+
 Region WorkspaceScene::collectDamage()
 {
     if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
         resetRepaintsHelper(m_overlayItem.get(), painted_delegate);
         m_paintContext.deviceDamage = painted_delegate->deviceRect();
         return m_paintContext.deviceDamage;
-    } else {
-        const Region layerDamage = painted_delegate->layer()->deviceRepaints();
-
-        // collect all damage, from bottom to top
-        Region accumulatedRepaints = layerDamage;
-        Region forceTranslucent = layerDamage;
-        for (auto &data : m_paintContext.phase2Data) {
-            data.deviceOpaque -= forceTranslucent;
-            accumulateRepaints(data.item, painted_delegate, &data.deviceRegion, &accumulatedRepaints, &forceTranslucent);
-        }
-        accumulateRepaints(m_overlayItem.get(), painted_delegate, &m_paintContext.deviceDamage, &accumulatedRepaints, &forceTranslucent);
-
-        m_paintContext.deviceDamage |= layerDamage;
-
-        // Perform an occlusion cull pass, to remove surface damage occluded by opaque windows.
-        Region opaque;
-        addOpaqueRegionRecursive(painted_delegate, m_overlayItem.get(), std::nullopt, opaque);
-        for (auto &paintData : m_paintContext.phase2Data | std::views::reverse) {
-            m_paintContext.deviceDamage |= paintData.deviceRegion - opaque;
-
-            // TODO make occlusion culling per item, rather than per window
-            const bool canCover = painted_delegate->shouldRenderItem(paintData.item->surfaceItem())
-                || painted_delegate->shouldRenderHole(paintData.item->surfaceItem());
-            if (!(paintData.mask & (PAINT_WINDOW_TRANSLUCENT | PAINT_WINDOW_TRANSFORMED)) && canCover) {
-                opaque += paintData.deviceOpaque;
-            }
-        }
-
-        return m_paintContext.deviceDamage & painted_delegate->deviceRect();
     }
+    const Region layer = painted_delegate->layer()->deviceRepaints();
+    PaintSource paint{painted_delegate};
+    auto source = paint.source();
+    PaintPass pass(m_paintContext.phase2Data, painted_delegate);
+    m_paintContext.deviceDamage = RegionBridge::take<Region>(Facet::facet_damage(Facet::tree, source, paint.coordinates(), pass.pass(), overlayItem(),
+                                                                               RegionBridge::view(layer), RegionBridge::view(m_paintContext.deviceDamage)));
+    return m_paintContext.deviceDamage & painted_delegate->deviceRect();
 }
 
 void WorkspaceScene::postPaint()
@@ -766,23 +528,8 @@ bool WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
 {
     auto &renderer = m_renderers[painted_delegate->renderDevice()];
 
-    // This is the occlusion culling pass
-    Region visible = deviceRegion;
-    for (int i = m_paintContext.phase2Data.size() - 1; i >= 0; --i) {
-        Phase2Data *data = &m_paintContext.phase2Data[i];
-        data->deviceRegion = visible & viewport.deviceRect();
-
-        if (!(data->mask & PAINT_WINDOW_TRANSFORMED)) {
-            data->deviceRegion &= viewport.mapToDeviceCoordinatesAligned(data->item->mapToScene(data->item->boundingRect()));
-
-            // TODO change effects API, so occlusion culling is per item, rather than per window
-            const bool canCover = painted_delegate->shouldRenderItem(data->item->surfaceItem())
-                || painted_delegate->shouldRenderHole(data->item->surfaceItem());
-            if (!(data->mask & PAINT_WINDOW_TRANSLUCENT) && canCover) {
-                visible -= data->deviceOpaque;
-            }
-        }
-    }
+    PaintPass pass(m_paintContext.phase2Data, painted_delegate, &viewport);
+    const auto visible = RegionBridge::take<Region>(Facet::facet_cull(pass.pass(), RegionBridge::view(deviceRegion), viewport.deviceRect()));
 
     renderer->renderBackground(renderTarget, viewport, visible);
 

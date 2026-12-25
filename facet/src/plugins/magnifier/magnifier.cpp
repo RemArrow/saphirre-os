@@ -9,6 +9,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/pointer.h"
 #include "magnifier.h"
 // KConfigSkeleton
 #include "magnifierconfig.h"
@@ -29,8 +30,6 @@ using namespace std::chrono_literals;
 
 namespace KWin
 {
-
-const int FRAME_WIDTH = 5;
 
 MagnifierEffect::MagnifierEffect()
     : m_zoom(1)
@@ -143,12 +142,7 @@ void MagnifierEffect::prePaintScreen(ScreenPrePaintData &data)
     const int time = m_clock.tick(data.view).count();
 
     if (m_zoom != m_targetZoom) {
-        double diff = double(time) / animationTime(500ms).count();
-        if (m_targetZoom > m_zoom) {
-            m_zoom = std::min(m_zoom * std::max(1 + diff, 1.2), m_targetZoom);
-        } else {
-            m_zoom = std::max(m_zoom * std::min(1 - diff, 0.8), m_targetZoom);
-        }
+        m_zoom = Facet::facet_magnify(m_zoom, m_targetZoom, time, animationTime(500ms).count());
     }
     if (m_zoom == 1.0) {
         // zoom ended - delete FBO and texture
@@ -187,11 +181,9 @@ bool MagnifierEffect::paintScreen(const RenderTarget &renderTarget, const Render
         const QPointF cursor = cursorPos();
         const auto scale = viewport.scale();
 
-        RectF srcArea(cursor.x() - (double)area.width() / (m_zoom * 2),
-                      cursor.y() - (double)area.height() / (m_zoom * 2),
-                      (double)area.width() / m_zoom, (double)area.height() / m_zoom);
+        const Rect srcArea = Facet::facet_lens_source(cursor, m_magnifierSize, m_zoom);
         if (effects->isOpenGLCompositing()) {
-            m_fbo->blitFromRenderTarget(renderTarget, viewport, srcArea.toRect(), Rect(QPoint(), m_fbo->size()));
+            m_fbo->blitFromRenderTarget(renderTarget, viewport, srcArea, Rect(QPoint(), m_fbo->size()));
             // paint magnifier
             auto s = ShaderManager::instance()->pushShader(ShaderTrait::MapTexture);
             QMatrix4x4 mvp = viewport.projectionMatrix();
@@ -203,38 +195,8 @@ bool MagnifierEffect::paintScreen(const RenderTarget &renderTarget, const Render
             GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
             vbo->reset();
 
-            RectF areaF = area.scaled(scale);
-            const RectF frame = area.adjusted(-FRAME_WIDTH, -FRAME_WIDTH, FRAME_WIDTH, FRAME_WIDTH).scaled(scale);
-            QList<QVector2D> verts;
-            verts.reserve(4 * 6 * 2);
-            // top frame
-            verts.push_back(QVector2D(frame.right(), frame.top()));
-            verts.push_back(QVector2D(frame.left(), frame.top()));
-            verts.push_back(QVector2D(frame.left(), areaF.top()));
-            verts.push_back(QVector2D(frame.left(), areaF.top()));
-            verts.push_back(QVector2D(frame.right(), areaF.top()));
-            verts.push_back(QVector2D(frame.right(), frame.top()));
-            // left frame
-            verts.push_back(QVector2D(areaF.left(), frame.top()));
-            verts.push_back(QVector2D(frame.left(), frame.top()));
-            verts.push_back(QVector2D(frame.left(), frame.bottom()));
-            verts.push_back(QVector2D(frame.left(), frame.bottom()));
-            verts.push_back(QVector2D(areaF.left(), frame.bottom()));
-            verts.push_back(QVector2D(areaF.left(), frame.top()));
-            // right frame
-            verts.push_back(QVector2D(frame.right(), frame.top()));
-            verts.push_back(QVector2D(areaF.right(), frame.top()));
-            verts.push_back(QVector2D(areaF.right(), frame.bottom()));
-            verts.push_back(QVector2D(areaF.right(), frame.bottom()));
-            verts.push_back(QVector2D(frame.right(), frame.bottom()));
-            verts.push_back(QVector2D(frame.right(), frame.top()));
-            // bottom frame
-            verts.push_back(QVector2D(frame.right(), areaF.bottom()));
-            verts.push_back(QVector2D(frame.left(), areaF.bottom()));
-            verts.push_back(QVector2D(frame.left(), frame.bottom()));
-            verts.push_back(QVector2D(frame.left(), frame.bottom()));
-            verts.push_back(QVector2D(frame.right(), frame.bottom()));
-            verts.push_back(QVector2D(frame.right(), areaF.bottom()));
+            Facet::LensFrame verts;
+            Facet::facet_lens_frame(cursor, m_magnifierSize, scale, verts);
             vbo->setVertices(verts);
 
             ShaderBinder binder(ShaderTrait::UniformColor);
@@ -256,13 +218,12 @@ void MagnifierEffect::postPaintScreen()
 
 Rect MagnifierEffect::magnifierArea(QPointF pos) const
 {
-    return Rect(pos.x() - m_magnifierSize.width() / 2, pos.y() - m_magnifierSize.height() / 2,
-                m_magnifierSize.width(), m_magnifierSize.height());
+    return Facet::facet_lens(pos, m_magnifierSize, false);
 }
 
 Rect MagnifierEffect::visibleArea(QPointF pos) const
 {
-    return magnifierArea(pos).adjusted(-FRAME_WIDTH, -FRAME_WIDTH, FRAME_WIDTH, FRAME_WIDTH);
+    return Facet::facet_lens(pos, m_magnifierSize, true);
 }
 
 void MagnifierEffect::zoomIn()
@@ -331,7 +292,7 @@ void MagnifierEffect::saveInitialZoom()
 
 void MagnifierEffect::setTargetZoom(double zoomFactor)
 {
-    const double effectiveTargetZoom = std::clamp(zoomFactor, 1.0, 100.0);
+    const double effectiveTargetZoom = Facet::facet_lens_target(zoomFactor, 0);
     if (m_targetZoom == effectiveTargetZoom) {
         return;
     }
@@ -345,8 +306,7 @@ void MagnifierEffect::realtimeZoom(double delta)
 {
     // for the change speed to feel roughly linear,
     // we have to increase the delta at higher zoom levels
-    delta *= m_targetZoom / 2;
-    setTargetZoom(m_targetZoom + delta);
+    setTargetZoom(Facet::facet_lens_target(m_targetZoom, delta));
     // skip the animation, we want this to be real time
     m_zoom = m_targetZoom;
 }

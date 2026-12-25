@@ -1,5 +1,8 @@
 use crate::slice;
+use facet_displays::comeback::{self, State};
+use facet_displays::neighbors::{self, Direction};
 use facet_displays::{self as displays, Mode, Place};
+use facet_geometry::Rect;
 
 /// The number of the mode to use, or `len` if there are none. A `native_width` of 0 means that the native size isn't known.
 ///
@@ -25,3 +28,13 @@ extern "C" fn facet_display_mirror(
     (*x, *y) = offset;
     scale
 }
+
+/// # Safety
+/// `screens` must point to `len` rectangles.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_display_neighbor(screens: *const Rect<i32>, len: usize, from: usize, direction: Direction, wrap: bool) -> usize {
+    neighbors::neighbor(unsafe { slice(screens, len) }, from, direction, wrap)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_display_goes_back(now: &State, saved: &State, placed: Option<&State>, gone: bool) -> bool { comeback::goes_back(now, saved, placed, gone) }

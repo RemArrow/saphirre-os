@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "scene/item.h"
@@ -11,8 +12,145 @@
 #include "utils/common.h"
 #include "workspace.h"
 
+#include "facet/tree.h"
+
 namespace KWin
 {
+
+using Facet::Change;
+using Facet::Damage;
+using Facet::Destination;
+using Facet::tree;
+
+// Only this adapter needs the private caches. Each call back into Qt that can emit signals
+// happens after Rust has finished borrowing the lists.
+struct ItemAccess
+{
+    static Facet::Links links()
+    {
+        return {
+            .step = [](const Item *i) { return Facet::Step{i->m_parentItem, i->m_position, !i->m_transform.isIdentity()}; },
+            .node = [](const Item *i) {
+                return Facet::Node{i->m_boundingRect, i->m_size, i->m_opacity, i->m_effectiveVisible, i->m_explicitVisible, i->hasEffects()};
+            },
+            .children = [](const Item *i, bool sorted) {
+                if (sorted && !i->m_sortedChildItems) {
+                    i->sortedChildItems();
+                }
+                const auto &list = sorted ? *i->m_sortedChildItems : i->m_childItems;
+                return Facet::Children{list.constData(), size_t(list.size())};
+            },
+            .z = [](const Item *i) { return i->m_z; },
+            .matrix = [](const Item *i, bool scene) {
+                const auto &m = scene ? i->m_itemToSceneTransform : i->m_transform;
+                return Facet::Matrix{{m.m11(), m.m12(), m.m13(), m.m21(), m.m22(), m.m23(), m.dx(), m.dy(), m.m33()}};
+            },
+            .cache = [](Item *i, const Facet::Matrix &matrix) {
+                const auto &m = matrix.data;
+                i->m_itemToSceneTransform = QTransform(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
+                i->m_sceneToItemTransform = i->m_itemToSceneTransform.inverted();
+            },
+            .map = [](const Item *i, Facet::Space space, const RectF &rect, double scale) -> RectF {
+                using enum Facet::Space;
+                switch (space) {
+                case Parent:
+                    return i->m_transform.mapRect(rect).translated(i->m_position);
+                case Local:
+                    return i->m_transform.inverted().mapRect(rect);
+                case Pixels:
+                    return (QTransform::fromScale(1 / scale, 1 / scale) * i->m_transform * QTransform::fromScale(scale, scale)).mapRect(rect);
+                case Scene:
+                    return i->m_itemToSceneTransform.mapRect(rect);
+                case FromScene:
+                    return i->m_sceneToItemTransform.mapRect(rect);
+                }
+                Q_UNREACHABLE();
+            },
+        };
+    }
+
+    static void repaint(Item *item, Damage damage)
+    {
+        switch (damage) {
+        case Damage::Move:
+            item->scheduleMoveRepaint(item);
+            break;
+        case Damage::Rect:
+            item->scheduleRepaint(item->rect());
+            break;
+        case Damage::Bounds:
+            item->scheduleRepaint(item->boundingRect());
+            break;
+        case Damage::Scene:
+            item->scheduleSceneRepaintInternal(item->boundingRect());
+            break;
+        default:
+            break;
+        }
+    }
+
+    static void change(Item *item, Change change, auto &field, const auto &value)
+    {
+        const auto update = Facet::facet_item_update(change, item->isVisible());
+        repaint(item, update.before);
+        field = value;
+        if (update.transform) {
+            item->updateItemToSceneTransform();
+        }
+        if (update.parentBounds && item->m_parentItem) {
+            item->m_parentItem->updateBoundingRect();
+        }
+        if (update.bounds) {
+            item->updateBoundingRect();
+        }
+        // A boundingRectChanged handler may have shown the item.
+        repaint(item, Facet::facet_item_update(change, item->isVisible()).after);
+    }
+
+    static void stack(Item *item, Item *sibling, bool after)
+    {
+        Item *parent = item->parentItem();
+        if (!sibling || !parent || sibling->parentItem() != parent) {
+            qCDebug(KWIN_CORE) << Q_FUNC_INFO << "requires items to be siblings";
+            return;
+        }
+        auto &list = parent->m_childItems;
+        if (Facet::facet_item_stack(list.data(), list.size(), item, sibling, after)) {
+            parent->markSortedChildItemsDirty();
+            item->scheduleSceneRepaint(item->boundingRect());
+            sibling->scheduleSceneRepaint(sibling->boundingRect());
+        }
+    }
+
+    static void schedule(Item *item, RenderView *view, Damage damage, const RegionF &region, Item *moved = nullptr,
+                         std::optional<std::chrono::steady_clock::time_point> target = std::nullopt)
+    {
+        const bool draws = view->shouldRenderItem(item);
+        const bool hole = !draws && damage == Damage::Scene && view->shouldRenderHole(item);
+        if (!draws && !hole) {
+            return;
+        }
+        const Region dirty = moved || damage == Damage::Frame ? Region(item->paintedDeviceArea(view, item->rect())) : item->paintedDeviceArea(view, region);
+        if (dirty.isEmpty()) {
+            return;
+        }
+        switch (Facet::facet_item_destination(damage, draws, hole, moved && view->canSkipMoveRepaint(moved))) {
+        case Destination::Item:
+            item->m_deviceRepaints[view] += dirty;
+            [[fallthrough]];
+        case Destination::Schedule:
+            view->scheduleRepaint(item, target);
+            break;
+        case Destination::Scene:
+            item->m_scene->addDeviceRepaint(view, dirty);
+            break;
+        case Destination::Skip:
+            break;
+        }
+    }
+};
+
+const Facet::Links Facet::tree = ItemAccess::links();
 
 ItemEffect::ItemEffect(Item *item)
     : m_item(item)
@@ -65,8 +203,7 @@ qreal Item::opacity() const
 void Item::setOpacity(qreal opacity)
 {
     if (m_opacity != opacity) {
-        m_opacity = opacity;
-        scheduleRepaint(boundingRect());
+        ItemAccess::change(this, Change::Opacity, m_opacity, opacity);
     }
 }
 
@@ -84,7 +221,7 @@ void Item::setZ(int z)
     if (m_parentItem) {
         m_parentItem->markSortedChildItemsDirty();
     }
-    scheduleSceneRepaint(boundingRect());
+    ItemAccess::repaint(this, Facet::facet_item_update(Change::Order, isVisible()).after);
 }
 
 Item *Item::parentItem() const
@@ -94,7 +231,7 @@ Item *Item::parentItem() const
 
 void Item::setParentItem(Item *item)
 {
-    if (m_parentItem == item) {
+    if (m_parentItem == item || item == this || (item && isAncestorOf(item))) {
         return;
     }
     if (m_parentItem) {
@@ -118,7 +255,7 @@ void Item::addChild(Item *item)
     markSortedChildItemsDirty();
 
     updateBoundingRect();
-    scheduleRepaint(item->transform().mapRect(item->boundingRect()).translated(item->position()));
+    scheduleRepaint(Facet::facet_item_parent_bounds(tree, item));
 
     Q_EMIT childAdded(item);
 }
@@ -126,7 +263,7 @@ void Item::addChild(Item *item)
 void Item::removeChild(Item *item)
 {
     Q_ASSERT(m_childItems.contains(item));
-    scheduleRepaint(item->transform().mapRect(item->boundingRect()).translated(item->position()));
+    scheduleRepaint(Facet::facet_item_parent_bounds(tree, item));
 
     m_childItems.removeOne(item);
     markSortedChildItemsDirty();
@@ -176,13 +313,7 @@ QPointF Item::position() const
 void Item::setPosition(const QPointF &point)
 {
     if (m_position != point) {
-        scheduleMoveRepaint(this);
-        m_position = point;
-        updateItemToSceneTransform();
-        if (m_parentItem) {
-            m_parentItem->updateBoundingRect();
-        }
-        scheduleMoveRepaint(this);
+        ItemAccess::change(this, Change::Position, m_position, point);
         Q_EMIT positionChanged();
     }
 }
@@ -195,10 +326,7 @@ QSizeF Item::size() const
 void Item::setSize(const QSizeF &size)
 {
     if (m_size != size) {
-        scheduleRepaint(rect());
-        m_size = size;
-        updateBoundingRect();
-        scheduleRepaint(rect());
+        ItemAccess::change(this, Change::Size, m_size, size);
         discardQuads();
         Q_EMIT sizeChanged();
     }
@@ -222,10 +350,7 @@ RectF Item::boundingRect() const
 
 void Item::updateBoundingRect()
 {
-    RectF boundingRect = rect();
-    for (Item *item : std::as_const(m_childItems)) {
-        boundingRect |= item->transform().mapRect(item->boundingRect()).translated(item->position());
-    }
+    const RectF boundingRect = Facet::facet_item_bounds(tree, this);
     if (m_boundingRect != boundingRect) {
         m_boundingRect = boundingRect;
         Q_EMIT boundingRectChanged();
@@ -252,32 +377,14 @@ QTransform Item::transform() const
 
 void Item::setTransform(const QTransform &transform)
 {
-    if (m_transform == transform) {
-        return;
+    if (m_transform != transform) {
+        ItemAccess::change(this, Change::Transform, m_transform, transform);
     }
-    scheduleRepaint(boundingRect());
-    m_transform = transform;
-    updateItemToSceneTransform();
-    if (m_parentItem) {
-        m_parentItem->updateBoundingRect();
-    }
-    scheduleRepaint(boundingRect());
 }
 
 void Item::updateItemToSceneTransform()
 {
-    m_itemToSceneTransform = m_transform;
-    if (!m_position.isNull()) {
-        m_itemToSceneTransform *= QTransform::fromTranslate(m_position.x(), m_position.y());
-    }
-    if (m_parentItem) {
-        m_itemToSceneTransform *= m_parentItem->m_itemToSceneTransform;
-    }
-    m_sceneToItemTransform = m_itemToSceneTransform.inverted();
-
-    for (Item *childItem : std::as_const(m_childItems)) {
-        childItem->updateItemToSceneTransform();
-    }
+    Facet::facet_item_transforms(tree, this);
 }
 
 Region Item::mapToView(const Region &region, const RenderView *view) const
@@ -300,13 +407,7 @@ RegionF Item::mapToView(const RegionF &region, const RenderView *view) const
 
 RectF Item::mapToView(const RectF &rect, const RenderView *view) const
 {
-    const auto snappedPosition = snapToPixels(m_position, view->scale());
-    const RectF ret = rect.translated(snappedPosition);
-    if (m_parentItem) {
-        return m_parentItem->mapToView(ret, view);
-    } else {
-        return ret;
-    }
+    return Facet::facet_item_view(tree, this, rect, view->scale());
 }
 
 Region Item::mapToScene(const Region &region) const
@@ -332,34 +433,17 @@ RegionF Item::mapToScene(const RegionF &region) const
 
 RectF Item::mapToScene(const RectF &rect) const
 {
-    if (rect.isEmpty()) {
-        return Rect();
-    }
-    return m_itemToSceneTransform.mapRect(rect);
+    return Facet::facet_item_scene(tree, this, rect, false);
 }
 
 RectF Item::mapFromScene(const RectF &rect) const
 {
-    if (rect.isEmpty()) {
-        return Rect();
-    }
-    return m_sceneToItemTransform.mapRect(rect);
+    return Facet::facet_item_scene(tree, this, rect, true);
 }
 
 Rect Item::paintedDeviceArea(RenderView *view, const RectF &rect) const
 {
-    const qreal scale = view->scale();
-
-    RectF snapped = rect.scaled(scale).rounded();
-    for (const Item *item = this; item; item = item->parentItem()) {
-        if (!item->m_transform.isIdentity()) {
-            snapped = (QTransform::fromScale(1 / scale, 1 / scale) * item->m_transform * QTransform::fromScale(scale, scale))
-                          .mapRect(snapped);
-        }
-
-        snapped.translate((item->position() * scale).toPoint());
-    }
-    return view->mapToDeviceCoordinatesAligned(snapped.scaled(1.0 / scale)) & view->deviceRect();
+    return Facet::facet_item_painted(tree, this, rect, {view->viewport(), view->scale(), view->renderOffset()});
 }
 
 Region Item::paintedDeviceArea(RenderView *view, const RegionF &region) const
@@ -373,58 +457,12 @@ Region Item::paintedDeviceArea(RenderView *view, const RegionF &region) const
 
 void Item::stackBefore(Item *sibling)
 {
-    if (Q_UNLIKELY(!sibling)) {
-        qCDebug(KWIN_CORE) << Q_FUNC_INFO << "requires a valid sibling";
-        return;
-    }
-    if (Q_UNLIKELY(!sibling->parentItem() || sibling->parentItem() != parentItem())) {
-        qCDebug(KWIN_CORE) << Q_FUNC_INFO << "requires items to be siblings";
-        return;
-    }
-    if (Q_UNLIKELY(sibling == this)) {
-        return;
-    }
-
-    const int selfIndex = m_parentItem->m_childItems.indexOf(this);
-    const int siblingIndex = m_parentItem->m_childItems.indexOf(sibling);
-
-    if (selfIndex == siblingIndex - 1) {
-        return;
-    }
-
-    m_parentItem->m_childItems.move(selfIndex, selfIndex > siblingIndex ? siblingIndex : siblingIndex - 1);
-    m_parentItem->markSortedChildItemsDirty();
-
-    scheduleSceneRepaint(boundingRect());
-    sibling->scheduleSceneRepaint(sibling->boundingRect());
+    ItemAccess::stack(this, sibling, false);
 }
 
 void Item::stackAfter(Item *sibling)
 {
-    if (Q_UNLIKELY(!sibling)) {
-        qCDebug(KWIN_CORE) << Q_FUNC_INFO << "requires a valid sibling";
-        return;
-    }
-    if (Q_UNLIKELY(!sibling->parentItem() || sibling->parentItem() != parentItem())) {
-        qCDebug(KWIN_CORE) << Q_FUNC_INFO << "requires items to be siblings";
-        return;
-    }
-    if (Q_UNLIKELY(sibling == this)) {
-        return;
-    }
-
-    const int selfIndex = m_parentItem->m_childItems.indexOf(this);
-    const int siblingIndex = m_parentItem->m_childItems.indexOf(sibling);
-
-    if (selfIndex == siblingIndex + 1) {
-        return;
-    }
-
-    m_parentItem->m_childItems.move(selfIndex, selfIndex > siblingIndex ? siblingIndex + 1 : siblingIndex);
-    m_parentItem->markSortedChildItemsDirty();
-
-    scheduleSceneRepaint(boundingRect());
-    sibling->scheduleSceneRepaint(sibling->boundingRect());
+    ItemAccess::stack(this, sibling, true);
 }
 
 void Item::scheduleRepaint(const RegionF &region)
@@ -443,41 +481,23 @@ void Item::scheduleRepaint(RenderView *view, const RegionF &region)
 
 void Item::scheduleRepaintInternal(const RegionF &region)
 {
-    if (Q_UNLIKELY(!m_scene)) {
+    if (!m_scene) {
         return;
     }
-    const QList<RenderView *> views = m_scene->views();
+    const auto views = m_scene->views();
     for (RenderView *view : views) {
-        if (!view->shouldRenderItem(this)) {
-            continue;
-        }
-        const Region dirtyRegion = paintedDeviceArea(view, region);
-        if (!dirtyRegion.isEmpty()) {
-            m_deviceRepaints[view] += dirtyRegion;
-            view->scheduleRepaint(this);
-        }
+        ItemAccess::schedule(this, view, Damage::Bounds, region);
     }
 }
 
 void Item::scheduleMoveRepaint(Item *originallyMovedItem)
 {
-    if (Q_UNLIKELY(!m_scene) || !isVisible()) {
+    if (!m_scene || !isVisible()) {
         return;
     }
-    const QList<RenderView *> views = m_scene->views();
+    const auto views = m_scene->views();
     for (RenderView *view : views) {
-        if (!view->shouldRenderItem(this)) {
-            continue;
-        }
-        const Region dirtyRegion = paintedDeviceArea(view, rect());
-        if (!dirtyRegion.isEmpty()) {
-            // we can skip the move repaint if the parent item was moved
-            // and this item was just implicitly moved as a consequence
-            if (!view->canSkipMoveRepaint(originallyMovedItem)) {
-                m_deviceRepaints[view] += dirtyRegion;
-            }
-            view->scheduleRepaint(this);
-        }
+        ItemAccess::schedule(this, view, Damage::Move, {}, originallyMovedItem);
     }
     for (Item *child : std::as_const(m_childItems)) {
         child->scheduleMoveRepaint(originallyMovedItem);
@@ -486,50 +506,30 @@ void Item::scheduleMoveRepaint(Item *originallyMovedItem)
 
 void Item::scheduleRepaintInternal(RenderView *view, const RegionF &region)
 {
-    if (Q_UNLIKELY(!m_scene) || !view->shouldRenderItem(this)) {
-        return;
-    }
-    const Region dirtyRegion = paintedDeviceArea(view, region);
-    if (!dirtyRegion.isEmpty()) {
-        m_deviceRepaints[view] += dirtyRegion;
-        view->scheduleRepaint(this);
+    if (m_scene) {
+        ItemAccess::schedule(this, view, Damage::Bounds, region);
     }
 }
 
 void Item::scheduleFrame(std::optional<std::chrono::steady_clock::time_point> targetTime)
 {
-    if (!isVisible()) {
+    if (!m_scene || !isVisible()) {
         return;
     }
-    if (Q_UNLIKELY(!m_scene)) {
-        return;
-    }
-    const QList<RenderView *> views = m_scene->views();
+    const auto views = m_scene->views();
     for (RenderView *view : views) {
-        if (!view->shouldRenderItem(this)) {
-            continue;
-        }
-        const Rect geometry = paintedDeviceArea(view, rect());
-        if (!geometry.isEmpty()) {
-            view->scheduleRepaint(this, targetTime);
-        }
+        ItemAccess::schedule(this, view, Damage::Frame, {}, nullptr, targetTime);
     }
 }
 
 void Item::scheduleSceneRepaintInternal(const RegionF &region)
 {
-    if (Q_UNLIKELY(!m_scene)) {
+    if (!m_scene) {
         return;
     }
-    const QList<RenderView *> views = m_scene->views();
+    const auto views = m_scene->views();
     for (RenderView *view : views) {
-        if (!view->shouldRenderItem(this) && !view->shouldRenderHole(this)) {
-            continue;
-        }
-        const Region dirtyRegion = paintedDeviceArea(view, region);
-        if (!dirtyRegion.isEmpty()) {
-            m_scene->addDeviceRepaint(view, dirtyRegion);
-        }
+        ItemAccess::schedule(this, view, Damage::Scene, region);
     }
 }
 
@@ -605,8 +605,7 @@ BorderRadius Item::borderRadius() const
 void Item::setBorderRadius(const BorderRadius &radius)
 {
     if (m_borderRadius != radius) {
-        m_borderRadius = radius;
-        scheduleRepaint(rect());
+        ItemAccess::change(this, Change::Border, m_borderRadius, radius);
     }
 }
 
@@ -629,7 +628,7 @@ void Item::scheduleSceneRepaint(const RegionF &region)
 
 bool Item::computeEffectiveVisibility() const
 {
-    return m_explicitVisible && (!m_parentItem || m_parentItem->isVisible());
+    return Facet::facet_item_visible(tree, this);
 }
 
 void Item::updateEffectiveVisibility()
@@ -640,11 +639,7 @@ void Item::updateEffectiveVisibility()
     }
 
     m_effectiveVisible = effectiveVisible;
-    if (!m_effectiveVisible) {
-        scheduleSceneRepaintInternal(boundingRect());
-    } else {
-        scheduleRepaintInternal(boundingRect());
-    }
+    ItemAccess::repaint(this, Facet::facet_item_update(Change::Visibility, effectiveVisible).after);
 
     for (Item *childItem : std::as_const(m_childItems)) {
         childItem->updateEffectiveVisibility();
@@ -652,16 +647,11 @@ void Item::updateEffectiveVisibility()
     Q_EMIT visibleChanged();
 }
 
-static bool compareZ(const Item *a, const Item *b)
-{
-    return a->z() < b->z();
-}
-
 QList<Item *> Item::sortedChildItems() const
 {
     if (!m_sortedChildItems.has_value()) {
         QList<Item *> items = m_childItems;
-        std::stable_sort(items.begin(), items.end(), compareZ);
+        Facet::facet_item_sort(tree, items.data(), items.size());
         m_sortedChildItems = items;
     }
     return m_sortedChildItems.value();
@@ -770,9 +760,7 @@ void Item::handlePrepareFrame(SceneView *view, std::chrono::nanoseconds timestam
 
 bool Item::isAncestorOf(const Item *item) const
 {
-    return std::ranges::any_of(m_childItems, [item](const Item *child) {
-        return child == item || child->isAncestorOf(item);
-    });
+    return Facet::facet_item_ancestor(tree, this, item);
 }
 
 void Item::handleFramePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp)
@@ -785,12 +773,7 @@ void Item::releaseResources(RenderDevice *device)
 
 bool Item::hasVisibleContents() const
 {
-    if (!isVisible()) {
-        return false;
-    }
-    return !m_size.isEmpty() || std::ranges::any_of(m_childItems, [](Item *item) {
-        return item->hasVisibleContents();
-    });
+    return Facet::facet_item_contents(tree, this);
 }
 
 } // namespace KWin

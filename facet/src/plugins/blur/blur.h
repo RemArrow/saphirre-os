@@ -82,7 +82,6 @@ public Q_SLOTS:
     void setupDecorationConnections(EffectWindow *w);
 
 private:
-    void initBlurStrengthValues();
     RegionF blurRegion(EffectWindow *w) const;
     RegionF decorationBlurRegion(const EffectWindow *w) const;
     bool decorationSupportsBlurBehind(const EffectWindow *w) const;
@@ -151,23 +150,6 @@ private:
     int m_offset;
     int m_expandSize;
     int m_noiseStrength;
-
-    struct OffsetStruct
-    {
-        float minOffset;
-        float maxOffset;
-        int expandSize;
-    };
-
-    QList<OffsetStruct> blurOffsets;
-
-    struct BlurValuesStruct
-    {
-        int iteration;
-        float offset;
-    };
-
-    QList<BlurValuesStruct> blurStrengthValues;
 
     QMap<EffectWindow *, QMetaObject::Connection> windowBlurChangedConnections;
     std::unordered_map<EffectWindow *, BlurEffectData> m_windows;

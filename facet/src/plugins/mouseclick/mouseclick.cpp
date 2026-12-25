@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/pointer.h"
 #include "mouseclick.h"
 // KConfigSkeleton
 #include "mouseclickconfig.h"
@@ -24,8 +25,6 @@
 
 #include <KConfigGroup>
 #include <KGlobalAccel>
-
-#include <cmath>
 
 namespace KWin
 {
@@ -103,8 +102,7 @@ bool MouseClickEffect::paintScreen(const RenderTarget &renderTarget, const Rende
     paintScreenSetupGl(renderTarget, viewport.projectionMatrix());
     for (const auto &click : m_clicks) {
         for (int i = 0; i < m_ringCount; ++i) {
-            float alpha = computeAlpha(click.get(), i);
-            float size = computeRadius(click.get(), i);
+            const auto [size, alpha] = Facet::facet_ring(m_ringLife, m_ringCount, m_ringMaxSize, click->m_time, click->m_press, i);
             if (size > 0 && alpha > 0) {
                 QColor color = m_colors[click->m_button];
                 color.setAlphaF(alpha);
@@ -113,13 +111,12 @@ bool MouseClickEffect::paintScreen(const RenderTarget &renderTarget, const Rende
         }
 
         if (m_showText && click->m_frame) {
-            float frameAlpha = (click->m_time * 2.0f - m_ringLife) / m_ringLife;
-            frameAlpha = frameAlpha < 0 ? 1 : -(frameAlpha * frameAlpha) + 1;
+            const float frameAlpha = Facet::facet_ring_fade(click->m_time, m_ringLife);
             click->m_frame->render(renderTarget, viewport, Region::infinite(), frameAlpha, frameAlpha);
         }
     }
     for (const auto &tool : std::as_const(m_tabletTools)) {
-        const int step = m_ringMaxSize * (1. - tool.m_pressure);
+        const int step = Facet::facet_ring_spacing(m_ringMaxSize, tool.m_pressure);
         for (qreal size = m_ringMaxSize; size > 0; size -= step) {
             drawCircle(viewport, tool.m_color, tool.m_globalPosition.x(), tool.m_globalPosition.y(), size);
         }
@@ -134,21 +131,6 @@ void MouseClickEffect::postPaintScreen()
     repaint();
 }
 
-float MouseClickEffect::computeRadius(const MouseClickMouseEvent *click, int ring)
-{
-    float ringDistance = m_ringLife / (m_ringCount * 3);
-    if (click->m_press) {
-        return ((click->m_time - ringDistance * ring) / m_ringLife) * m_ringMaxSize;
-    }
-    return ((m_ringLife - click->m_time - ringDistance * ring) / m_ringLife) * m_ringMaxSize;
-}
-
-float MouseClickEffect::computeAlpha(const MouseClickMouseEvent *click, int ring)
-{
-    float ringDistance = m_ringLife / (m_ringCount * 3);
-    return (m_ringLife - (float)click->m_time - ringDistance * (ring)) / m_ringLife;
-}
-
 void MouseClickEffect::slotMouseChanged(const QPointF &pos, const QPointF &,
                                         Qt::MouseButtons buttons, Qt::MouseButtons oldButtons,
                                         Qt::KeyboardModifiers, Qt::KeyboardModifiers)
@@ -161,12 +143,10 @@ void MouseClickEffect::slotMouseChanged(const QPointF &pos, const QPointF &,
     int i = BUTTON_COUNT;
     while (--i >= 0) {
         MouseButton *b = m_buttons[i].get();
-        if (isPressed(b->m_button, buttons, oldButtons)) {
-            m = std::make_unique<MouseClickMouseEvent>(i, pos.toPoint(), 0, createEffectFrame(pos.toPoint(), b->m_labelDown), true);
-            break;
-        } else if (isReleased(b->m_button, buttons, oldButtons) && (!b->m_isPressed || b->m_time > m_ringLife)) {
-            // we might miss a press, thus also check !b->m_isPressed, bug #314762
-            m = std::make_unique<MouseClickMouseEvent>(i, pos.toPoint(), 0, createEffectFrame(pos.toPoint(), b->m_labelUp), false);
+        const auto change = Facet::facet_button(bool(b->m_button & buttons), bool(b->m_button & oldButtons), b->m_isPressed, b->m_time, m_ringLife);
+        if (change != Facet::ButtonChange::Update) {
+            const bool press = change == Facet::ButtonChange::Press;
+            m = std::make_unique<MouseClickMouseEvent>(i, pos.toPoint(), 0, createEffectFrame(pos.toPoint(), press ? b->m_labelDown : b->m_labelUp), press);
             break;
         }
         b->setPressed(b->m_button & buttons);
@@ -194,9 +174,8 @@ void MouseClickEffect::repaint()
 {
     if (m_clicks.size() > 0) {
         Region dirtyRegion;
-        const int radius = m_ringMaxSize + m_lineWidth;
         for (auto &click : m_clicks) {
-            dirtyRegion += Rect(click->m_pos.x() - radius, click->m_pos.y() - radius, 2 * radius, 2 * radius);
+            dirtyRegion += Facet::facet_click_area(click->m_pos, m_ringMaxSize, m_lineWidth);
             if (click->m_frame) {
                 dirtyRegion += click->m_frame->geometry();
             }
@@ -205,22 +184,11 @@ void MouseClickEffect::repaint()
     }
     if (!m_tabletTools.isEmpty()) {
         Region dirtyRegion;
-        const int radius = m_ringMaxSize + m_lineWidth;
         for (const auto &event : std::as_const(m_tabletTools)) {
-            dirtyRegion += Rect(event.m_globalPosition.x() - radius, event.m_globalPosition.y() - radius, 2 * radius, 2 * radius);
+            dirtyRegion += Facet::facet_click_area(event.m_globalPosition, m_ringMaxSize, m_lineWidth);
         }
         effects->addRepaint(dirtyRegion);
     }
-}
-
-bool MouseClickEffect::isReleased(Qt::MouseButtons button, Qt::MouseButtons buttons, Qt::MouseButtons oldButtons)
-{
-    return !(button & buttons) && (button & oldButtons);
-}
-
-bool MouseClickEffect::isPressed(Qt::MouseButtons button, Qt::MouseButtons buttons, Qt::MouseButtons oldButtons)
-{
-    return (button & buttons) && !(button & oldButtons);
 }
 
 void MouseClickEffect::toggleEnabled()
@@ -254,28 +222,10 @@ void MouseClickEffect::drawCircle(const RenderViewport &viewport, const QColor &
 
 void MouseClickEffect::drawCircleGl(const RenderViewport &viewport, const QColor &color, float cx, float cy, float r)
 {
-    static const int num_segments = 80;
-    static const float theta = 2 * 3.1415926 / float(num_segments);
-    static const float c = cosf(theta); // precalculate the sine and cosine
-    static const float s = sinf(theta);
-    const float scale = viewport.scale();
-    float t;
-
-    float x = r; // we start at angle = 0
-    float y = 0;
-
+    Facet::Circle verts;
+    Facet::facet_circle(cx, cy, r, viewport.scale(), verts);
     GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
     vbo->reset();
-    QList<QVector2D> verts;
-    verts.reserve(num_segments * 2);
-
-    for (int ii = 0; ii < num_segments; ++ii) {
-        verts.push_back(QVector2D((x + cx) * scale, (y + cy) * scale)); // output vertex
-        // apply the rotation matrix
-        t = x;
-        x = c * x - s * y;
-        y = s * t + c * y;
-    }
     vbo->setVertices(verts);
     ShaderManager::instance()->getBoundShader()->setUniform(GLShader::ColorUniform::Color, color);
     vbo->render(GL_LINE_LOOP);

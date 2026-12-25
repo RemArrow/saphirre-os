@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "scene/windowitem.h"
@@ -20,6 +21,8 @@
 #endif
 
 #include <KDecoration3/Decoration>
+
+#include "facet/surface.h"
 
 namespace KWin
 {
@@ -102,41 +105,22 @@ Item *WindowItem::windowContainer() const
     return m_windowContainer.get();
 }
 
+static void forceVisible(int reason, int change, int &hidden, int &desktop, int &minimize, int &activity)
+{
+    int counts[] = {hidden, desktop, minimize, activity};
+    Facet::facet_window_force(counts, reason, change);
+    std::tie(hidden, desktop, minimize, activity) = std::tuple(counts[0], counts[1], counts[2], counts[3]);
+}
+
 void WindowItem::refVisible(int reason)
 {
-    if (reason & PAINT_DISABLED_BY_HIDDEN) {
-        m_forceVisibleByHiddenCount++;
-    }
-    if (reason & PAINT_DISABLED_BY_DESKTOP) {
-        m_forceVisibleByDesktopCount++;
-    }
-    if (reason & PAINT_DISABLED_BY_MINIMIZE) {
-        m_forceVisibleByMinimizeCount++;
-    }
-    if (reason & PAINT_DISABLED_BY_ACTIVITY) {
-        m_forceVisibleByActivityCount++;
-    }
+    forceVisible(reason, 1, m_forceVisibleByHiddenCount, m_forceVisibleByDesktopCount, m_forceVisibleByMinimizeCount, m_forceVisibleByActivityCount);
     updateVisibility();
 }
 
 void WindowItem::unrefVisible(int reason)
 {
-    if (reason & PAINT_DISABLED_BY_HIDDEN) {
-        Q_ASSERT(m_forceVisibleByHiddenCount > 0);
-        m_forceVisibleByHiddenCount--;
-    }
-    if (reason & PAINT_DISABLED_BY_DESKTOP) {
-        Q_ASSERT(m_forceVisibleByDesktopCount > 0);
-        m_forceVisibleByDesktopCount--;
-    }
-    if (reason & PAINT_DISABLED_BY_MINIMIZE) {
-        Q_ASSERT(m_forceVisibleByMinimizeCount > 0);
-        m_forceVisibleByMinimizeCount--;
-    }
-    if (reason & PAINT_DISABLED_BY_ACTIVITY) {
-        Q_ASSERT(m_forceVisibleByActivityCount > 0);
-        m_forceVisibleByActivityCount--;
-    }
+    forceVisible(reason, -1, m_forceVisibleByHiddenCount, m_forceVisibleByDesktopCount, m_forceVisibleByMinimizeCount, m_forceVisibleByActivityCount);
     updateVisibility();
 }
 
@@ -160,37 +144,19 @@ void WindowItem::deelevate()
 
 bool WindowItem::computeVisibility() const
 {
-    if (!m_window->readyForPainting()) {
-        return false;
-    }
-    if (waylandServer()->isScreenLocked()) {
-        return m_window->isLockScreen() || m_window->isInputMethod() || m_window->isLockScreenOverlay();
-    }
-    // The window must remain visible during interactive/move resize, even if it's dragged to a desktop where it can't be due to window rules etc.
-    if (m_window->isInteractiveResize() || m_window->isInteractiveMove()) {
-        return true;
-    }
-    if (!m_window->isOnCurrentDesktop()) {
-        if (m_forceVisibleByDesktopCount == 0) {
-            return false;
-        }
-    }
-    if (!m_window->isOnCurrentActivity()) {
-        if (m_forceVisibleByActivityCount == 0) {
-            return false;
-        }
-    }
-    if (m_window->isMinimized()) {
-        if (m_forceVisibleByMinimizeCount == 0) {
-            return false;
-        }
-    }
-    if (m_window->isHidden() || m_window->isHiddenByShowDesktop()) {
-        if (m_forceVisibleByHiddenCount == 0) {
-            return false;
-        }
-    }
-    return true;
+    return Facet::facet_window_visible({
+        .ready = m_window->readyForPainting(),
+        .locked = waylandServer()->isScreenLocked(),
+        .lockScreen = m_window->isLockScreen(),
+        .inputMethod = m_window->isInputMethod(),
+        .lockOverlay = m_window->isLockScreenOverlay(),
+        .interactive = m_window->isInteractiveResize() || m_window->isInteractiveMove(),
+        .hidden = m_window->isHidden() || m_window->isHiddenByShowDesktop(),
+        .desktop = m_window->isOnCurrentDesktop(),
+        .minimized = m_window->isMinimized(),
+        .activity = m_window->isOnCurrentActivity(),
+        .forced = {m_forceVisibleByHiddenCount, m_forceVisibleByDesktopCount, m_forceVisibleByMinimizeCount, m_forceVisibleByActivityCount},
+    });
 }
 
 void WindowItem::updateVisibility()
@@ -293,11 +259,7 @@ void WindowItem::updateOpacity()
 
 void WindowItem::updateStackingOrder()
 {
-    if (m_elevation.has_value()) {
-        setZ(m_elevation.value());
-    } else {
-        setZ(m_window->stackingOrder());
-    }
+    setZ(m_elevation.value_or(m_window->stackingOrder()));
 }
 
 void WindowItem::markDamaged()

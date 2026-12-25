@@ -6,10 +6,26 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/slideback.h"
 #include "plugins/slideback/motionmanager.h"
 
 namespace KWin
 {
+
+static_assert(std::is_standard_layout_v<Motion<QPointF>> && sizeof(Motion<QPointF>) == 10 * sizeof(double));
+static_assert(std::is_standard_layout_v<Motion<double>> && sizeof(Motion<double>) == 6 * sizeof(double));
+
+template<>
+void Motion<double>::calculate(int time)
+{
+    Facet::facet_slide_scalar(*this, time);
+}
+
+template<>
+void Motion<QPointF>::calculate(int time)
+{
+    Facet::facet_slide_advance(*this, time);
+}
 
 /***************************************************************
  Motion1D
@@ -68,22 +84,10 @@ void WindowMotionManager::manage(EffectWindow *w)
         return;
     }
 
-    double strength = 0.12;
-    double smoothness = 2.5;
-    if (m_useGlobalAnimationModifier && effects->animationTimeFactor()) {
-        // If the factor is == 0 then we just skip the calculation completely
-        strength = 0.12 / effects->animationTimeFactor();
-        smoothness = effects->animationTimeFactor() * 2.5;
-    }
-
-    WindowMotion &motion = m_managedWindows[w];
-    motion.translation.setStrength(strength);
-    motion.translation.setSmoothness(smoothness);
-    motion.scale.setStrength(strength * 1.33);
-    motion.scale.setSmoothness(smoothness / 2.0);
-
-    motion.translation.setValue(w->pos());
-    motion.scale.setValue(QPointF(1.0, 1.0));
+    const double factor = m_useGlobalAnimationModifier ? effects->animationTimeFactor() : 1.0;
+    auto &motion = m_managedWindows[w];
+    Facet::facet_slide_motion(motion.translation, w->pos(), factor, false);
+    Facet::facet_slide_motion(motion.scale, w->pos(), factor, true);
 }
 
 void WindowMotionManager::unmanage(EffectWindow *w)
@@ -100,59 +104,11 @@ void WindowMotionManager::unmanageAll()
 
 void WindowMotionManager::calculate(int time)
 {
-    if (!effects->animationTimeFactor()) {
-        // Just skip it completely if the user wants no animation
-        m_movingWindowsSet.clear();
-        QHash<EffectWindow *, WindowMotion>::iterator it = m_managedWindows.begin();
-        for (; it != m_managedWindows.end(); ++it) {
-            WindowMotion *motion = &it.value();
-            motion->translation.finish();
-            motion->scale.finish();
-        }
-    }
-
-    QHash<EffectWindow *, WindowMotion>::iterator it = m_managedWindows.begin();
-    for (; it != m_managedWindows.end(); ++it) {
-        WindowMotion *motion = &it.value();
-        int stopped = 0;
-
-        // TODO: What happens when distance() == 0 but we are still moving fast?
-        // TODO: Motion needs to be calculated from the window's center
-
-        Motion2D *trans = &motion->translation;
-        if (trans->distance().isNull()) {
-            ++stopped;
-        } else {
-            // Still moving
-            trans->calculate(time);
-            const short fx = trans->target().x() <= trans->startValue().x() ? -1 : 1;
-            const short fy = trans->target().y() <= trans->startValue().y() ? -1 : 1;
-            if (trans->distance().x() * fx / 0.5 < 1.0 && trans->velocity().x() * fx / 0.2 < 1.0
-                && trans->distance().y() * fy / 0.5 < 1.0 && trans->velocity().y() * fy / 0.2 < 1.0) {
-                // Hide tiny oscillations
-                motion->translation.finish();
-                ++stopped;
-            }
-        }
-
-        Motion2D *scale = &motion->scale;
-        if (scale->distance().isNull()) {
-            ++stopped;
-        } else {
-            // Still scaling
-            scale->calculate(time);
-            const short fx = scale->target().x() < 1.0 ? -1 : 1;
-            const short fy = scale->target().y() < 1.0 ? -1 : 1;
-            if (scale->distance().x() * fx / 0.001 < 1.0 && scale->velocity().x() * fx / 0.05 < 1.0
-                && scale->distance().y() * fy / 0.001 < 1.0 && scale->velocity().y() * fy / 0.05 < 1.0) {
-                // Hide tiny oscillations
-                motion->scale.finish();
-                ++stopped;
-            }
-        }
-
-        // We just finished this window's motion
-        if (stopped == 2) {
+    const bool animate = effects->animationTimeFactor() != 0;
+    for (auto it = m_managedWindows.begin(); it != m_managedWindows.end(); ++it) {
+        const bool atTarget = Facet::facet_slide_step(it->translation, time, false, animate);
+        const bool atSize = Facet::facet_slide_step(it->scale, time, true, animate);
+        if (atTarget && atSize) {
             m_movingWindowsSet.remove(it.key());
         }
     }
@@ -205,19 +161,15 @@ void WindowMotionManager::moveWindow(EffectWindow *w, QPoint target, double scal
 
     WindowMotion *motion = &it.value();
 
-    if (yScale == 0.0) {
-        yScale = scale;
+    if (Facet::facet_slide_move(motion->translation, motion->scale, target, QPointF(scale, yScale))) {
+        m_movingWindowsSet << w;
     }
-    QPointF scalePoint(scale, yScale);
+}
 
-    if (motion->translation.value() == target && motion->scale.value() == scalePoint) {
-        return; // Window already at that position
-    }
-
-    motion->translation.setTarget(target);
-    motion->scale.setTarget(scalePoint);
-
-    m_movingWindowsSet << w;
+void WindowMotionManager::moveWindow(EffectWindow *w, QRect target)
+{
+    const auto scale = Facet::facet_slide_scale(w->frameGeometry(), QPointF(target.width(), target.height()));
+    moveWindow(w, target.topLeft(), scale.x(), scale.y());
 }
 
 QRectF WindowMotionManager::transformedGeometry(EffectWindow *w) const
@@ -228,14 +180,8 @@ QRectF WindowMotionManager::transformedGeometry(EffectWindow *w) const
     }
 
     const WindowMotion *motion = &it.value();
-    QRectF geometry(w->frameGeometry());
-
-    // TODO: Take into account existing scale so that we can work with multiple managers (E.g. Present windows + grid)
-    geometry.moveTo(motion->translation.value());
-    geometry.setWidth(geometry.width() * motion->scale.value().x());
-    geometry.setHeight(geometry.height() * motion->scale.value().y());
-
-    return geometry;
+    const auto geometry = Facet::facet_slide_geometry(w->frameGeometry(), motion->translation.value(), motion->scale.value());
+    return QRectF(geometry.pos, QSizeF(geometry.size.x(), geometry.size.y()));
 }
 
 void WindowMotionManager::setTransformedGeometry(EffectWindow *w, const QRectF &geometry)
@@ -246,7 +192,7 @@ void WindowMotionManager::setTransformedGeometry(EffectWindow *w, const QRectF &
     }
     WindowMotion *motion = &it.value();
     motion->translation.setValue(geometry.topLeft());
-    motion->scale.setValue(QPointF(geometry.width() / qreal(w->width()), geometry.height() / qreal(w->height())));
+    motion->scale.setValue(Facet::facet_slide_scale(w->frameGeometry(), QPointF(geometry.width(), geometry.height())));
 }
 
 QRectF WindowMotionManager::targetGeometry(EffectWindow *w) const
@@ -257,14 +203,8 @@ QRectF WindowMotionManager::targetGeometry(EffectWindow *w) const
     }
 
     const WindowMotion *motion = &it.value();
-    QRectF geometry(w->frameGeometry());
-
-    // TODO: Take into account existing scale so that we can work with multiple managers (E.g. Present windows + grid)
-    geometry.moveTo(motion->translation.target());
-    geometry.setWidth(geometry.width() * motion->scale.target().x());
-    geometry.setHeight(geometry.height() * motion->scale.target().y());
-
-    return geometry;
+    const auto geometry = Facet::facet_slide_geometry(w->frameGeometry(), motion->translation.target(), motion->scale.target());
+    return QRectF(geometry.pos, QSizeF(geometry.size.x(), geometry.size.y()));
 }
 
 EffectWindow *WindowMotionManager::windowAtPoint(QPoint point, bool useStackingOrder) const

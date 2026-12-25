@@ -19,6 +19,7 @@ ecm_add_qml_module(showfps
 
 target_link_libraries(showfps PRIVATE
     kwin
+    facet
 
     KF6::I18n
 

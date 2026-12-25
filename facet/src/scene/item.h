@@ -256,6 +256,7 @@ private:
     int m_effectCount = 0;
 
     friend class Scene;
+    friend struct ItemAccess;
 };
 
 } // namespace KWin

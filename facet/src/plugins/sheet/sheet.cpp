@@ -10,6 +10,7 @@
 */
 
 // own
+#include "facet/fold.h"
 #include "sheet.h"
 
 // KConfigSkeleton
@@ -19,8 +20,6 @@
 #include "effect/effecthandler.h"
 
 // Qt
-#include <QMatrix4x4>
-#include <qmath.h>
 
 using namespace std::chrono_literals;
 
@@ -67,40 +66,7 @@ void SheetEffect::apply(EffectWindow *window, int mask, WindowPaintData &data, W
     const qreal t = (*animationIt).timeLine.value();
 
     const RectF rect = window->expandedGeometry().translated(-window->pos());
-    const float fovY = std::tan(qDegreesToRadians(60.0f) / 2);
-    const float aspect = rect.width() / rect.height();
-    const float zNear = 0.1f;
-    const float zFar = 100.0f;
-
-    const float yMax = zNear * fovY;
-    const float yMin = -yMax;
-    const float xMin = yMin * aspect;
-    const float xMax = yMax * aspect;
-
-    const float scaleFactor = 1.1 * fovY / yMax;
-
-    QMatrix4x4 matrix;
-    matrix.viewport(rect);
-    matrix.frustum(xMin, xMax, yMax, yMin, zNear, zFar);
-    matrix.translate(xMin * scaleFactor, yMax * scaleFactor, -1.1);
-    matrix.scale((xMax - xMin) * scaleFactor / rect.width(), -(yMax - yMin) * scaleFactor / rect.height(), 0.001);
-    matrix.translate(-rect.x(), -rect.y());
-
-    matrix.scale(1.0, t, t);
-    matrix.translate(0.0, -interpolate(window->y() - (*animationIt).parentY, 0.0, t));
-
-    matrix.translate(window->width() / 2, 0);
-    matrix.rotate(interpolate(60.0, 0.0, t), 1, 0, 0);
-    matrix.translate(-window->width() / 2, 0);
-
-    for (WindowQuad &quad : quads) {
-        for (int i = 0; i < 4; ++i) {
-            const QPointF transformed = matrix.map(QPointF(quad[i].x(), quad[i].y()));
-            quad[i].setX(transformed.x());
-            quad[i].setY(transformed.y());
-        }
-    }
-
+    Facet::facet_sheet(quads.data(), quads.size(), rect, window->frameGeometry(), (*animationIt).parentY, t);
     data.multiplyOpacity(t);
 }
 

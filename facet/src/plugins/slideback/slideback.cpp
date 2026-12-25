@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include "facet/slideback.h"
 #include "slideback.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
@@ -60,41 +61,37 @@ void SlideBackEffect::slotStackingOrderChanged()
 
 void SlideBackEffect::windowRaised(EffectWindow *w)
 {
-    // Determine all windows on top of the activated one
-    bool currentFound = false;
-    for (EffectWindow *tmp : std::as_const(oldStackingOrder)) {
-        if (!currentFound) {
-            if (tmp == w) {
-                currentFound = true;
-            }
-        } else {
-            if (isWindowUsable(tmp) && tmp->isOnCurrentDesktop() && w->isOnCurrentDesktop()
-                && tmp->isOnCurrentActivity() && w->isOnCurrentActivity()) {
-                // Do we have to move it?
-                if (intersects(w, tmp->frameGeometry().toRect())) {
-                    QRect slideRect;
-                    slideRect = getSlideDestination(getModalGroupGeometry(w), tmp->frameGeometry().toRect());
-                    effects->setElevatedWindow(tmp, true);
-                    elevatedList.append(tmp);
-                    motionManager.manage(tmp);
-                    motionManager.moveWindow(tmp, slideRect);
-                    destinationList.insert(tmp, slideRect);
-                    coveringWindows.append(tmp);
-                } else {
-                    // Does it intersect with a moved (elevated) window and do we have to elevate it too?
-                    for (EffectWindow *elevatedWindow : std::as_const(elevatedList)) {
-                        if (tmp->frameGeometry().intersects(elevatedWindow->frameGeometry())) {
-                            effects->setElevatedWindow(tmp, true);
-                            elevatedList.append(tmp);
-                            break;
-                        }
-                    }
-                }
-            }
-            if (tmp->isDock() || tmp->keepAbove()) {
-                effects->setElevatedWindow(tmp, true);
-                elevatedList.append(tmp);
-            }
+    const auto index = oldStackingOrder.indexOf(w);
+    const auto above = index < 0 ? QList<EffectWindow *>() : oldStackingOrder.sliced(index + 1);
+    const Rect group = getModalGroupGeometry(w);
+    const bool here = w->isOnCurrentDesktop() && w->isOnCurrentActivity();
+    QList<Facet::SlideWindow> windows;
+    for (auto *other : std::as_const(elevatedList)) {
+        windows.append({other->frameGeometry(), {}, false, false, false, Facet::SlideAction::Raise});
+    }
+    const auto first = windows.size();
+    for (auto *other : above) {
+        const bool eligible = here && isWindowUsable(other) && other->isOnCurrentDesktop() && other->isOnCurrentActivity();
+        windows.append({other->frameGeometry(), other->frameGeometry().toRect(), eligible, other->isDock(), other->keepAbove()});
+    }
+    Facet::facet_slide_cover(group, w->frameGeometry(), windows.data(), windows.size(), first, false);
+    for (qsizetype i = 0; i < above.size(); ++i) {
+        auto *other = above[i];
+        const auto &window = windows.at(first + i);
+        if (window.action != Facet::SlideAction::Leave) {
+            effects->setElevatedWindow(other, true);
+            elevatedList.append(other);
+        }
+        if (window.action == Facet::SlideAction::Slide) {
+            const auto target = getSlideDestination(group, window.at);
+            motionManager.manage(other);
+            motionManager.moveWindow(other, target);
+            destinationList.insert(other, target);
+            coveringWindows.append(other);
+        }
+        if (window.extra) {
+            effects->setElevatedWindow(other, true);
+            elevatedList.append(other);
         }
     }
     // If a window is minimized it could happen that the panels stay elevated without any windows sliding.
@@ -108,28 +105,7 @@ void SlideBackEffect::windowRaised(EffectWindow *w)
 
 QRect SlideBackEffect::getSlideDestination(const QRect &windowUnderGeometry, const QRect &windowOverGeometry)
 {
-    // Determine the shortest way:
-    int leftSlide = windowUnderGeometry.left() - windowOverGeometry.right() - 20;
-    int rightSlide = windowUnderGeometry.right() - windowOverGeometry.left() + 20;
-    int upSlide = windowUnderGeometry.top() - windowOverGeometry.bottom() - 20;
-    int downSlide = windowUnderGeometry.bottom() - windowOverGeometry.top() + 20;
-
-    int horizSlide = leftSlide;
-    if (std::abs(horizSlide) > std::abs(rightSlide)) {
-        horizSlide = rightSlide;
-    }
-    int vertSlide = upSlide;
-    if (std::abs(vertSlide) > std::abs(downSlide)) {
-        vertSlide = downSlide;
-    }
-
-    QRect slideRect = windowOverGeometry;
-    if (std::abs(horizSlide) < std::abs(vertSlide)) {
-        slideRect.moveLeft(slideRect.x() + horizSlide);
-    } else {
-        slideRect.moveTop(slideRect.y() + vertSlide);
-    }
-    return slideRect;
+    return Facet::facet_slide_destination(windowUnderGeometry, windowOverGeometry);
 }
 
 void SlideBackEffect::prePaintScreen(ScreenPrePaintData &data)
@@ -158,35 +134,27 @@ void SlideBackEffect::postPaintScreen()
                 // If we are still intersecting with the upmostWindow it is moving. slide to somewhere else
                 // restore the stacking order of all windows not intersecting any more except panels
                 if (coveringWindows.contains(w)) {
-                    QList<EffectWindow *> tmpList;
-                    for (EffectWindow *tmp : std::as_const(elevatedList)) {
-                        QRect elevatedGeometry = tmp->frameGeometry().toRect();
-                        if (motionManager.isManaging(tmp)) {
-                            elevatedGeometry = motionManager.transformedGeometry(tmp).toAlignedRect();
+                    // Applying the decisions can remove entries from the original list.
+                    const auto elevated = elevatedList;
+                    const Rect group = m_upmostWindow ? getModalGroupGeometry(m_upmostWindow) : QRect();
+                    const RectF active = m_upmostWindow ? m_upmostWindow->frameGeometry() : RectF();
+                    QList<Facet::SlideWindow> windows;
+                    for (auto *other : elevated) {
+                        const Rect at = motionManager.isManaging(other) ? Rect(motionManager.transformedGeometry(other).toAlignedRect()) : other->frameGeometry().toRect();
+                        windows.append({other->frameGeometry(), at, false, other->isDock(), other->keepAbove()});
+                    }
+                    Facet::facet_slide_cover(group, active, windows.data(), windows.size(), 0, true);
+                    for (qsizetype i = 0; i < elevated.size(); ++i) {
+                        auto *other = elevated[i];
+                        if (windows[i].action == Facet::SlideAction::Slide) {
+                            const auto target = getSlideDestination(group, windows[i].at);
+                            motionManager.manage(other);
+                            motionManager.moveWindow(other, target);
+                            destinationList[other] = target;
+                        } else if (windows[i].action == Facet::SlideAction::Lower) {
+                            effects->setElevatedWindow(other, false);
+                            elevatedList.removeAll(other);
                         }
-                        if (m_upmostWindow && !tmp->isDock() && !tmp->keepAbove() && m_upmostWindow->frameGeometry().intersects(elevatedGeometry)) {
-                            QRect newDestination;
-                            newDestination = getSlideDestination(getModalGroupGeometry(m_upmostWindow), elevatedGeometry);
-                            if (!motionManager.isManaging(tmp)) {
-                                motionManager.manage(tmp);
-                            }
-                            motionManager.moveWindow(tmp, newDestination);
-                            destinationList[tmp] = newDestination;
-                        } else {
-                            if (!tmp->isDock()) {
-                                bool keepElevated = false;
-                                for (EffectWindow *elevatedWindow : std::as_const(tmpList)) {
-                                    if (tmp->frameGeometry().intersects(elevatedWindow->frameGeometry())) {
-                                        keepElevated = true;
-                                    }
-                                }
-                                if (!keepElevated) {
-                                    effects->setElevatedWindow(tmp, false);
-                                    elevatedList.removeAll(tmp);
-                                }
-                            }
-                        }
-                        tmpList.append(tmp);
                     }
                 } else {
                     // Move the window back where it belongs
@@ -265,6 +233,7 @@ void SlideBackEffect::slotWindowDeleted(EffectWindow *w)
     usableOldStackingOrder.removeAll(w);
     oldStackingOrder.removeAll(w);
     coveringWindows.removeAll(w);
+    destinationList.remove(w);
     elevatedList.removeAll(w);
     if (motionManager.isManaging(w)) {
         motionManager.unmanage(w);
@@ -304,7 +273,7 @@ void SlideBackEffect::slotTabBoxClosed()
 
 bool SlideBackEffect::isWindowUsable(EffectWindow *w)
 {
-    return w && (w->isNormalWindow() || w->isDialog()) && !w->keepAbove() && !w->isDeleted() && !w->isMinimized();
+    return w && Facet::facet_slide_usable(w->isNormalWindow(), w->isDialog(), w->keepAbove(), w->isDeleted(), w->isMinimized());
 }
 
 bool SlideBackEffect::intersects(EffectWindow *windowUnder, const QRect &windowOverGeometry)
@@ -329,14 +298,20 @@ QList<EffectWindow *> SlideBackEffect::usableWindows(const QList<EffectWindow *>
 
 QRect SlideBackEffect::getModalGroupGeometry(EffectWindow *w)
 {
-    QRect modalGroupGeometry = w->frameGeometry().toRect();
-    if (w->isModal()) {
-        const auto mainWindows = w->mainWindows();
-        for (EffectWindow *modalWindow : mainWindows) {
-            modalGroupGeometry = modalGroupGeometry.united(getModalGroupGeometry(modalWindow));
+    QRect group;
+    QList<EffectWindow *> pending{w};
+    QSet<EffectWindow *> seen;
+    while (!pending.isEmpty()) {
+        auto *window = pending.takeLast();
+        if (!seen.contains(window)) {
+            seen.insert(window);
+            group = group.united(window->frameGeometry().toRect());
+            if (window->isModal()) {
+                pending.append(window->mainWindows());
+            }
         }
     }
-    return modalGroupGeometry;
+    return group;
 }
 
 bool SlideBackEffect::isActive() const

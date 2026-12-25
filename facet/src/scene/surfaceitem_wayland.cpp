@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "scene/surfaceitem_wayland.h"
@@ -18,6 +19,9 @@
 #if KWIN_BUILD_X11
 #include "x11window.h"
 #endif
+
+#include "facet/tree.h"
+#include <QVarLengthArray>
 
 namespace KWin
 {
@@ -140,14 +144,11 @@ void SurfaceItemWayland::handleChildSubSurfacesChanged()
     const QList<SubSurfaceInterface *> below = m_surface->below();
     const QList<SubSurfaceInterface *> above = m_surface->above();
 
-    for (int i = 0; i < below.count(); ++i) {
-        SurfaceItemWayland *subsurfaceItem = getOrCreateSubSurfaceItem(below[i]);
-        subsurfaceItem->setZ(i - below.count());
-    }
-
-    for (int i = 0; i < above.count(); ++i) {
-        SurfaceItemWayland *subsurfaceItem = getOrCreateSubSurfaceItem(above[i]);
-        subsurfaceItem->setZ(i);
+    int z = -below.size();
+    for (const auto *list : {&below, &above}) {
+        for (auto child : *list) {
+            getOrCreateSubSurfaceItem(child)->setZ(z++);
+        }
     }
 }
 
@@ -248,28 +249,14 @@ SceneView *SurfaceItemWayland::primaryView() const
     if (rect().isEmpty()) {
         return nullptr;
     }
-    uint64_t currentPixels = 0;
-    SceneView *current = nullptr;
-    const auto views = scene()->sceneViews();
-    for (SceneView *view : views | std::views::filter(&SceneView::backendOutput)) {
-        const Rect local = view->mapToDeviceCoordinates(mapToView(rect(), view)).rounded() & view->deviceRect();
-        if (local.isEmpty()) {
-            continue;
-        }
-        if (!current) {
-            current = view;
-            continue;
-        }
-        const uint64_t pixels = local.width() * local.height();
-        if (pixels < currentPixels) {
-            continue;
-        }
-        if (pixels > currentPixels || view->refreshRate() > current->refreshRate()) {
-            current = view;
-            currentPixels = pixels;
-        }
+    QVarLengthArray<Facet::Display, 4> displays;
+    QVarLengthArray<SceneView *, 4> views;
+    for (SceneView *view : scene()->sceneViews() | std::views::filter(&SceneView::backendOutput)) {
+        displays.push_back({{view->viewport(), view->scale(), view->renderOffset()}, view->refreshRate()});
+        views.push_back(view);
     }
-    return current;
+    const auto index = Facet::facet_item_primary(Facet::tree, this, rect(), displays.constData(), displays.size());
+    return index < size_t(views.size()) ? views[index] : nullptr;
 }
 
 void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanoseconds timestamp)
