@@ -55,7 +55,7 @@ tests/vm/update_test.py                    # update across several days, then go
 tests/vm/bundle_test.py                    # add and remove software sets, with and without a network
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard
 tests/vm/powercut_test.py                  # cut the power at random moments; the boot menu must survive
-tests/vm/sleep_test.py                     # fall asleep and wake up, also by closing the lid
+tests/vm/sleep_test.py                     # fall asleep and wake up, also by closing the lid; brightness
 tests/vm/room_test.py                      # make room on a full disk, with power cuts, and install next to that system
 tests/vm/dev_test.py                       # Development: the first steps with every language and tool
 tests/vm/console_test.py                   # Gaming and console mode: Steam's own window, changing over and back

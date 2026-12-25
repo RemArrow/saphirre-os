@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The bytes that Qt makes of a `QVariantMap`. KDE's programs send these to helpers with root's rights, and expect them
+//! back. Only simple values are read: nobody may send us anything to unpack that we don't need.
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Yes(bool),
+    Number(i32),
+    Text(String),
+}
+
+pub type Map = BTreeMap<String, Value>;
+
+const NOTHING: u32 = u32::MAX;
+const YES: u32 = 1;
+const NUMBER: u32 = 2;
+const TEXT: u32 = 10;
+const BYTES: u32 = 12;
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (now, later) = self.0.split_at_checked(count)?;
+        self.0 = later;
+        Some(now)
+    }
+
+    fn number(&mut self) -> Option<u32> { Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?)) }
+
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let count = self.number()?;
+        self.take(if count == NOTHING { 0 } else { count.try_into().ok()? })
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let (letters, rest) = self.bytes()?.as_chunks::<2>();
+        let letters: Vec<u16> = letters.iter().map(|l| u16::from_be_bytes(*l)).collect();
+        String::from_utf16(&letters).ok().filter(|_| rest.is_empty())
+    }
+
+    fn value(&mut self) -> Option<Value> {
+        let kind = self.number()?;
+        // Whether it is null. The value follows anyway.
+        self.take(1)?;
+        Some(match kind {
+            YES => Value::Yes(self.take(1)? != [0]),
+            NUMBER => Value::Number(self.number()?.cast_signed()),
+            TEXT => Value::Text(self.text()?),
+            BYTES => Value::Text(str::from_utf8(self.bytes()?).ok()?.into()),
+            _ => return None,
+        })
+    }
+}
+
+/// Nothing if anything about it is odd.
+pub fn read(bytes: &[u8]) -> Option<Map> {
+    let mut from = Reader(bytes);
+    let count = from.number()?;
+    let map = (0..count).map(|_| Some((from.text()?, from.value()?))).collect::<Option<Map>>()?;
+    from.0.is_empty().then_some(map)
+}
+
+pub fn write_text(to: &mut Vec<u8>, text: Option<&str>) {
+    let Some(text) = text else { return to.extend(NOTHING.to_be_bytes()) };
+    let letters: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    to.extend((letters.len() as u32).to_be_bytes());
+    to.extend(letters);
+}
+
+pub fn write(to: &mut Vec<u8>, map: &Map) {
+    to.extend((map.len() as u32).to_be_bytes());
+    for (name, value) in map {
+        write_text(to, Some(name));
+        let kind = match value {
+            Value::Yes(_) => YES,
+            Value::Number(_) => NUMBER,
+            Value::Text(_) => TEXT,
+        };
+        to.extend(kind.to_be_bytes());
+        to.push(0);
+        match value {
+            Value::Yes(yes) => to.push(u8::from(*yes)),
+            Value::Number(number) => to.extend(number.to_be_bytes()),
+            Value::Text(text) => write_text(to, Some(text)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_and_back() {
+        let map = Map::from([("a".into(), Value::Number(-7)), ("ü".into(), Value::Text("grün 🔋".into())), ("z".into(), Value::Yes(true))]);
+        let mut bytes = Vec::new();
+        write(&mut bytes, &map);
+        assert_eq!(read(&bytes), Some(map));
+        // Never more or less than it says.
+        for end in 0..bytes.len() {
+            assert_eq!(read(&bytes[..end]), None);
+        }
+        bytes.push(0);
+        assert_eq!(read(&bytes), None);
+    }
+
+    #[test]
+    fn as_qt_writes_it() {
+        let bytes = b"\0\0\0\x01\0\0\0\x02\0a\0\0\0\x02\0\0\0\x01\0";
+        assert_eq!(read(bytes), Some(Map::from([("a".into(), Value::Number(256))])));
+        assert_eq!(read(b"\0\0\0\0"), Some(Map::new()));
+        // A picture, and a number of values that can't be.
+        assert_eq!(read(b"\0\0\0\x01\0\0\0\x02\0a\0\0\x10\x06\0"), None);
+        assert_eq!(read(b"\xff\xff\xff\xfe"), None);
+    }
+}

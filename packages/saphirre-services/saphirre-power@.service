@@ -1,0 +1,29 @@
+[Unit]
+Description=Power settings that need root's rights (%i)
+
+[Service]
+Type=dbus
+BusName=org.kde.powerdevil.%i
+ExecStart=/usr/lib/saphirre/power-helper %i
+# It is root, but it only needs the bus and a few files below /sys.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+PrivateDevices=yes
+PrivateTmp=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

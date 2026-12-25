@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fall asleep and wake up, the way laptops do all day: from the menu, by closing the lid, and in both kinds of sleep.
+And set the brightness.
 
   tests/vm/sleep_test.py [--keep]     --keep leaves the disk for another look (out/vm-disks/sleep.qcow2)
 
@@ -34,8 +35,8 @@ def main():
     disk.unlink(missing_ok=True)
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", str(args["disks"][0]), "-F", "qcow2", str(disk)], check=True)
     efi_vars.write_bytes(args["vars_file"].read_bytes())
-    tools = Path(tempfile.mkdtemp(prefix="saphirre-lid-"))
-    subprocess.run(["gcc", "-O2", "-Wall", "-static", "-o", str(tools / "lid"), str(HERE / "lid.c")], check=True)
+    tools = Path(tempfile.mkdtemp(prefix="saphirre-laptop-"))
+    subprocess.run(["gcc", "-O2", "-Wall", "-static", "-o", str(tools / "laptop"), str(HERE / "laptop.c")], check=True)
     with VM(**(args | {"disks": [disk], "vars_file": efi_vars}), sleep=True) as vm:
         boot_installed(vm, "uefi")
         shot = lambda what: vm.shot(SHOTS / f"{NAME}-{what}.png")
@@ -55,8 +56,8 @@ def main():
         vm.run(f"""install -d -o {USER} -g {USER} /home/{USER}/.config
 printf '[AC][SuspendAndShutdown]\\nLidAction=1\\nInhibitLidActionWhenExternalMonitorPresent=false\\n' > /home/{USER}/.config/powerdevilrc
 chown {USER}: /home/{USER}/.config/powerdevilrc
-curl -fsSo /run/lid {vm.serve(tools)}/lid; chmod 755 /run/lid; modprobe uinput
-systemd-run --quiet --unit=lid /run/lid; sleep 1; systemctl restart upower""")
+curl -fsSo /run/laptop {vm.serve(tools)}/laptop; chmod 755 /run/laptop; modprobe -a uinput uleds
+systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower""")
         has_lid = "busctl get-property org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower LidIsPresent"
         assert vm.run(has_lid) == "b true", "nobody sees the lid"
 
@@ -75,6 +76,14 @@ systemd-run --quiet --unit=lid /run/lid; sleep 1; systemctl restart upower""")
         assert all(len(line.split()) == 2 for line in running.splitlines()), running
         # Sound has to go on while the computer is busy.
         assert vm.run("ps -L -o cls= -p $(pgrep -x pipewire | head -1) | grep -c 'FF\\|RR'") != "0", "sound has no priority"
+        # As KDE's power service does it: through polkit to our helper, which root starts and which may do nothing else.
+        words = "0 0 0 1 0 0 0 20 " + " ".join(f"0 {ord(c)}" for c in "brightness") + " 0 0 0 2 0 0 0 0 120"
+        user("systemd-run --user --quiet --wait --collect busctl call org.kde.powerdevil.backlighthelper / org.kde.kf6auth performAction 'saya{sv}aya{sh}' "
+             f"org.kde.powerdevil.backlighthelper.setbrightness 0 0 {len(words.split())} {words} 0")
+        lamp = vm.run("cat /sys/class/leds/lcd-backlight/brightness; readlink /proc/$(systemctl show -P MainPID saphirre-power@backlighthelper)/exe", check=False)
+        if lamp.split() != ["120", "/usr/lib/saphirre/power-helper"]:
+            print(vm.run("journalctl -b --no-pager -n 60", 30, check=False))
+            raise AssertionError(f"the brightness and who set it: {lamp}")
         kinds = vm.run("cat /sys/power/mem_sleep").replace("[", "").replace("]", "").split()
         assert {"s2idle", "deep"} <= set(kinds), kinds
         slept = 0
@@ -143,10 +152,13 @@ systemd-run --quiet --unit=lid /run/lid; sleep 1; systemctl restart upower""")
 
         sleep("deep", "deep", "systemctl suspend")
         sleep("light", "s2idle", "systemctl suspend")
-        sleep("lid", "deep", "systemctl kill -s USR1 lid", lambda: vm.run("systemctl kill -s USR2 lid", 60))
-        sleep("lid light", "s2idle", "systemctl kill -s USR1 lid", lambda: vm.run("systemctl kill -s USR2 lid", 60))
+        sleep("lid", "deep", "systemctl kill -s USR1 laptop", lambda: vm.run("systemctl kill -s USR2 laptop", 60))
+        sleep("lid light", "s2idle", "systemctl kill -s USR1 laptop", lambda: vm.run("systemctl kill -s USR2 laptop", 60))
         for again in range(3):
             sleep(f"again {again + 1}", "deep", "systemctl suspend")
+        counted = int(vm.run("journalctl -b -o cat -u saphirre-power@wakeupsourcehelper | grep -c ^Started"))
+        # It stays for ten seconds, so one can be enough for two times.
+        assert slept / 2 <= counted <= slept, f"KDE's power service started our helper {counted} times for {slept} times of sleep"
         failed = vm.run("systemctl --failed --no-legend --plain | awk '{print $1}'; coredumpctl --no-legend 2>/dev/null | tail -5", check=False)
         assert not failed, failed
         print(vm.run("journalctl -b -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25", 30, check=False))

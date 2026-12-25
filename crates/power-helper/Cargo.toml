@@ -1,0 +1,18 @@
+[package]
+name = "saphirre-power-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sets the brightness and the charge limit of the battery for KDE's power service, which may not do that itself"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+event-listener.workspace = true
+futures-lite.workspace = true
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

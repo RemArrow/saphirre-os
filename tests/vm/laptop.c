@@ -1,6 +1,8 @@
-/* A pretend laptop lid for sleep_test.py: "lid" makes it, SIGUSR1 closes it, SIGUSR2 opens it. */
+/* What virtual machines lack, for sleep_test.py: a lid, which SIGUSR1 closes and SIGUSR2 opens, and a lamp behind the
+   screen. Both are there as long as this runs. */
 #include <fcntl.h>
 #include <linux/uinput.h>
+#include <linux/uleds.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -12,6 +14,10 @@ int main(void) {
   int fd = open("/dev/uinput", O_WRONLY);
   if (fd < 0 || ioctl(fd, UI_SET_EVBIT, EV_SW) || ioctl(fd, UI_SET_SWBIT, SW_LID) || ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE))
     return 1;
+  struct uleds_user_dev lamp = {.name = "lcd-backlight", .max_brightness = 200};
+  int light = open("/dev/uleds", O_RDWR);
+  if (light < 0 || write(light, &lamp, sizeof lamp) != sizeof lamp)
+    return 3;
   sigset_t signals;
   sigemptyset(&signals);
   sigaddset(&signals, SIGUSR1);

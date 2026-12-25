@@ -22,3 +22,11 @@ install -Dm644 "$here/system.kdeglobals" "$dest/etc/xdg/system.kdeglobals"
 install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
 mkdir -p "$dest/usr/local/share/dbus-1/services"
 printf '[D-BUS Service]\nName=org.kde.Shutdown\nExec=/usr/lib/saphirre/shutdown\n' > "$dest/usr/local/share/dbus-1/services/org.kde.Shutdown.service"
+# The system's bus starts these, as root. One program for all of KDE's power helpers.
+install -Dm755 "$programs/saphirre-power-helper" "$dest/usr/lib/saphirre/power-helper"
+install -Dm644 "$here/saphirre-power@.service" "$dest/usr/lib/systemd/system/saphirre-power@.service"
+mkdir -p "$dest/usr/local/share/dbus-1/system-services"
+for helper in backlighthelper chargethresholdhelper discretegpuhelper wakeupsourcehelper; do
+  printf '[D-BUS Service]\nName=org.kde.powerdevil.%s\nExec=/usr/lib/saphirre/power-helper %s\nUser=root\nSystemdService=saphirre-power@%s.service\n' $helper $helper $helper \
+    > "$dest/usr/local/share/dbus-1/system-services/org.kde.powerdevil.$helper.service"
+done
