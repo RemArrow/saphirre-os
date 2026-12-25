@@ -341,8 +341,19 @@ async fn work(bus: &Connection, replace: bool, remain: bool) -> Result<()> {
             }
         };
         future::or(complete, async { _ = Timer::after(PATIENCE).await }).await;
-        // These were there from the start, as far as others know.
-        state.lock().tree.news();
+        {
+            let mut shared = state.lock();
+            let (tree, parts) = (&mut shared.tree, &mut daemon.parts.borrow_mut());
+            // So that there is a value for whoever asks without waiting.
+            tree.first = true;
+            measure(parts, tree);
+            tree.first = false;
+            // And nothing to compare the next numbers with, which may come much later.
+            measure(parts, tree);
+            // These were there from the start, as far as others know.
+            tree.news();
+            tree.frame();
+        }
         let alone = state.alone.listen();
         let lost = own(bus, replace).await?;
         let desktop = async {

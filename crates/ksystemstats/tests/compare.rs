@@ -288,6 +288,10 @@ fn known(path: &str, theirs: &mut Info, ours: &mut Info) {
     if path.starts_with("network/") && path.ends_with("/totalUpload") && ours.0.ends_with(&theirs.0) {
         theirs.0.clone_from(&ours.0);
     }
+    // KDE's learns these limits when it measures for the first time, ours at its start.
+    if path.starts_with("memory/physical/") && theirs.6 == 0. || path.starts_with("disk/") && (path.ends_with("/used") || path.ends_with("/free")) {
+        theirs.6 = ours.6;
+    }
     // The texts of memory, processor and disks are mixed up. `everything` counts them.
     if path.starts_with("pressure/") {
         theirs.2.clear();
@@ -463,14 +467,37 @@ fn tolerance(path: &str, value: f64) -> f64 {
     }
 }
 
+/// Nobody has asked yet. KDE's says 0 to most questions then, and ours what it measured at its start.
+fn early(path: &str, theirs: Option<&OwnedValue>, ours: Option<&OwnedValue>) -> bool {
+    let zero = theirs.and_then(number) == Some(0.);
+    let started = path == "os/system/uptime" && theirs.and_then(number).zip(ours.and_then(number)).is_some_and(|(a, b)| (a - b).abs() < 20.);
+    zero || started || path.starts_with("disk/")
+}
+
+/// A chip that has the file, but gives an error for it. KDE's then says whatever was in memory.
+fn unreadable(path: &str) -> bool {
+    let mut parts = path.split('/').skip(1);
+    let (Some(chip), Some(sensor)) = (parts.next(), parts.next()) else { return false };
+    let Ok(all) = std::fs::read_dir("/sys/class/hwmon") else { return false };
+    all.flatten().any(|d| {
+        std::fs::read_to_string(d.path().join("name")).is_ok_and(|n| chip.split('-').next() == Some(n.trim())) && {
+            let file = d.path().join(format!("{sensor}_input"));
+            file.exists() && std::fs::read_to_string(file).is_err()
+        }
+    })
+}
+
 /// Not the same on purpose, or wrong in KDE's. The computers have reasons for all of these.
 fn excused(path: &str, theirs: Option<&OwnedValue>, computer: &Computer) -> bool {
     // Files on encrypted and other raw volumes count twice in KDE's.
     let raw = || computer.0[0].1[0].objects().values().any(|o| o.contains_key("org.freedesktop.UDisks2.Encrypted") || o.values().any(|p| matches!(p.get("IdUsage"), Some(Value::Str(u)) if *u == "raid")));
     // It only knows the signal of a network that has the name of the connection.
     path.starts_with("disk/all/") && raw()
-        // KDE's has no value for these until somebody has asked, or never.
-        || theirs.is_none() && (path.ends_with("/video") || path.starts_with("gpu/"))
+        || path.ends_with("/signal") && theirs.and_then(number) == Some(0.)
+        // Nothing yet, or never. Ours knows it already.
+        || theirs.is_none()
+        // The counters of a device that isn't there.
+        || path.starts_with("network/") && path.contains("/total") && !std::path::Path::new("/sys/class/net").join(path.split('/').nth(1).unwrap_or_default()).exists()
 }
 
 fn compare_values(theirs: &Values, ours: &Values, computer: &Computer) -> Vec<String> {
@@ -484,7 +511,7 @@ fn compare_values(theirs: &Values, ours: &Values, computer: &Computer) -> Vec<St
             },
             _ => false,
         };
-        if !same && !excused(path, a, computer) {
+        if !same && !excused(path, a, computer) && !(b.is_none() && path.starts_with("lmsensors/") && unreadable(path)) {
             out.push(format!("{path} is {a:?}, ours {b:?}"));
         }
     }
@@ -504,7 +531,14 @@ fn numbers() -> Result<()> {
         })?;
         let sensors: Vec<&str> = sensors.keys().map(|k| &**k).collect();
         // Before anybody wants anything. Then it starts to look.
-        let mut wrong = compare_values(&values(buses[0], &sensors)?, &values(buses[1], &sensors)?, &computer);
+        let (mut theirs, mut ours) = (values(buses[0], &sensors)?, values(buses[1], &sensors)?);
+        for path in &sensors {
+            if early(path, theirs.get(*path), ours.get(*path)) {
+                theirs.remove(*path);
+                ours.remove(*path);
+            }
+        }
+        let mut wrong = compare_values(&theirs, &ours, &computer);
         wrong.iter_mut().for_each(|w| w.insert_str(0, "at first, "));
         for bus in buses {
             subscribe(bus, &sensors)?;
@@ -726,7 +760,8 @@ fn clients() -> Result<()> {
         thread::sleep(Duration::from_millis(2300));
         let heard = ear.values();
         told.push(format!("subscribed: {:?}, several: {}", heard.keys().collect::<Vec<_>>(), heard.values().all(|v| (3..=5).contains(&v.len()))));
-        told.push(format!("others hear {}", other.take().len()));
+        // News about sensors is for everybody. KDE's finds some of them late.
+        told.push(format!("others hear {:?}", other.take().iter().filter(|(member, _)| !matches!(&**member, "sensorAdded" | "sensorRemoved")).collect::<Vec<_>>()));
         unsubscribe(&first, &["cpu/all/usage"])?;
         ear.take();
         thread::sleep(Duration::from_millis(1100));

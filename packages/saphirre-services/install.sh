@@ -4,7 +4,7 @@
 # KDE's stay installed and untouched. Its units start ours instead, until this package is removed.
 set -euo pipefail
 dest="$1" programs="${2:-/work/target/release}"
-for name in knighttimed; do
+for name in knighttimed ksystemstats; do
   install -Dm755 "$programs/saphirre-$name" "$dest/usr/lib/saphirre/$name"
   mkdir -p "$dest/usr/lib/systemd/user/plasma-$name.service.d"
   printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/%s\n' "$name" > "$dest/usr/lib/systemd/user/plasma-$name.service.d/saphirre.conf"

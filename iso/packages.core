@@ -45,6 +45,16 @@ wireplumber
 power-profiles-daemon
 iio-sensor-proxy
 
+# Printers, fingerprint readers, Thunderbolt docks
+cups
+cups-pk-helper
+avahi
+ipp-usb
+print-manager
+fprintd
+bolt
+plasma-thunderbolt
+
 # Graphics
 mesa
 vulkan-intel

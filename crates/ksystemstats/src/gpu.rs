@@ -71,7 +71,7 @@ struct Counters {
 
 impl Counters {
     fn update(&mut self, tree: &mut Tree, c: &Common) {
-        if !tree.wanted(&[c.usage, c.core, self.video]) {
+        if !tree.subscribed(&[c.usage, c.core, self.video]) {
             self.helper = None;
             return;
         }
@@ -259,7 +259,7 @@ impl Nvidia {
                 }
             }
         }
-        if !cards.iter().any(|Card { common: c, .. }| tree.wanted(&[c.usage, c.used, c.core, c.memory, c.temperature, c.power])) {
+        if !cards.iter().any(|Card { common: c, .. }| tree.subscribed(&[c.usage, c.used, c.core, c.memory, c.temperature, c.power])) {
             self.monitor = None;
             return;
         }

@@ -353,6 +353,48 @@ static void trees(int rounds)
                 if (count > 25) {
                     break;
                 }
+                if (plain && roll(6) == 0) {
+                    // A video player: a film on black that fills the screen, or a window with round corners.
+                    const bool full = roll(2), round = roll(2), inside = roll(3), title = roll(3) == 0;
+                    const RectF window = full ? RectF(-1000, -1000, 5000, 4000) : RectF(number(-50, 200), number(-50, 200), 800, 600);
+                    const RectF film = inside ? RectF(window.width() / 4, window.height() / 4, window.width() / 2, window.height() / 2) : RectF(QPointF(), window.size());
+                    const BorderRadius radius(1 + roll(30));
+                    const auto start = moment;
+                    both([&](auto &w) {
+                        moment = start;
+                        w.add(0, 0);
+                        w.add(3, count);
+                        w.add(3, count);
+                        w.items[count]->setPosition(window.topLeft());
+                        w.items[count]->setSize(window.size());
+                        if (round) {
+                            w.items[count]->setBorderRadius(radius);
+                        }
+                        w.items[count + 1]->setObjectName(u"black");
+                        w.items[count + 1]->setSize(window.size());
+                        w.items[count + 2]->setPosition(film.topLeft());
+                        w.items[count + 2]->setSize(film.size());
+                        for (int n = 1; n < 3; ++n) {
+                            auto surface = w.surface(count + n);
+                            surface->solid = true;
+                            surface->dma = n == 2;
+                            surface->m_bufferSourceBox = RectF(0, 0, 1920, 1080);
+                            surface->m_bufferSize = QSize(1920, 1080);
+                            surface->m_destinationSize = surface->size();
+                        }
+                        // Smooth enough for a layer of its own.
+                        for (int n = 0; n < 130; ++n) {
+                            moment += 16ms;
+                            w.surface(count + 2)->addDamage(Region(Rect(0, 0, 1920, 1080)));
+                        }
+                        if (title) {
+                            w.add(3, count);
+                            w.items[count + 3]->setSize(QSizeF(window.width(), 30));
+                            w.surface(count + 3)->solid = false;
+                        }
+                    });
+                    break;
+                }
                 const int kind = roll(5);
                 const QPointF position(number(-200, 900), number(-200, 700));
                 const QSizeF size = roll(9) ? QSizeF(number(0, 1200), number(0, 900)) : QSizeF(3000, 2000);

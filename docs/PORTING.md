@@ -25,3 +25,21 @@ Same results as the original, bit for bit, also where the original is odd. If yo
 
 ## Style
 Like the code that is there: short, plain names, comments that say why. No abbreviations in comments, no em dashes. One struct or function per idea. Fewer lines are better than more.
+
+# Porting one of KDE's background services
+
+These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. What they share is in `crates/kde`: settings files, translations, the clock, and tools for tests.
+
+## How
+1. Read the service's source for the version we ship, its D-Bus description, and who calls it. The same name, paths, interfaces, types and signals have to come out.
+2. Write `crates/NAME`, program `saphirre-NAME`. Texts come from KDE's own translation files with `saphirre-kde`'s `text`; we don't make new ones.
+3. KDE's package stays installed: it has the translations, the D-Bus description and often helper programs. `packages/saphirre-services/install.sh` adds one line that makes KDE's unit start ours. Removing our package brings KDE's back.
+
+## Checks, all of them
+- Unit tests, clippy, and `tests/services/compare.sh NAME`. It starts KDE's program and ours in the finished system on private buses and compares every answer and signal. `saphirre-kde`'s `testing` has a bus, a clock, and pretend versions of services like NetworkManager, UDisks2 and UPower that can be filled at random.
+- Every difference on purpose is in the comparison, in a function like `known` or `excused`, with the reason. Everything else is a mistake of ours.
+- Plant mistakes and see that the comparison finds them.
+- Memory and time: ours has to need less.
+- `tests/vm/console_test.py` checks after a login that ours answers. Add the name there.
+
+Being faithful means what programs and people see. Leaving out a mistake of KDE's is fine if nobody can depend on it, for example a value from memory that was never set.

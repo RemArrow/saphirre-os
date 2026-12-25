@@ -28,6 +28,8 @@ struct Link {
     counters: String,
     /// Where the strength of the signal comes from.
     access_point: Option<String>,
+    /// In percent, when the rest was read.
+    signal: i32,
     texts: Texts,
 }
 
@@ -71,6 +73,7 @@ impl Device {
             id, name: title(name), short: short("for", name, brief), prefix: true, unit, rest: (!id.starts_with("total")).then_some(Value::Int(0)), ..New::default()
         })));
         let texts = texts.try_into().expect("as many as there are texts");
+        tree.set(signal, Value::Int(link.signal));
         let device = Self { link, object, texts, signal, traffic, before: None };
         device.show(tree);
         device
@@ -137,7 +140,8 @@ fn links(all: &Objects) -> Vec<Link> {
         let interface = text(device, "Interface");
         let counters = Some(text(device, "IpInterface")).filter(|i| !i.is_empty()).unwrap_or_else(|| interface.clone());
         let access_point = object.get(&format!("{SERVICE}.Device.Wireless")).and_then(|w| path(w, "ActiveAccessPoint"));
-        Some(Link { interface, counters, access_point, texts: [network, a, b, c, d, e, f, g, h, i, j] })
+        let signal = get(access_point.clone(), "AccessPoint").map_or(0, |p| number(p, "Strength") as i32);
+        Some(Link { interface, counters, access_point, signal, texts: [network, a, b, c, d, e, f, g, h, i, j] })
     }).collect()
 }
 
@@ -148,7 +152,7 @@ fn plain_links() -> Vec<Link> {
         (e.path().join("device").exists() && line(e.path().join("operstate"))? == "up").then(|| {
             let mut texts = Texts::default();
             texts[0].clone_from(&interface);
-            Link { counters: interface.clone(), interface, access_point: None, texts }
+            Link { counters: interface.clone(), interface, access_point: None, signal: 0, texts }
         })
     }).collect()
 }

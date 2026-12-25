@@ -175,6 +175,8 @@ pub struct Tree {
     clients: BTreeMap<String, BTreeSet<String>>,
     /// Sensors that came (true) or went.
     news: Vec<(bool, String)>,
+    /// Everything is wanted, as long as it doesn't take a program.
+    pub first: bool,
 }
 
 impl Tree {
@@ -261,7 +263,9 @@ impl Tree {
         }
     }
 
-    pub fn wanted(&self, ids: &[Id]) -> bool { ids.iter().any(|&id| self.sensor(id).is_some_and(|s| s.wanted)) }
+    pub fn wanted(&self, ids: &[Id]) -> bool { self.first || self.subscribed(ids) }
+
+    pub fn subscribed(&self, ids: &[Id]) -> bool { ids.iter().any(|&id| self.sensor(id).is_some_and(|s| s.wanted)) }
 
     pub fn idle(&self) -> bool { !self.sensors.iter().flatten().any(|s| s.wanted) }
 
