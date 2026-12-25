@@ -6,21 +6,13 @@
 //! Start programs the way the desktop does: each as a service of its own, named after its entry in the menu.
 use anyhow::{Context, Result};
 use rustix::rand::{GetRandomFlags, getrandom};
-use saphirre_kde::config::Config;
-use saphirre_kde::mime::data_folders;
+use saphirre_kde::menu::{self, Entry};
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use zbus::Connection;
 use zbus::zvariant::{OwnedObjectPath, Value};
-
-/// An entry of the menu.
-struct Entry {
-    file: PathBuf,
-    /// Its path below the folder, with dashes, and without the ending.
-    id: String,
-}
 
 fn executable(name: &str) -> Option<PathBuf> {
     let can_run = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
@@ -35,28 +27,10 @@ fn program(line: &str) -> &str {
     word.unwrap_or_default().trim_matches('"')
 }
 
-fn entries(folder: &Path, before: &str, out: &mut Vec<Entry>) {
-    let mut all: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    all.sort();
-    for file in all {
-        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if let Some(id) = name.strip_suffix(".desktop") {
-            let id = format!("{before}{id}");
-            // The user's come before the system's.
-            if out.iter().all(|e| e.id != id) {
-                out.push(Entry { file, id });
-            }
-        } else if file.is_dir() {
-            entries(&file, &format!("{before}{name}-"), out);
-        }
-    }
-}
-
 /// The entry that starts this program. If several do, the one that is named after it.
 fn entry(command: &str) -> Option<Entry> {
     let name = command.rsplit('/').next()?;
-    let mut all = Vec::new();
-    data_folders().iter().for_each(|f| entries(&f.join("applications"), "", &mut all));
+    let mut all = menu::entries();
     let fits = |e: &Entry| {
         let Ok(text) = fs::read_to_string(&e.file) else { return false };
         let lines = text.lines().map(str::trim).skip_while(|l| *l != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('['));
@@ -82,9 +56,7 @@ pub async fn start(bus: &Connection, command: &[String], variables: &[(String, S
     let entry = entry(name);
     let mut about = name.clone();
     if let Some(e) = &entry {
-        let config = Config::at(&e.file.file_name().unwrap_or_default().to_string_lossy(), e.file.parent().unwrap_or(Path::new("/")).into(), Vec::new(), false);
-        let text = |key: &str| config.text("Desktop Entry", key).filter(|t| !t.is_empty());
-        about = [text("Name"), text("GenericName")].into_iter().flatten().collect::<Vec<_>>().join(" - ");
+        about = [e.text("Name"), e.text("GenericName")].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" - ");
     }
     let mut number = [0; 16];
     getrandom(&mut number, GetRandomFlags::empty())?;

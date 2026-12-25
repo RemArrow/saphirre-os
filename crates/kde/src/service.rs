@@ -51,6 +51,9 @@ impl Program {
     fn quit(&self) { process::exit(0) }
 }
 
+/// The part of systemd that looks after the session.
+pub const SYSTEMD: Place = ["org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"];
+
 /// Everything happens on the thread that waits for `work`.
 pub fn run<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     async_io::block_on(work)

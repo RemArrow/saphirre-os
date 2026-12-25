@@ -1091,6 +1091,7 @@ name = "saphirre-kde"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "async-io",
  "futures-lite",
  "rustix",
@@ -1133,6 +1134,20 @@ dependencies = [
  "event-listener",
  "futures-lite",
  "rustix",
+ "saphirre-kde",
+ "serde",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-modules"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "enumflags2",
+ "futures-lite",
  "saphirre-kde",
  "serde",
  "zbus",

@@ -7,7 +7,6 @@
 //! remembers how to start them, so that they come back after the next login.
 mod launch;
 mod listen;
-mod notify;
 
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
@@ -18,6 +17,7 @@ use futures_lite::{StreamExt, future};
 use listen::Doors;
 use rustix::process::{Resource, getrlimit};
 use saphirre_kde::config::Config;
+use saphirre_kde::notify::{self, Words};
 use saphirre_kde::service;
 use saphirre_kde::text::Texts;
 use saphirre_ksmserver::connection::{Connection, Said, save, talk};
@@ -217,6 +217,16 @@ impl Server {
         self.patience = Some(Instant::now() + Duration::from_secs(self.config.get("General", "clientShutdownTimeoutSecs", 15u32).into()));
     }
 
+    /// One of the desktop's own events. If a sound plays, what comes back says when it is over.
+    async fn tell_people(&self, name: &str, text: &str, stays: bool) -> Option<Receiver<()>> {
+        let event = notify::Event::new("plasma_workspace", name);
+        // The panel shows it, and may hang. Nobody has to wait for that.
+        if let Some(m) = event.message(Words { text: text.into(), stays, ..Words::default() }) && let Err(e) = service::tell(&self.bus, notify::PLACE, "Notify", &m).await {
+            eprintln!("nobody shows {text:?}: {e}");
+        }
+        event.sound()
+    }
+
     /// Remove something that a program left behind and nobody needs. That can't take long, and a logout waits for it.
     async fn run(&self, command: Vec<String>) {
         let Some((name, words)) = command.split_first() else { return };
@@ -291,7 +301,7 @@ impl Server {
             return;
         }
         let text = self.words.get("@info:status", "Session is exiting");
-        if let Some(over) = notify::event(&self.bus, "exitkde", &text, false).await {
+        if let Some(over) = self.tell_people("exitkde", &text, false).await {
             let events = self.events.clone();
             self.bus.executor().spawn(async move { if over.recv().await.is_ok() { let _ = events.send(Event::SoundOver).await; } }, "sound").detach();
             (self.sound, self.quiet) = (true, Some(Instant::now() + Duration::from_secs(5)));
@@ -338,7 +348,7 @@ impl Server {
         self.talking = None;
         let name = self.program(id).map(|p| p.program()).unwrap_or_default();
         let text = self.words.get("", "Logout canceled by '%1'").replace("%1", &name);
-        notify::event(&self.bus, "cancellogout", &text, false).await;
+        self.tell_people("cancellogout", &text, false).await;
         let mut old = Vec::new();
         for p in &mut self.programs {
             p.connection.cancelled();
@@ -584,7 +594,7 @@ impl Server {
         often.retain(|_, n| *n >= limit);
         for name in often.keys() {
             let text = self.words.get("@label notification; %1 is an executable name", "Unable to restore <application>%1</application> because it is broken and has exhausted the system's session restoration resources. Please report this to the app's developers.");
-            notify::event(&self.bus, "fatalerror", &plain(&text).replace("%1", name), false).await;
+            self.tell_people("fatalerror", &plain(&text).replace("%1", name), false).await;
         }
         for (_, command) in all.iter().filter(|(_, c)| !often.contains_key(&*c[0])) {
             if let Err(e) = launch::start(&self.bus, command, &self.variables).await {
@@ -608,7 +618,7 @@ impl Server {
         names.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let list = names.iter().take(3).map(|(name, n)| format!("{name}:{n}")).collect::<Vec<_>>().join(", ");
         let text = self.words.get("@label notification; %1 is a list of executables", "Unable to manage some apps because the system's session management resources are exhausted. Here are the top three consumers of session resources:\n%1");
-        notify::event(&self.bus, "fatalerror", &plain(&text).replace("%1", &list), true).await;
+        self.tell_people("fatalerror", &plain(&text).replace("%1", &list), true).await;
         true
     }
 

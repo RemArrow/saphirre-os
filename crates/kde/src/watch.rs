@@ -19,13 +19,19 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(files: &[PathBuf]) -> Result<Self> {
+    /// Notices when somebody has finished writing.
+    pub fn new(files: &[PathBuf]) -> Result<Self> { Self::with(files, inotify::WatchFlags::CLOSE_WRITE | inotify::WatchFlags::MOVED_TO) }
+
+    /// Nobody writes into a link. It is made anew.
+    pub fn links(files: &[PathBuf]) -> Result<Self> { Self::with(files, inotify::WatchFlags::CREATE | inotify::WatchFlags::DELETE | inotify::WatchFlags::MOVED_TO) }
+
+    fn with(files: &[PathBuf], what: inotify::WatchFlags) -> Result<Self> {
         let inotify = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
         let mut known = Vec::new();
         for file in files {
             if let (Some(folder), Some(name)) = (file.parent(), file.file_name()) {
                 fs::create_dir_all(folder)?;
-                known.push((inotify::add_watch(&inotify, folder, inotify::WatchFlags::CLOSE_WRITE | inotify::WatchFlags::MOVED_TO)?, name.to_owned()));
+                known.push((inotify::add_watch(&inotify, folder, what)?, name.to_owned()));
             }
         }
         Ok(Self { inotify: Async::new(inotify)?, files: known })

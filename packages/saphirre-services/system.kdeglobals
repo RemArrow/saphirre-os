@@ -1,0 +1,15 @@
+# These parts of KDE's kded6 run in /usr/lib/saphirre/modules.
+[Module-ktimezoned]
+autoload=false
+
+[Module-mprisservice]
+autoload=false
+
+[Module-oom_notifier]
+autoload=false
+
+[Module-plasma_session_shortcuts]
+autoload=false
+
+[Module-statusnotifierwatcher]
+autoload=false

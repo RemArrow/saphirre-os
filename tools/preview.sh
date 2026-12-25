@@ -8,9 +8,9 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -x "$WORK/core/usr/bin/kwin_wayland" ]] || die "build the ISO first"
 # Old programs with new files around them give puzzling results.
-bin="$WORK/target/release"; programs=(gmenudbusmenuproxy kaccess kactivitymanagerd knighttimed ksmserver ksystemstats polkit-agent polkit-window shutdown xembedsniproxy rice rices session)
+bin="$WORK/target/release"; programs=(gmenudbusmenuproxy kaccess kactivitymanagerd knighttimed ksmserver ksystemstats modules polkit-agent polkit-window shutdown xembedsniproxy rice rices session)
 oldest="$(ls -t "${programs[@]/#/$bin/saphirre-}" 2>/dev/null | tail -1)"
-if (($(ls "${programs[@]/#/$bin/saphirre-}" 2>/dev/null | wc -l) < ${#programs[@]})) || [[ -n "$(find "$ROOT/crates/kde" "$ROOT"/crates/{gmenudbusmenuproxy,kaccess,kactivitymanagerd,knighttimed,ksmserver,ksystemstats,polkit-agent,polkit-window,shutdown,xembedsniproxy} "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/crates/session" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
+if (($(ls "${programs[@]/#/$bin/saphirre-}" 2>/dev/null | wc -l) < ${#programs[@]})) || [[ -n "$(find "$ROOT/crates/kde" "$ROOT"/crates/{gmenudbusmenuproxy,kaccess,kactivitymanagerd,knighttimed,ksmserver,ksystemstats,modules,polkit-agent,polkit-window,shutdown,xembedsniproxy} "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/crates/session" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
   "$ROOT/tools/cargo.sh" build --release "${programs[@]/#/-psaphirre-}"
   touch "${programs[@]/#/$bin/saphirre-}"
 fi

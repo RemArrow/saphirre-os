@@ -11,6 +11,13 @@ for name in gmenudbusmenuproxy kaccess kactivitymanagerd knighttimed ksmserver k
 done
 # Only runs while somebody is asked for a password.
 install -Dm755 "$programs/saphirre-polkit-window" "$dest/usr/lib/saphirre/polkit-window"
+# Some of the modules in KDE's kded6. It leaves them out because of the second file.
+install -Dm755 "$programs/saphirre-modules" "$dest/usr/lib/saphirre/modules"
+here="$(dirname "${BASH_SOURCE[0]}")"
+install -Dm644 "$here/saphirre-modules.service" "$dest/usr/lib/systemd/user/saphirre-modules.service"
+mkdir -p "$dest/usr/lib/systemd/user/plasma-core.target.wants"
+ln -sfn ../saphirre-modules.service "$dest/usr/lib/systemd/user/plasma-core.target.wants/saphirre-modules.service"
+install -Dm644 "$here/system.kdeglobals" "$dest/etc/xdg/system.kdeglobals"
 # The bus starts this one at a logout. It looks in /usr/local/share before /usr/share, where KDE's is.
 install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
 mkdir -p "$dest/usr/local/share/dbus-1/services"

@@ -7,6 +7,7 @@ arch=(x86_64)
 url="https://github.com/RemArrow/saphirre-os"
 license=(GPL-3.0-or-later)
 depends=(gcc-libs glibc kactivitymanagerd kirigami knighttime knotifications ksystemstats kwindowsystem lm_sensors plasma-workspace polkit-kde-agent qt6-base qt6-declarative sqlite)
+backup=(etc/xdg/system.kdeglobals)
 optdepends=("geoclue: day and night by where the computer is")
 options=(!debug)
 

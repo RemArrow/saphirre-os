@@ -6,6 +6,7 @@
 
 //! KDE's settings files. The system's files give the defaults, the user's file overrides them, `[$i]` forbids that.
 //! Saving reads the user's file again and changes only what was set here, so nobody's changes get lost.
+use crate::text::languages;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -187,7 +188,13 @@ impl Config {
         self.now = map;
     }
 
-    pub fn text(&self, group: &str, key: &str) -> Option<String> { self.now.text(group, key) }
+    pub fn text(&self, group: &str, key: &str) -> Option<String> { self.now.text(group, &key.into()) }
+
+    /// For people to read: in their language, if the file has it.
+    pub fn translated(&self, group: &str, key: &str) -> Option<String> {
+        let one = |language: String| self.now.text(group, &Name { key: key.into(), language: language.into() });
+        languages().into_iter().find_map(one).or_else(|| self.text(group, key))
+    }
 
     /// All groups with something in them, without those inside others.
     pub fn groups(&self) -> Vec<String> {
@@ -217,7 +224,7 @@ impl Config {
 
     /// Like `set`, but writes nothing where the program would come to the same value anyway.
     pub fn set_unless<T: Value + PartialEq + Clone>(&mut self, group: &str, key: &str, value: &T, built_in: T) {
-        let default = self.defaults.text(group, key);
+        let default = self.defaults.text(group, &key.into());
         if self.get(group, key, default.as_deref().and_then(T::read).unwrap_or_else(|| built_in.clone())) == *value {
             return;
         }
@@ -355,8 +362,8 @@ impl Map {
         }
     }
 
-    fn text(&self, group: &str, key: &str) -> Option<String> {
-        let entry = self.groups.get(group)?.entries.get(&key.into())?;
+    fn text(&self, group: &str, key: &Name) -> Option<String> {
+        let entry = self.groups.get(group)?.entries.get(key)?;
         let text = String::from_utf8_lossy(entry.value.as_ref()?).into_owned();
         Some(if entry.expand { expand(&text, |v| env::var(v).ok()) } else { text })
     }
