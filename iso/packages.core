@@ -42,6 +42,7 @@ pipewire-alsa
 pipewire-pulse
 pipewire-jack
 wireplumber
+rtkit
 power-profiles-daemon
 thermald
 iio-sensor-proxy
