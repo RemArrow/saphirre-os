@@ -161,7 +161,7 @@ FocusScope {
                     id: cross
                     opacity: pick.containsMouse || hovered || activeFocus ? 1 : 0
                     icon.name: "window-close-symbolic"
-                    text: i18nd("plasma_applet_org.kde.plasma.taskmanager", "Close")
+                    text: i18ndc("plasma_shell_org.kde.plasma.desktop", "@action:button Close window", "Close")
                     display: PC3.AbstractButton.IconOnly
                     implicitWidth: Kirigami.Units.iconSizes.smallMedium
                     implicitHeight: implicitWidth

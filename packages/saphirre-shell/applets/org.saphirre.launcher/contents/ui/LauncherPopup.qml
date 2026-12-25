@@ -199,7 +199,7 @@ FocusScope {
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                 visible: popup.searching
                 icon.name: "edit-clear"
-                text: i18nd("libplasma6", "Clear")
+                text: i18ndc("kxmlgui6", "@action:button", "Clear")
                 display: PC3.AbstractButton.IconOnly
                 onClicked: { search.clear(); search.forceActiveFocus(); }
             }
@@ -331,7 +331,7 @@ FocusScope {
             width: parent.width - Kirigami.Units.gridUnit * 4
             visible: hits.count === 0 && !popup.launcher.results.querying
             iconName: "edit-none"
-            text: i18nd("plasma_applet_org.kde.plasma.kickoff", "No matches")
+            text: i18ndc("plasma_applet_org.kde.plasma.kickoff", "@info:status", "No matches")
         }
     }
 
@@ -371,11 +371,11 @@ FocusScope {
             spacing: Kirigami.Units.smallSpacing
             Repeater {
                 model: [
-                    { icon: "system-lock-screen-symbolic", name: i18nd("libkworkspace6", "Lock"), can: session.canLock, go: () => session.lock() },
-                    { icon: "system-suspend-symbolic", name: i18nd("libkworkspace6", "Sleep"), can: session.canSuspend, go: () => session.suspend() },
-                    { icon: "system-log-out-symbolic", name: i18nd("libkworkspace6", "Log Out"), can: session.canLogout, go: () => session.requestLogout() },
-                    { icon: "system-reboot-symbolic", name: i18nd("libkworkspace6", "Restart"), can: session.canReboot, go: () => session.requestReboot() },
-                    { icon: "system-shutdown-symbolic", name: i18nd("libkworkspace6", "Shut Down"), can: session.canShutdown, go: () => session.requestShutdown() },
+                    { icon: "system-lock-screen-symbolic", name: i18nd("libkicker", "Lock"), can: session.canLock, go: () => session.lock() },
+                    { icon: "system-suspend-symbolic", name: i18ndc("libkicker", "Suspend to RAM", "Sleep"), can: session.canSuspend, go: () => session.suspend() },
+                    { icon: "system-log-out-symbolic", name: i18nd("libkicker", "Log Out"), can: session.canLogout, go: () => session.requestLogout() },
+                    { icon: "system-reboot-symbolic", name: i18nd("libkicker", "Restart"), can: session.canReboot, go: () => session.requestReboot() },
+                    { icon: "system-shutdown-symbolic", name: i18nd("libkicker", "Shut Down"), can: session.canShutdown, go: () => session.requestShutdown() },
                 ]
                 PC3.ToolButton {
                     required property var modelData

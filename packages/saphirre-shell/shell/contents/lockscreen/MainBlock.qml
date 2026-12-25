@@ -13,6 +13,7 @@ import org.kde.plasma.components as PlasmaComponents3
 import org.kde.plasma.extras as PlasmaExtras
 import org.kde.kirigami as Kirigami
 import org.kde.kscreenlocker as ScreenLocker
+import org.kde.plasma.workspace.dbus as DBus
 
 import org.kde.breeze.components
 
@@ -31,6 +32,18 @@ LockPanel {
      * Login has been requested with the following username and password
      * If username field is visible, it will be taken from that, otherwise from the "name" property of the currentIndex
      */
+    // KDE only notices that there is no reader if fprintd says so within a moment. It takes longer to start, and then
+    // people without a reader, or without a finger that it knows, were told to use it.
+    property bool knowsFinger: false
+    function askForFinger() {
+        const ask = (path, iface, member, args, then) => DBus.SystemBus.asyncCall({
+            service: "net.reactivated.Fprint", path, iface: `net.reactivated.Fprint.${iface}`, member, arguments: args, signature: args.length ? "(s)" : "",
+        }, reply => then(reply.value), () => {});
+        ask("/net/reactivated/Fprint/Manager", "Manager", "GetDefaultDevice", [], reader =>
+            ask(String(reader), "Device", "ListEnrolledFingers", [new DBus.string("")], fingers => knowsFinger = fingers.length > 0));
+    }
+    Component.onCompleted: askForFinger()
+
     signal passwordResult(string password)
     signal wakeRequested()
 
@@ -150,7 +163,7 @@ LockPanel {
         required property int kind
         required property string label
 
-        visible: authenticator.authenticatorTypes & kind
+        visible: (authenticator.authenticatorTypes & kind) && (kind !== ScreenLocker.Authenticator.Fingerprint || sessionManager.knowsFinger)
         text: label
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
