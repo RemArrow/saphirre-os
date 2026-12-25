@@ -1,0 +1,22 @@
+[package]
+name = "saphirre-kde"
+description = "What KDE's background services have in common: settings files, their place on D-Bus, and the clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "system", "time"] }
+zbus.workspace = true
+
+[features]
+# Private buses and a pretend clock, to compare a service with the original.
+testing = []
+
+[[test]]
+name = "compare"
+required-features = ["testing"]

@@ -1,0 +1,15 @@
+# Maintainer: RemArrow
+pkgname=saphirre-services
+pkgver=0.1.0
+pkgrel=${SAPHIRRE_PKGREL:-1}
+pkgdesc="KDE's background services, ported to Rust"
+arch=(x86_64)
+url="https://github.com/RemArrow/saphirre-os"
+license=(GPL-3.0-or-later)
+depends=(gcc-libs glibc knighttime)
+optdepends=("geoclue: day and night by where the computer is")
+options=(!debug)
+
+package() {
+  bash "$startdir/install.sh" "$pkgdir"
+}

@@ -7,7 +7,7 @@ arch=(x86_64)
 url="https://github.com/RemArrow/saphirre-os"
 license=(GPL-3.0-or-later)
 depends=(aurorae breeze breeze-icons dbus gcc-libs kconfig kpipewire kwin libplasma plasma-desktop plasma-integration plasma-workspace
-  qt6-tools saphirre-branding union dolphin firefox kate konsole)
+  qt6-tools saphirre-branding saphirre-services union dolphin firefox kate konsole)
 optdepends=('plasma-login-manager: login screen in the same look')
 conflicts=(saphirre-desktop-defaults)
 replaces=(saphirre-desktop-defaults)

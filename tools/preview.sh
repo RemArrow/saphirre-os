@@ -8,10 +8,10 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -x "$WORK/core/usr/bin/kwin_wayland" ]] || die "build the ISO first"
 # Old programs with new files around them give puzzling results.
-bin="$WORK/target/release"; oldest="$(ls -t "$bin"/saphirre-{rice,rices,session} 2>/dev/null | tail -1)"
-if [[ ! -x "$bin/saphirre-rice" || ! -x "$bin/saphirre-rices" || ! -x "$bin/saphirre-session" || -n "$(find "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/crates/session" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
-  "$ROOT/tools/cargo.sh" build --release -p saphirre-rice -p saphirre-rices -p saphirre-session
-  touch "$bin"/saphirre-{rice,rices,session}
+bin="$WORK/target/release"; oldest="$(ls -t "$bin"/saphirre-{knighttimed,rice,rices,session} 2>/dev/null | tail -1)"
+if [[ ! -x "$bin/saphirre-rice" || ! -x "$bin/saphirre-rices" || ! -x "$bin/saphirre-session" || ! -x "$bin/saphirre-knighttimed" || -n "$(find "$ROOT/crates/kde" "$ROOT/crates/knighttimed" "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/crates/session" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
+  "$ROOT/tools/cargo.sh" build --release -p saphirre-knighttimed -p saphirre-rice -p saphirre-rices -p saphirre-session
+  touch "$bin"/saphirre-{knighttimed,rice,rices,session}
 fi
 script="$(realpath --relative-to="$ROOT" "${1:?which script?}")"; shift
 name="$(basename "$script")-$$"

@@ -1,0 +1,17 @@
+[package]
+name = "saphirre-knighttimed"
+description = "Tells the desktop when day and night begin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures-lite.workspace = true
+jiff.workspace = true
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

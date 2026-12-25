@@ -1,0 +1,9 @@
+// SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What KDE's background services have in common. The formats are KDE's, so that its programs work with ours.
+pub mod clock;
+pub mod config;
+pub mod service;
+#[cfg(feature = "testing")]
+pub mod testing;
