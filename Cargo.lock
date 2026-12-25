@@ -1163,6 +1163,7 @@ dependencies = [
  "async-io",
  "enumflags2",
  "futures-lite",
+ "jiff",
  "rustix",
  "saphirre-kde",
  "serde",

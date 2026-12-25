@@ -7,17 +7,77 @@
 //! to choose is in the `.notifyrc` file of each program.
 use crate::config::Config;
 use crate::mime::data_folders;
-use crate::service::Place;
+use crate::service::{self, Place};
+use anyhow::{Context, Result};
 use async_channel::Receiver;
+use futures_lite::{StreamExt, future};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::thread;
+use zbus::message::Type;
 use zbus::zvariant::Value;
+use zbus::{Connection, MatchRule, MessageStream, fdo};
 
 /// Who shows messages. What `message` gives is for its `Notify`.
 pub const PLACE: Place = ["org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications"];
 
 pub type Message = (String, u32, String, String, String, Vec<String>, HashMap<&'static str, Value<'static>>, i32);
+
+const CLICK: &str = "default";
+
+/// What became of a message
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// With what a program needs so that its window may come to the front
+    Click(Option<String>),
+    /// Which one, from 1
+    Button(usize, Option<String>),
+    /// Somebody has closed it, or it wasn't shown at all.
+    Closed,
+    /// Nobody shows messages any more, for example because the panel has crashed.
+    Gone,
+}
+
+/// Shows it, and waits until somebody closes it or clicks.
+pub async fn ask(bus: &Connection, event: &Event, words: Words) -> Result<Answer> {
+    let waits = words.click.is_some() || !words.buttons.is_empty();
+    let Some(message) = event.message(words) else { return Ok(Answer::Closed) };
+    let [name, path, interface] = PLACE;
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
+    let mut signals = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut endings = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, name), (2, "")]).await?;
+    let reply = service::ask(bus, PLACE, "Notify", &message).await.context("nobody shows messages")?;
+    let id: u32 = reply.body().deserialize()?;
+    if !waits {
+        return Ok(Answer::Closed);
+    }
+    let answer = async {
+        let mut token = None;
+        while let Some(Ok(signal)) = signals.next().await {
+            let (header, body) = (signal.header(), signal.body());
+            // After a restart, somebody else's message can have this number.
+            if header.sender() != reply.header().sender() {
+                continue;
+            }
+            match header.member().map(|m| m.as_str()) {
+                Some("ActivationToken") => token = body.deserialize().ok().filter(|(i, _)| *i == id).map(|(_, t): (u32, String)| t).or(token),
+                Some("ActionInvoked") => match body.deserialize::<(u32, &str)>() {
+                    Ok((i, CLICK)) if i == id => return Answer::Click(token),
+                    Ok((i, number)) if i == id && number.parse::<usize>().is_ok() => return Answer::Button(number.parse().unwrap_or_default(), token),
+                    _ => {}
+                },
+                Some("NotificationClosed") if body.deserialize::<(u32, u32)>().is_ok_and(|(i, _)| i == id) => return Answer::Closed,
+                _ => {}
+            }
+        }
+        Answer::Gone
+    };
+    let gone = async {
+        endings.next().await;
+        Answer::Gone
+    };
+    Ok(future::or(answer, gone).await)
+}
 
 /// What a message says, apart from what is in the file.
 #[derive(Default)]
@@ -29,6 +89,8 @@ pub struct Words {
     pub icon: String,
     /// Texts on buttons. The first one is number 1.
     pub buttons: Vec<String>,
+    /// What a click on the message itself does. Its text is for those who can't see the message.
+    pub click: Option<String>,
     /// Until somebody closes it.
     pub stays: bool,
 }
@@ -63,7 +125,8 @@ impl Event {
         let caption = first([self.text("Global", "Name"), self.text("Global", "Comment"), self.program.clone()]);
         let icon = if words.icon.is_empty() { first([self.own("IconName"), self.text("Global", "IconName"), self.program.clone()]) } else { words.icon };
         let title = if words.title.is_empty() { caption.clone() } else { words.title };
-        let buttons = (1..).zip(words.buttons).flat_map(|(n, text)| [n.to_string(), text]).collect();
+        let click = words.click.map(|text| [CLICK.into(), text]);
+        let buttons = click.into_iter().chain((1..).zip(words.buttons).map(|(n, text)| [n.to_string(), text])).flatten().collect();
         let mut hints = HashMap::from([("x-kde-appname", self.program.clone().into()), ("x-kde-eventId", self.name.clone().into())]);
         let urgency = [("Low", 0), ("Normal", 1), ("High", 1), ("Critical", 2)].iter().find(|(name, _)| *name == self.own("Urgency"));
         hints.extend(urgency.map(|(_, n)| ("urgency", Value::I32(*n))));

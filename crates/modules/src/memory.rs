@@ -4,16 +4,16 @@
 
 //! Says so when Linux had to end a program because there was no memory left, and offers to start it again.
 use anyhow::{Context, Result, bail};
-use futures_lite::{StreamExt, future, stream};
+use futures_lite::{StreamExt, stream};
 use saphirre_kde::config::{system_folders, user_folder};
-use saphirre_kde::notify::{self, Event, Words};
+use saphirre_kde::notify::{self, Answer, Event, Words};
 use saphirre_kde::text::Texts;
 use saphirre_kde::{menu, service};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use zbus::message::Type;
 use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, Message, MessageStream, fdo};
+use zbus::{Connection, MatchRule, Message, MessageStream};
 
 const NAME: &str = "oom_notifier";
 const AUTOSTART: &str = "@autostart.service";
@@ -117,41 +117,13 @@ async fn report(bus: Connection, unit: String) -> Result<()> {
         icon: victim.icon,
         buttons: victim.again.iter().map(|_| texts.get("@action", "Restart Application")).collect(),
         stays: true,
+        ..Words::default()
     };
     let event = Event::new(NAME, "catastrophe");
     event.sound();
-    let Some(message) = event.message(words) else { return Ok(()) };
-    let [name, path, interface] = notify::PLACE;
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
-    let mut signals = MessageStream::for_match_rule(rule, &bus, None).await?;
-    let mut endings = fdo::DBusProxy::new(&bus).await?.receive_name_owner_changed_with_args(&[(0, name), (2, "")]).await?;
-    let reply = service::ask(&bus, notify::PLACE, "Notify", &message).await.context("nobody shows messages")?;
-    let id: u32 = reply.body().deserialize()?;
-    let Some(again) = victim.again else { return Ok(()) };
-    let answer = async {
-        let mut token = None;
-        while let Some(Ok(signal)) = signals.next().await {
-            let (header, body) = (signal.header(), signal.body());
-            // After a restart, somebody else's message can have this number.
-            if header.sender() != reply.header().sender() {
-                continue;
-            }
-            match header.member().map(|m| m.as_str()) {
-                Some("ActivationToken") => token = body.deserialize().ok().filter(|(i, _)| *i == id).map(|(_, t): (u32, String)| t).or(token),
-                Some("ActionInvoked") if body.deserialize::<(u32, &str)>().is_ok_and(|a| a == (id, "1")) => return Some(token),
-                Some("NotificationClosed") if body.deserialize::<(u32, u32)>().is_ok_and(|(i, _)| i == id) => return None,
-                _ => {}
-            }
-        }
-        None
-    };
-    let gone = async {
-        endings.next().await;
-        None
-    };
-    match future::or(answer, gone).await {
-        Some(token) => start(&bus, again, token).await,
-        None => Ok(()),
+    match (notify::ask(&bus, &event, words).await?, victim.again) {
+        (Answer::Button(_, token), Some(again)) => start(&bus, again, token).await,
+        _ => Ok(()),
     }
 }
 
