@@ -96,6 +96,9 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     printf "[Daemon]\nTheme=saphirre\n" > $R/etc/plymouth/plymouthd.conf
     chroot $R systemctl preset-all
     ln -sfn ../run/systemd/resolve/stub-resolv.conf $R/etc/resolv.conf
+    # Names in the local network. Only IPv4: many devices have nothing else, and the wait for an answer takes seconds.
+    sed -i "s/^hosts: mymachines /&mdns4_minimal [NOTFOUND=return] /" $R/etc/nsswitch.conf
+    grep -q "^hosts:.*mdns4_minimal.*resolve" $R/etc/nsswitch.conf
     # Empty, not "uninitialized", which would start the systemd setup questions.
     : > $R/etc/machine-id
     echo saphirre > $R/etc/hostname

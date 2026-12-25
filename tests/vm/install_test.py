@@ -260,12 +260,24 @@ def vm_args(name):
 
 def check_printing(vm):
     """A printer in the network, made with the tool that CUPS brings along for this, has to work without being set up."""
-    vm.run("mkdir -p /tmp/paper; ippeveprinter -k -d /tmp/paper -f application/pdf,image/pwg-raster 'Office printer' > /tmp/printer.log 2>&1 &")
+    # CUPS calls everything that this computer announces "localhost", and the pretend printer only listens to its own name.
+    vm.run("mkdir -p /tmp/paper; ippeveprinter -n localhost -k -d /tmp/paper -f application/pdf,image/pwg-raster 'Office printer' > /tmp/printer.log 2>&1 &")
     vm.run("for i in $(seq 40); do lpstat -e 2>/dev/null | grep -q Office_printer && break; sleep 0.5; done; lpstat -e | grep Office_printer", 30)
     vm.run(f"runuser -u {USER} -- sh -c 'echo Hello paper | lp -d Office_printer'; for i in $(seq 60); do ls /tmp/paper/*.* 2>/dev/null | grep -q . && break; sleep 0.5; done", 45)
     paper = vm.run("sleep 1; ls -s /tmp/paper; tail -3 /tmp/printer.log; kill $(pgrep -x ippeveprinter)", check=False)
     assert ".pdf" in paper or ".ras" in paper or ".pwg" in paper, "nothing was printed: " + paper
     say(vm.name, "printed on a printer in the network")
+
+
+def check_names(vm):
+    """Other computers in the network are found by name, and this one keeps its own."""
+    ip = vm.run("ip -4 -o addr show scope global | awk '{ sub(/[/].*/, \"\", $4); print $4; exit }'")
+    vm.run(f"(avahi-publish -a -R office-printer.local {ip} > /dev/null 2>&1 &)")
+    found = vm.run("for i in $(seq 20); do getent ahostsv4 office-printer.local && break; sleep 0.5; done; kill $(pgrep -x avahi-publish)", 60, check=False)
+    assert ip in found, "a name in the network leads nowhere: " + found
+    # If something else answers for our name too, Avahi calls the computer facet-2.
+    name = vm.run("busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostName")
+    assert name == 's "facet"', "the computer has another name in the network: " + name
 
 
 def check_installed(name, args):
@@ -276,6 +288,7 @@ def check_installed(name, args):
         bad = check_system(vm, name)
         if name == "uefi":
             check_printing(vm)
+            check_names(vm)
         time.sleep(8)
         vm.shot(SHOTS / f"{name}-2-login.png")
         vm = snapshot_round_trip(args, vm, name)
