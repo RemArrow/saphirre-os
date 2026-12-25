@@ -1060,6 +1060,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-kaccess"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-io",
+ "saphirre-kde",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-kactivitymanagerd"
 version = "0.1.0"
 dependencies = [
@@ -1095,6 +1106,21 @@ dependencies = [
  "futures-lite",
  "jiff",
  "saphirre-kde",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-ksmserver"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "async-signal",
+ "futures-lite",
+ "rustix",
+ "saphirre-kde",
+ "serde",
  "zbus",
 ]
 
@@ -1177,6 +1203,18 @@ dependencies = [
  "anyhow",
  "rustix",
  "signal-hook",
+]
+
+[[package]]
+name = "saphirre-shutdown"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "saphirre-kde",
+ "zbus",
 ]
 
 [[package]]

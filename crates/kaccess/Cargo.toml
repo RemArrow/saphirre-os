@@ -1,0 +1,17 @@
+[package]
+name = "saphirre-kaccess"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Passes the beeps of old X11 programs on to the desktop, in place of KDE's kaccess"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+saphirre-kde.workspace = true
+x11rb = { workspace = true, features = ["xkb"] }
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

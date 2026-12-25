@@ -1,0 +1,18 @@
+[package]
+name = "saphirre-shutdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ends the session in order, before a logout, restart or shutdown, in place of KDE's plasma-shutdown"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+futures-lite.workspace = true
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

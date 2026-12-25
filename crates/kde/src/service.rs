@@ -3,14 +3,22 @@
 
 //! A program that exists once per session, with the interfaces that KDE's programs expect from each other.
 use anyhow::Result;
+use async_io::Timer;
 use futures_lite::future;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::process;
+use std::time::Duration;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
-use zbus::zvariant::OwnedValue;
-use zbus::{Connection, connection, interface};
+use zbus::message::Flags;
+use zbus::zvariant::{DynamicType, OwnedValue};
+use zbus::{Connection, Message, connection, interface};
 
 type Options = HashMap<String, OwnedValue>;
+/// Service, path and interface.
+pub type Place<'a> = [&'a str; 3];
+/// For answers that no person has to think about.
+const SOON: Duration = Duration::from_secs(25);
 
 struct Application;
 
@@ -60,6 +68,21 @@ pub async fn drive<T>(bus: &Connection, work: impl Future<Output = T>) -> T {
         }
     };
     future::or(work, messages).await
+}
+
+/// A program that hangs must not hold us up for good.
+pub async fn ask(bus: &Connection, [service, path, interface]: Place<'_>, method: &str, what: &(impl Serialize + DynamicType)) -> zbus::Result<Message> {
+    let late = async {
+        Timer::after(SOON).await;
+        Err(zbus::Error::Failure(format!("{service} doesn't answer")))
+    };
+    future::or(bus.call_method(Some(service), path, Some(interface), method, what), late).await
+}
+
+/// Without waiting for an answer, or for an error.
+pub async fn tell(bus: &Connection, [service, path, interface]: Place<'_>, method: &str, what: &(impl Serialize + DynamicType)) -> zbus::Result<()> {
+    let message = Message::method_call(path, method)?.destination(service)?.interface(interface)?.with_flags(Flags::NoReplyExpected)?.build(what)?;
+    bus.send(&message).await
 }
 
 /// Take the name, once everything can be called. False if the program is running already.

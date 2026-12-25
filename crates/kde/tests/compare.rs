@@ -87,6 +87,10 @@ fn files() -> Result<()> {
                 if r.below(3) == 0 {
                     kde("kwriteconfig6", &folder, group, key, &["--delete", ""])?;
                     config.delete(&inside, key);
+                } else if r.below(4) == 0 {
+                    let path = r.one(&["/root", "/root/$x y", "/rooted", "-c", "/etc/\u{fc}", "$HOME"]);
+                    kde("kwriteconfig6", &folder, group, key, &["--type", "path", "--", path])?;
+                    config.set_paths(&inside, key, &[path.into()]);
                 } else {
                     kde("kwriteconfig6", &folder, group, key, &[value])?;
                     config.set(&inside, key, &String::from(value));

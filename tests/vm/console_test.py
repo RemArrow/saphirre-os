@@ -74,6 +74,9 @@ def main():
             ("org.kde.xembedsniproxy", "/", "/usr/lib/saphirre/xembedsniproxy"),
             ("org.kde.gmenudbusmenuproxy", "/", "/usr/lib/saphirre/gmenudbusmenuproxy"),
             ("org.kde.polkit-kde-authentication-agent-1", "/", "/usr/lib/saphirre/polkit-agent"),
+            ("org.kde.ksmserver", "/KSMServer", "/usr/lib/saphirre/ksmserver"),
+            ("org.kde.kaccess", "/", "/usr/lib/saphirre/kaccess"),
+            ("org.kde.Shutdown", "/Shutdown", "/usr/lib/saphirre/shutdown"),  # started by this call
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
@@ -89,6 +92,10 @@ def main():
         until("an administrator", "[ \"$(cat /tmp/asked)\" = root ] && echo yes", 20)
         until("no window any more", "pgrep -f ^/usr/lib/saphirre/polkit-window >/dev/null || echo yes")
         say(NAME, "ok: asking for the password")
+        # Programs that take part in the session are there again after the next login. That needs X11's protocol.
+        user("systemd-run --user --quiet --collect env QT_QPA_PLATFORM=xcb dolphin")
+        server = f"{session} call org.kde.ksmserver /KSMServer org.kde.KSMServerInterface"
+        until("Dolphin to join the session", f"{server} saveCurrentSession >/dev/null; grep -q '^program.*dolphin' /home/{USER}/.config/ksmserverrc && echo yes")
 
         # What people do before Steam: Windows programs, and the tools that make games faster.
         vm.run("modprobe ntsync")  # loaded at every start from now on
@@ -130,6 +137,8 @@ def main():
         time.sleep(12)
         shot("5-desktop-again")
         assert vm.run(f"loginctl list-sessions --no-legend | grep -c ' {USER} .*seat0'") == "1", "logged in a second time"
+        units = session.replace("busctl", "systemctl")
+        until("Dolphin again", f"{units} list-units --no-legend 'app-org.kde.dolphin@*' | grep -q running && echo yes")
         say(NAME, "back on the desktop")
 
         # Without the graphics driver console mode can't work. People must not end up in front of a black screen.

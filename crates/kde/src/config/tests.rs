@@ -119,6 +119,22 @@ fn variables() {
 }
 
 #[test]
+fn paths() {
+    for (path, written) in [("/home/me", "$HOME"), ("/home/me/$x", "$HOME/$$x"), ("/home/men", "/home/men"), ("-c", "-c"), ("", ""), ("at /home/me", "at /home/me")] {
+        assert_eq!(below_home(path, "/home/me"), written);
+        assert_eq!(expand(written, |_| Some("/home/me".into())), path);
+    }
+    assert_eq!(below_home("/etc", ""), "/etc");
+}
+
+#[test]
+fn groups() {
+    let f = Folder::new("groups");
+    f.write("user/testrc", "none=1\n[B][C]\nx=1\n[A]\ny[$d]\n[B D]\nx=1\n[B]\nz=1\n[E]\n");
+    assert_eq!(f.open(false).groups(), ["B", "B D"]);
+}
+
+#[test]
 fn numbers() {
     assert_eq!([0., 13.405, -0.00001, 1e-10, 1e20, 100000.].map(|n: f64| n.text()), ["0", "13.405", "-1e-05", "1e-10", "1e+20", "100000"]);
     assert_eq!((<i32 as Value>::read(" 5 "), <i32 as Value>::read("5.0"), <u32 as Value>::read("-5")), (Some(5), None, None));

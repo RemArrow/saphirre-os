@@ -1,0 +1,21 @@
+[package]
+name = "saphirre-ksmserver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Knows the programs of the session, and brings them back after the next login, in place of KDE's ksmserver"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+async-signal = "0.2"
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["process", "rand", "system"] }
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+saphirre-kde = { workspace = true, features = ["testing"] }

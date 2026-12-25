@@ -123,7 +123,7 @@ pub struct Config {
     defaults: Map,
     global: Map,
     now: Map,
-    changes: BTreeMap<(String, Name), Option<Vec<u8>>>,
+    changes: BTreeMap<(String, Name), Entry>,
 }
 
 fn folder(variable: &str, below_home: &str) -> PathBuf {
@@ -133,7 +133,8 @@ fn folder(variable: &str, below_home: &str) -> PathBuf {
 /// Where programs keep the user's settings: usually ~/.config.
 pub fn user_folder() -> PathBuf { folder("XDG_CONFIG_HOME", ".config") }
 
-fn system_folders() -> Vec<PathBuf> {
+/// Where the system keeps what holds for everyone, first the most important.
+pub fn system_folders() -> Vec<PathBuf> {
     let list = env::var_os("XDG_CONFIG_DIRS").filter(|l| !l.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
     env::split_paths(&list).filter(|p| p.is_absolute()).collect()
 }
@@ -188,6 +189,14 @@ impl Config {
 
     pub fn text(&self, group: &str, key: &str) -> Option<String> { self.now.text(group, key) }
 
+    /// All groups with something in them, without those inside others.
+    pub fn groups(&self) -> Vec<String> {
+        let full = self.now.groups.iter().filter(|(_, g)| g.entries.values().any(|e| e.value.is_some()));
+        let mut all: Vec<_> = full.filter_map(|(name, _)| name.split(INSIDE).next()).filter(|g| *g != NO_GROUP).map(str::to_owned).collect();
+        all.dedup();
+        all
+    }
+
     /// All keys of a group that have a value, without translations.
     pub fn keys(&self, group: &str) -> Vec<String> {
         let entries = self.now.groups.get(group).into_iter().flat_map(|g| &g.entries);
@@ -197,7 +206,14 @@ impl Config {
     /// The value, or `other` if there is none or it makes no sense.
     pub fn get<T: Value>(&self, group: &str, key: &str, other: T) -> T { self.text(group, key).and_then(|t| T::read(&t)).unwrap_or(other) }
 
-    pub fn set<T: Value>(&mut self, group: &str, key: &str, value: &T) { self.change(group, key, Some(value.text())); }
+    pub fn set<T: Value>(&mut self, group: &str, key: &str, value: &T) { self.change(group, key, Some(value.text()), false); }
+
+    /// Paths stay right if the user's folder moves.
+    pub fn set_paths(&mut self, group: &str, key: &str, paths: &[String]) {
+        let home = env::var("HOME").unwrap_or_default();
+        let paths: Vec<_> = paths.iter().map(|p| below_home(p, &home)).collect();
+        self.change(group, key, Some(paths.text()), true);
+    }
 
     /// Like `set`, but writes nothing where the program would come to the same value anyway.
     pub fn set_unless<T: Value + PartialEq + Clone>(&mut self, group: &str, key: &str, value: &T, built_in: T) {
@@ -208,9 +224,9 @@ impl Config {
         if default.is_none() && built_in == *value { self.delete(group, key) } else { self.set(group, key, value) }
     }
 
-    pub fn delete(&mut self, group: &str, key: &str) { self.change(group, key, None); }
+    pub fn delete(&mut self, group: &str, key: &str) { self.change(group, key, None, false); }
 
-    fn change(&mut self, group: &str, key: &str, value: Option<String>) {
+    fn change(&mut self, group: &str, key: &str, value: Option<String>, expand: bool) {
         let value = value.map(String::into_bytes);
         let (key, map) = (Name::from(key), &mut self.now);
         let entry = map.groups.get(group).and_then(|g| g.entries.get(&key));
@@ -222,12 +238,12 @@ impl Config {
             _ => outer.rev().find(|g| exists(g)).is_some_and(|g| g.immutable),
         };
         let fixed = map.immutable || locked || entry.is_some_and(|e| e.immutable);
-        if fixed || entry.is_none_or(|e| e.value == value && !e.expand) && (entry.is_some() || value.is_none()) {
+        if fixed || entry.is_none_or(|e| e.value == value && e.expand == expand) && (entry.is_some() || value.is_none()) {
             return;
         }
-        let entry = Entry { value: value.clone(), ..Entry::default() };
-        map.groups.entry(group.into()).or_default().entries.insert(key.clone(), entry);
-        self.changes.insert((group.into(), key), value);
+        let entry = Entry { value, expand, ..Entry::default() };
+        map.groups.entry(group.into()).or_default().entries.insert(key.clone(), entry.clone());
+        self.changes.insert((group.into(), key), entry);
     }
 
     pub fn save(&mut self) -> Result<()> {
@@ -244,12 +260,12 @@ impl Config {
         if map.immutable {
             bail!("{} may not be changed", file.display());
         }
-        for ((group, key), value) in std::mem::take(&mut self.changes) {
+        for ((group, key), entry) in std::mem::take(&mut self.changes) {
             let known = |m: &Map| m.groups.get(&group).is_some_and(|g| g.entries.contains_key(&key));
             let hide = known(&self.defaults) || known(&self.global);
             let entries = &mut map.groups.entry(group).or_default().entries;
-            if value.is_some() || hide {
-                entries.insert(key, Entry { value, ..Entry::default() });
+            if entry.value.is_some() || hide {
+                entries.insert(key, entry);
             } else {
                 entries.remove(&key);
             }
@@ -541,6 +557,15 @@ fn escape(text: &[u8], kind: Kind, out: &mut Vec<u8>) {
         if out.get(start) == Some(&b' ') {
             out.splice(start..=start, *b"\\s");
         }
+    }
+}
+
+/// What `expand` turns into this path.
+fn below_home(path: &str, home: &str) -> String {
+    let path = path.replace('$', "$$");
+    match path.strip_prefix(home) {
+        Some(rest) if home.starts_with('/') && (rest.is_empty() || rest.starts_with('/')) => format!("$HOME{rest}"),
+        _ => path,
     }
 }
 
