@@ -1,0 +1,5 @@
+# KDE only warns below 200 MiB. Updates need more than that, and snapshots keep what they replaced.
+# The smaller of the two counts.
+[General]
+minimumSpace=3000
+minimumSpacePercentage=5

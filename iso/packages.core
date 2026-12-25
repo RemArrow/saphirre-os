@@ -43,6 +43,7 @@ pipewire-pulse
 pipewire-jack
 wireplumber
 power-profiles-daemon
+thermald
 iio-sensor-proxy
 
 # Printers, fingerprint readers, Thunderbolt docks
