@@ -135,7 +135,7 @@ pub fn defaults(rice: &Rice, name: &str, out: &mut Out) -> Result<()> {
     set.push(("kwinrc", "Plugins", "blurEnabled", "false".into()));
     set.push(("kscreenlockerrc", "Greeter", "WallpaperPlugin", "org.kde.image".into()));
     set.push(("plasmashellrc", "Shell", "ShellPackage", SHELL.into()));
-    set.push(("kded6rc", "Module-kded_plasma_welcome", "autoload", "false".into()));
+    set.push(("kded5rc", "Module-kded_plasma_welcome", "autoload", "false".into()));
     set.sort_by_key(|(f, g, ..)| (*f, *g));
     let mut files: Vec<&str> = set.iter().map(|(f, ..)| *f).collect();
     files.dedup();
