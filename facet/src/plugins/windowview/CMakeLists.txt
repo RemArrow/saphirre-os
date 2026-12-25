@@ -28,6 +28,7 @@ ecm_add_qml_module(windowview
 
 target_link_libraries(windowview PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
     KF6::GlobalAccel

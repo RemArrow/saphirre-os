@@ -115,7 +115,7 @@ pub fn feedback(progress: i32, elapsed: i32) -> Feedback {
 }
 
 pub fn offset(cursor: Point, cursor_size: i32, icon: Place, screen: &Rect<f64>, progress: i32, bouncing: bool) -> Point {
-    let gap = match cursor_size { ..=16 => 15.0, ..=32 => 23.0, ..=48 => 31.0, _ => 39.0 };
+    let gap = match cursor_size { ..=16 => 15.0, 17..=32 => 23.0, 33..=48 => 31.0, _ => 39.0 };
     let margin = gap / 4.0;
     let bound = |at: f64, size: i32, start: f64, end: f64| {
         let first = at + gap;
@@ -151,9 +151,9 @@ pub fn frame(pos: Point, size: Place, scale: f64, vertices: &mut [Vertex; 24]) {
     let (inside, outside) = (bounds(false), bounds(true));
     let strips = [Rect { bottom: inside.top, ..outside }, Rect { right: inside.left, ..outside },
                   Rect { left: inside.right, ..outside }, Rect { top: inside.bottom, ..outside }];
-    for (r, out) in strips.iter().zip(vertices.chunks_exact_mut(6)) {
+    for (r, out) in strips.iter().zip(vertices.as_chunks_mut::<6>().0) {
         let [l, t, r, b] = [r.left, r.top, r.right, r.bottom].map(|v| v as f32);
-        out.copy_from_slice(&[Vertex(r,t), Vertex(l,t), Vertex(l,b), Vertex(l,b), Vertex(r,b), Vertex(r,t)]);
+        *out = [Vertex(r,t), Vertex(l,t), Vertex(l,b), Vertex(l,b), Vertex(r,b), Vertex(r,t)];
     }
 }
 

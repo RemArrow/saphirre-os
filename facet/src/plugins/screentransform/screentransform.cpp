@@ -14,6 +14,7 @@
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/screen.h"
 #include "opengl/glutils.h"
 #include "scene/workspacescene.h"
 
@@ -67,16 +68,6 @@ bool ScreenTransformEffect::supported()
     return effects->compositingType() == OpenGLCompositing && effects->animationsSupported();
 }
 
-qreal transformAngle(OutputTransform current, OutputTransform old)
-{
-    auto ensureShort = [](int angle) {
-        return angle > 180 ? angle - 360 : angle < -180 ? angle + 360
-                                                        : angle;
-    };
-    // % 4 to ignore flipped cases (for now)
-    return ensureShort((int(current.kind()) % 4 - int(old.kind()) % 4) * 90);
-}
-
 void ScreenTransformEffect::addScreen(LogicalOutput *screen)
 {
     connect(screen, &LogicalOutput::aboutToChange, this, [this, screen](OutputChangeSet *changeSet) {
@@ -102,7 +93,7 @@ void ScreenTransformEffect::addScreen(LogicalOutput *screen)
         state.m_oldGeometry = screen->geometry();
         state.m_timeLine.setDuration(animationTime(250ms));
         state.m_timeLine.setEasingCurve(QEasingCurve::InOutCubic);
-        state.m_angle = transformAngle(changeSet->transform.value(), state.m_oldTransform);
+        state.m_angle = Facet::facet_screen_angle(transform.kind(), state.m_oldTransform.kind());
         state.m_prev.texture = std::move(texture);
         state.m_prev.framebuffer = std::make_unique<GLFramebuffer>(state.m_prev.texture.get());
         RenderTarget renderTarget(state.m_prev.framebuffer.get(), screen->blendingColor());
@@ -150,54 +141,9 @@ static GLVertexBuffer *texturedRectVbo(const RectF &geometry, qreal scale)
     if (!opt) {
         return nullptr;
     }
-    const auto map = *opt;
-
-    auto deviceGeometry = geometry.scaled(scale);
-
-    // first triangle
-    map[0] = GLVertex2D{
-        .position = QVector2D(deviceGeometry.left(), deviceGeometry.top()),
-        .texcoord = QVector2D(0.0, 1.0),
-    };
-    map[1] = GLVertex2D{
-        .position = QVector2D(deviceGeometry.right(), deviceGeometry.bottom()),
-        .texcoord = QVector2D(1.0, 0.0),
-    };
-    map[2] = GLVertex2D{
-        .position = QVector2D(deviceGeometry.left(), deviceGeometry.bottom()),
-        .texcoord = QVector2D(0.0, 0.0),
-    };
-
-    // second triangle
-    map[3] = GLVertex2D{
-        .position = QVector2D(deviceGeometry.left(), deviceGeometry.top()),
-        .texcoord = QVector2D(0.0, 1.0),
-    };
-    map[4] = GLVertex2D{
-        .position = QVector2D(deviceGeometry.right(), deviceGeometry.top()),
-        .texcoord = QVector2D(1.0, 1.0),
-    };
-    map[5] = GLVertex2D{
-        .position = QVector2D(deviceGeometry.right(), deviceGeometry.bottom()),
-        .texcoord = QVector2D(1.0, 0.0),
-    };
-
+    Facet::facet_screen_vertices(geometry, scale, opt->data());
     vbo->unmap();
     return vbo;
-}
-
-static qreal lerp(qreal a, qreal b, qreal t)
-{
-    return (1 - t) * a + t * b;
-}
-
-static RectF lerp(const RectF &a, const RectF &b, qreal t)
-{
-    RectF ret;
-    ret.setWidth(lerp(a.width(), b.width(), t));
-    ret.setHeight(lerp(a.height(), b.height(), t));
-    ret.moveCenter(b.center());
-    return ret;
 }
 
 bool ScreenTransformEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen)
@@ -230,13 +176,12 @@ bool ScreenTransformEffect::paintScreen(const RenderTarget &renderTarget, const 
     GLFramebuffer::popFramebuffer();
 
     const qreal blendFactor = it->m_timeLine.value();
-    const RectF screenRect = screen->geometry();
-    const qreal angle = it->m_angle * (1 - blendFactor);
+    const auto [area, angle, center] = Facet::facet_screen_rotate(it->m_oldGeometry, screen->geometry(), it->m_angle, blendFactor);
 
     const auto scale = viewport.scale();
 
     // Projection matrix + rotate transform.
-    const QVector3D transformOrigin(screenRect.center());
+    const QVector3D transformOrigin(center);
     QMatrix4x4 modelViewProjectionMatrix(viewport.projectionMatrix());
     modelViewProjectionMatrix.translate(transformOrigin * scale);
     modelViewProjectionMatrix.rotate(angle, 0, 0, 1);
@@ -251,7 +196,7 @@ bool ScreenTransformEffect::paintScreen(const RenderTarget &renderTarget, const 
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    GLVertexBuffer *vbo = texturedRectVbo(lerp(it->m_oldGeometry, screenRect, blendFactor), scale);
+    GLVertexBuffer *vbo = texturedRectVbo(area, scale);
     if (!vbo) {
         EglContext::currentContext()->setFailed();
         return false;

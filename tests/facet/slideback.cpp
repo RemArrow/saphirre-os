@@ -96,6 +96,9 @@ int main()
                 two.moveWindow(w, target, scale, y);
                 check(one.targetGeometry(w) == two.targetGeometry(w), "target");
             }
+            if (roll(40) == 0) { // someone turns animations on, off, or changes their speed
+                state.speed = roll(3) ? roll(0.4, 3.0) : 0.0;
+            }
             int time = roll(30);
             one.calculate(time);
             two.calculate(time);

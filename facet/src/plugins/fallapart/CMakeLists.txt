@@ -14,6 +14,7 @@ kconfig_add_kcfg_files(fallapart_SOURCES
 kwin_add_builtin_effect(fallapart ${fallapart_SOURCES})
 target_link_libraries(fallapart PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
 )

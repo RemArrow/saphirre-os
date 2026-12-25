@@ -6,6 +6,7 @@
 
 #include "windowvieweffect.h"
 #include "effect/effecthandler.h"
+#include "facet/screen.h"
 #include "windowview1adaptor.h"
 #include "windowviewconfig.h"
 
@@ -194,12 +195,7 @@ void WindowViewEffect::reconfigure(ReconfigureFlags)
         } else if (m_touchBorderActivateClassCurrentDesktop.contains(border)) {
             setMode(ModeWindowClassCurrentDesktop);
         }
-        const int maxDelta = 500; // Arbitrary logical pixels value seems to behave better than scaledScreenSize
-        if (border == ElectricTop || border == ElectricBottom) {
-            partialActivate(std::min(1.0, std::abs(deltaProgress.y()) / maxDelta));
-        } else {
-            partialActivate(std::min(1.0, std::abs(deltaProgress.x()) / maxDelta));
-        }
+        partialActivate(Facet::facet_view_progress(border, deltaProgress));
     };
 
     QList<int> touchActivateBorders = WindowViewConfig::touchBorderActivate();

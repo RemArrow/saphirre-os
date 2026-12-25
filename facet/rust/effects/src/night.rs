@@ -40,8 +40,9 @@ pub fn temperature(day: i32, night: i32, running: bool, constant: bool, daylight
     if !running { return DAY; }
     if constant { return night; }
     let (from, to) = if daylight { (night, day) } else { (day, night) };
-    if elapsed <= 0 { return from; }
+    // In this order, because without a transition both are 0.
     if elapsed >= duration { return to; }
+    if elapsed <= 0 { return from; }
     (f64::from(from) + elapsed as f64 / duration as f64 * (f64::from(to) - f64::from(from))) as i32
 }
 
@@ -63,7 +64,8 @@ mod tests {
     #[test]
     fn transition() {
         assert!(!daylight(true, true, true, false));
-        assert_eq!(temperature(5500, 3000, true, false, true, 0, 0), 3000);
+        assert_eq!(temperature(5500, 3000, true, false, true, 0, 0), 5500);
+        assert_eq!(temperature(5500, 3000, true, false, true, 0, 1), 3000);
         assert_eq!(temperature(5500, 3000, true, false, false, 1, 3), 4666);
         assert_eq!(temperature(5500, 3000, false, false, false, 1, 3), DAY);
         assert_eq!(target(5500, 3000, true, true), 3000);

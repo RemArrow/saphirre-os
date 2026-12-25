@@ -116,6 +116,34 @@ case $name in
     sed -n '/m_progress = .*BOUNCE_DURATION/,/transform.translate/p; /m_frame = qRound/p' "$out/startupfeedback" > "$out/bounce.inc"
     sed -n '/    m_angle = /p; /void TrackMouseEffect::toggle()/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/toggle.inc"
     sed -n '/void TrackMouseEffect::slotMouseChanged/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/track.inc" ;;
+  night)
+    git -C "$ROOT" show "$original:facet/src/plugins/nightlight/nightlightmanager.cpp" > "$out/original/night.cpp"
+    for side in old new; do
+      file="$out/original/night.cpp"; [[ $side == new ]] && file="$ours/plugins/nightlight/nightlightmanager.cpp"
+      sed -n '/^static const int QUICK_ADJUST/p; /^static const int TEMPERATURE_STEP/p
+        /^[a-z]* NightLightManager::\(cancelAllTimers\|resetQuickAdjustTimer\|quickAdjust\|resetSlowUpdateTimers\|slowUpdate\|updateTargetTemperature\|updateTransitionTimings\|currentTargetTemperature\)(/,/^}/p' "$file" |
+        sed 's/QDateTime::currentDateTime()/now/' > "$out/night-$side.inc"
+    done ;;
+  screen)
+    new="core/rect.cpp core/region.cpp"
+    for effect in blur/blur screentransform/screentransform windowview/windowvieweffect showfps/showfpseffect; do
+      git -C "$ROOT" show "$original:facet/src/plugins/$effect.cpp" > "$out/original/$(basename "$effect").cpp"
+    done
+    for side in old new; do
+      dir="$out/original"; [[ $side == new ]] && dir="$out/new" && mkdir "$dir" && command cp "$ours"/plugins/{blur/blur,screentransform/screentransform,windowview/windowvieweffect,showfps/showfpseffect}.cpp "$dir"
+      { sed -n '/^static QMatrix4x4 colorTransformMatrix(/,/^}/p; /^void BlurEffect::initBlurStrengthValues()/,/^}/p; /^bool BlurEffect::shouldBlur(/,/^}/p' "$dir/blur.cpp"
+        echo 'void BlurEffect::reconfigure() {'
+        [[ $side == new ]] || echo '    initBlurStrengthValues();'
+        sed -n '/^    int blurStrength = /,/^    m_colorMatrix = /p; /^    const auto blur = /,/^    m_colorMatrix = /p' "$dir/blur.cpp"
+        # From blur(), everything that isn't OpenGL.
+        echo '} void BlurEffect::blur(const Viewport &viewport, const EffectWindow *w, const Region &deviceRegion, const WindowPaintData &data) {'
+        sed -n '/Compute the effective blur shape/,/Maybe reallocate/p; /    \/\/ Upload the geometry/,/^        vbo->unmap/p; /    \/\/ Nothing in between/,/^        vbo->unmap/p' "$dir/blur.cpp"
+        echo '    }'; sed -n '/^        const RectF transformedRect = /,/translated(-scaled/p; /^        const RectF nativeBox = Facet/,/;$/p' "$dir/blur.cpp"
+        echo '    box = nativeBox; }'; } > "$out/blur-$side.inc"
+      { sed -n '/^qreal transformAngle(/,/^}/p; /^static GLVertexBuffer \*texturedRectVbo(/,/^}/p; /^static [a-zA-Z]* lerp(/,/^}/p' "$dir/screentransform.cpp"
+        echo 'static void gesture(ElectricBorder border, const QPointF &deltaProgress) {'
+        sed -n '/const int maxDelta/,/^    };/{/^    };/!p}; /partialActivate(Facet/p' "$dir/windowvieweffect.cpp"; echo '}'; } > "$out/rotate-$side.inc"
+    done ;;
   slideback)
     git -C "$ROOT" archive "$original:facet/src/plugins/slideback" motionmanager.{h,cpp} slideback.cpp | tar -x -C "$out/original"
     for side in old new; do

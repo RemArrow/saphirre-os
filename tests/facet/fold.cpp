@@ -148,6 +148,11 @@ int main()
         compare(fall, broken, "fall");
 
         inputs.m_animationsData[&w] = {roll(2) ? -1 : roll(300) - 50, Location(roll(4)), {}, {}, roll(2) ? 0 : roll(1600)};
+        if (roll(4) == 0) { // exactly as long as the window
+            w.frame = RectF(roll(900), roll(600), 1 + roll(900), 1 + roll(600));
+            const RectF whole = w.expandedGeometry();
+            inputs.m_animationsData[&w].slideLength = roll(2) ? whole.width() : whole.height();
+        }
         auto pop = [&](auto effect) {
             effect.setupAnimData(&w);
             WindowPaintData data;

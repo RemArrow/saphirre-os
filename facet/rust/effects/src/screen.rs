@@ -90,7 +90,12 @@ pub fn native_box(frame: &Rect<f64>, scale: Point, by: Point, device: f64, backg
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Vertex { x: f32, y: f32, u: f32, v: f32 }
+pub struct Vertex {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+}
 
 /// Two triangles, with the texture counted from the bottom.
 fn triangles(area: &Rect<f64>, u: [f32; 2], v: [f32; 2]) -> [Vertex; 6] {
