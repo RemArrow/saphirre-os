@@ -22,7 +22,7 @@ An Arch-based desktop OS for development and gaming, built to be riced.
 - Optional software sets for gaming and development: `saphirre-bundle list`
 - Console mode: Steam on the whole screen for a controller, from the login screen or the desktop, and back without logging in again
 
-Installing next to another system needs 30 GB that no partition uses yet. The installer explains how to make room, but does not shrink partitions itself.
+Installing next to another system needs 30 GB that no partition uses yet. The installer explains how to make room, but does not shrink partitions itself. On a Linux system with btrfs, `tools/make-room.sh` can do it while the system runs. Make a backup first.
 Secure Boot has to be off.
 
 ## Build it
@@ -55,6 +55,7 @@ tests/vm/update_test.py                    # update across several days, then go
 tests/vm/bundle_test.py                    # add and remove software sets, with and without a network
 tests/vm/gui_test.py                       # install through the window with mouse and keyboard
 tests/vm/powercut_test.py                  # cut the power at random moments; the boot menu must survive
+tests/vm/room_test.py                      # make room on a full disk, with power cuts, and install next to that system
 tests/vm/dev_test.py                       # Development: the first steps with every language and tool
 tests/vm/console_test.py                   # Gaming and console mode: Steam's own window, changing over and back
 ```

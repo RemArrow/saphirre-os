@@ -14,7 +14,7 @@ Download the `.iso` file and the `.sha256` file next to it. Check that the downl
 Your file has another date in its name. Then write the image to the stick with [balenaEtcher](https://etcher.balena.io/).
 Everything on the stick gets deleted. Copying the file onto the stick is not enough.
 
-## 2. Make room, if you want to keep Windows
+## 2. Make room, if you want to keep Windows or another Linux
 
 Skip this if Saphirre gets a whole disk.
 
@@ -26,6 +26,18 @@ If Windows offers too little, open Terminal as administrator, run `powercfg /h o
 
 If Windows encrypts your disk (Settings, Privacy & security, Device encryption), save your recovery key somewhere else first:
 Windows may ask for it after step 3 below. You find it at [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey).
+
+**Another Linux** on btrfs, as Manjaro, Fedora and openSUSE set it up, can make room while it runs. Make a backup and plug in
+the charger. Then download [make-room.sh](../../tools/make-room.sh) and, for 100 GB, run in its folder:
+
+```sh
+sudo bash make-room.sh 100         # says what would happen
+sudo bash make-room.sh 100 --do    # does it
+sudo bash make-room.sh --undo      # takes the space back, as long as Saphirre isn't there
+```
+
+It refuses if the system there would have less than 15 GB left, or if the disk is set up in a way it doesn't know. For ext4 and
+others, start a live system and use GParted.
 
 ## 3. Start from the stick
 
