@@ -10,7 +10,6 @@ use saphirre_kde::notify::{self, Answer, Event, Words};
 use saphirre_kde::text::Texts;
 use saphirre_kde::{menu, service};
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
 use zbus::message::Type;
 use zbus::zvariant::Value;
 use zbus::{Connection, MatchRule, Message, MessageStream};
@@ -88,12 +87,7 @@ fn victim(unit: String) -> Victim {
 async fn start(bus: &Connection, what: Again, token: Option<String>) -> Result<()> {
     match what {
         Again::Program(id) => {
-            let mut command = Command::new("kstart");
-            command.args(["--application", &id]).stdin(Stdio::null());
-            // With it, the window may come to the front.
-            command.envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t)));
-            let mut child = command.spawn().context("can't run kstart")?;
-            std::thread::spawn(move || child.wait());
+            crate::start("kstart", &["--application", &id], token)?;
         }
         Again::Unit(unit) => {
             service::ask(bus, service::SYSTEMD, "RestartUnit", &(unit, "replace")).await?;

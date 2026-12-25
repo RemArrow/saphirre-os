@@ -41,42 +41,76 @@ pub enum Answer {
 /// Shows it, and waits until somebody closes it or clicks.
 pub async fn ask(bus: &Connection, event: &Event, words: Words) -> Result<Answer> {
     let waits = words.click.is_some() || !words.buttons.is_empty();
-    let Some(message) = event.message(words) else { return Ok(Answer::Closed) };
-    let [name, path, interface] = PLACE;
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
-    let mut signals = MessageStream::for_match_rule(rule, bus, None).await?;
-    let mut endings = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, name), (2, "")]).await?;
-    let reply = service::ask(bus, PLACE, "Notify", &message).await.context("nobody shows messages")?;
-    let id: u32 = reply.body().deserialize()?;
-    if !waits {
-        return Ok(Answer::Closed);
+    match Shown::new(bus, event, words).await? {
+        Some(mut shown) if waits => Ok(shown.answer().await),
+        _ => Ok(Answer::Closed),
     }
-    let answer = async {
-        let mut token = None;
-        while let Some(Ok(signal)) = signals.next().await {
-            let (header, body) = (signal.header(), signal.body());
-            // After a restart, somebody else's message can have this number.
-            if header.sender() != reply.header().sender() {
-                continue;
-            }
-            match header.member().map(|m| m.as_str()) {
-                Some("ActivationToken") => token = body.deserialize().ok().filter(|(i, _)| *i == id).map(|(_, t): (u32, String)| t).or(token),
-                Some("ActionInvoked") => match body.deserialize::<(u32, &str)>() {
-                    Ok((i, CLICK)) if i == id => return Answer::Click(token),
-                    Ok((i, number)) if i == id && number.parse::<usize>().is_ok() => return Answer::Button(number.parse().unwrap_or_default(), token),
+}
+
+/// A message on the screen
+pub struct Shown {
+    bus: Connection,
+    /// What the panel said when it got the message
+    reply: zbus::Message,
+    id: u32,
+    signals: MessageStream,
+    endings: fdo::NameOwnerChangedStream,
+    token: Option<String>,
+}
+
+impl Shown {
+    /// Nothing if people don't want to see it.
+    pub async fn new(bus: &Connection, event: &Event, words: Words) -> Result<Option<Self>> {
+        let Some(message) = event.message(words) else { return Ok(None) };
+        let [name, path, interface] = PLACE;
+        let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
+        let signals = MessageStream::for_match_rule(rule, bus, None).await?;
+        let endings = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, name), (2, "")]).await?;
+        let reply = service::ask(bus, PLACE, "Notify", &message).await.context("nobody shows messages")?;
+        let id = reply.body().deserialize()?;
+        Ok(Some(Self { bus: bus.clone(), reply, id, signals, endings, token: None }))
+    }
+
+    /// Something else can be waited for at the same time.
+    pub async fn answer(&mut self) -> Answer {
+        let Self { reply, id, signals, endings, token, .. } = self;
+        let answer = async {
+            while let Some(Ok(signal)) = signals.next().await {
+                let (header, body) = (signal.header(), signal.body());
+                // After a restart, somebody else's message can have this number.
+                if header.sender() != reply.header().sender() {
+                    continue;
+                }
+                match header.member().map(|m| m.as_str()) {
+                    Some("ActivationToken") => *token = body.deserialize().ok().filter(|(i, _)| i == id).map(|(_, t): (u32, String)| t).or(token.take()),
+                    Some("ActionInvoked") => match body.deserialize::<(u32, &str)>() {
+                        Ok((i, CLICK)) if i == *id => return Answer::Click(token.take()),
+                        Ok((i, number)) if i == *id && number.parse::<usize>().is_ok() => return Answer::Button(number.parse().unwrap_or_default(), token.take()),
+                        _ => {}
+                    },
+                    Some("NotificationClosed") if body.deserialize::<(u32, u32)>().is_ok_and(|(i, _)| i == *id) => return Answer::Closed,
                     _ => {}
-                },
-                Some("NotificationClosed") if body.deserialize::<(u32, u32)>().is_ok_and(|(i, _)| i == id) => return Answer::Closed,
-                _ => {}
+                }
             }
+            Answer::Gone
+        };
+        let gone = async {
+            endings.next().await;
+            Answer::Gone
+        };
+        future::or(answer, gone).await
+    }
+
+    /// Shows other words in the same place.
+    pub async fn change(&self, event: &Event, words: Words) -> Result<()> {
+        if let Some(mut message) = event.message(words) {
+            message.1 = self.id;
+            service::ask(&self.bus, PLACE, "Notify", &message).await?;
         }
-        Answer::Gone
-    };
-    let gone = async {
-        endings.next().await;
-        Answer::Gone
-    };
-    Ok(future::or(answer, gone).await)
+        Ok(())
+    }
+
+    pub async fn close(self) -> Result<()> { Ok(service::tell(&self.bus, PLACE, "CloseNotification", &self.id).await?) }
 }
 
 /// What a message says, apart from what is in the file.
@@ -102,6 +136,8 @@ pub struct Event {
     name: String,
 }
 
+fn first(all: [String; 3]) -> String { all.into_iter().find(|t| !t.is_empty()).unwrap_or_default() }
+
 impl Event {
     pub fn new(program: &str, name: &str) -> Self {
         let file = format!("{program}.notifyrc");
@@ -116,13 +152,15 @@ impl Event {
 
     fn has(&self, what: &str) -> bool { self.own("Action").split('|').any(|a| a == what) }
 
+    /// The program's name for people
+    pub fn caption(&self) -> String { first([self.text("Global", "Name"), self.text("Global", "Comment"), self.program.clone()]) }
+
     /// Nothing if people don't want to see it.
     pub fn message(&self, words: Words) -> Option<Message> {
         if !self.has("Popup") {
             return None;
         }
-        let first = |all: [String; 3]| all.into_iter().find(|t| !t.is_empty()).unwrap_or_default();
-        let caption = first([self.text("Global", "Name"), self.text("Global", "Comment"), self.program.clone()]);
+        let caption = self.caption();
         let icon = if words.icon.is_empty() { first([self.own("IconName"), self.text("Global", "IconName"), self.program.clone()]) } else { words.icon };
         let title = if words.title.is_empty() { caption.clone() } else { words.title };
         let click = words.click.map(|text| [CLICK.into(), text]);

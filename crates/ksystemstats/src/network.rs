@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Connected network devices: their addresses, and how much goes through them. NetworkManager knows them.
-use crate::bus::{self, Changes, Objects, Properties, list, number, path, text};
 use crate::source::line;
 use crate::tree::{How, Id, New, Source, Tree, Unit, Value};
 use crate::words::{say, title};
 use anyhow::Result;
+use saphirre_kde::bus::{self, Changes, Objects, Properties, list, number, path, text};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};

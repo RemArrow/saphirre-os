@@ -2,6 +2,9 @@
 [Module-donationmessage]
 autoload=false
 
+[Module-freespacenotifier]
+autoload=false
+
 [Module-ktimezoned]
 autoload=false
 

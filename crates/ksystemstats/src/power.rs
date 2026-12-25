@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Batteries, of the computer and of what is connected to it. They come from UPower.
-use crate::bus::{self, Changes, Properties, number, text};
 use crate::tree::{DOUBLE, INT, Id, New, TEXT, Tree, Unit, Value};
 use crate::words::{say, title};
 use anyhow::Result;
+use saphirre_kde::bus::{self, Changes, Properties, number, text};
 use saphirre_kde::text::QtTexts;
 use std::collections::BTreeMap;
 use zbus::Connection;

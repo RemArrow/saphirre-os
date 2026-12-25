@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rice", "crates/rices-ui", "crates/session", "crates/system", "crates/installer", "crates/installer-ui", "crates/kde", "crates/gmenudbusmenuproxy", "crates/kaccess", "crates/kactivitymanagerd", "crates/knighttimed", "crates/ksmserver", "crates/ksystemstats", "crates/modules", "crates/polkit-agent", "crates/polkit-window", "crates/power", "crates/power-helper", "crates/shutdown", "crates/xembedsniproxy"]
+members = ["crates/rice", "crates/rices-ui", "crates/session", "crates/system", "crates/installer", "crates/installer-ui", "crates/kde", "crates/gmenudbusmenuproxy", "crates/kaccess", "crates/kactivitymanagerd", "crates/knighttimed", "crates/ksmserver", "crates/ksystemstats", "crates/modules", "crates/polkit-agent", "crates/polkit-window", "crates/power", "crates/power-helper", "crates/shutdown", "crates/space-window", "crates/xembedsniproxy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ repository = "https://github.com/RemArrow/saphirre-os"
 [workspace.dependencies]
 anyhow = "1"
 async-io = "2"
+blocking = "1"
 futures-lite = "2"
 event-listener = "5"
 jiff = "0.2"

@@ -4,7 +4,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Numbers about the computer for the desktop, in place of KDE's ksystemstats. The service is org.kde.ksystemstats1.
-mod bus;
 mod chips;
 mod cpu;
 mod disk;

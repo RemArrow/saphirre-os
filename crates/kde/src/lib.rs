@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KDE's background services have in common. The formats are KDE's, so that its programs work with ours.
+pub mod bus;
 pub mod clock;
 pub mod config;
+pub mod disks;
 pub mod keys;
 pub mod menu;
 pub mod mime;

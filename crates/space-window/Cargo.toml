@@ -1,0 +1,17 @@
+[package]
+name = "saphirre-space-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Settings for the warning when a disk is almost full"
+
+[dependencies]
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+cxx-qt-lib-extras = "0.10"
+saphirre-kde.workspace = true
+
+[build-dependencies]
+cxx-qt-build = "0.10"

@@ -8,11 +8,14 @@ mod folders;
 mod media;
 mod memory;
 mod session;
+mod space;
 mod tray;
 mod zone;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use saphirre_kde::service;
+use std::process::{Command, Stdio};
+use std::thread;
 use zbus::Connection;
 
 /// One that fails must not take the others with it.
@@ -24,6 +27,13 @@ fn begin(bus: &Connection, name: &'static str, module: impl Future<Output = Resu
     }, name).detach();
 }
 
+/// Starts a program for the user. With the token from a click, its window may come to the front.
+fn start(program: &str, args: &[&str], token: Option<String>) -> Result<()> {
+    let mut child = Command::new(program).args(args).stdin(Stdio::null()).envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t))).spawn().with_context(|| format!("can't run {program}"))?;
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     service::run(async {
         let bus = service::session().await?;
@@ -33,6 +43,7 @@ fn main() -> Result<()> {
         begin(&bus, "donation", donation::run(bus.clone()));
         begin(&bus, "folders", folders::run(bus.clone()));
         begin(&bus, "session", session::run(bus.clone()));
+        begin(&bus, "space", space::run(bus.clone()));
         // Others wait for its name.
         service::drive(&bus, tray::run(&bus)).await
     })

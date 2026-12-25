@@ -10,6 +10,8 @@ mod folders;
 mod media;
 #[path = "compare/session.rs"]
 mod session;
+#[path = "compare/space.rs"]
+mod space;
 
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
@@ -28,7 +30,7 @@ use zbus::{MatchRule, fdo, interface};
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
-const MODULES: [&str; 8] = ["donationmessage", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
+const MODULES: [&str; 9] = ["donationmessage", "freespacenotifier", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
 /// KDE's program with only the modules that we have too.
 fn world(program: &str) -> Result<World> {

@@ -49,17 +49,8 @@ mod raw {
         pub fn sensors_get_value(chip: *const Chip, part: c_int, value: *mut f64) -> c_int;
     }
 
-    /// The start of the C library's structure. More follows.
-    #[repr(C)]
-    pub struct Numbers {
-        pub point: *const c_char,
-        pub group: *const c_char,
-    }
-
     unsafe extern "C" {
         pub fn free(memory: *mut c_void);
-        pub fn setlocale(category: c_int, name: *const c_char) -> *const c_char;
-        pub fn localeconv() -> *const Numbers;
     }
 }
 
@@ -115,19 +106,6 @@ fn parts(kind: c_uint) -> Option<(Unit, [&'static [c_uint]; 3])> {
         6 => (Unit::Percent, [&[0], &[], &[]]),
         _ => return None,
     })
-}
-
-/// What the user's country puts before the digits after the comma, and between thousands.
-pub fn separators() -> (String, String) {
-    const NUMERIC: c_int = 1;
-    // SAFETY: nothing else in this program looks at the C library's locale, and the texts are copied at once.
-    unsafe {
-        raw::setlocale(NUMERIC, c"".as_ptr());
-        let (point, group) = raw::localeconv().as_ref().map(|n| (text(n.point), text(n.group))).unwrap_or_default();
-        // Rust's own numbers don't depend on it, but those of libsensors do.
-        raw::setlocale(NUMERIC, c"C".as_ptr());
-        (if point.is_empty() { ".".into() } else { point }, group)
-    }
 }
 
 /// To be called once.

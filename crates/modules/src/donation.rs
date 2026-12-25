@@ -3,14 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND GPL-3.0-or-later
 
 //! KDE asks for a donation once a year, in December. Saphirre stands on their work, so it does that, too.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use jiff::Zoned;
 use jiff::civil::Date;
 use saphirre_kde::config::Config;
 use saphirre_kde::notify::{self, Answer, Event, Words};
 use saphirre_kde::text::Texts;
-use std::process::{Command, Stdio};
-use std::thread;
 use zbus::Connection;
 
 const NAME: &str = "donationmessage";
@@ -54,8 +52,7 @@ pub async fn run(bus: Connection) -> Result<()> {
         // Nobody has decided anything, so it comes again after the next login.
         Answer::Gone => return Ok(()),
         Answer::Click(token) | Answer::Button(1, token) => {
-            let mut child = Command::new("kde-open").arg(ADDRESS).stdin(Stdio::null()).envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t))).spawn().context("can't run kde-open")?;
-            thread::spawn(move || child.wait());
+            crate::start("kde-open", &[ADDRESS], token)?;
         }
         Answer::Button(..) | Answer::Closed => {}
     }

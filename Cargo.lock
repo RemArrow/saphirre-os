@@ -1161,6 +1161,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-io",
+ "blocking",
  "enumflags2",
  "futures-lite",
  "jiff",
@@ -1278,6 +1279,18 @@ dependencies = [
  "futures-lite",
  "saphirre-kde",
  "zbus",
+]
+
+[[package]]
+name = "saphirre-space-window"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "saphirre-kde",
 ]
 
 [[package]]

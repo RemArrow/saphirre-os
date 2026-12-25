@@ -3,6 +3,7 @@
 
 //! Translations, from the files that KDE's programs bring along.
 use std::collections::BTreeSet;
+use std::ffi::{CStr, c_int};
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -79,6 +80,63 @@ fn find<'a>(file: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     None
 }
 
+mod raw {
+    use std::ffi::{c_char, c_int};
+
+    /// The start of the C library's structure. More follows.
+    #[repr(C)]
+    pub struct Numbers {
+        pub point: *const c_char,
+        pub group: *const c_char,
+    }
+
+    unsafe extern "C" {
+        pub fn setlocale(category: c_int, name: *const c_char) -> *const c_char;
+        pub fn localeconv() -> *const Numbers;
+    }
+}
+
+/// What the user's country puts before the digits after the comma, and between thousands. To be called at the start.
+pub fn separators() -> (String, String) {
+    const NUMERIC: c_int = 1;
+    // SAFETY: nothing else in our programs looks at the C library's locale, and the texts are copied at once.
+    unsafe {
+        let text = |t| CStr::from_ptr(t).to_string_lossy().into_owned();
+        raw::setlocale(NUMERIC, c"".as_ptr());
+        let (point, group) = raw::localeconv().as_ref().map(|n| (text(n.point), text(n.group))).unwrap_or_default();
+        // Rust's own numbers don't depend on it, but those of other libraries do.
+        raw::setlocale(NUMERIC, c"C".as_ptr());
+        (if point.is_empty() { ".".into() } else { point }, group)
+    }
+}
+
+/// A whole number the way the user's country writes it
+pub fn number(n: i64, group: &str) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut text = String::from(if n < 0 { "-" } else { "" });
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push_str(group);
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Puts the first text where it says %1, and so on.
+pub fn fill(text: &str, with: &[&str]) -> String {
+    let mut parts = text.split('%');
+    let mut all = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let known = part.chars().next().and_then(|c| c.to_digit(10)).and_then(|n| with.get((n as usize).checked_sub(1)?));
+        match known {
+            Some(word) => all.extend([word, &part[1..]]),
+            None => all.extend(["%", part]),
+        }
+    }
+    all
+}
+
 /// Of a library that has its texts in Qt's format.
 #[derive(Default)]
 pub struct QtTexts(Vec<Vec<u8>>);
@@ -135,6 +193,15 @@ fn find_qt(file: &[u8], comment: &str, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_in_texts() {
+        assert_eq!([0, 999, 1000, 1_234_567, -1234].map(|n| number(n, ".")), ["0", "999", "1.000", "1.234.567", "-1.234"]);
+        assert_eq!(number(12345, ""), "12345");
+        assert_eq!(fill("Your %1 has %2 MiB (%3%).", &["%2 %", "1,000", "7"]), "Your %2 % has 1,000 MiB (7%).");
+        assert_eq!(fill("100% of %1, %4%", &["it"]), "100% of it, %4%");
+        assert_eq!((fill("", &[]), fill("%", &["x"]), fill("%0", &["x"])), (String::new(), "%".into(), "%0".into()));
+    }
 
     #[test]
     fn order_of_languages() {
