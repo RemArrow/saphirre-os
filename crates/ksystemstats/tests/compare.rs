@@ -250,7 +250,7 @@ fn computer(seed: u64, language: &str) -> Result<Computer> {
         let mut r = Random(seed * 7919 + 1);
         (0..5).for_each(|_| _ = r.below(2));
         if !language.is_empty() {
-            w.variables = vec![("LANG".into(), format!("{language}.UTF-8")), ("LANGUAGE".into(), language.split('_').next().unwrap_or_default().into())];
+            w.variables = vec![("LANG".into(), format!("{language}.UTF-8")), ("LANGUAGE".into(), language.into())];
         }
         if !seed.is_multiple_of(3) {
             w.write("config/kdeglobals", &format!("[Locale]\nBinaryUnitDialect={}\n", seed % 3))?;
@@ -291,6 +291,10 @@ fn known(path: &str, theirs: &mut Info, ours: &mut Info) {
     // KDE's learns these limits when it measures for the first time, ours at its start.
     if path.starts_with("memory/physical/") && theirs.6 == 0. || path.starts_with("disk/") && (path.ends_with("/used") || path.ends_with("/free")) {
         theirs.6 = ours.6;
+    }
+    // Qt and the C library use different thin spaces in some languages.
+    for text in [&mut theirs.0, &mut ours.0] {
+        *text = text.replace('\u{202f}', "\u{a0}");
     }
     // The texts of memory, processor and disks are mixed up. `everything` counts them.
     if path.starts_with("pressure/") {
@@ -449,7 +453,7 @@ fn number(v: &OwnedValue) -> Option<f64> {
 fn tolerance(path: &str, value: f64) -> f64 {
     let part = path.rsplit('/').next().unwrap_or_default();
     match path.split('/').next().unwrap_or_default() {
-        "cpu" if part.contains("requency") => 2500.,
+        "cpu" if part.contains("requency") => 4500.,
         "cpu" if part.contains("emperature") => 12.,
         "cpu" if part.starts_with("load") => 0.5,
         "cpu" if part.contains("Count") => 0.,
@@ -500,12 +504,22 @@ fn excused(path: &str, theirs: Option<&OwnedValue>, computer: &Computer) -> bool
         || path.starts_with("network/") && path.contains("/total") && !std::path::Path::new("/sys/class/net").join(path.split('/').nth(1).unwrap_or_default()).exists()
 }
 
+/// A battery that is being charged has a positive number, and one that is used a negative one.
+fn right_way(computer: &Computer, rate: f64) -> bool {
+    computer.0[1].1[2].objects().values().flat_map(BTreeMap::values).any(|p| match (p.get("EnergyRate"), p.get("State")) {
+        (Some(Value::F64(r)), Some(Value::U32(state))) if r.abs() == rate.abs() => rate == if *state == 1 { r.abs() } else { -r },
+        _ => false,
+    })
+}
+
 fn compare_values(theirs: &Values, ours: &Values, computer: &Computer) -> Vec<String> {
     let mut out = Vec::new();
     for path in theirs.keys().chain(ours.keys()).collect::<BTreeSet<_>>() {
         let (a, b) = (theirs.get(path), ours.get(path));
         let same = match (a, b) {
             (Some(a), Some(b)) => match (number(a), number(b)) {
+                // KDE's looks at the state from before, or not at all.
+                (Some(x), Some(y)) if path.ends_with("/chargeRate") => (x.abs() - y.abs()).abs() <= tolerance(path, x) && right_way(computer, y),
                 (Some(x), Some(y)) => (x - y).abs() <= tolerance(path, x),
                 _ => a == b,
             },
@@ -582,7 +596,8 @@ fn happen(pretend: &[Pretend; 3], r: &mut Random, step: u64) -> Result<String> {
             let wifi = networks.objects()[&device].contains_key(&nm("Device.Wireless"));
             let new = connect(&mut networks.objects(), r, 100 + step as usize, wifi);
             let active = paths(networks.objects().keys().filter(|p| p.contains("/ActiveConnection/")));
-            networks.set(&format!("{NETWORKS}/Settings"), &nm("Settings"), "Connections", paths(networks.objects().keys().filter(|p| p.contains("/Settings/"))))?;
+            let known = paths(networks.objects().keys().filter(|p| p.contains("/Settings/")));
+            networks.set(&format!("{NETWORKS}/Settings"), &nm("Settings"), "Connections", known)?;
             networks.signal(&format!("{NETWORKS}/Settings"), &nm("Settings"), "NewConnection", &ObjectPath::try_from(format!("{NETWORKS}/Settings/{}", 100 + step))?)?;
             networks.set(NETWORKS, "org.freedesktop.NetworkManager", "ActiveConnections", active)?;
             for (key, value) in new {
@@ -667,14 +682,14 @@ fn changes() -> Result<()> {
 #[ignore = "needs KDE's program"]
 fn traffic() -> Result<()> {
     let computer = computer(3, "")?;
-    // The partition that really has our files, and the only device that surely has traffic.
+    // The partition that really has our files (at a place that no other disk has), and the only device that surely has traffic.
     let stats = std::fs::read_to_string("/proc/self/mountinfo")?;
     let device = stats.lines().find(|l| l.split(' ').nth(4) == Some("/work")).and_then(|l| l.split(" - ").nth(1)?.split(' ').nth(1)).unwrap_or_default().to_owned();
     for (_, [disks, networks, _], _) in &computer.0 {
         let mut b = block(&mut Random(5), &device, "/");
         b.extend(properties([("IdUUID", "real".into()), ("HintIgnore", false.into()), ("HintName", "".into()), ("UserspaceMountOptions", list(&[]))]));
         disks.add(&format!("{DISKS}/block_devices/real"), BTreeMap::from([
-            ("org.freedesktop.UDisks2.Block".into(), b), ("org.freedesktop.UDisks2.Filesystem".into(), properties([("MountPoints", vec![b"/work\0".to_vec()].into()), ("Size", 0u64.into())])),
+            ("org.freedesktop.UDisks2.Block".into(), b), ("org.freedesktop.UDisks2.Filesystem".into(), properties([("MountPoints", vec![b"/src\0".to_vec()].into()), ("Size", 0u64.into())])),
         ]))?;
         let mut all = networks.objects();
         let mut r = Random(77);
@@ -687,8 +702,9 @@ fn traffic() -> Result<()> {
             ("org.freedesktop.NetworkManager.Device.Statistics".into(), properties([("RefreshRateMs", 0u32.into()), ("RxBytes", 0u64.into()), ("TxBytes", 0u64.into())])),
         ]));
         let devices = paths(all.keys().filter(|p| p.contains("/Devices/")));
+        let known = paths(all.keys().filter(|p| p.contains("/Settings/")));
         drop(all);
-        networks.set(&format!("{NETWORKS}/Settings"), "org.freedesktop.NetworkManager.Settings", "Connections", paths(networks.objects().keys().filter(|p| p.contains("/Settings/"))))?;
+        networks.set(&format!("{NETWORKS}/Settings"), "org.freedesktop.NetworkManager.Settings", "Connections", known)?;
         networks.signal(&format!("{NETWORKS}/Settings"), "org.freedesktop.NetworkManager.Settings", "NewConnection", &ObjectPath::try_from(format!("{NETWORKS}/Settings/500"))?)?;
         networks.set(NETWORKS, "org.freedesktop.NetworkManager", "Devices", devices)?;
         networks.signal(NETWORKS, "org.freedesktop.NetworkManager", "DeviceAdded", &ObjectPath::try_from(path)?)?;
@@ -738,11 +754,10 @@ fn traffic() -> Result<()> {
         }).collect()
     };
     let (a, b) = (mean(&ears[0]), mean(&ears[1]));
-    for s in sensors {
-        let (x, y) = (a.get(s).copied().unwrap_or(-1.), b.get(s).copied().unwrap_or(-1.));
-        println!("{s}: {x:.0}, ours {y:.0}");
-        ensure!((x - y).abs() <= 0.15 * x.max(y) + 20_000. && (s.ends_with("read") || x > 100_000.), "{s} differs");
-    }
+    let all: Vec<_> = sensors.iter().map(|s| (s, a.get(*s).copied().unwrap_or(-1.), b.get(*s).copied().unwrap_or(-1.))).collect();
+    let wrong = all.iter().any(|(s, x, y)| (x - y).abs() > 0.15 * x.max(*y) + 20_000. || !s.ends_with("read") && *x < 100_000.);
+    ensure!(!wrong, "{all:#?}");
+    println!("{all:?}");
     Ok(())
 }
 

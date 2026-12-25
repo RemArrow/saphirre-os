@@ -221,7 +221,8 @@ impl Disk {
         if !tree.wanted(&ids) {
             return;
         }
-        if let Ok(s) = rustix::fs::statvfs(&**place) {
+        // Some file systems don't say how big they are.
+        if let Ok(s) = rustix::fs::statvfs(&**place) && s.f_blocks > 0 {
             let (all, free) = (s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize);
             for (id, n) in ids.into_iter().zip([all, all.saturating_sub(free), free]) {
                 tree.set(id, Value::ULong(n));

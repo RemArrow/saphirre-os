@@ -217,20 +217,32 @@ impl Cpus {
         }
         for line in self.stat.read().lines() {
             let Some((name, rest)) = line.split_once(' ').and_then(|(n, rest)| Some((n.strip_prefix("cpu")?, rest))) else { break };
-            let mut numbers = rest.split_whitespace().map(|n| n.parse::<u64>().unwrap_or(0));
-            let [user, nice, system, idle, io, irq, softirq, steal] = std::array::from_fn(|_| numbers.next().unwrap_or(0));
-            let (system, user, wait) = (system + irq + softirq, user + nice, io + steal);
             let usage = if name.is_empty() { Some(&mut self.all) } else { name.parse().ok().and_then(|n: i32| self.cpus.get_mut(&n)).map(|c| &mut c.usage) };
             if let Some(usage) = usage.filter(|u| tree.wanted(&u.ids)) {
-                usage.update(tree, [system, user, wait, system + user + wait + idle]);
+                usage.update(tree, ticks(rest));
             }
         }
     }
 }
 
+/// What a processor did so far: system, user, wait, and all together.
+fn ticks(numbers: &str) -> [u64; 4] {
+    let mut numbers = numbers.split_whitespace().map(|n| n.parse::<u64>().unwrap_or(0));
+    let [user, nice, system, idle, io, irq, softirq, steal] = std::array::from_fn(|_| numbers.next().unwrap_or(0));
+    let (system, user, wait) = (system + irq + softirq, user + nice, io + steal);
+    [system, user, wait, system + user + wait + idle]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stat() {
+        // The time of virtual machines is in the others already.
+        assert_eq!(ticks(" 1 20 300 4000 50000 600000 7000000 80000000 9 9"), [7_600_300, 21, 80_050_000, 87_654_321]);
+        assert_eq!(ticks(" 1 2 3 4"), [3, 3, 0, 10]);
+    }
 
     #[test]
     fn cpuinfo() {
