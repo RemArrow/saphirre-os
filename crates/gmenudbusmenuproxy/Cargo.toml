@@ -1,0 +1,20 @@
+[package]
+name = "saphirre-gmenudbusmenuproxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Puts the menus of GTK programs into the global menu, in place of KDE's gmenudbusmenuproxy"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+event-listener.workspace = true
+futures-lite.workspace = true
+serde.workspace = true
+saphirre-kde.workspace = true
+x11rb.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

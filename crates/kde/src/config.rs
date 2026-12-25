@@ -89,6 +89,32 @@ impl Value for String {
     fn text(&self) -> String { self.clone() }
 }
 
+/// Separated by commas. A backslash comes before those that belong to a part. `\0` is a list with one empty text.
+impl Value for Vec<String> {
+    fn read(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return Some(Vec::new());
+        } else if text == "\\0" {
+            return Some(vec![String::new()]);
+        }
+        let (mut all, mut escaped) = (vec![String::new()], false);
+        for c in text.chars() {
+            if !escaped && c == ',' {
+                all.push(String::new());
+            } else if escaped || c != '\\' {
+                all.last_mut()?.push(c);
+            }
+            escaped = !escaped && c == '\\';
+        }
+        Some(all)
+    }
+
+    fn text(&self) -> String {
+        let text = self.iter().map(|p| p.replace('\\', "\\\\").replace(',', "\\,")).collect::<Vec<_>>().join(",");
+        if text.is_empty() && !self.is_empty() { "\\0".into() } else { text }
+    }
+}
+
 pub struct Config {
     name: String,
     file: PathBuf,
@@ -104,6 +130,9 @@ fn folder(variable: &str, below_home: &str) -> PathBuf {
     env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| env::home_dir().unwrap_or_default().join(below_home))
 }
 
+/// Where programs keep the user's settings: usually ~/.config.
+pub fn user_folder() -> PathBuf { folder("XDG_CONFIG_HOME", ".config") }
+
 fn system_folders() -> Vec<PathBuf> {
     let list = env::var_os("XDG_CONFIG_DIRS").filter(|l| !l.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
     env::split_paths(&list).filter(|p| p.is_absolute()).collect()
@@ -111,9 +140,9 @@ fn system_folders() -> Vec<PathBuf> {
 
 impl Config {
     /// The settings `name`, on top of those that all programs share (kdeglobals).
-    pub fn open(name: &str) -> Self { Self::at(name, folder("XDG_CONFIG_HOME", ".config"), system_folders(), true) }
+    pub fn open(name: &str) -> Self { Self::at(name, user_folder(), system_folders(), true) }
 
-    pub fn without_globals(name: &str) -> Self { Self::at(name, folder("XDG_CONFIG_HOME", ".config"), system_folders(), false) }
+    pub fn without_globals(name: &str) -> Self { Self::at(name, user_folder(), system_folders(), false) }
 
     /// What a program wants to remember and nobody sets.
     pub fn state(name: &str) -> Self { Self::at(name, folder("XDG_STATE_HOME", ".local/state"), Vec::new(), false) }
@@ -158,6 +187,12 @@ impl Config {
     }
 
     pub fn text(&self, group: &str, key: &str) -> Option<String> { self.now.text(group, key) }
+
+    /// All keys of a group that have a value, without translations.
+    pub fn keys(&self, group: &str) -> Vec<String> {
+        let entries = self.now.groups.get(group).into_iter().flat_map(|g| &g.entries);
+        entries.filter(|(n, e)| n.language.is_empty() && e.value.is_some()).map(|(n, _)| String::from_utf8_lossy(&n.key).into_owned()).collect()
+    }
 
     /// The value, or `other` if there is none or it makes no sense.
     pub fn get<T: Value>(&self, group: &str, key: &str, other: T) -> T { self.text(group, key).and_then(|t| T::read(&t)).unwrap_or(other) }

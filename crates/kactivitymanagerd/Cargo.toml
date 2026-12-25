@@ -1,0 +1,23 @@
+[package]
+name = "saphirre-kactivitymanagerd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Activities and recently used files, in place of KDE's kactivitymanagerd"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+event-listener.workspace = true
+futures-lite.workspace = true
+jiff.workspace = true
+rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
+rustix = { workspace = true, features = ["fs"] }
+serde.workspace = true
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+

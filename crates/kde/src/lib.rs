@@ -4,7 +4,9 @@
 //! What KDE's background services have in common. The formats are KDE's, so that its programs work with ours.
 pub mod clock;
 pub mod config;
+pub mod mime;
 pub mod service;
 pub mod text;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod watch;

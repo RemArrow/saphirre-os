@@ -1,0 +1,20 @@
+[package]
+name = "saphirre-xembedsniproxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shows tray icons of old X11 programs in the panel, in place of KDE's xembedsniproxy"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+event-listener.workspace = true
+futures-lite.workspace = true
+saphirre-kde.workspace = true
+x11rb = { workspace = true, features = ["composite", "damage", "shape", "xtest"] }
+zbus.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+saphirre-kde = { workspace = true, features = ["testing"] }

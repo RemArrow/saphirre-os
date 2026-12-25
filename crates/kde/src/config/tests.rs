@@ -124,3 +124,12 @@ fn numbers() {
     assert_eq!((<i32 as Value>::read(" 5 "), <i32 as Value>::read("5.0"), <u32 as Value>::read("-5")), (Some(5), None, None));
     assert_eq!(["Off", "0", "no", "false", "yes", "", "2"].map(|t| <bool as Value>::read(t).unwrap()), [false, false, false, false, true, true, true]);
 }
+
+#[test]
+fn lists() {
+    let list = |all: &[&str]| all.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+    for (text, all) in [("", list(&[])), ("\\0", list(&[""])), ("a,b", list(&["a", "b"])), (",", list(&["", ""])), ("a\\,b,c\\\\", list(&["a,b", "c\\"]))] {
+        assert_eq!(Vec::<String>::read(text), Some(all.clone()), "{text}");
+        assert_eq!(all.text(), text);
+    }
+}

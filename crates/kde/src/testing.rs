@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use std::{env, thread};
+use std::thread;
 use zbus::blocking::{Connection, connection};
 
 pub struct Bus {
@@ -32,7 +32,7 @@ impl Bus {
         Ok(Self { address: address.trim().into(), daemon })
     }
 
-    pub fn connect(&self) -> Result<Connection> { Ok(connection::Builder::address(&*self.address)?.build()?) }
+    pub fn connect(&self) -> Result<Connection> { Ok(connection::Builder::address(&*self.address)?.method_timeout(Duration::from_secs(15)).build()?) }
 }
 
 impl Drop for Bus {
@@ -56,7 +56,8 @@ pub struct World {
 impl World {
     pub fn new(zone: &str) -> Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let folder = env::temp_dir().join(format!("world-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        // Not in /tmp, because some services ignore what is there.
+        let folder = Path::new("/run").join(format!("world-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         for inside in ["config", "state", "system", "home"] {
             fs::create_dir_all(folder.join(inside))?;
         }
@@ -81,6 +82,7 @@ impl World {
         c.env("DBUS_SESSION_BUS_ADDRESS", &self.session.address).env("DBUS_SYSTEM_BUS_ADDRESS", &self.system.address);
         c.env("XDG_CONFIG_HOME", self.folder.join("config")).env("XDG_STATE_HOME", self.folder.join("state")).env("XDG_CONFIG_DIRS", self.folder.join("system"));
         c.env("HOME", self.folder.join("home")).env("TZ", &self.zone).env("CLOCK", self.folder.join("clock")).env("LD_PRELOAD", "/tmp/clock.so");
+        c.env("XDG_CURRENT_DESKTOP", "KDE");
         c.envs(self.variables.iter().map(|(name, value)| (name, value)));
         c
     }
@@ -175,7 +177,8 @@ pub fn interface(bus: &Connection, service: &str, path: &str) -> Result<Vec<Stri
                     last.insert_str(at, &new);
                 }
             }
-            Some("node") if !value(tag, " name").is_empty() && !out.is_empty() => out.push(format!("node {}", value(tag, " name"))),
+            // Only what is right below.
+            Some("node") if !value(tag, " name").is_empty() && !out.is_empty() && depth == if tag.contains("/>") { 1 } else { 2 } => out.push(format!("node {}", value(tag, " name"))),
             _ => {}
         }
     }

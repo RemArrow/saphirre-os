@@ -28,7 +28,7 @@ Like the code that is there: short, plain names, comments that say why. No abbre
 
 # Porting one of KDE's background services
 
-These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. What they share is in `crates/kde`: settings files, translations, the clock, and tools for tests.
+These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. What they share is in `crates/kde`: settings files, translations, file types, watching files, the clock, and tools for tests.
 
 ## How
 1. Read the service's source for the version we ship, its D-Bus description, and who calls it. The same name, paths, interfaces, types and signals have to come out.
@@ -36,7 +36,7 @@ These are whole programs that others only reach over D-Bus, so they are replaced
 3. KDE's package stays installed: it has the translations, the D-Bus description and often helper programs. `packages/saphirre-services/install.sh` adds one line that makes KDE's unit start ours. Removing our package brings KDE's back.
 
 ## Checks, all of them
-- Unit tests, clippy, and `tests/services/compare.sh NAME`. It starts KDE's program and ours in the finished system on private buses and compares every answer and signal. `saphirre-kde`'s `testing` has a bus, a clock, and pretend versions of services like NetworkManager, UDisks2 and UPower that can be filled at random.
+- Unit tests, clippy, and `tests/services/compare.sh NAME`. It starts KDE's program and ours in the finished system on private buses and compares every answer and signal. `saphirre-kde`'s `testing` has a bus, a clock, and pretend versions of services like NetworkManager, UDisks2 and UPower that can be filled at random. Its pretend computers live in `/run`, not in `/tmp`: some services ignore what is there, and then a comparison agrees about nothing.
 - Every difference on purpose is in the comparison, in a function like `known` or `excused`, with the reason. Everything else is a mistake of ours.
 - Plant mistakes and see that the comparison finds them.
 - Memory and time: ours has to need less.
