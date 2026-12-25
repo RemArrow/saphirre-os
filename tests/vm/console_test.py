@@ -51,6 +51,11 @@ def main():
         # This machine's driver can't hand OpenGL pictures to Vulkan, so OpenGL is made to use Vulkan. Real ones can.
         vm.run(f"install -d -o {USER} -g {USER} /home/{USER}/.config /home/{USER}/.config/saphirre; echo MESA_LOADER_DRIVER_OVERRIDE=zink > /home/{USER}/.config/saphirre/console.conf")
 
+        # The same driver can't share semaphores with other programs, and damages its memory instead of saying so
+        # (vn_GetSemaphoreFdKHR in Mesa 26.3). Real ones can. This keeps gamescope 3.17.4 from trying.
+        off = "\\n".join(f"gamescope.convars.{name}.value = true" for name in ("drm_debug_disable_explicit_sync", "surface_update_force_only_current_surface"))
+        vm.run(f"install -d /etc/gamescope/scripts; printf '{off}\\n' > /etc/gamescope/scripts/50-virtual-machine.lua")
+
         # The desktop first, from the login screen.
         until("the login screen", "pgrep -f [p]lasma-login-greeter >/dev/null && echo yes")
         time.sleep(8)
@@ -60,6 +65,12 @@ def main():
         time.sleep(12)
         shot("2-desktop")
         assert vm.run(f"pgrep -u {USER} -fxc '/usr/bin/saphirre-session desktop'") == "1"
+        # KDE's background services that we have written anew answer in its place.
+        session = f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) busctl --user"
+        for name, path, program in (("org.kde.NightTime", "/org/kde/NightTime/Manager", "/usr/lib/saphirre/knighttimed"),):
+            vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
+            pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
+            assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
 
         # What people do before Steam: Windows programs, and the tools that make games faster.
         vm.run("modprobe ntsync")  # loaded at every start from now on
@@ -84,16 +95,19 @@ def main():
         shot("3-question")
         vm.key("ret")
         until("the desktop to close", "pgrep -x plasmashell >/dev/null || echo yes")
-        until("gamescope", "pgrep -x gamescope >/dev/null && echo yes")
+        until("gamescope", "pgrep -x 'gamescope(-wl)?' >/dev/null && echo yes")
         say(NAME, "changed over to console mode, without logging in again")
         until("Steam's window", "pgrep -f steamwebhelper >/dev/null && echo yes", 600)
         time.sleep(45)
         shot("4-steam")
+        if vm.run("pgrep -x 'gamescope(-wl)?' >/dev/null && echo yes", check=False) != "yes":
+            print(vm.run(f"tail -c 2500 /home/{USER}/.local/state/saphirre/console.log; coredumpctl --no-pager list; coredumpctl --no-pager info -1 | head -n 40", 60, check=False))
+            raise AssertionError("console mode ended by itself")
         print(vm.run(f"grep -aiE 'error|warn|selecting|mode' /home/{USER}/.local/state/saphirre/console.log | head -30", check=False))
 
         # Steam's "Switch to Desktop".
         user("steamos-session-select plasma", 60)
-        until("Steam to close", "pgrep -x gamescope >/dev/null || echo yes", 60)
+        until("Steam to close", "pgrep -x 'gamescope(-wl)?' >/dev/null || echo yes", 60)
         until("the desktop again", "pgrep -x plasmashell >/dev/null && echo yes")
         time.sleep(12)
         shot("5-desktop-again")

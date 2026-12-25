@@ -31,7 +31,7 @@ Agreed 2026-12-23. Saphirre VROS (the headset project) is separate; nothing from
 2. Saphirre desktop: shell, rice system, default look, optional rice switcher and Pip. Done 2026-12-24
 3. Facet: KWin replaced with Rust piece by piece. Ships since 2026-12-24; the rest follows next to the steps below, about 6 % of KWin's lines so far
 4. Gaming and Dev bundles, console mode, signed updates of our own packages, guide. Done 2026-12-24
-5. Install on the good PC, then public release. v1 = a week of coding and gaming without booting anything else; C++ may remain
+5. Install on the reference laptop, then public release. Other machines follow. v1 = a week of coding and gaming without booting anything else; C++ may remain
 6. Plasma, then Frameworks, then the apps, as normal updates
 
 ## Who does what
@@ -78,13 +78,15 @@ Codex: visual design, QML styling, icons, wallpapers, boot splash, docs, simpler
 ## What the installer leaves alone
 It uses free space or a whole disk, and does not shrink partitions. We tried: when `ntfsresize` was interrupted at a random moment, half of the Windows partitions could not be opened any more without a repair from Windows, and it can't handle BitLocker at all. The installer explains how to make room with Windows' own tool, which can do both.
 
+btrfs is different: it moves everything out of the way before it gets smaller, and it can do that while it is in use. `tools/make-room.sh` uses this for a Linux system that fills its disk, and `tests/vm/room_test.py` cuts the power while it works.
+
 ## When something goes wrong
 `saphirre-report` writes a file into the home folder: hardware, versions, failed services, crashes and warnings, and the last messages before the previous shutdown. `crates/system/src/report.rs` takes out names, addresses, serial numbers and names of files. It is never sent, because there is no telemetry; people attach it to an issue themselves.
 
 ## Open before the public release
 - The repository has to be public. Until then `saphirre-update` reaches neither the channel nor our packages.
 - The first `packages-DATE` release, and an image next to it.
-- A week on the good PC (step 5).
+- A week on the laptop (step 5).
 
 ## Later
 - Secure Boot.
