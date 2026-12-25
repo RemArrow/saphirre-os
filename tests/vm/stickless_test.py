@@ -6,7 +6,8 @@
 Uses the disk left by "install_test.py uefi", without changing it. It plays the system that is there already: it gets
 GRUB, set up as Manjaro does it, and the image lies in the home folder.
 """
-import json, re, subprocess, time
+import json, shutil, subprocess, tempfile, time
+from pathlib import Path
 from vm import VM, latest_iso
 from install_test import DISKS, ROOT, SHOTS, USER, boot_installed, install, say, vm_args
 from room_test import new_spare, table
@@ -24,7 +25,16 @@ def refuses(vm, argument, why):
 
 def give_it_grub(vm):
     """The start files lie on the big partition there, not on the one of the firmware."""
-    vm.run("pacman -Sy --noconfirm --needed grub", 300)
+    # The one of this computer, if it has one: people start the image with such an older or newer GRUB, too.
+    version = subprocess.run(["pacman", "-Q", "grub"], capture_output=True, text=True).stdout.split()[1:]
+    here = Path(f"/var/cache/pacman/pkg/grub-{version[0]}-x86_64.pkg.tar.zst") if version else None
+    if here and here.exists():
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(here, f"{folder}/grub.pkg.tar.zst")
+            vm.run(f"curl -fsSo /root/grub.pkg.tar.zst {vm.serve(folder)}/grub.pkg.tar.zst")
+        vm.run("pacman -U --noconfirm /root/grub.pkg.tar.zst", 120)
+    else:
+        vm.run("pacman -Sy --noconfirm --needed grub", 300)
     vm.run("""kernel=$(find /boot -name 'vmlinuz*' | head -1); start=$(find /boot -name 'initramfs*' ! -name '*fallback*' | head -1); mkdir /tmp/start
         cp "$kernel" /tmp/start/vmlinuz-linux; cp "$start" /tmp/start/initramfs-linux.img; umount /boot; mkdir -p /efi; mount /dev/vda2 /efi || mount /dev/vda1 /efi
         cp /tmp/start/* /boot/; sed -i 's/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/; s/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=5/; s/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="console=ttyS0,115200"/' /etc/default/grub""", 60)
