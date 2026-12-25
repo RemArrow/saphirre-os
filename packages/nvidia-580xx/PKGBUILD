@@ -1,0 +1,129 @@
+# NVIDIA's last driver for GeForce GTX 745 to GTX 10 (Maxwell, Pascal and Volta). Arch's knows only newer cards.
+# Based on the AUR's nvidia-580xx-utils and lib32-nvidia-580xx-utils by Vasiliy Stelmachenok, which come from Arch's nvidia-utils.
+pkgbase=nvidia-580xx
+pkgname=(nvidia-580xx-dkms nvidia-580xx-utils lib32-nvidia-580xx-utils)
+pkgver=580.196.11
+pkgrel=${SAPHIRRE_PKGREL:-1}
+arch=(x86_64)
+url="https://www.nvidia.com/"
+license=(LicenseRef-NVIDIA)
+options=(!strip !debug)
+_pkg="NVIDIA-Linux-x86_64-$pkgver"
+source=("https://download.nvidia.com/XFree86/Linux-x86_64/$pkgver/$_pkg.run")
+sha256sums=(ffc99e852d31cc0d01d246a35374c8ff18035b4adb328ead4cd06ef878dac57e)
+
+prepare() {
+  rm -rf "$_pkg"
+  sh "$_pkg.run" --extract-only
+  cd "$_pkg"
+  bsdtar -xf nvidia-persistenced-init.tar.bz2
+  # Let the kernel driver set the screen mode, as Wayland needs it. By Peter Jung.
+  patch -d kernel -Np1 -i "$startdir/modeset.patch"
+  # The mouse pointer crashes KWin otherwise. By thesword53.
+  patch -d kernel -Np1 -i "$startdir/cursor.patch"
+  # Maxwell cards hang when the computer goes to sleep otherwise. By tarik0.
+  patch -d kernel -Np1 -i "$startdir/suspend.patch"
+  sed -i "s/__VERSION_STRING/$pkgver/; s/__JOBS/\`nproc\`/; s/__EXCLUDE_MODULES//; s/__DKMS_MODULES//; s/NV_EXCLUDE_BUILD_MODULES/IGNORE_PREEMPT_RT_PRESENCE=1 &/" kernel/dkms.conf
+  local n=0 m
+  for m in nvidia nvidia-uvm nvidia-modeset nvidia-drm nvidia-peermem; do
+    printf 'BUILT_MODULE_NAME[%s]="%s"\nDEST_MODULE_LOCATION[%s]="/kernel/drivers/video"\n' $n $m $n >> kernel/dkms.conf
+    n=$((n + 1))
+  done
+}
+
+# Put NAME.so.VERSION into FOLDER, with the shorter names that programs look for.
+_libs() { # FOLDER NAME...
+  local to="$pkgdir$1" n soname; shift
+  for n in "$@"; do
+    install -Dm755 "$n.so.$pkgver" "$to/$n.so.$pkgver"
+    soname="$(readelf -d "$n.so.$pkgver" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')"
+    [[ -z "$soname" || -e "$to/$soname" ]] || ln -s "$n.so.$pkgver" "$to/$soname"
+    [[ -e "$to/$n.so" ]] || ln -s "${soname:-$n.so.$pkgver}" "$to/$n.so"
+  done
+}
+
+# For both 64 and 32 bit.
+_common=(libGLX_nvidia libEGL_nvidia libGLESv1_CM_nvidia libGLESv2_nvidia libnvidia-glcore libnvidia-eglcore libnvidia-glsi libnvidia-tls
+  libnvidia-glvkspirv libnvidia-gpucomp libnvidia-allocator libnvidia-fbc libnvidia-encode libnvidia-ml libcuda libnvcuvid
+  libnvidia-ptxjitcompiler libnvidia-opticalflow)
+
+package_nvidia-580xx-dkms() {
+  pkgdesc="NVIDIA's kernel modules for GeForce GTX 745 to GTX 10"
+  depends=(dkms "nvidia-580xx-utils=$pkgver")
+  provides=(NVIDIA-MODULE)
+  conflicts=(NVIDIA-MODULE nvidia-open-dkms)
+  cd "$_pkg"
+  install -dm755 "$pkgdir/usr/src"
+  cp -dr --no-preserve=ownership kernel "$pkgdir/usr/src/nvidia-$pkgver"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+package_nvidia-580xx-utils() {
+  pkgdesc="NVIDIA's driver for GeForce GTX 745 to GTX 10"
+  depends=(egl-gbm egl-wayland egl-wayland2 egl-x11 libglvnd)
+  provides=(nvidia-libgl "nvidia-utils=$pkgver" opengl-driver vulkan-driver)
+  conflicts=(nvidia-libgl nvidia-utils)
+  backup=(etc/nvidia/nvidia-application-profiles-rc.d/limit-vram-usage)
+  install=nvidia.install
+  cd "$_pkg"
+  local lib="$pkgdir/usr/lib" share="$pkgdir/usr/share" f
+
+  _libs /usr/lib "${_common[@]}" libnvidia-cfg libnvidia-nvvm libnvidia-ngx libnvidia-pkcs11 libnvidia-pkcs11-openssl3 libnvidia-present \
+    libnvidia-rtcore libnvidia-sandboxutils libcudadebugger libnvoptix
+  install -Dm755 -t "$lib" libnvidia-api.so.1 libnvidia-nvvm70.so.4
+  _libs /usr/lib/vdpau libvdpau_nvidia
+  _libs /usr/lib/nvidia/xorg libglxserver_nvidia
+  install -Dm755 -t "$lib/xorg/modules/drivers" nvidia_drv.so
+  install -Dm755 -t "$lib/nvidia/wine" ./*nvngx*.dll
+  mkdir -p "$lib/gbm"; ln -s "../libnvidia-allocator.so.$pkgver" "$lib/gbm/nvidia-drm_gbm.so"
+  install -Dm644 -t "$lib/firmware/nvidia/$pkgver" firmware/*.bin
+
+  install -Dm755 -t "$pkgdir/usr/bin" nvidia-bug-report.sh nvidia-cuda-mps-control nvidia-cuda-mps-server nvidia-debugdump nvidia-ngx-updater \
+    nvidia-persistenced nvidia-powerd nvidia-smi systemd/nvidia-sleep.sh
+  # Makes the device files when a program needs them before anything else did.
+  install -Dm4755 -t "$pkgdir/usr/bin" nvidia-modprobe
+  install -Dm644 -t "$share/man/man1" nvidia-{cuda-mps-control,modprobe,persistenced,smi}.1.gz
+
+  install -Dm644 -t "$share/glvnd/egl_vendor.d" 10_nvidia.json
+  install -Dm644 -t "$share/vulkan/icd.d" nvidia_icd.json
+  install -Dm644 -t "$share/vulkan/implicit_layer.d" nvidia_layers.json
+  install -Dm644 -t "$share/nvidia" nvoptix.bin "nvidia-application-profiles-$pkgver-rc" "nvidia-application-profiles-$pkgver-key-documentation"
+  install -Dm644 -t "$share/nvidia/files.d" sandboxutils-filelist.json
+  install -Dm644 -t "$share/dbus-1/system.d" nvidia-dbus.conf
+  install -Dm644 "$startdir/xorg.conf" "$share/X11/xorg.conf.d/10-nvidia-drm-outputclass.conf"
+  install -Dm644 LICENSE "$share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.txt "$share/doc/nvidia/README"
+
+  # Desktop programs keep graphics memory that they don't need any more otherwise.
+  install -Dm644 -t "$pkgdir/etc/nvidia/nvidia-application-profiles-rc.d" "$startdir/limit-vram-usage"
+  install -Dm644 "$startdir/modprobe.conf" "$lib/modprobe.d/$pkgname.conf"
+  install -Dm644 "$startdir/sysusers.conf" "$lib/sysusers.d/$pkgname.conf"
+  install -Dm644 "$startdir/nvidia.rules" "$lib/udev/rules.d/60-nvidia.rules"
+  install -Dm644 -t "$lib/systemd/system" systemd/system/*.service
+  install -Dm644 nvidia-persistenced-init/systemd/nvidia-persistenced.service.template "$lib/systemd/system/nvidia-persistenced.service"
+  sed -i 's/__USER__/nvidia-persistenced/' "$lib/systemd/system/nvidia-persistenced.service"
+  install -Dm755 systemd/system-sleep/nvidia "$lib/systemd/system-sleep/nvidia"
+  # The driver saves the graphics memory itself when the computer goes to sleep, and needs running programs for that.
+  for f in suspend suspend-then-hibernate hibernate hybrid-sleep; do
+    install -d "$lib/systemd/system/systemd-$f.service.d"
+    printf '[Service]\nEnvironment=SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=false\n' > "$lib/systemd/system/systemd-$f.service.d/10-nvidia-no-freeze-session.conf"
+  done
+  install -d "$lib/systemd/system/systemd-homed.service.d"
+  printf '[Service]\nEnvironment=SYSTEMD_HOME_LOCK_FREEZE_SESSION=false\n' > "$lib/systemd/system/systemd-homed.service.d/10-nvidia-no-freeze-session.conf"
+  # NVIDIA's older way to show windows leaks files, until the panel crashes: https://github.com/NVIDIA/egl-wayland/issues/196
+  for f in kwin_wayland plasmashell; do
+    install -Dm644 "$startdir/egl.conf" "$lib/systemd/user/plasma-$f.service.d/$pkgname.conf"
+  done
+}
+
+package_lib32-nvidia-580xx-utils() {
+  pkgdesc="NVIDIA's driver for GeForce GTX 745 to GTX 10, for 32-bit programs"
+  depends=(lib32-gcc-libs lib32-libglvnd lib32-zlib "nvidia-580xx-utils=$pkgver")
+  provides=(lib32-nvidia-libgl "lib32-nvidia-utils=$pkgver" lib32-opengl-driver lib32-vulkan-driver)
+  conflicts=(lib32-nvidia-libgl lib32-nvidia-utils)
+  cd "$_pkg/32"
+  _libs /usr/lib32 "${_common[@]}"
+  _libs /usr/lib32/vdpau libvdpau_nvidia
+  mkdir -p "$pkgdir/usr/lib32/gbm"; ln -s "../libnvidia-allocator.so.$pkgver" "$pkgdir/usr/lib32/gbm/nvidia-drm_gbm.so"
+  install -Dm644 ../LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

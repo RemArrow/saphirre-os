@@ -177,6 +177,9 @@ def main():
     print(f"Now {arch.stamp(current)}, newest complete day {arch.stamp(day)}\n")
     if not args.security:
         arch.changes(old, new, facet, arch.kde_kwin())
+        ours, theirs = arch.nvidia(ROOT)
+        if ours != theirs:
+            print(f"UPDATE packages/nvidia-580xx, the driver for older cards: {ours} -> {theirs}. It often fixes security problems.")
         print()
     print("Security, from Arch's tracker:")
     urgent = arch.security(old, new, arch.shipped(ROOT, old), facet, arch.advisories())

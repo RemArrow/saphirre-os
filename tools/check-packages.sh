@@ -4,7 +4,7 @@
 # And does everything of ours find the libraries it was built with in the core system?
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-[[ -d "$WORK/core/var/lib/pacman/local" ]] || die "build the ISO first"
+[[ -d "$MAIN/core/var/lib/pacman/local" ]] || die "build the ISO first"
 "$ROOT/tools/ns.sh" bash -euc '
   d=$(mktemp -d); trap "rm -rf $d" EXIT
   mkdir -p $d/var/lib/pacman; cp -r /work/core/var/lib/pacman/local $d/var/lib/pacman/
@@ -20,10 +20,11 @@ set -euo pipefail
     mapfile -t l < <(python3 -c "import json,sys; print(*json.load(open(sys.argv[1]))[\"packages\"], sep=\"\n\")" $f)
     all+=("${l[@]}"); try "$(basename $f .json)" "${l[@]}"
   done
-  # The same list as driver_packages() in crates/system/src/bundle.rs.
-  mapfile -t l < <(grep -o "vec!\[\"nvidia[^]]*" /src/crates/system/src/bundle.rs | grep -o "\"[^\"]*\"" | tr -d "\"")
-  [[ ${#l[@]} -gt 3 ]] || { echo "FAIL  no NVIDIA list found"; bad=1; }
-  all+=("${l[@]}"); try "nvidia driver" "${l[@]}"
+  # The same lists as in driver_packages() in crates/system/src/bundle.rs. The first is for older cards.
+  mapfile -t lists < <(grep -o "vec!\[\"nvidia[^]]*" /src/crates/system/src/bundle.rs)
+  [[ ${#lists[@]} == 2 ]] || { echo "FAIL  not two NVIDIA lists"; bad=1; }
+  for list in "${lists[@]}"; do mapfile -t l < <(grep -o "\"[^\"]*\"" <<<"$list" | tr -d "\""); try "$l" "${l[@]}"; done
+  all+=("${l[@]}")
   try "everything together" "${all[@]}"
 
   ours=$(pacman -r /work/core -Qq | grep ^saphirre-)
