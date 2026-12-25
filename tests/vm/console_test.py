@@ -6,7 +6,7 @@
 Uses the disk left by "install_test.py uefi", without changing it. Downloads Steam itself (about 500 MB) from Valve
 and signs in nowhere. Needs a graphics card with Vulkan on this computer.
 """
-import subprocess, sys, time
+import shlex, subprocess, sys, time
 from vm import ROOT, VM
 from install_test import DISKS, PASSWORD, SHOTS, USER, boot_installed, say, vm_args
 
@@ -23,7 +23,7 @@ def main():
         boot_installed(vm, "uefi")
         shot = lambda what: vm.shot(SHOTS / f"{NAME}-{what}.png")
         user = lambda command, timeout=20, check=True: vm.run(
-            f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus bash -c '{command}'", timeout, check)
+            f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus bash -c {shlex.quote(command)}", timeout, check)
 
         def until(what, command, timeout=60):
             end = time.time() + timeout
