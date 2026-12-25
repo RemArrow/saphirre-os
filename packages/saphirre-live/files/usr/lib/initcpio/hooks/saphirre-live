@@ -15,15 +15,49 @@ saphirre_find_disk() {
     done
     return 1
 }
+# Without a stick, the image is a file on a disk: saphirre.image=/folder/file.iso saphirre.disk=UUID, as
+# tools/start-without-stick.sh writes it. That disk belongs to another system, so nothing may be written to it, not
+# even what a file system would repair by itself.
+saphirre_find_file() {
+    local dev file options size memory
+    dev="$(blkid -U "$1")" && [ -b "$dev" ] || return 1
+    case "$(blkid -p -s TYPE -o value "$dev")" in
+        btrfs) options=ro,subvolid=5,rescue=nologreplay ;;
+        ext4) options=ro,noload ;;
+        *) return 1 ;;
+    esac
+    mkdir -p $d/disk
+    mount -o $options "$dev" $d/disk || return 1
+    file="$d/disk$2"
+    [ -f "$file" ] || { umount $d/disk; return 1; }
+    size=$(($(stat -c %s "$file") / 1024))
+    memory=$(awk '$1 == "MemTotal:" {print $2}' /proc/meminfo)
+    # From memory if there is enough of it. Then the disk is free, and Saphirre can be installed on it.
+    if [ "$memory" -gt $((size * 2)) ]; then
+        mkdir -p $d/copy
+        if mount -t tmpfs -o mode=0700,size=$((size + 1024))k tmpfs $d/copy && cp "$file" $d/copy/image; then
+            umount $d/disk && file=$d/copy/image
+        else
+            umount $d/copy
+        fi
+    fi
+    losetup -r -f --show "$file"
+}
 saphirre_live_mount() {
-    local newroot="$1" d=/run/saphirre label dev tries=60
+    local newroot="$1" d=/run/saphirre label image dev tries=60
     label="$(getarg saphirre.live)"
+    image="$(getarg saphirre.image)"
     msg ":: Looking for the Saphirre disk..."
-    until dev="$(saphirre_find_disk "$label")"; do
+    until if [ -n "$image" ]; then dev="$(saphirre_find_file "$(getarg saphirre.disk)" "$image")"; else dev="$(saphirre_find_disk "$label")"; fi; do
         tries=$((tries - 1))
         [ $tries -gt 0 ] || break
         sleep 0.5
     done
+    if [ -z "$dev" ] && [ -n "$image" ]; then
+        err "Can't find the file $image any more."
+        echo "Nothing was changed. Hold the power button until the computer turns off, and start the other system."
+        launch_interactive_shell
+    fi
     if [ -z "$dev" ]; then
         err "Can't find the Saphirre USB stick or disc ($label)."
         echo "Try another USB port, or write the image to the stick again."

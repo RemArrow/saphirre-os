@@ -3,6 +3,8 @@
 You need a 64-bit PC with an Intel or AMD processor, 30 GB of disk space (100 GB if you play games), and a USB stick of 4 GB
 or more. Computers with Apple's or other ARM chips don't work.
 
+If the computer has another Linux already, it works [without a stick](#without-a-usb-stick), too.
+
 ## 1. Make the USB stick
 
 Download the `.iso` file and the `.sha256` file next to it. Check that the download is complete:
@@ -64,3 +66,17 @@ The window **Install Saphirre** opens by itself. Connect to the internet first i
 
 Take the stick out when the computer restarts. If Windows is on another partition, it is in the start menu of Saphirre, or in
 the boot menu from step 3.
+
+## Without a USB stick
+
+A Linux system that starts with GRUB can start the image from its own disk, if that is btrfs or ext4 and not encrypted. Put the
+`.iso` and the `.sha256` file in the same folder, download [start-without-stick.sh](../../tools/start-without-stick.sh), and run:
+
+```sh
+sudo bash start-without-stick.sh saphirre-20261216-x86_64.iso     # adds an entry to the start menu
+sudo bash start-without-stick.sh --undo                           # removes it
+```
+
+Turn Secure Boot off as in step 3, restart, and pick **Saphirre OS (without a stick)** at the end of the menu. Your usual system
+stays the default. With 6 GB of memory or more, the image runs from memory, and you can install Saphirre next to the other
+system on the same disk. Make room first, as in step 2. With less memory, you can only try it.
