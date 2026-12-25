@@ -16,6 +16,7 @@ futures-lite.workspace = true
 jiff.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 saphirre-kde.workspace = true
+x11rb.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]

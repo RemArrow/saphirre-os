@@ -13,6 +13,7 @@ done
 install -Dm755 "$programs/saphirre-polkit-window" "$dest/usr/lib/saphirre/polkit-window"
 # Some of the modules in KDE's kded6. It leaves them out because of the second file.
 install -Dm755 "$programs/saphirre-modules" "$dest/usr/lib/saphirre/modules"
+install -Dm755 "$programs/saphirre-menu-window" "$dest/usr/lib/saphirre/menu-window"
 install -Dm755 "$programs/saphirre-space-window" "$dest/usr/lib/saphirre/space-window"
 here="$(dirname "${BASH_SOURCE[0]}")"
 install -Dm644 "$here/saphirre-modules.service" "$dest/usr/lib/systemd/user/saphirre-modules.service"

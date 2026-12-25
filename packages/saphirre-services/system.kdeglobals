@@ -1,4 +1,7 @@
 # These parts of KDE's kded6 run in /usr/lib/saphirre/modules.
+[Module-appmenu]
+autoload=false
+
 [Module-donationmessage]
 autoload=false
 

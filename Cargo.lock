@@ -1155,6 +1155,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-menu-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "futures-lite",
+ "saphirre-kde",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-modules"
 version = "0.1.0"
 dependencies = [
@@ -1168,6 +1187,7 @@ dependencies = [
  "rustix",
  "saphirre-kde",
  "serde",
+ "x11rb",
  "zbus",
 ]
 

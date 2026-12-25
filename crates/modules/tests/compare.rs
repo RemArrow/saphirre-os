@@ -8,6 +8,8 @@ mod donation;
 mod folders;
 #[path = "compare/media.rs"]
 mod media;
+#[path = "compare/menus.rs"]
+mod menus;
 #[path = "compare/session.rs"]
 mod session;
 #[path = "compare/space.rs"]
@@ -30,7 +32,7 @@ use zbus::{MatchRule, fdo, interface};
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
-const MODULES: [&str; 9] = ["donationmessage", "freespacenotifier", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
+const MODULES: [&str; 10] = ["appmenu", "donationmessage", "freespacenotifier", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
 /// KDE's program with only the modules that we have too.
 fn world(program: &str) -> Result<World> {

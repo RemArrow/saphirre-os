@@ -121,7 +121,9 @@ pub fn write(rice: &Rice, name: &str, out: &mut Out) -> Result<()> {
         "input-type": "css", "input-version": 1, "name": m.name, "description": m.description, "version": "1", "license": m.license, "authors": [m.author],
     }))?;
     out.put(&format!("union/styles/{name}/contents/css/style.css"), format!("/* Made by saphirre-rice from rices/{}. */\n\
-        @import \"/usr/share/union/styles/breeze/contents/css/style.css\";\n\n:root {{\n    --corner-radius: {radius}px;\n    --button-shadow: 0px 0px 0px 0px rgba(0, 0, 0, 0);\n}}\n",
+        @import \"/usr/share/union/styles/breeze/contents/css/style.css\";\n\n:root {{\n    --corner-radius: {radius}px;\n    --button-shadow: 0px 0px 0px 0px rgba(0, 0, 0, 0);\n}}\n\n\
+        /* Breeze only marks the entry below the mouse, so nobody could see what the arrow keys had chosen. */\n\
+        menuitem:active-focus {{\n    background-color: var(--focus-color);\n    border: 1px solid var(--highlight-color);\n}}\n",
         rice.id).as_bytes())
 }
 

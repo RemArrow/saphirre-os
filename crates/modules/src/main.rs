@@ -7,6 +7,7 @@ mod donation;
 mod folders;
 mod media;
 mod memory;
+mod menus;
 mod session;
 mod space;
 mod tray;
@@ -40,6 +41,7 @@ fn main() -> Result<()> {
         begin(&bus, "zone", zone::run(bus.clone()));
         begin(&bus, "memory", memory::run(bus.clone()));
         begin(&bus, "media", media::run(bus.clone()));
+        begin(&bus, "menus", menus::run(bus.clone()));
         begin(&bus, "donation", donation::run(bus.clone()));
         begin(&bus, "folders", folders::run(bus.clone()));
         begin(&bus, "session", session::run(bus.clone()));
