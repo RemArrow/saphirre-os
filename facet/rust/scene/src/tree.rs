@@ -78,10 +78,7 @@ pub trait Tree {
     fn cache(&self, id: Id, matrix: &Matrix);
     fn map(&self, id: Id, space: Space, r: Rect<f64>, scale: f64) -> Rect<f64>;
 
-    fn to_parent(&self, id: Id) -> Rect<f64> {
-        let p = self.step(id).position;
-        self.map(id, Space::Parent, self.node(id).bounds, 1.).translated(p.x, p.y)
-    }
+    fn to_parent(&self, id: Id) -> Rect<f64> { self.map(id, Space::Parent, self.node(id).bounds, 1.) }
 
     fn bounds(&self, id: Id) -> Rect<f64> {
         // Even hidden children count. An empty rectangle still has a position.

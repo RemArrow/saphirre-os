@@ -1,8 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2022 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 
-    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
-    SPDX-License-Identifier: GPL-3.0-or-later
+    SPDX-License-Identifier: GPL-2.0-or-later
 */
 
 #include "scene/cursoritem.h"
@@ -10,8 +9,6 @@
 #include "cursorsource.h"
 #include "scene/imageitem.h"
 #include "scene/surfaceitem_wayland.h"
-
-#include "facet/surface.h"
 
 namespace KWin
 {
@@ -60,7 +57,7 @@ void CursorItem::setImage(const QImage &image, const QPointF &hotspot)
     }
     m_imageItem->setImage(image);
     m_imageItem->setPosition(-hotspot);
-    m_imageItem->setSize(Facet::facet_cursor_size(image.size(), image.devicePixelRatio()));
+    m_imageItem->setSize(image.size() / image.devicePixelRatio());
 }
 
 QPointF CursorItem::hotspot() const

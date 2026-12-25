@@ -54,7 +54,7 @@ struct ItemAccess
                 using enum Facet::Space;
                 switch (space) {
                 case Parent:
-                    return i->m_transform.mapRect(rect);
+                    return i->m_transform.mapRect(rect).translated(i->m_position);
                 case Local:
                     return i->m_transform.inverted().mapRect(rect);
                 case Pixels:

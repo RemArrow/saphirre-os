@@ -166,7 +166,7 @@ void WindowItem::updateVisibility()
 
     if (m_window->readyForPainting()) {
         const bool dpmsOff = workspace()->dpmsState() != Workspace::DpmsState::On;
-        m_window->setSuspended(Facet::facet_window_suspend(visible, dpmsOff, m_window->isOffscreenRendering()));
+        m_window->setSuspended((!visible || dpmsOff) && !m_window->isOffscreenRendering());
     }
 }
 
@@ -213,7 +213,7 @@ void WindowItem::updateSurfacePosition()
     const RectF bufferGeometry = m_window->bufferGeometry();
     const RectF frameGeometry = m_window->frameGeometry();
 
-    m_surfaceItem->setPosition(Facet::facet_surface_position(bufferGeometry.topLeft(), frameGeometry.topLeft()));
+    m_surfaceItem->setPosition(bufferGeometry.topLeft() - frameGeometry.topLeft());
 }
 
 void WindowItem::updateBorderRadius()

@@ -66,8 +66,14 @@ impl View {
     }
 
     pub fn target_point(self, p: Point, whole: bool, turn: Transform, bounds: Pixels) -> Point {
-        let r = self.texture(Rect::new(p.x, p.y, p.x, p.y), whole);
-        let (x, y) = turn.point((r.left, r.top), (bounds.width.into(), bounds.height.into()));
+        // In this order, like the original. A rectangle gets the difference of the two in one step.
+        let origin = self.scaled();
+        let at = |v: f64, start: i32, by: i32| {
+            let v = v * self.scale;
+            (if whole { v.round() } else { v }) - f64::from(start) + f64::from(by)
+        };
+        let point = (at(p.x, origin.left, self.offset[0]), at(p.y, origin.top, self.offset[1]));
+        let (x, y) = turn.point(point, (bounds.width.into(), bounds.height.into()));
         Point { x, y }
     }
 

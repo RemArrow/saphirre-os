@@ -120,3 +120,223 @@ fn parts_land_where_the_whole_put_them() {
     }
     assert_eq!(parts, all);
 }
+
+/// A tree that only moves things, without the matrix library.
+mod items {
+    use crate::Size;
+    use crate::atlas::Pixels;
+    use crate::paint::{Area, Corner, Paint, Request, Scene, Surface, Window, cull};
+    use crate::surface;
+    use crate::tree::{Change, Damage, Destination, Id, Matrix, Node, Space, Step, Tree, destination, restack, update};
+    use crate::view::{Display, View, primary, viewport};
+    use facet_geometry::{Point, Rect, View as Region};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Item {
+        parent: Id,
+        at: Point,
+        node: Node,
+        children: Vec<Id>,
+        z: i32,
+        scene: Cell<Option<Matrix>>,
+        opaque: Vec<Rect<f64>>,
+        dirty: Rect<i32>,
+        surface: Surface,
+        rounded: bool,
+        background: Option<u32>,
+    }
+
+    struct Desk(Vec<Item>);
+
+    impl Desk {
+        fn add(&mut self, parent: Id, x: f64, y: f64, width: f64, height: f64) -> Id {
+            let size = Size { width, height };
+            let bounds = Rect::new(0., 0., width, height);
+            let node = Node { bounds, size, opacity: 1., visible: true, explicit: true, effects: false };
+            self.0.push(Item { parent, at: Point { x, y }, node, ..Item::default() });
+            let id = self.0.len();
+            if parent != 0 {
+                self.item(parent).children.push(id);
+            }
+            id
+        }
+
+        fn item(&mut self, id: Id) -> &mut Item { &mut self.0[id - 1] }
+    }
+
+    impl Tree for Desk {
+        fn step(&self, id: Id) -> Step {
+            let Item { parent, at: position, .. } = self.0[id - 1];
+            Step { parent, position, transformed: false }
+        }
+        fn node(&self, id: Id) -> Node { self.0[id - 1].node }
+        fn children(&self, id: Id, _: bool) -> &[Id] { &self.0[id - 1].children }
+        fn z(&self, id: Id) -> i32 { self.0[id - 1].z }
+        fn matrix(&self, id: Id, _: bool) -> Matrix { self.0[id - 1].scene.get().unwrap() }
+        fn cache(&self, id: Id, m: &Matrix) { self.0[id - 1].scene.set(Some(*m)); }
+        fn map(&self, id: Id, space: Space, r: Rect<f64>, _: f64) -> Rect<f64> {
+            let shift = |p: Point| r.translated(p.x, p.y);
+            match space {
+                Space::Parent => shift(self.0[id - 1].at),
+                Space::Local | Space::Pixels => r,
+                Space::Scene | Space::FromScene => unreachable!(),
+            }
+        }
+    }
+
+    struct Brush<'a>(&'a Desk);
+
+    impl Paint for Brush<'_> {
+        fn draws(&self, _: Id, _: bool) -> bool { true }
+        fn rounded(&self, id: Id) -> bool { self.0.0[id - 1].rounded }
+        fn clips(&self, _: Id, _: Corner) -> bool { true }
+        fn opaque(&mut self, id: Id, _: Corner) -> &[Rect<f64>] { &self.0.0[id - 1].opaque }
+        fn surface(&self, id: Id) -> Surface { self.0.0[id - 1].surface }
+        fn black(&self, _: Id) -> bool { false }
+        fn take(&mut self, id: Id) -> Region<'_, i32> { Region { bounds: self.0.0[id - 1].dirty, rects: &[] } }
+        fn background(&self, id: Id) -> Option<u32> { self.0.0[id - 1].background }
+    }
+
+    const VIEW: View = View { rect: Rect { left: 0., top: 0., right: 1000., bottom: 800. }, scale: 1., offset: [0; 2] };
+
+    #[test]
+    fn places() {
+        let mut desk = Desk(Vec::new());
+        let root = desk.add(0, 0., 0., 0., 0.);
+        let window = desk.add(root, 10.3, 20., 100., 50.);
+        let button = desk.add(window, -5., 5.3, 10., 10.);
+        assert_eq!(desk.bounds(window), Rect::new(-5., 0., 100., 50.));
+        desk.update(root);
+        assert_eq!(desk.matrix(button, true).0[2], [5.300000000000001, 25.3, 1.]);
+        // Every step on the way snaps to the pixels on its own: 10.3 to 10.4, and 5.3 to 5.6.
+        let r = Rect::new(0., 0., 10., 10.);
+        assert_eq!(desk.in_view(button, r, 1.25).left, 12. / 1.25 + 1. / 1.25 - 6. / 1.25);
+        assert_eq!(desk.painted(button, r, View { scale: 1.25, ..VIEW }), Rect::new(7, 32, 20, 45));
+        assert!(desk.contents(root) && desk.ancestor(root, button) && !desk.ancestor(button, root));
+        desk.item(window).node.visible = false;
+        assert!(!desk.contents(root) && !desk.visible(button) && desk.scanout(root));
+    }
+
+    #[test]
+    fn order() {
+        let mut list = [1, 2, 3, 4];
+        assert!(restack(&mut list, 1, 3, true));
+        assert_eq!(list, [2, 3, 1, 4]);
+        assert!(!restack(&mut list, 3, 1, false) && !restack(&mut list, 3, 3, true) && !restack(&mut list, 9, 3, true));
+        assert!(restack(&mut list, 4, 2, false));
+        assert_eq!(list, [4, 2, 3, 1]);
+    }
+
+    #[test]
+    fn what_to_repaint() {
+        let hidden = update(Change::Visibility, false);
+        assert_eq!((hidden.before, hidden.after), (Damage::None, Damage::Scene));
+        assert_eq!(update(Change::Size, false).after, Damage::None);
+        assert!(update(Change::Position, true).transform && update(Change::Size, true).bounds);
+        // Holes in the scene matter to what is below them, but have nothing to draw themselves.
+        assert_eq!(destination(Damage::Scene, false, true, false), Destination::Scene);
+        assert_eq!(destination(Damage::Bounds, false, true, false), Destination::Skip);
+        assert_eq!(destination(Damage::Move, true, false, true), Destination::Schedule);
+        assert_eq!(destination(Damage::Move, true, false, false), Destination::Item);
+    }
+
+    /// Two windows, the upper one covers the right half of the lower one.
+    fn two(desk: &mut Desk) -> [Id; 4] {
+        let (root, overlay) = (desk.add(0, 0., 0., 0., 0.), desk.add(0, 0., 0., 0., 0.));
+        let (low, high) = (desk.add(root, 0., 0., 400., 400.), desk.add(root, 200., 0., 400., 400.));
+        desk.item(root).node.bounds = Rect::new(0., 0., 600., 400.);
+        desk.item(high).opaque.push(Rect::new(0., 0., 400., 400.));
+        [root, overlay, low, high]
+    }
+
+    #[test]
+    fn hidden_damage() {
+        let mut desk = Desk(Vec::new());
+        let [_, overlay, low, high] = two(&mut desk);
+        desk.item(low).dirty = Rect::new(100, 100, 300, 200);
+        let paint = |desk: &Desk| {
+            let (mut brush, view) = (Brush(desk), VIEW);
+            let mut windows: Vec<_> = [low, high]
+                .map(|item| Window {
+                    item,
+                    opaque: Scene { tree: desk, paint: &mut brush, view }.opaque(item, 1., false),
+                    bounds: desk.painted(item, desk.node(item).rect(), view),
+                    draws: true,
+                    ..Window::default()
+                })
+                .into();
+            let dirty = Scene { tree: desk, paint: &mut brush, view }.damage(overlay, &mut windows, Area::default(), Area::default());
+            let rest = cull(&mut windows, dirty.clone(), view.device_rect());
+            (dirty.region().bounds, windows[0].dirty.region().bounds, windows[1].dirty.region().bounds, rest.region().bounds)
+        };
+        // Only what the upper window leaves over.
+        let seen = Rect::new(100, 100, 200, 200);
+        assert_eq!(paint(&desk), (seen, seen, Rect::default(), seen));
+        // Blur draws its whole window again. What is opaque in it still hides the window below.
+        desk.item(high).background = Some(20);
+        let (all, upper) = (Rect::new(100, 0, 600, 400), Rect::new(200, 0, 600, 400));
+        let (dirty, below, above, _) = paint(&desk);
+        assert_eq!((dirty, below, above), (all, seen, upper));
+        desk.item(high).opaque.clear();
+        let (dirty, below, above, _) = paint(&desk);
+        assert_eq!((dirty, below, above), (all, Rect::new(100, 0, 400, 400), upper));
+    }
+
+    #[test]
+    fn layers() {
+        let mut desk = Desk(Vec::new());
+        let [root, overlay, low, high] = two(&mut desk);
+        let cursor = desk.add(overlay, 900., 700., 24., 24.);
+        let ask = |desk: &Desk, limit, blocked| {
+            let request = Request { root, overlay, cursor, limit, software_cursor: false, blocked };
+            Scene { tree: desk, paint: &mut Brush(desk), view: VIEW }.layers(request)
+        };
+        assert_eq!(ask(&desk, 3, false), [cursor, root]);
+        assert_eq!(ask(&desk, 3, true), [root]);
+        let video = Surface { dma: true, bits: 64, interval: 16_000_000 };
+        desk.item(high).surface = video;
+        assert_eq!(ask(&desk, 3, false), [cursor, high, root]);
+        // The layer for everything else only counts once something needs it.
+        assert_eq!(ask(&desk, 2, false), [cursor, high, root]);
+        assert_eq!(ask(&desk, 1, false), [root]);
+        // Below a round corner, but only because it's opaque.
+        desk.item(high).rounded = true;
+        assert_eq!(ask(&desk, 3, false), [cursor, root, high]);
+        desk.item(high).opaque.clear();
+        assert_eq!(ask(&desk, 3, false), [cursor, root]);
+        desk.item(low).surface = Surface { interval: -1, ..video };
+        assert_eq!(ask(&desk, 9, false), [cursor, root]);
+    }
+
+    #[test]
+    fn screens() {
+        let r = Rect::new(0.3, 0., 60.3, 40.);
+        let sizes = [(256, 256), (64, 64), (128, 32), (64, 64)].map(|(width, height)| Pixels { width, height });
+        assert_eq!(viewport(r, 1., &sizes), Rect::new(0., 0., 64., 64.));
+        assert_eq!(viewport(r, 1., &sizes[2..3]), Rect::new(0., 0., 60., 40.));
+        let other = View { rect: Rect::new(1000., 0., 3000., 1000.), ..VIEW };
+        let displays = [Display { view: VIEW, refresh: 60 }, Display { view: other, refresh: 60 }, Display { view: other, refresh: 144 }];
+        assert_eq!(primary(&displays, |_| Rect::new(900., 0., 1050., 10.)), 0);
+        assert_eq!(primary(&displays, |_| Rect::new(950., 0., 1050., 10.)), 2);
+        assert_eq!(primary(&displays, |_| Rect::new(-90., 0., -10., 10.)), 3);
+    }
+
+    #[test]
+    fn windows() {
+        use surface::{Window, estimate, force, sample};
+        let mut window = Window { ready: true, desktop: true, activity: true, ..Window::default() };
+        assert!(window.visible());
+        window.minimized = true;
+        assert!(!window.visible());
+        force(&mut window.forced, 1 << 2, 1);
+        assert!(window.visible());
+        window.locked = true;
+        assert!(!window.visible());
+        force(&mut window.forced, 1 << 2, -2);
+        assert_eq!(window.forced, [0; 4]);
+        assert_eq!(sample(1000, 20, 7, 99), (1020, false));
+        assert_eq!(sample(1000, 20, 7, 100), (1013, true));
+        assert_eq!((estimate(300, 3, 0), estimate(300, 3, 100_000_001), estimate(0, 0, 0)), (Some(100), None, None));
+    }
+}

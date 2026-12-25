@@ -5,7 +5,7 @@
 //! Window visibility, buffer coordinates and the rate at which surfaces change.
 use crate::{Size, corners, sized};
 use facet_geometry::quads::{Quad, Vertex};
-use facet_geometry::{Point, Rect, Transform};
+use facet_geometry::{Rect, Transform};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -76,8 +76,6 @@ impl Window {
     }
 }
 
-pub fn suspend(visible: bool, asleep: bool, offscreen: bool) -> bool { (!visible || asleep) && !offscreen }
-
 pub fn force(counts: &mut [i32; 4], reasons: i32, change: i32) {
     for (i, n) in counts.iter_mut().enumerate() {
         if reasons & (1 << i) != 0 {
@@ -85,12 +83,6 @@ pub fn force(counts: &mut [i32; 4], reasons: i32, change: i32) {
         }
     }
 }
-
-pub fn cursor(size: Size, ratio: f64) -> Size {
-    Size { width: (size.width / ratio).round(), height: (size.height / ratio).round() }
-}
-
-pub fn position(buffer: Point, frame: Point) -> Point { buffer - frame }
 
 /// Keep the last hundred intervals. The samples themselves remain in the surface's queue.
 pub fn sample(total: i64, elapsed: i64, oldest: i64, count: usize) -> (i64, bool) {

@@ -12,7 +12,7 @@ for side in old new; do
   if [[ $side == old ]]; then from="$out/original" namespace=KWin::Before; fi
   {
     printf '#pragma once\nnamespace %s {\n' "$namespace"
-    sed -n '/^class RenderView;/,/^} .. namespace/{/^} .. namespace/!p}' "$from/scene/item.h"
+    sed -n '/^namespace KWin$/,/^} .. namespace/p' "$from/scene/item.h" | sed '1,2d; $d' 
     sed -n '/^class KWIN_EXPORT RenderViewport/,/^};/p' "$from/core/renderviewport.h"
     cat "$ROOT/tests/facet/tree.h"
     echo '}'
@@ -20,9 +20,12 @@ for side in old new; do
   {
     printf 'namespace %s {\n' "$namespace"
     sed -n '/^namespace KWin$/,/^} .. namespace/p' "$from/scene/item.cpp" | sed '1,2d; $d'
-    sed -n '/^Rect RenderView::deviceRect()/,/^void RenderView::setRenderOffset(/{/^void RenderView::setRenderOffset/!p}' "$from/scene/scene.cpp"
+    sed -n '/^Rect RenderView::deviceRect()/,/^void RenderView::setRenderOffset(/{/^void RenderView::setRenderOffset/!p}
+      /^RectF ItemView::calculateViewport(/,/^}/p; /^SurfaceItem \*ItemTreeView::scanoutCandidate(/,/^}/p' "$from/scene/scene.cpp"
     sed -n '/^namespace KWin$/,$p' "$from/core/renderviewport.cpp" | sed '1,2d; $d'
-    sed -n '/^static Facet::Surface mapping(/,/^}/p; /^RegionF SurfaceItem::mapFromBuffer(/,/^}/p; /^WindowQuadList SurfaceItem::buildQuads(/,/^}/p' "$from/scene/surfaceitem.cpp"
+    sed -n '/^static Facet::Surface mapping(/,/^}/p; /^RegionF SurfaceItem::mapFromBuffer(/,/^}/p; /^WindowQuadList SurfaceItem::buildQuads(/,/^}/p
+      /^void SurfaceItem::addDamage(/,/^}/p; /^std::optional<std::chrono::nanoseconds> SurfaceItem::frameTimeEstimation(/,/^}/p' "$from/scene/surfaceitem.cpp" | sed 's/std::chrono::steady_clock::now()/moment/'
+    sed -n '/^static void forceVisible(/,/^}/p; /^void WindowItem::\(un\)\?refVisible(/,/^}/p; /^bool WindowItem::computeVisibility(/,/^}/p' "$from/scene/windowitem.cpp" | sed 's/WindowItem::/Shown::/; s/Q_ASSERT/\/\/ /' 
     sed -n '/^struct ClipCorner/,/^static bool checkForBlackBackground/{/^static bool checkForBlackBackground/!p}
       /^static Rect mapToDevice(/,/^static const bool s_forceSoftwareCursor/{/^static const bool s_forceSoftwareCursor/!p}
       /^struct PaintSource/,/^};/p; /^QList<Item \*> WorkspaceScene::layerCandidates(/,/^}/p

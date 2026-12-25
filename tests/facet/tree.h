@@ -9,6 +9,7 @@ struct RenderView
     Region damage;
 
     double scale() const { return factor; }
+    QPoint renderOffset() const;
     RectF viewport() const { return box; }
     bool shouldRenderItem(Item *i) const { return i != excluded && i != hole; }
     bool shouldRenderHole(Item *i) const { return i && i == hole; }
@@ -68,13 +69,38 @@ struct SurfaceItem : Item
     RegionF opaque() const override { return solid ? shape() : RegionF(); }
     RegionF mapFromBuffer(const Region &) const;
     WindowQuadList buildQuads(ItemRenderer *) const override;
-    bool solid = false, dma = false, rapid = false;
+    bool solid = false, dma = false;
+    std::unordered_map<int, Region> m_damage{{0, Region()}};
+    std::deque<std::chrono::nanoseconds> m_lastDamageTimeDiffs;
+    std::optional<std::chrono::nanoseconds> m_accumulatedTimeDiffs;
+    std::optional<std::chrono::steady_clock::time_point> m_lastDamage;
+    void addDamage(const Region &);
+    void damaged() { }
+    std::optional<std::chrono::nanoseconds> frameTimeEstimation() const;
     int format = 32;
     const SurfaceItem *buffer() const { return this; }
     const SurfaceItem *dmabufAttributes() const { return dma ? this : nullptr; }
-    std::optional<std::chrono::nanoseconds> frameTimeEstimation() const { return rapid ? std::optional(16ms) : std::nullopt; }
 };
-static bool checkForBlackBackground(Item *) { return false; }
+// The layer an item gets for itself.
+struct ItemView : RenderView
+{
+    QList<QSize> sizes;
+    const ItemView *m_layer = nullptr, *m_item = this;
+    const QList<QSize> &recommendedSizes() const { return sizes; }
+    RectF mapToView(const RectF &rect, const RenderView *) const { return rect; }
+    RectF calculateViewport(const RectF &itemRect) const;
+};
+struct ItemTreeView
+{
+    struct
+    {
+        Item *item;
+        Item *get() const { return item; }
+        Item *operator->() const { return item; }
+    } m_item;
+    SurfaceItem *scanoutCandidate() const;
+};
+static bool checkForBlackBackground(Item *item) { return qobject_cast<QObject *>(item)->objectName() == u"black"; }
 struct BackgroundEffectItem : Item
 {
     using Item::Item;
@@ -119,4 +145,17 @@ struct WorkspaceScene : Scene
     using Background = BackgroundEffectItem;
     using WindowType = WindowItem;
     using Viewport = RenderViewport;
+    using Layer = ItemTreeView;
+};
+// What decides whether a window is painted.
+struct Shown : Situation
+{
+    enum { PAINT_DISABLED_BY_HIDDEN = 1 << 0, PAINT_DISABLED_BY_DESKTOP = 1 << 1, PAINT_DISABLED_BY_MINIMIZE = 1 << 2, PAINT_DISABLED_BY_ACTIVITY = 1 << 3 };
+    const Situation *m_window = this;
+    int m_forceVisibleByHiddenCount = 0, m_forceVisibleByDesktopCount = 0, m_forceVisibleByMinimizeCount = 0, m_forceVisibleByActivityCount = 0;
+    void refVisible(int);
+    void unrefVisible(int);
+    void updateVisibility() { }
+    bool computeVisibility() const;
+    const Situation *waylandServer() const { return this; }
 };
