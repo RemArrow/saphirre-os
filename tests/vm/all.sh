@@ -7,6 +7,8 @@ mkdir -p out; results="$(mktemp)"; trap 'rm -f "$results"' EXIT
 t() { # NAME COMMAND...
   local n=$1 from=$SECONDS r=ok; shift
   "$@" > "out/test-$n.log" 2>&1 || r=FAIL
+  # A few GB each. After a failure, somebody wants to look at it, and the others start from the one of uefi.
+  [[ $r == FAIL || $n == uefi ]] || rm -f "out/vm-disks/$n.qcow2"
   printf '%-5s %-10s %4ss\n' $r "$n" $((SECONDS - from)) | tee -a "$results"
   [[ $r == ok ]]
 }

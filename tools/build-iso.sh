@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # Build the Saphirre ISO without root.
-#   tools/build-iso.sh [--release] [--clean]
+#   tools/build-iso.sh [--release] [--clean] [--next]
 #     --release  compress harder (slower, smaller)
 #     --clean    rebuild every layer, even if its inputs did not change
+#     --next     put it next to the image from before, which somebody may be using. The VM tests take the newest one.
 # Layers: base (Arch packages), core (base + Saphirre; this is what gets
 # installed), live (only what the live session adds).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-LEVEL=3
+LEVEL=3 name=""
 for a in "$@"; do case $a in
   --release) LEVEL=19 ;;
+  --next) name=-next ;;
   --clean) rm -f "$WORK/base.key" "$WORK/core.key" ;;
   *) die "unknown option $a" ;;
 esac; done
 DATE="$(tr -d / <<<"$SNAPSHOT")"
 LABEL="SAPHIRRE_$DATE"
-ISO="$OUT/saphirre-$DATE-x86_64.iso"
+ISO="$OUT/saphirre-$DATE$name-x86_64.iso"
 [[ -f "$WORK/repo/saphirre.db.tar.gz" ]] || die "no packages yet; run tools/build-packages.sh"
 
 pacman_conf $'\n[saphirre]\nSigLevel = Optional TrustAll\nServer = file:///work/repo' > "$WORK/pacman-iso.conf"
@@ -157,6 +159,6 @@ layer image '
     -iso-level 3 /work/iso -o /work/out.iso
   limine bios-install /work/out.iso'
 mv "$WORK/out.iso" "$ISO"
-cp "$WORK/packages.txt" "$OUT/saphirre-$DATE-packages.txt"
+cp "$WORK/packages.txt" "$OUT/saphirre-$DATE$name-packages.txt"
 (cd "$OUT" && sha256sum "$(basename "$ISO")" > "$(basename "$ISO").sha256")
 msg "Done: $ISO ($(du -h "$ISO" | cut -f1))"
