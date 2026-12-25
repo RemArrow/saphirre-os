@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Our modules and those in KDE's kded6. Only for tests/services/compare.sh, which sets everything up.
+#[path = "compare/folders.rs"]
+mod folders;
 #[path = "compare/media.rs"]
 mod media;
 #[path = "compare/session.rs"]
@@ -24,7 +26,7 @@ use zbus::{MatchRule, fdo, interface};
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
-const MODULES: [&str; 5] = ["statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts"];
+const MODULES: [&str; 7] = ["statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
 /// KDE's program with only the modules that we have too.
 fn world(program: &str) -> Result<World> {

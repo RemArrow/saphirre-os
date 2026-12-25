@@ -3,6 +3,7 @@
 
 //! Small things that the desktop needs in the background. Each file is one module of KDE's kded6, which leaves it to us:
 //! packages/saphirre-services/system.kdeglobals says which.
+mod folders;
 mod media;
 mod memory;
 mod session;
@@ -28,6 +29,7 @@ fn main() -> Result<()> {
         begin(&bus, "zone", zone::run(bus.clone()));
         begin(&bus, "memory", memory::run(bus.clone()));
         begin(&bus, "media", media::run(bus.clone()));
+        begin(&bus, "folders", folders::run(bus.clone()));
         begin(&bus, "session", session::run(bus.clone()));
         // Others wait for its name.
         service::drive(&bus, tray::run(&bus)).await

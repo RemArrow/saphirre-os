@@ -70,7 +70,7 @@ The VM tests need KVM, QEMU, edk2-ovmf and about 4 GB of free memory each. Pictu
 - `facet/`: the window manager; `facet/rust` is what has been ported so far
 - `packages/`: Saphirre's own packages; `saphirre-shell` is the desktop, `saphirre-rices` and `saphirre-pip` are optional
 - `rices/`: the looks that come with the system
-- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `rice`: turns a rice into themes and switches; `rices-ui`: its window; `session`: the login session and console mode; `installer`; `installer-ui`)
+- `crates/`: Rust code (`system`: snapshots, boot menu, updates, bundles; `rice`: turns a rice into themes and switches; `rices-ui`: its window; `session`: the login session and console mode; `installer`; `installer-ui`; the others replace services of KDE, see `docs/PORTING.md`)
 - `qml/`, `design/`: shared interface components, palette, logo, wallpapers, boot splash
 
 [Helping](CONTRIBUTING.md) · [Security](SECURITY.md) · License: GPL-3.0-or-later, details in [docs/LICENSES.md](docs/LICENSES.md). Saphirre OS is not affiliated with Arch Linux or KDE.

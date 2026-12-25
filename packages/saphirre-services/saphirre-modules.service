@@ -1,5 +1,5 @@
 [Unit]
-Description=Tray, time zone, keys for media and logout, and notices when memory runs out
+Description=Tray, time zone, keys for media and logout, trash and network folders, and notices when memory runs out
 PartOf=graphical-session.target
 After=plasma-kwin_wayland.service
 # Programs that start with the session look for the tray.

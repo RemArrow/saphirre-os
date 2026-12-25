@@ -11,5 +11,11 @@ autoload=false
 [Module-plasma_session_shortcuts]
 autoload=false
 
+[Module-remotenotifier]
+autoload=false
+
 [Module-statusnotifierwatcher]
+autoload=false
+
+[Module-trashdirnotify]
 autoload=false
