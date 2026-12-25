@@ -1,0 +1,25 @@
+[package]
+name = "saphirre-power"
+description = "Saves power: screens, sleep, battery warnings, lid and power button"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+bitflags = "2"
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["event", "time"] }
+saphirre-kde.workspace = true
+serde.workspace = true
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+wayland-server = "0.31"

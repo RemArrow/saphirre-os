@@ -8,13 +8,13 @@
 //! and what Linux has to know before it sleeps. The system's bus starts it with the name of one helper, and polkit says
 //! who may do what. It ends when nobody has needed it for a while.
 mod files;
-mod qt;
 
 use anyhow::{Context, Result, bail};
 use async_io::Timer;
 use event_listener::Event;
 use files::Failure;
 use futures_lite::future;
+use saphirre_kde::qt;
 use saphirre_kde::service::{self, Place};
 use std::collections::HashMap;
 use std::path::Path;

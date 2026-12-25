@@ -29,6 +29,9 @@ pub async fn register(bus: &Connection, action: &Action, keys: &[i32], first_tim
     Ok(())
 }
 
+/// The keys do nothing any more, until somebody registers them again.
+pub async fn give_up(bus: &Connection, action: &Action) -> zbus::Result<()> { service::tell(bus, PLACE, "setInactive", &(&action[..],)).await }
+
 /// Actions of a program whose keys somebody presses, and whether it is only because they hold them.
 pub async fn pressed(bus: &Connection, program: &str) -> Result<impl Stream<Item = (String, bool)> + use<>> {
     let rule = MatchRule::builder().msg_type(Type::Signal).path(format!("/component/{program}"))?.interface("org.kde.kglobalaccel.Component")?.build();

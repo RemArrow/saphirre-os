@@ -54,14 +54,26 @@ impl<'a> Reader<'a> {
             _ => return None,
         })
     }
+
+    fn map(&mut self) -> Option<Map> {
+        let count = self.number()?;
+        (0..count).map(|_| Some((self.text()?, self.value()?))).collect()
+    }
 }
 
 /// Nothing if anything about it is odd.
 pub fn read(bytes: &[u8]) -> Option<Map> {
     let mut from = Reader(bytes);
-    let count = from.number()?;
-    let map = (0..count).map(|_| Some((from.text()?, from.value()?))).collect::<Option<Map>>()?;
+    let map = from.map()?;
     from.0.is_empty().then_some(map)
+}
+
+/// What a helper with root's rights says: values, or why there are none.
+pub fn read_answer(bytes: &[u8]) -> Option<Result<Map, String>> {
+    let mut from = Reader(bytes);
+    let map = from.map()?;
+    let (error, _, why) = (from.number()?.cast_signed(), from.number()?, from.text()?);
+    Some(if error == 0 { Ok(map) } else { Err(format!("{why} ({error})")) })
 }
 
 pub fn write_text(to: &mut Vec<u8>, text: Option<&str>) {

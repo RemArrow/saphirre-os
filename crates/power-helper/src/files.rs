@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: LGPL-2.0-only AND (GPL-2.0-only OR GPL-3.0-only) AND GPL-3.0-or-later
 
 //! What each action does with the files in which Linux shows the hardware.
-use crate::qt::{Map, Value};
+use saphirre_kde::qt::{Map, Value};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
