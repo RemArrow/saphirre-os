@@ -97,15 +97,14 @@ pub fn join_groups(bundle: &Bundle) -> Result<()> {
 
 /// Graphics driver packages for the PCI devices in this machine.
 pub fn driver_packages(modalias_vendor_ids: &[(String, String)]) -> Vec<&'static str> {
-    // Turing (0x1e00) and newer work with NVIDIA's open kernel modules. Older
-    // cards stay on nouveau, which is already installed.
-    let turing_or_newer = modalias_vendor_ids
-        .iter()
-        .any(|(v, d)| v == "0x10de" && u32::from_str_radix(d.trim_start_matches("0x"), 16).is_ok_and(|d| d >= 0x1e00));
-    if turing_or_newer {
-        vec!["nvidia-open-dkms", "nvidia-utils", "lib32-nvidia-utils", "linux-zen-headers", "linux-lts-headers"]
-    } else {
-        vec![]
+    let cards = modalias_vendor_ids.iter().filter(|(v, _)| v == "0x10de").filter_map(|(_, d)| u32::from_str_radix(d.trim_start_matches("0x"), 16).ok());
+    match cards.filter(|d| *d >= 0x1340).min() {
+        // Maxwell, Pascal and Volta only work with the 580 driver, which we package ourselves. It also knows newer cards.
+        Some(..0x1e00) => vec!["nvidia-580xx-dkms", "nvidia-580xx-utils", "lib32-nvidia-580xx-utils", "linux-zen-headers", "linux-lts-headers"],
+        // Turing and newer work with NVIDIA's open kernel modules.
+        Some(_) => vec!["nvidia-open-dkms", "nvidia-utils", "lib32-nvidia-utils", "linux-zen-headers", "linux-lts-headers"],
+        // Older cards stay on nouveau, which is already installed.
+        None => vec![],
     }
 }
 
@@ -163,10 +162,14 @@ mod tests {
 
     #[test]
     fn nvidia_driver_only_for_supported_cards() {
-        let v = |d: &str| vec![("0x10de".to_string(), d.to_string())];
-        assert!(!driver_packages(&v("0x2187")).is_empty()); // GTX 1650 Super
-        assert!(driver_packages(&v("0x1b81")).is_empty()); // GTX 1070
-        assert!(driver_packages(&[("0x8086".into(), "0x3ea0".into())]).is_empty());
+        let v = |d: &str| ("0x10de".to_string(), d.to_string());
+        let first = |cards: &[(String, String)]| driver_packages(cards).first().copied();
+        assert_eq!(first(&[v("0x2187")]), Some("nvidia-open-dkms")); // GTX 1650 Super
+        assert_eq!(first(&[v("0x1b80")]), Some("nvidia-580xx-dkms")); // GTX 1080
+        assert_eq!(first(&[v("0x1380")]), Some("nvidia-580xx-dkms")); // GTX 750 Ti
+        assert_eq!(first(&[v("0x1287")]), None); // GT 730
+        assert_eq!(first(&[v("0x2187"), v("0x1b80"), v("0x1287")]), Some("nvidia-580xx-dkms"));
+        assert_eq!(first(&[("0x8086".into(), "0x3ea0".into()), ("0x1002".into(), "0x1b80".into())]), None);
     }
 
     #[test]

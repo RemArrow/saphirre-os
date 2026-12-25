@@ -8,7 +8,7 @@ set -euo pipefail
 spare_the_rest "$0" "$@"
 # In a sandbox that forbids the helpers for more users there is only root. That is enough to compile and test.
 users=--map-auto; unshare --map-auto --map-root-user true 2>/dev/null || users=
-shared=; [[ "$MAIN" == "$WORK" ]] || shared="ccache core core.sfs cargo-home"
+shared=; [[ "$MAIN" == "$WORK" ]] || shared="ccache core core.sfs cargo-home sources"
 for d in $shared; do
   if [[ -d "$MAIN/$d" ]]; then mkdir -p "$WORK/$d"; elif [[ -f "$MAIN/$d" ]]; then touch "$WORK/$d"; else shared="${shared/$d/}"; fi
 done

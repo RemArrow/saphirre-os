@@ -20,6 +20,10 @@ and licence of each one. On an installed system the texts are in `/usr/share/lic
   passing them on unchanged.
 
 Not on the image: Steam, NVIDIA's driver, Claude Code. They are downloaded from Arch or from their makers when someone picks them.
+NVIDIA's driver for older cards comes from our own packages, because Arch doesn't have it. Section 1.1 of NVIDIA's licence allows
+passing on its Linux driver as long as the compiled files in it stay unchanged and the licence comes along, and allows changing
+what comes as source. We only patch the source of the part that is compiled on each computer. The patches lie next to the recipe,
+and the licence is in each of the packages.
 
 ## Source code
 

@@ -31,5 +31,5 @@ DXVK_HDR=1
 
 ## NVIDIA
 
-The installer adds NVIDIA's driver for GeForce GTX 16, RTX 20 and newer. Older cards use the free driver, which is slower in
-games. After you put in a new card: `sudo saphirre-bundle add --hardware`.
+The installer adds NVIDIA's driver: the current one for GeForce GTX 16, RTX 20 and newer, and the last one that knows them for GTX 745
+to GTX 10. Even older cards use the free driver, which is slower in games. After you put in a new card: `sudo saphirre-bundle add --hardware`.

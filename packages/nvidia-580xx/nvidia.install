@@ -1,0 +1,4 @@
+# With NVreg_PreserveVideoMemoryAllocations=1 the computer only wakes up properly with these.
+services="nvidia-hibernate nvidia-resume nvidia-suspend"
+post_install() { systemctl enable $services; }
+pre_remove() { systemctl disable $services; }

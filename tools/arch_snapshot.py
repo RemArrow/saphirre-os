@@ -15,6 +15,7 @@ from urllib.request import urlopen
 
 ARCHIVE = "https://archive.archlinux.org/repos"
 KDE = "https://download.kde.org/stable/plasma/"
+NVIDIA = "https://download.nvidia.com/XFree86/Linux-x86_64/"
 TRACKER = "https://security.archlinux.org"
 # A readable core.db alone doesn't mean the day's upload is finished.
 REPOS = {
@@ -147,6 +148,18 @@ def kde_kwin():
     raise ValueError(f"cannot find the KWin release at {KDE}")
 
 
+def nvidia(root):
+    """Our own package of the driver for older cards, and NVIDIA's newest one of the same series."""
+    ours = re.search(r"^pkgver=([0-9.]+)$", (root / "packages/nvidia-580xx/PKGBUILD").read_text(), re.M)
+    if not ours:
+        raise ValueError("cannot read the version of packages/nvidia-580xx")
+    series = ours[1].split(".")[0]
+    versions = re.findall(rf"href='({series}\.[0-9.]+)/'", fetch(NVIDIA).decode())
+    if not versions:
+        raise ValueError(f"cannot find drivers at {NVIDIA}")
+    return ours[1], max(versions, key=release)
+
+
 def changes(old, new, facet, kde):
     # Include split packages, even when only their Arch package release changed.
     def libraries(packages):
@@ -181,15 +194,15 @@ def shipped(root, packages):
     for path in bundles.glob("*.json"):
         todo.extend(json.loads(path.read_text())["packages"])
     source = (root / "crates/system/src/bundle.rs").read_text()
-    drivers = re.search(r'vec!\[("nvidia[^\]]*)\]', source)
+    drivers = re.findall(r'vec!\[("nvidia[^\]]*)\]', source)
     if not drivers:
         raise ValueError("cannot find driver_packages in crates/system/src/bundle.rs")
-    todo.extend(json.loads("[" + drivers[1] + "]"))
+    for names in drivers:
+        todo.extend(json.loads("[" + names + "]"))
     # The local recipes use literal depends arrays, apart from the Qt version bounds.
     for recipe in (root / "packages").glob("*/PKGBUILD"):
-        deps = re.search(r"^depends=\((.*?)\)\s*$", recipe.read_text(), re.M | re.S)
-        if deps:
-            todo.extend(map(dep_name, shlex.split(deps[1], comments=True)))
+        for deps in re.findall(r"^\s*depends=\((.*?)\)\s*$", recipe.read_text(), re.M | re.S):
+            todo.extend(map(dep_name, shlex.split(deps, comments=True)))
     providers = {}
     for name, pkg in packages.items():
         for alias in pkg.provides:
