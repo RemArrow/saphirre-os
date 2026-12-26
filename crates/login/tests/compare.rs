@@ -92,12 +92,12 @@ impl Manager {
     async fn secure_attention_key(to: &zbus::object_server::SignalEmitter<'_>, seat: &str, path: OwnedObjectPath) -> zbus::Result<()>;
 }
 
-struct OneSeat;
+struct OneSeat(bool);
 
 #[interface(name = "org.freedesktop.login1.Seat")]
 impl OneSeat {
     #[zbus(property)]
-    fn can_graphical(&self) -> bool { true }
+    fn can_graphical(&self) -> bool { self.0 }
 
     #[zbus(property, name = "CanTTY")]
     fn can_tty(&self) -> bool { false }
@@ -175,7 +175,7 @@ impl Computer {
 
         let (known, logind) = (Arc::new(Mutex::new(Known::default())), world.system.connect()?);
         logind.object_server().at("/org/freedesktop/login1", Manager(known.clone()))?;
-        logind.object_server().at("/org/freedesktop/login1/seat/seat0", OneSeat)?;
+        logind.object_server().at("/org/freedesktop/login1/seat/seat0", OneSeat(true))?;
         for id in ["a", "b"] {
             logind.object_server().at(path("session", id), OneSession { known: known.clone(), id: id.into() })?;
         }
@@ -632,5 +632,113 @@ fn cost() -> Result<()> {
         let helper = sh(&format!("ps --ppid {} -o pid= | tail -1", computer.daemon.id()))?.trim().parse()?;
         println!("{program}: {} kB, and {} kB for a session; {first:?} until the login screen, {login:?} until the session", own(computer.daemon.id())?, own(helper)?);
     }
+    Ok(())
+}
+
+/// A terminal matters to PAM already during authentication and account checks.
+#[test]
+#[ignore = "tests/services/compare.sh"]
+fn own_terminal_at_authentication() -> Result<()> {
+    use saphirre_login::words::{Kind, Order};
+    // Stop after authentication, before opening the terminal. No users or real terminals needed.
+    fs::write("/etc/pam.d/plasmalogin", "auth required pam_exec.so log=/run/terminal /usr/bin/env\nauth required pam_permit.so\naccount required pam_permit.so\n")?;
+    let order = Order { kind: Kind::Password, user: "example".into(), password: String::new().into(), command: None,
+        variables: BTreeMap::from([("XDG_VTNR".into(), "8".into())]), namespaces: Vec::new(), log: String::new() };
+    let (mut ours, theirs) = UnixStream::pair()?;
+    let mut child = Command::new(OURS).arg("open").stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs))).spawn()?;
+    writeln!(ours, "{}", serde_json::to_string(&order)?)?;
+    ensure!(child.wait()?.success());
+    let got = fs::read_to_string("/run/terminal")?;
+    ensure!(got.lines().any(|l| l == "PAM_TTY=/dev/tty8"), "{got}");
+    Ok(())
+}
+
+/// The groups have to be in place for PAM, too. KDE sets them only in the child.
+#[test]
+#[ignore = "tests/services/compare.sh"]
+fn own_groups() -> Result<()> {
+    let mut computer = Computer::new(OURS, "", &[PLASMA])?;
+    let mut window = computer.next("greeter")?.connect()?;
+    sh("echo 'session required pam_exec.so type=open_session log=/run/groups /usr/bin/id -Gn' >> /etc/pam.d/plasmalogin")?;
+    window.log_in("anna", PASSWORD, "plasma")?;
+    computer.next("session")?;
+    let groups = fs::read_to_string("/run/groups")?;
+    ensure!(groups.contains("players") && groups.contains("video"), "{groups}");
+    Ok(())
+}
+
+/// The session scripts end in an unquoted exec. The command must keep its arguments.
+#[test]
+#[ignore = "tests/services/compare.sh"]
+fn own_command() -> Result<()> {
+    let mut computer = Computer::new(OURS, "", &[("one", "[Desktop Entry]\nName=One\nExec=SCRIPT \"two words\" 50%%\n")])?;
+    computer.next("greeter")?.connect()?.log_in("anna", PASSWORD, "one")?;
+    let session = computer.next("session")?;
+    ensure!(session.text.contains("args session two words 50%\n"), "{}", session.text);
+    Ok(())
+}
+
+#[test]
+#[ignore = "tests/services/compare.sh"]
+fn own_cancel_shutdown() -> Result<()> {
+    let mut computer = Computer::new(OURS, "", &[PLASMA])?;
+    let first = computer.next("greeter")?;
+    computer.known.lock().unwrap().is_shutting_down = true;
+    computer.end("greeter", 0)?;
+    until("first ends", || (!first.is_running()).then_some(()))?;
+    thread::sleep(Duration::from_millis(500));
+    computer.end_no_more("greeter")?;
+    computer.known.lock().unwrap().is_shutting_down = false;
+    computer.next("greeter").map(drop)
+}
+
+#[test]
+#[ignore = "tests/services/compare.sh"]
+fn own_logind_restart() -> Result<()> {
+    // The graphics card appears while logind is away. No session has to open.
+    let world = World::new("Europe/Berlin")?;
+    let logind = world.system.connect()?;
+    logind.object_server().at("/org/freedesktop/login1", Manager(Arc::default()))?;
+    let path = "/org/freedesktop/login1/seat/seat0";
+    logind.object_server().at(path, OneSeat(false))?;
+    logind.request_name(LOGIND)?;
+    let mut daemon = world.command(OURS).spawn()?;
+    let check = || -> Result<()> {
+        let names = DBusProxy::new(&logind)?;
+        until("the daemon", || names.name_has_owner(NAME.try_into().ok()?).ok()?.then_some(()))?;
+        let manager = zbus::blocking::Proxy::new(&logind, NAME, "/org/freedesktop/DisplayManager", "org.freedesktop.DBus.Properties")?;
+        let seats = || -> Result<Vec<OwnedObjectPath>> { Ok(manager.call::<_, _, zbus::zvariant::OwnedValue>("Get", &(NAME, "Seats"))?.try_into()?) };
+        ensure!(seats()?.is_empty());
+        logind.release_name(LOGIND)?;
+        let seat = logind.object_server().interface::<_, OneSeat>(path)?;
+        seat.get_mut().0 = true;
+        logind.request_name(LOGIND)?;
+        thread::sleep(Duration::from_secs(1));
+        ensure!(seats()?.len() == 1, "no seat after logind came back");
+        seat.get_mut().0 = false;
+        async_io::block_on(seat.get().can_graphical_changed(seat.signal_emitter()))?;
+        thread::sleep(Duration::from_millis(500));
+        ensure!(seats()?.is_empty());
+        Ok(())
+    };
+    let result = check();
+    let _ = daemon.kill();
+    daemon.wait()?;
+    result
+}
+
+/// Waiting at the login screen doesn't make a session that crashes a long one.
+#[test]
+#[ignore = "tests/services/compare.sh"]
+fn own_short_session() -> Result<()> {
+    let mut computer = Computer::new(OURS, "", &[PLASMA])?;
+    let mut window = computer.next("greeter")?.connect()?;
+    fs::write("/etc/plasmalogin.conf", "[Autologin]\nUser=anna\nSession=plasma\nRelogin=true\n")?;
+    thread::sleep(Duration::from_secs(21));
+    window.log_in("anna", PASSWORD, "plasma")?;
+    computer.next("session")?;
+    computer.end("session", 1)?;
+    computer.next("greeter")?;
+    ensure!(computer.read.len() == 3 && fs::read_dir(computer.world.folder.join("seen"))?.flatten().filter(|f| f.path().extension().is_none()).count() == 3);
     Ok(())
 }

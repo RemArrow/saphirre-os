@@ -4,13 +4,14 @@
 
 //! Starts the login screen and waits until it has to go, in place of KDE's `startplasma-login-wayland`. It's a small desktop
 //! of its own: systemd starts a compositor, the window for the password, and the wallpaper.
-use crate::desktop::{add_keyboard, begin, give, is_over, systemd};
+use crate::desktop::{add_keyboard, begin, give, systemd};
 use crate::environment::{Environment, Places};
 use crate::defaults;
 use anyhow::{Context, Result, bail};
 use async_channel::Receiver;
 use async_io::Timer;
 use futures_lite::{FutureExt, StreamExt};
+use saphirre_kde::bus::{Properties, text};
 use saphirre_kde::service::{self, SYSTEMD};
 use std::fs;
 use std::time::Duration;
@@ -27,18 +28,28 @@ const PATIENCE: Duration = Duration::from_secs(4);
 async fn show(bus: &Connection) -> Result<()> {
     // One that has crashed a few times has another chance.
     systemd(bus, "ResetFailed", &()).await;
-    begin(bus, SCREEN).await?.await?;
+    let started = begin(bus, SCREEN).await?;
+    let late = async {
+        // systemd gives the compositor 90 seconds.
+        Timer::after(Duration::from_secs(100)).await;
+        bail!("{SCREEN} doesn't start")
+    };
+    started.or(late).await?;
     let unit: OwnedObjectPath = service::ask(bus, SYSTEMD, "GetUnit", &SCREEN).await?.body().deserialize()?;
-    let rule = MatchRule::builder().msg_type(Type::Signal).path(&unit)?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(SYSTEMD[0])?.path(&unit)?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
     let mut changes = service::listen(bus, rule).await?;
-    while !is_over(bus, SCREEN).await {
+    let place = [SYSTEMD[0], unit.as_str(), "org.freedesktop.DBus.Properties"];
+    loop {
+        let state: Properties = service::ask(bus, place, "GetAll", &"org.freedesktop.systemd1.Unit").await?.body().deserialize()?;
+        if matches!(&*text(&state, "ActiveState"), "inactive" | "failed" | "") {
+            bail!("the login screen has ended");
+        }
         changes.next().await.context("no bus")??;
     }
-    bail!("the login screen has ended")
 }
 
 async fn hide(bus: &Connection) -> Result<()> {
-    let rule = MatchRule::builder().msg_type(Type::Signal).interface(SYSTEMD[2])?.member("JobRemoved")?.build();
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(SYSTEMD[0])?.interface(SYSTEMD[2])?.member("JobRemoved")?.build();
     let mut done = service::listen(bus, rule).await?;
     systemd(bus, "StopUnit", &(SCREEN, "fail")).await;
     let Some(job) = systemd(bus, "StopUnit", &(COMPOSITOR, "fail")).await else { return Ok(()) };

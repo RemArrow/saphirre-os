@@ -20,7 +20,7 @@ QtObject {
     property Window active: null
     property int user: facts.first
     property bool isTyping: !facts.isList
-    property string typed: facts.last
+    property string typed: facts.typed
     property string password
     property bool showsPassword: false
     property int session: 0
@@ -113,6 +113,14 @@ QtObject {
         interval: 60000
         running: root.active && !root.password && !root.isBusy && !root.isChoosing
         onTriggered: root.sleep()
+    }
+
+    // Nobody looks at the clock any more. The key that turns the screens on again doesn't come here, so it goes on.
+    readonly property Timer dark: Timer {
+        interval: 5 * 60000
+        running: !root.active && !root.isDone
+        repeat: true
+        onTriggered: Talk.darken()
     }
 
     /// One window for each screen. Those that are there stay.

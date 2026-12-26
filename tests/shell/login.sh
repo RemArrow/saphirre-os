@@ -32,7 +32,9 @@ def serve(s):
             user, password, kind, session = text(s), text(s), number(s), text(s)
             note("login", user, password, kind, session)
             threading.Event().wait(0.5)
-            if password in ("right", ""):
+            if password == "long":
+                s.sendall(struct.pack(">I", 1) + says("Please wait. " * 150))
+            elif password in ("right", ""):
                 s.sendall(struct.pack(">I", 0))
             else:
                 s.sendall(struct.pack(">I", 1) + (says("The account is locked due to 3 failed logins.") if password == "locked" else b""))
@@ -61,10 +63,11 @@ bus.register_object("/org/freedesktop/login1", node.interfaces[0], call, None, N
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.login1", 0, None, None)
 GLib.MainLoop().run()
 P
-useradd -m -u 1500 -c "Anna Example,,555" anna; useradd -m -u 1501 -c "Ben" ben; useradd -m -u 1502 carl; passwd -d carl >/dev/null
-echo 'anna:x' | chpasswd; echo 'ben:x' | chpasswd
+# The window reads passwd, and only the made-up service sees the answers.
+# This also works in a preview with just one mapped user.
+printf 'anna:x:1500:1500:Anna Example,,555:/home/anna:/bin/bash\nben:x:1501:1501:Ben:/home/ben:/bin/bash\ncarl::1502:1502::/home/carl:/bin/bash\n' >> /etc/passwd
 mkdir -p /usr/share/wayland-sessions; cp /usr/share/saphirre/plasma.desktop /usr/share/wayland-sessions/
-[[ -e /usr/share/wayland-sessions/saphirre-console.desktop ]] || printf '[Desktop Entry]\nName=Console Mode\nExec=/usr/bin/true\n' > /usr/share/wayland-sessions/saphirre-console.desktop
+printf '[Desktop Entry]\nName=Another One\nExec=/usr/bin/true\n' > /usr/share/wayland-sessions/another.desktop
 export DBUS_SYSTEM_BUS_ADDRESS=$(dbus-daemon --session --fork --print-address) SDDM_SOCKET=/tmp/login-socket
 export HOME=/tmp/login-home XDG_CONFIG_HOME=/tmp/login-home/.config XDG_STATE_HOME=/tmp/login-home/.local/state; mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 python3 /tmp/made-up.py & until_ok test -S /tmp/login-socket; sleep 0.3
@@ -78,26 +81,34 @@ memory() { awk '/^Private/ {p += $2} /^Pss:/ {s = $2} END {print p " kB of its o
 if [[ ${WHO:-ours} == ours ]]; then
   start /usr/lib/saphirre/login-window
   shot ours-begin; memory $pid
-  input type wrong -- key enter; sleep 0.2; shot ours-busy; expect "a wrong password" "login anna wrong 1 plasma.desktop"; sleep 0.8; shot ours-wrong
+  input type wrong -- key enter -- key enter right; sleep 0.2; shot ours-busy; expect "a wrong password" "login anna wrong 1 plasma.desktop"; sleep 0.8; shot ours-wrong
+  input type long -- key enter; sleep 1; expect "a long message" "login anna long"; shot ours-long
   input type locked -- key enter; sleep 1.5; expect "a locked account" "login anna locked"; shot ours-locked
   sleep 5; shot ours-locked-still
   input key right; sleep 0.8; shot ours-ben; input type xx -- key backspace backspace -- key right; sleep 0.8; shot ours-carl; input key enter; expect "no password" "login carl  1 plasma.desktop"; sleep 0.5; shot ours-welcome
   stop; cat "$XDG_STATE_HOME/plasma-login-greeterstaterc"
+  sed -i 's/carl/ben/g' "$XDG_STATE_HOME/plasma-login-greeterstaterc"
   start /usr/lib/saphirre/login-window; shot ours-again
   input key esc; sleep 1; shot ours-clock; input move 300 300; sleep 0.5; input move 340 300; sleep 0.8; shot ours-moved; input key esc; sleep 1
-  input type right; sleep 0.5; shot ours-typed; input key ctrl+a -- type right -- key enter; expect "typing wakes it up" "login carl right"
+  input type right; sleep 0.5; shot ours-typed; input key ctrl+a -- type right -- key enter; expect "typing wakes it up" "login ben right"
   stop
   touch /tmp/busy; start /usr/lib/saphirre/login-window; input click 705 605; sleep 1; shot ours-blocked; ok "nothing happens while it is blocked: $(cat /tmp/wishes)" test ! -s /tmp/wishes; rm /tmp/busy
   stop
-  printf '[Greeter]\nPreselectedUser=ben\nPreselectedSession=saphirre-console.desktop\nShowClock=false\n[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Next/\n' > /etc/plasmalogin.conf
-  start /usr/lib/saphirre/login-window; shot ours-settings; input type right -- key enter; expect "the settings" "login ben right 1 saphirre-console.desktop"
+  printf '[Greeter]\nPreselectedUser=anna\nPreselectedSession=another.desktop\nShowClock=false\n[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Next/\n' > /etc/plasmalogin.conf
+  start /usr/lib/saphirre/login-window; shot ours-settings; input type right -- key enter; expect "the settings" "login anna right 1 another.desktop"
   stop; rm /etc/plasmalogin.conf
-  for i in $(seq 8); do useradd -M -u 160$i more$i; done
-  start /usr/lib/saphirre/login-window; shot ours-many; input type right -- key enter; expect "many users" "login carl right"
+  for i in $(seq 8); do echo "more$i:x:160$i:160$i::/home/more$i:/bin/bash" >> /etc/passwd; done
+  start /usr/lib/saphirre/login-window; shot ours-many; input type right -- key enter; expect "many users" "login ben right"
   stop; rm "$XDG_STATE_HOME/plasma-login-greeterstaterc"
-  start /usr/lib/saphirre/login-window; input type ben -- key enter -- type right -- key enter; expect "many users, and nobody was here" "login ben right"
+  start /usr/lib/saphirre/login-window; input key esc; sleep 0.5; input type ben -- key enter -- type right -- key enter; expect "many users, and nobody was here" "login ben right"
   stop
-  for i in $(seq 8); do userdel more$i; done
+  printf '[Greeter]\nPreselectedUser=anna\n' > /etc/plasmalogin.conf
+  mkdir -p /home/more1; mkfifo /home/more1/.face.icon
+  # A user whose picture can't be read mustn't hold up the login screen.
+  (sleep 5; timeout 1 sh -c 'echo x > /home/more1/.face.icon') &
+  start /usr/lib/saphirre/login-window; shot ours-many-chosen; input type right -- key enter; expect "many users with a preselection" "login anna right"
+  stop; rm /etc/plasmalogin.conf
+  sed -i '/^more[1-8]:x:160[1-8]:/d' /etc/passwd
   localedef -i de_DE -f UTF-8 de_DE.UTF-8
   LC_ALL=de_DE.UTF-8 LANGUAGE=de start /usr/lib/saphirre/login-window; shot ours-german; stop
 fi

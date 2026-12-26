@@ -48,7 +48,14 @@ pub struct Seat {
 
 /// The path of a seat on the bus
 pub fn path_of(seat: &str) -> String {
-    let rest: String = seat.strip_prefix("seat").unwrap_or(seat).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let mut rest = String::new();
+    for c in seat.strip_prefix("seat").unwrap_or(seat).bytes() {
+        if c.is_ascii_alphanumeric() {
+            rest.push(c as char);
+        } else {
+            rest.push_str(&format!("_{c:02x}"));
+        }
+    }
     format!("/org/freedesktop/DisplayManager/Seat{rest}")
 }
 
@@ -207,7 +214,7 @@ struct Login {
     _terminal: Option<Terminal>,
     texts: Vec<String>,
     is_known: bool,
-    is_open: bool,
+    opened: Option<Instant>,
 }
 
 /// When a login screen is over, and its session as well
@@ -215,7 +222,7 @@ struct Login {
 pub struct End {
     /// Nobody could log in.
     pub has_failed: bool,
-    pub had_session: bool,
+    pub session_time: Option<Duration>,
     /// What the next login screen should say
     pub texts: Vec<String>,
     /// Where the session is that somebody went back to
@@ -267,7 +274,7 @@ impl Display<'_> {
         if let Some(terminal) = terminal.as_ref().filter(|_| old.is_none()) {
             self.place.store(terminal.number, Ordering::Relaxed);
         }
-        Ok(Login { helper, user: order.user, guest, old, _terminal: terminal, texts: Vec::new(), is_known: false, is_open: false })
+        Ok(Login { helper, user: order.user, guest, old, _terminal: terminal, texts: Vec::new(), is_known: false, opened: None })
     }
 
     /// Shows the login screen until somebody logs in, and waits for the end of their session. With `automatic`, that is the
@@ -351,7 +358,7 @@ impl Display<'_> {
                         }
                         News::Open => {
                             println!("saphirre-login: {} has a session", login.user);
-                            login.is_open = true;
+                            login.opened = Some(Instant::now());
                             leave = Some(Instant::now() + FADE);
                         }
                     }
@@ -359,9 +366,9 @@ impl Display<'_> {
                 Event::Login(None) => {
                     let Some(over) = login.take() else { continue };
                     if over.is_known {
-                        end.had_session = true;
+                        end.session_time = Some(over.opened.map_or(Duration::ZERO, |start| start.elapsed()));
                         end.next = over.old.as_ref().and_then(|o| o.terminal);
-                        if !over.is_open {
+                        if over.opened.is_none() {
                             end.texts = over.texts;
                         }
                         break;
@@ -405,7 +412,8 @@ mod tests {
     #[test]
     fn paths() {
         assert_eq!(path_of("seat0"), "/org/freedesktop/DisplayManager/Seat0");
-        assert_eq!(path_of("seat-usb-1.2"), "/org/freedesktop/DisplayManager/Seat_usb_1_2");
+        assert_eq!(path_of("seat-usb-1.2"), "/org/freedesktop/DisplayManager/Seat_2dusb_2d1_2e2");
+        assert_ne!(path_of("seat-usb-1"), path_of("seat_usb_1"));
         assert!(zbus::zvariant::ObjectPath::try_from(path_of("seat-usb-1.2")).is_ok());
     }
 }

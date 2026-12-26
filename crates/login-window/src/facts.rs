@@ -36,7 +36,9 @@ fn can_log_in(person: &Person, (first, last): (u32, u32)) -> bool {
 
 /// The picture that somebody has chosen. Most folders of users are closed to us, so there is a copy.
 fn face(person: &Person) -> Option<PathBuf> {
-    [person.home.join(".face.icon"), Path::new("/var/lib/AccountsService/icons").join(&person.name)].into_iter().find(|f| File::open(f).is_ok_and(|f| f.metadata().is_ok_and(|m| m.is_file())))
+    [person.home.join(".face.icon"), Path::new("/var/lib/AccountsService/icons").join(&person.name)].into_iter()
+        // Looking at it comes first: opening a pipe would never end.
+        .find(|f| f.metadata().is_ok_and(|m| m.is_file()) && File::open(f).is_ok())
 }
 
 fn state() -> Config {
@@ -86,7 +88,7 @@ pub fn facts() -> Value {
         })).collect::<Vec<_>>(),
         "isList": (1..=MOST).contains(&users.len()),
         "first": first,
-        "last": last,
+        "typed": if chosen.is_empty() { &last } else { &chosen },
         "sessions": sessions,
         "session": session,
         "lastSessions": last_sessions(&state),

@@ -26,6 +26,8 @@ FocusScope {
     /// What all screens share
     required property var login
     readonly property bool isActive: login.active === Window.window && !login.isDone
+    /// Somebody has typed the first letter of their name.
+    property bool hasBegun: false
 
     Kirigami.Theme.inherit: false
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
@@ -39,7 +41,10 @@ FocusScope {
             return;
         }
         login.wake(Window.window);
-        if (isLetter) {
+        if (isLetter && login.isTyping && !login.typed) {
+            login.typed = event.text;
+            hasBegun = true;
+        } else if (isLetter && login.needsPassword) {
             login.password += event.text;
         }
         event.accepted = true;
@@ -126,7 +131,7 @@ FocusScope {
         id: card
 
         function begin(): void {
-            const next = nameField.visible && !nameField.text ? nameField : password.visible ? password : go;
+            const next = nameField.visible && (!nameField.text || hasBegun) ? nameField : password.visible ? password : go;
             next.forceActiveFocus();
         }
 
@@ -177,7 +182,10 @@ FocusScope {
             text: page.login.typed
             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
             onTextEdited: page.login.typed = text
-            onAccepted: password.forceActiveFocus()
+            onAccepted: {
+                page.hasBegun = false;
+                card.begin();
+            }
         }
 
         RowLayout {

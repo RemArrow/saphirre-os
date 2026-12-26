@@ -14,9 +14,26 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <kscreendpms/dpms.h>
+
+inline KScreen::Dpms &screens()
+{
+    static auto *all = new KScreen::Dpms(qGuiApp);
+    return *all;
+}
+
+/// Turns all of them off. The compositor turns them on again when somebody touches something.
+inline void darken()
+{
+    if (screens().isSupported()) {
+        screens().switchMode(KScreen::Dpms::Off);
+    }
+}
 
 inline void prepare(QQmlApplicationEngine &engine)
 {
+    // It has to ask the compositor first.
+    screens();
     KLocalization::setupLocalizedContext(&engine);
     // It stays when somebody pulls out the only screen.
     QGuiApplication::setQuitOnLastWindowClosed(false);

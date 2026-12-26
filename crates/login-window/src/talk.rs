@@ -22,6 +22,8 @@ pub mod qobject {
         type QQmlApplicationEngine = cxx_qt_lib::QQmlApplicationEngine;
         include!("kde.h");
         fn prepare(engine: Pin<&mut QQmlApplicationEngine>);
+        #[cxx_name = "darken"]
+        fn darken_screens();
         #[cxx_name = "paper"]
         unsafe fn put_paper(into: *mut QObject, files: &QString);
     }
@@ -42,6 +44,8 @@ pub mod qobject {
         /// The name of one of the login service's methods
         #[qinvokable]
         fn want(self: Pin<&mut Self>, wish: &QString);
+        #[qinvokable]
+        fn darken(&self);
         #[qinvokable]
         unsafe fn paper(&self, into: *mut QObject);
 
@@ -125,6 +129,8 @@ impl qobject::Talk {
             }
         });
     }
+
+    fn darken(&self) { qobject::darken_screens(); }
 
     unsafe fn paper(&self, into: *mut QObject) {
         let files: Vec<_> = Settings::files().iter().map(|f| f.to_string_lossy().into_owned()).collect();

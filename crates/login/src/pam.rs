@@ -95,12 +95,9 @@ unsafe extern "C" fn talk(count: c_int, lines: *mut *const Message, answers: *mu
             _ => return NO_ANSWER,
         };
         let answer = talk(line);
-        if is_question && answer.is_none() {
+        if is_question && answer.as_ref().is_none_or(|a| a.contains('\0')) {
             return NO_ANSWER;
         }
-        // Without what comes after a 0. Whoever has such a password can't log in anywhere.
-        let mut answer = Zeroizing::new(answer.map_or(Vec::new(), |a| a.as_bytes().to_vec()));
-        answer.retain(|&b| b != 0);
         given.push(answer);
     }
     // Safety: PAM frees all of it with C's `free`.
@@ -110,13 +107,15 @@ unsafe extern "C" fn talk(count: c_int, lines: *mut *const Message, answers: *mu
             return OUT_OF_MEMORY;
         }
         for (i, answer) in given.iter().enumerate() {
+            // Information and errors have no response, unlike an empty password.
+            let Some(answer) = answer else { continue };
             let text = libc::calloc(answer.len() + 1, 1).cast::<u8>();
             if text.is_null() {
                 (0..i).for_each(|i| libc::free((*all.add(i)).text.cast()));
                 libc::free(all.cast());
                 return OUT_OF_MEMORY;
             }
-            ptr::copy_nonoverlapping(answer.as_ptr(), text, answer.len());
+            ptr::copy_nonoverlapping(answer.as_bytes().as_ptr(), text, answer.len());
             (*all.add(i)).text = text.cast();
         }
         *answers = all;
@@ -250,6 +249,30 @@ impl Drop for Pam<'_> {
                 pam_setcred(self.handle, DELETE);
             }
             pam_end(self.handle, self.last);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversation() {
+        let mut reply: Talk = Box::new(|line| matches!(line, Line::Secret).then(|| String::new().into()));
+        let lines = [INFO, TROUBLE, SECRET].map(|style| Message { style, text: c"".as_ptr() });
+        let mut messages = lines.each_ref().map(ptr::from_ref);
+        let mut answers = ptr::null_mut();
+        // Safety: same layout and ownership as Linux PAM.
+        unsafe {
+            assert_eq!(talk(3, messages.as_mut_ptr(), &mut answers, ptr::from_mut(&mut reply).cast()), SUCCESS);
+            let empty = [0, 1, 2].map(|i| {
+                let text = (*answers.add(i)).text;
+                libc::free(text.cast());
+                text.is_null()
+            });
+            libc::free(answers.cast());
+            assert_eq!(empty, [true, true, false]);
         }
     }
 }

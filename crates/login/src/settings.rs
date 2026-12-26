@@ -7,6 +7,7 @@ use saphirre_kde::config::{Config, INSIDE};
 use saphirre_kde::mime::data_folders;
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const DEFAULTS: &str = "/usr/lib/plasmalogin/defaults.conf";
@@ -65,6 +66,14 @@ pub struct Session {
     pub title: String,
 }
 
+fn executable(name: &str) -> bool {
+    let can_run = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.contains('/') {
+        return Path::new(name).is_absolute() && can_run(Path::new(name));
+    }
+    std::env::split_paths(&Settings::now().path()).any(|dir| can_run(&dir.join(name)))
+}
+
 impl Session {
     pub fn find(name: &str, is_x11: bool) -> Option<Self> { Self::find_in(&data_folders(), name, is_x11) }
 
@@ -79,9 +88,17 @@ impl Session {
         let entry = Config::at(&name, folder.clone(), Vec::new(), false);
         let title = entry.translated("Desktop Entry", "Name").filter(|t| !t.is_empty()).unwrap_or_else(|| name.trim_end_matches(".desktop").to_owned());
         let text = |key| entry.get("Desktop Entry", key, String::new());
+        let check = text("TryExec");
+        if entry.get("Desktop Entry", "Hidden", false) || (!check.is_empty() && !executable(&check)) {
+            return None;
+        }
+        let command = text("Exec").replace("%%", "%");
+        if command.contains('\0') || shlex::split(&command)?.first()?.is_empty() {
+            return None;
+        }
         // The file separates them in another way than programs expect it.
         let desktops = text("DesktopNames").split([';', ':']).filter(|d| !d.is_empty()).collect::<Vec<_>>().join(":");
-        Some(Self { is_x11, file: folder.join(name), command: text("Exec"), desktops, title }).filter(|s| !s.command.is_empty())
+        Some(Self { is_x11, file: folder.join(name), command, desktops, title })
     }
 
     /// Settings don't say which kind it is.
@@ -140,7 +157,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sessions-{}", std::process::id()));
         let of = folder.join("wayland-sessions");
         fs::create_dir_all(&of).unwrap();
-        fs::write(of.join("plasma.desktop"), "[Desktop Entry]\nName=Plasma\nExec=start --now\nDesktopNames=KDE;Saphirre;\n").unwrap();
+        fs::write(of.join("plasma.desktop"), "[Desktop Entry]\nName=Plasma\nExec=start --now\nTryExec=sh\nDesktopNames=KDE;Saphirre;\n").unwrap();
         fs::write(of.join("empty.desktop"), "[Desktop Entry]\nName=Empty\n").unwrap();
         fs::write(folder.join("outside.desktop"), "[Desktop Entry]\nExec=evil\n").unwrap();
         let find = |name, is_x11| Session::find_in(&["/no/folder".into(), folder.clone()], name, is_x11);
@@ -149,6 +166,10 @@ mod tests {
         for (kind, name, title) in [("wayland-sessions", "a", "Same"), ("wayland-sessions", "b", "Same"), ("xsessions", "a", "Same"), ("xsessions", "c", "a last one")] {
             fs::create_dir_all(folder.join(kind)).unwrap();
             fs::write(folder.join(kind).join(format!("{name}.desktop")), format!("[Desktop Entry]\nName={title}\nExec=x\n")).unwrap();
+        }
+        for (name, line) in [("hidden", "Hidden=true"), ("absent", "TryExec=no-such-session"), ("folder", "TryExec=/usr"), ("broken", "Exec=\"unfinished")] {
+            fs::write(of.join(format!("{name}.desktop")), format!("[Desktop Entry]\nName=Gone\nExec=x\n{line}\n")).unwrap();
+            assert!(find(name, false).is_none(), "{name}");
         }
         let titles: Vec<_> = Session::all_in(&[folder.clone(), folder.clone()]).iter().map(|s| (s.name().to_owned(), s.title.clone())).collect();
         let titles: Vec<_> = titles.iter().map(|(n, t)| (&**n, &**t)).collect();

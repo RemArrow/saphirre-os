@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::connection;
 use zbus::interface;
+use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
 const PROGRAMS: [&str; 2] = ["/usr/bin/startplasma-login-wayland", "/work/target/release/saphirre-session login"];
 pub const SCREEN: &str = "plasma-login-wayland.target";
@@ -73,4 +74,61 @@ fn a_login_screen_that_crashes() -> Result<()> {
     let log = world.read("log").unwrap_or_default();
     ensure!(log.contains("doesn't start: dependency") && time < Duration::from_secs(5) && outcome.calls.iter().any(|c| c.starts_with("StopUnit")), "{time:?} {log}");
     Ok(())
+}
+
+/// The failed target may already be unloaded by the time we ask for its state.
+#[test]
+#[ignore = "needs a bus"]
+fn login_screen_already_gone() -> Result<()> {
+    let world = World::new("Europe/Berlin")?;
+    let state = Arc::new(Mutex::new(State { result: "done".into(), ..State::default() }));
+    let systemd = Systemd { state, others: world.session.connect()?, stays: true };
+    let _bus = connection::Builder::address(&*world.session.address)?.serve_at("/org/freedesktop/systemd1", systemd)?.name("org.freedesktop.systemd1")?.build()?;
+    let mut child = world.command(PROGRAMS[1]).stdin(Stdio::null()).spawn()?;
+    for _ in 0..100 {
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.code() == Some(1));
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    child.kill()?;
+    child.wait()?;
+    anyhow::bail!("still waiting for an object that is gone")
+}
+
+struct Stuck;
+
+#[interface(name = "org.freedesktop.systemd1.Manager")]
+impl Stuck {
+    #[zbus(property)]
+    fn environment(&self) -> Vec<String> { Vec::new() }
+
+    fn set_environment(&self, _lines: Vec<String>) {}
+    fn unset_environment(&self, _lines: Vec<String>) {}
+    fn reset_failed(&self) {}
+    fn subscribe(&self) {}
+    // A job that never finishes
+    fn start_unit(&self, _unit: &str, _mode: &str) -> OwnedObjectPath { super::JOB.try_into().unwrap() }
+}
+
+#[test]
+#[ignore = "needs a bus"]
+fn login_screen_never_ready() -> Result<()> {
+    let world = World::new("Europe/Berlin")?;
+    let bus = connection::Builder::address(&*world.session.address)?.serve_at("/org/freedesktop/systemd1", Stuck)?.name("org.freedesktop.systemd1")?.build()?;
+    let mut child = world.command(PROGRAMS[1]).env("LD_PRELOAD", "/tmp/clock.so").env("SPEED", "60").stdin(Stdio::null()).stderr(std::fs::File::create(world.folder.join("log"))?).spawn()?;
+    for _ in 0..100 {
+        if let Some(status) = child.try_wait()? {
+            let log = world.read("log").unwrap_or_default();
+            ensure!(status.code() == Some(1) && log.contains("doesn't start"), "{status} {log}");
+            return Ok(());
+        }
+        // Time only runs faster for it when something happens.
+        bus.emit_signal(None::<()>, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "JobRemoved", &(1u32, ObjectPath::try_from("/a/job")?, "another.service", "done"))?;
+        thread::sleep(Duration::from_millis(50));
+    }
+    child.kill()?;
+    child.wait()?;
+    anyhow::bail!("still waiting for the compositor")
 }

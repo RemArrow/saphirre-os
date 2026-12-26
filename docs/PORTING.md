@@ -305,9 +305,12 @@ Different on purpose:
 - When the service ends, it closes the sessions properly. KDE's kills its helper after five seconds, and PAM never hears about the end.
 - Only the login screen's user can talk to us. KDE's sockets are in `/tmp`.
 - Names of sessions with a path in them are refused, and names of seats with odd characters work.
+- Sessions whose program isn't there (`TryExec`) or that are hidden don't appear, and commands may have quotes. KDE's scripts take them apart at every space.
+- PAM knows the terminal and the user's groups from the beginning, and files that its modules leave open don't get into the session.
+- When systemd's service for sessions starts again, the sessions stay. A shutdown that somebody cancels brings the login screen back.
 
 **The window** (`crates/login-window`) is in place of `plasma-login-greeter` and `plasma-login-wallpaper`: one program for the password and the picture behind it. It looks like the lock screen, and both have the same card, people, tiles and button from `qml/Saphirre/Desktop`. It takes 65 MB of its own; KDE's two programs take 134 together. `facts.rs` finds the users, the sessions, and who was here last; KDE's settings for the login screen stay valid, with every wallpaper plugin. What is new:
-- The card is there from the beginning, on the first screen. After a minute without a key, only the clock stays.
+- The card is there from the beginning, on the first screen. After a minute without a key, only the clock stays, and five minutes later the screens go dark.
 - Whoever types wakes it up, and the first letter counts.
 - If a program doesn't let the computer shut down, it says which one and why.
 - With the keyboard on the screen, the card moves up.

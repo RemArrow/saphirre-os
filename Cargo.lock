@@ -1651,6 +1651,7 @@ dependencies = [
  "saphirre-kde",
  "serde",
  "serde_json",
+ "shlex",
  "signal-hook",
  "zbus",
  "zeroize",

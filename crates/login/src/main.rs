@@ -135,6 +135,7 @@ async fn run() -> Result<()> {
     let bus = service::system().await?;
     service::drive(&bus, async {
         let rule = |interface: &'static str| MatchRule::builder().msg_type(Type::Signal).sender(LOGIN[0])?.interface(interface);
+        let mut owners = service::owners(&bus, &[(0, LOGIN[0])]).await?;
         let mut news = listen(&bus, rule(LOGIN[2])?.build()).await?;
         let mut changes = listen(&bus, rule("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.arg(0, "org.freedesktop.login1.Seat")?.build()).await?;
         let mut manager = Offer::new(&bus, PATH, Manager { seats: Vec::new() }).await?;
@@ -142,18 +143,39 @@ async fn run() -> Result<()> {
         let mut seats = Seats { bus: bus.clone(), all: BTreeMap::new(), ends: unbounded() };
         let mut running = 0;
         let mut is_new = true;
+        let mut retry = None;
+        let mut tries = 0;
         let mut has_failed = false;
         loop {
             if is_new {
                 is_new = false;
-                // Without systemd's service for sessions, there is one seat.
-                let now = logind::seats(&bus).await.unwrap_or_else(|e| {
-                    eprintln!("saphirre-login: systemd doesn't know the seats: {e:#}");
-                    BTreeMap::from([("seat0".into(), fs::exists("/dev/tty0").unwrap_or(false))])
+                let now = logind::seats(&bus).await.or_else(|e| {
+                    tries += 1;
+                    // Without systemd's service for sessions, there is one seat.
+                    if tries < 5 || !seats.all.is_empty() { Err(e) } else { Ok(BTreeMap::from([("seat0".into(), fs::exists("/dev/tty0").unwrap_or(false))])) }
                 });
-                running += now.keys().filter(|n| !seats.all.contains_key(*n)).count();
-                seats.update(now).await?;
+                match now {
+                    Ok(now) => {
+                        (retry, tries) = (None, 0);
+                        running += now.keys().filter(|n| !seats.all.contains_key(*n)).count();
+                        seats.update(now).await?;
+                    }
+                    Err(e) => {
+                        // A temporary failure mustn't close the sessions of other seats.
+                        eprintln!("saphirre-login: systemd doesn't know the seats: {e:#}");
+                        retry = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                    }
+                }
             }
+            let again = async {
+                let Some(at) = retry else { return std::future::pending().await };
+                async_io::Timer::at(at).await;
+                Ok(Event::Seats)
+            };
+            let owner = async {
+                owners.next().await.context("no bus")?;
+                Ok(Event::Seats)
+            };
             let quit = async {
                 signals.next().await;
                 Ok(Event::Quit)
@@ -169,7 +191,7 @@ async fn run() -> Result<()> {
                 anyhow::Ok(Event::Seats)
             };
             let end = async { Ok(Event::End(seats.ends.1.recv().await?)) };
-            match quit.or(end).or(signal).or(change).await? {
+            match quit.or(end).or(owner).or(again).or(signal).or(change).await? {
                 Event::Quit => break,
                 Event::Seats => is_new = true,
                 Event::Attention(name) => seats.all.get(&name).iter().for_each(|s| _ = s.wish.try_send(())),
@@ -198,6 +220,7 @@ fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         None => service::run(run()),
         Some("open") => helper::run(),
+        Some("exec") => helper::execute(),
         Some(other) => bail!("saphirre-login doesn't know {other}. systemd starts it as plasmalogin.service"),
     }
 }

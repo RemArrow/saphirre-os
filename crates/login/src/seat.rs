@@ -137,10 +137,11 @@ pub async fn run(seat: Seat, wishes: Receiver<()>) -> Result<()> {
         if !shown.places.is_empty() {
             continue;
         }
-        if logind::is_shutting_down(&seat.bus).await {
-            // The next thing that happens is our end.
-            let _ = wishes.recv().await;
-            return Ok(());
+        // Shutdown can be cancelled while we are waiting.
+        while logind::is_shutting_down(&seat.bus).await {
+            if wishes.recv().or(async { Timer::after(Duration::from_secs(1)).await; Ok(()) }).await.is_err() {
+                return Ok(());
+            }
         }
         if failures >= TRIES {
             if seat.has_terminals {
@@ -150,7 +151,7 @@ pub async fn run(seat: Seat, wishes: Receiver<()>) -> Result<()> {
         }
         Timer::after(Duration::from_secs(failures.into())).await;
         // Otherwise a session that doesn't start would start all the time.
-        let again = if end.had_session && was_short { None } else { automatic(&seat.name, false) };
+        let again = if end.session_time.is_some_and(|time| time < SHORT) { None } else { automatic(&seat.name, false) };
         shown.add(again, end.texts);
     }
 }
