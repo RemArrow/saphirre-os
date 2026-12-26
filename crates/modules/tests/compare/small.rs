@@ -246,3 +246,15 @@ fn same_names() -> Result<()> {
     ensure!(!ours.heard("Directory").iter().any(|l| l.contains("filenamesearch") && l.contains("/home/sam")), "that folder is somewhere else");
     Ok(())
 }
+
+#[test]
+#[ignore = "needs a private bus"]
+fn missing_reader() -> Result<()> {
+    let only = ["statusnotifierwatcher", "screenreader"];
+    let mut world = world_with(PROGRAMS[1], &only)?;
+    let old = "[ScreenReader]\nEnabled=true\n";
+    world.write("config/kaccessrc", old)?;
+    let _bus = begin_with(&mut world, PROGRAMS[1], &only)?;
+    ensure!(world.read("config/kaccessrc").as_deref() == Some(old), "it has forgotten that");
+    Ok(())
+}

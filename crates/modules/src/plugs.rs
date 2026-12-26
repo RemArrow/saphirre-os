@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND GPL-3.0-or-later
 
 //! Says it when somebody plugs in a screen or something with USB, or pulls it out.
-use crate::screens::{self, Screens};
+use crate::screens::{self, Monitor};
 use crate::usb::{self, Usb};
 use crate::host::Ready;
 use anyhow::{Context, Result};
@@ -39,7 +39,7 @@ struct Plugs {
 
 impl Plugs {
     async fn close(&mut self, what: What, is_new: bool) {
-        if let Some(shown) = self.shown.remove(&(what, is_new)) {
+        if let Some(shown) = self.shown.remove(&(what, is_new)) && shown.is_open() {
             let _ = shown.close().await;
         }
     }
@@ -100,20 +100,14 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let _offer = Offer::new(&bus, "/modules/devicenotifications", Dismiss(dismiss)).await?;
     drop(ready);
     let mut plugs = Plugs { bus, texts: Texts::load("kded_devicenotifications"), shown: HashMap::new(), quiet: [None; 2] };
-    let mut screens = Screens::new().await.inspect_err(|e| eprintln!("nobody says which screens there are: {e:#}")).ok();
-    let mut count = screens.as_ref().map_or(0, Screens::count);
+    let (mut screens, mut count) = (Monitor::new(), 0);
     let usb = Usb::new()?;
     // Those that people can pull out, with their names
     let mut names: HashMap<String, String> = HashMap::new();
     // Screens that have gone, and when that is sure
     let mut going: Vec<(String, Instant)> = Vec::new();
     loop {
-        let some = async {
-            match &mut screens {
-                Some(screens) => screens.next().await.map(News::Screens),
-                None => future::pending().await,
-            }
-        };
+        let some = async { Ok(News::Screens(screens.next().await)) };
         let first = going.first().map(|(_, time)| *time);
         let gone = async {
             match first {
@@ -126,6 +120,11 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
         let next = future::or(some, future::or(async { usb.next().await.map(News::Usb) }, future::or(dismissed, gone))).await?;
         let is_any = |count: usize| count > 0;
         match next {
+            // What was before has nothing to do with it.
+            News::Screens(all) if all.is_empty() => {
+                going.clear();
+                count = screens.count();
+            }
             News::Screens(all) => {
                 for news in all {
                     match news {
@@ -133,7 +132,7 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
                             let before = going.len();
                             going.retain(|(id, _)| *id != screen.id);
                             if going.len() == before {
-                                let had_one = is_any(std::mem::replace(&mut count, screens.as_ref().map_or(0, Screens::count)));
+                                let had_one = is_any(std::mem::replace(&mut count, screens.count()));
                                 // Without any screen, nobody has seen how it went.
                                 if !plugs.is_quiet(true) && had_one {
                                     plugs.say(What::Screen, true, "").await;
@@ -147,7 +146,7 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
             }
             News::Gone => {
                 going.remove(0);
-                count = screens.as_ref().map_or(0, Screens::count);
+                count = screens.count();
                 if !is_any(count) {
                     plugs.close(What::Screen, false).await;
                 }

@@ -104,3 +104,60 @@ fn slow_panel() -> Result<()> {
     ensure!(now.len() == 4 && now["/view/3"] == (74, true), "{now:?}");
     Ok(())
 }
+
+#[test]
+#[ignore = "needs a bus"]
+fn reused_path() -> Result<()> {
+    let world = World::new("UTC")?;
+    let panel = |views| -> Result<_> {
+        Ok(connection::Builder::address(&*world.session.address)?.serve_at("/JobViewServer", Panel { views, slow: Duration::ZERO })?.name(NAME)?.build()?)
+    };
+    let program = world.session.connect()?;
+    let first = panel(Views::default())?;
+    let job = || block_on(Progress::new(program.inner(), "test", BTreeMap::from([("percent", 1u32.into())])));
+    let old = job()?;
+    first.release_name(NAME)?;
+    let views = Views::default();
+    let _second = panel(views.clone())?;
+    let new = job()?;
+    block_on(old.end(None))?;
+    block_on(Timer::after(Duration::from_millis(150)));
+    assert_eq!(views.lock().unwrap()["/view/0"], (1, false));
+    block_on(new.end(None))
+}
+
+struct Power(Arc<Mutex<bool>>);
+#[interface(name = "org.freedesktop.PowerManagement.Inhibit")]
+impl Power {
+    fn inhibit(&self, _app: &str, _why: &str) -> u32 {
+        *self.0.lock().unwrap() = true;
+        1
+    }
+    #[zbus(name = "UnInhibit")]
+    fn release(&self, _id: u32) { *self.0.lock().unwrap() = false; }
+}
+
+#[test]
+#[ignore = "needs a bus"]
+fn power_again() -> Result<()> {
+    const NAME: &str = "org.freedesktop.PowerManagement.Inhibit";
+    let world = World::new("UTC")?;
+    let awake = Arc::new(Mutex::new(false));
+    let power = || -> Result<_> {
+        Ok(connection::Builder::address(&*world.session.address)?.serve_at("/org/freedesktop/PowerManagement/Inhibit", Power(awake.clone()))?.name(NAME)?.build()?)
+    };
+    let program = world.session.connect()?;
+    let first = power()?;
+    let job = block_on(Progress::new(program.inner(), "test", BTreeMap::new()))?;
+    block_on(Timer::after(Duration::from_secs(11)));
+    assert!(*awake.lock().unwrap());
+    first.release_name(NAME)?;
+    *awake.lock().unwrap() = false;
+    let _second = power()?;
+    block_on(Timer::after(Duration::from_millis(500)));
+    assert!(*awake.lock().unwrap());
+    block_on(job.end(None))?;
+    block_on(Timer::after(Duration::from_millis(200)));
+    assert!(!*awake.lock().unwrap());
+    Ok(())
+}

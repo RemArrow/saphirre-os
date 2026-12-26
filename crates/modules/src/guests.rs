@@ -4,7 +4,7 @@
 //! Modules that other packages bring along, like Plasma Vault's. They are written for Qt and run in a program of their own,
 //! which only starts if there are any. Everybody still finds them at our name.
 use crate::begin;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use async_lock::Mutex;
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 use zbus::message::Type;
 use zbus::zvariant::{self, DynamicType};
-use zbus::{Connection, MatchRule};
+use zbus::{Connection, MatchRule, Message};
 
 const PROGRAM: &str = "guests";
 const PATH: &str = "/guests";
@@ -46,6 +46,8 @@ pub struct Guests {
     bus: Connection,
     ours: Vec<&'static str>,
     running: Arc<Mutex<Option<Running>>>,
+    /// Nobody ends the program while somebody loads something into it.
+    turn: Arc<Mutex<()>>,
     /// Hears of crashes.
     crashed: Sender<()>,
 }
@@ -77,7 +79,7 @@ impl Guests {
     /// Also what comes when they have crashed. Then it's time to `look` again.
     pub fn new(bus: Connection, ours: Vec<&'static str>) -> (Self, Receiver<()>) {
         let (crashed, crashes) = async_channel::unbounded();
-        (Self { bus, ours, running: Arc::default(), crashed }, crashes)
+        (Self { bus, ours, running: Arc::default(), turn: Arc::default(), crashed }, crashes)
     }
 
     pub fn has(&self, name: &str) -> bool { there(&plugins(MODULES), &self.ours).contains(name) }
@@ -94,13 +96,11 @@ impl Guests {
         let ((say, name), (end, over)) = (async_channel::bounded(1), async_channel::bounded::<()>(1));
         let (start, crashed) = (Instant::now(), self.crashed.clone());
         thread::spawn(move || {
-            let mut lines = BufReader::new(out).lines().map_while(Result::ok);
-            if let Some(line) = lines.next() {
+            // After this line, it only writes into the journal.
+            if let Some(Ok(line)) = BufReader::new(out).lines().next() {
                 let _ = say.try_send(line);
             }
             drop(say);
-            // What it has started can keep this open for longer than it lives.
-            thread::spawn(move || lines.for_each(drop));
             let end_state = child.wait();
             // Nobody has wanted that.
             if !end.is_closed() && let Ok(state) = end_state && !state.success() {
@@ -120,13 +120,12 @@ impl Guests {
         begin(&self.bus, "what guests say", async move {
             let tell = async {
                 while let Some(signal) = signals.next().await {
-                    let signal = signal?;
-                    let (header, body) = (signal.header(), signal.body());
-                    if let (Some(path), Some(interface), Some(member)) = (header.path(), header.interface(), header.member()) {
-                        bus.emit_signal(None::<&str>, path, interface, member, &Content::of(&signal, &body)?).await?;
+                    // One that we don't understand doesn't end it.
+                    if let Err(e) = say_again(&bus, signal).await {
+                        eprintln!("a guest says something odd: {e}");
                     }
                 }
-                Ok(())
+                Err(anyhow!("the bus is gone"))
             };
             futures_lite::future::or(tell, async { _ = ended.recv().await; Ok(()) }).await
         });
@@ -134,30 +133,35 @@ impl Guests {
         Ok(name)
     }
 
-    pub async fn ask<T: DeserializeOwned + zvariant::Type>(&self, method: &str, what: &(impl Serialize + DynamicType)) -> Result<T> {
-        let name = self.start().await?;
-        Ok(service::ask(&self.bus, [&name, PATH, INTERFACE], method, what).await?.body().deserialize()?)
+    pub async fn ask<T: DeserializeOwned + zvariant::Type>(&self, method: &str, what: &(impl Serialize + DynamicType)) -> Result<T> { self.ask_one(&self.start().await?, method, what).await }
+
+    async fn ask_one<T: DeserializeOwned + zvariant::Type>(&self, name: &str, method: &str, what: &(impl Serialize + DynamicType)) -> Result<T> {
+        Ok(service::ask(&self.bus, [name, PATH, INTERFACE], method, what).await?.body().deserialize()?)
     }
 
     /// Where to call it, if it's there now. `asked`: only because somebody wants to call it
     pub async fn load(&self, name: &str, asked: bool) -> Result<Option<String>> {
-        Ok(if self.ask("load", &(name, asked)).await? { Some(self.start().await?) } else { None })
+        let _turn = self.turn.lock().await;
+        // After a crash, the next one doesn't have it.
+        let program = self.start().await?;
+        let is_loaded: bool = self.ask_one(&program, "load", &(name, asked)).await?;
+        Ok(is_loaded.then_some(program))
     }
 
-    pub async fn loaded(&self) -> Vec<String> {
-        if self.running.lock().await.as_ref().is_none_or(|r| r.over.is_closed()) {
-            return Vec::new();
-        }
-        self.ask("loadedModules", &()).await.unwrap_or_default()
-    }
+    async fn is_running(&self) -> bool { self.running.lock().await.as_ref().is_some_and(|r| !r.over.is_closed()) }
+
+    pub async fn loaded(&self) -> Result<Vec<String>> { if self.is_running().await { self.ask("loadedModules", &()).await } else { Ok(Vec::new()) } }
 
     /// Runs what the settings say. Without anything to run, it ends.
     pub async fn look(&self) -> Result<()> {
         let (accounts, data) = (there(&plugins("kaccounts/daemonplugins"), &[]), data_folders());
-        if there(&plugins(MODULES), &self.ours).iter().any(|n| !is_idle(n, &accounts, &data)) {
+        if self.is_running().await || there(&plugins(MODULES), &self.ours).iter().any(|n| !is_idle(n, &accounts, &data)) {
             self.ask::<()>("reconfigure", &()).await?;
         }
-        if self.loaded().await.is_empty() {
+        // Nobody loads one between the question and the end. Before that, modules may call us while they start.
+        let _turn = self.turn.lock().await;
+        // Whoever doesn't answer may be busy.
+        if self.loaded().await?.is_empty() {
             self.end().await;
         }
         Ok(())
@@ -169,6 +173,18 @@ impl Guests {
         futures_lite::future::or(async { _ = over.recv().await }, async { _ = Timer::after(LIMIT).await }).await;
     }
 }
+
+async fn say_again(bus: &Connection, signal: zbus::Result<Message>) -> zbus::Result<()> {
+    let signal = signal?;
+    let (header, body) = (signal.header(), signal.body());
+    if let (Some(path), Some(interface), Some(member)) = (header.path(), header.interface(), header.member()) {
+        bus.emit_signal(None::<&str>, path, interface, member, &Content::of(&signal, &body)?).await?;
+    }
+    Ok(())
+}
+
+/// Where such modules are, for whoever wants to know when they change
+pub fn folders() -> Vec<PathBuf> { plugins(MODULES) }
 
 #[cfg(test)]
 mod tests {

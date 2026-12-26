@@ -100,8 +100,13 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     // Whoever loses a name and has no other owner for it. The bus says that for every program that ends.
     let mut endings = service::owners(&bus, &[(2, "")]).await?;
     let mut own = Offer::new(&bus, PATH, tray.clone()).await?;
-    own.name(NAME).await.context("somebody else has the tray")?;
+    let mut owners = service::owners(&bus, &[(0, NAME)]).await?;
     drop(ready);
+    while let Err(e) = own.name(NAME).await {
+        // Such as another program's tray that is just about to end.
+        eprintln!("somebody else has the tray: {e}");
+        owners.next().await.context("the bus is gone")?;
+    }
     let emitter = SignalEmitter::new(&bus, PATH)?;
     while let Some(ending) = endings.next().await {
         let Ok(ending) = ending.args() else { continue };

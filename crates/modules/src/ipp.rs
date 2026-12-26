@@ -150,6 +150,12 @@ fn parse(reply: &[u8]) -> Option<(u16, Groups)> {
         }
         let value = match kind {
             INTEGER | ENUM => Value::Number(i32::from_be_bytes(value.try_into().ok()?)),
+            // With a language: that has a length, and so has the text.
+            0x35 | 0x36 => {
+                let (len, after) = value.split_first_chunk::<2>()?;
+                let (len, text) = after.get(u16::from_be_bytes(*len).into()..)?.split_first_chunk::<2>()?;
+                Value::Text(String::from_utf8_lossy(text.get(..u16::from_be_bytes(*len).into())?).into_owned())
+            }
             0x41 | NAME | KEYWORD | URI => Value::Text(String::from_utf8_lossy(value).into_owned()),
             _ => Value::Other,
         };
@@ -168,6 +174,8 @@ fn body(reply: &[u8]) -> Result<Vec<u8>> {
     let first = head.lines().next().unwrap_or_default();
     ensure!(first.split(' ').nth(1) == Some("200"), "it says {first}");
     if !head.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked")) {
+        let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).map(|l| l.trim().parse::<usize>()).transpose()?;
+        ensure!(length.is_none_or(|l| l == rest.len()), "half an answer");
         return Ok(rest.into());
     }
     let mut all = Vec::new();
@@ -203,7 +211,8 @@ fn exchange(what: &str, content: &[u8]) -> Result<Vec<u8>> {
     stream.write_all(head.as_bytes())?;
     stream.write_all(content)?;
     let mut reply = Vec::new();
-    stream.take(MOST).read_to_end(&mut reply)?;
+    stream.take(MOST + 1).read_to_end(&mut reply)?;
+    ensure!(reply.len() as u64 <= MOST, "it has too much to say");
     body(&reply)
 }
 
@@ -252,7 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn localized() {
+        for tag in [0x35, 0x36] {
+            let mut message = vec![0; 8];
+            message.extend([PRINTER, tag]);
+            message.extend(b"\0\x04name\0\x09\0\x02de\0\x03Rot\x03");
+            assert_eq!(parse(&message).unwrap().1[0].1["name"], [Value::Text("Rot".into())]);
+        }
+    }
+
+    #[test]
     fn http() {
+        assert!(body(b"HTTP/1.1 200 OK\r\nContent-Length: 60\r\n\r\nincomplete").is_err());
         assert_eq!(body(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nA: b\r\n\r\nabc").unwrap(), b"abc");
         assert_eq!(body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0a;x\r\n0123456789\r\n0\r\n\r\n").unwrap(), b"abc0123456789");
         assert!(body(b"HTTP/1.1 401 Unauthorized\r\n\r\n").is_err() && body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc").is_err());

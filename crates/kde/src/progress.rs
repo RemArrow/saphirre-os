@@ -24,14 +24,17 @@ const LONG: Duration = Duration::from_secs(10);
 
 type State = BTreeMap<&'static str, Value<'static>>;
 
+/// The panel that shows it, and where. The next panel gives the same places to others.
+type View = (String, OwnedObjectPath);
+
 pub struct Progress {
     bus: Connection,
     program: String,
     /// All that we have said, for a panel that starts later
     state: State,
-    view: Option<OwnedObjectPath>,
+    view: Option<View>,
     /// The panel will say here which one it is.
-    asked: Option<Receiver<Option<OwnedObjectPath>>>,
+    asked: Option<Receiver<Option<View>>>,
     servers: service::Owners,
     signals: service::Signals,
     /// The computer may sleep again when this is gone.
@@ -41,7 +44,7 @@ pub struct Progress {
 enum News {
     /// A panel has started or ended.
     Server(zbus::fdo::NameOwnerChanged),
-    View(Option<OwnedObjectPath>),
+    View(Option<View>),
     Signal(zbus::Result<zbus::Message>),
 }
 
@@ -58,32 +61,49 @@ fn stay_awake(bus: &Connection, program: String, reason: String) -> Sender<()> {
             Timer::after(LONG).await;
             false
         };
-        if future::or(short, long).await {
-            return;
-        }
-        let Ok(reply) = service::ask(&bus, POWER, "Inhibit", &(program, reason)).await else { return };
-        let _ = over.recv().await;
-        if let Ok(number) = reply.body().deserialize::<u32>() {
-            let _ = service::tell(&bus, POWER, "UnInhibit", &number).await;
+        if !future::or(short, long).await && let Err(e) = inhibit(&bus, &program, &reason, &over).await {
+            eprintln!("the computer can go to sleep: {e}");
         }
     }, "staying awake").detach();
     sender
 }
 
-async fn terminate(bus: &Connection, view: &OwnedObjectPath, (number, text): (u32, String)) -> zbus::Result<()> {
-    service::tell(bus, [SERVER, view.as_str(), VIEW], "terminate", &(number, text, State::new())).await
+/// Until it's `over`. A service that starts again has forgotten it, and can give the same number to somebody else.
+async fn inhibit(bus: &Connection, program: &str, reason: &str, over: &Receiver<()>) -> zbus::Result<()> {
+    let mut owners = service::owners(bus, &[(0, POWER[0])]).await?;
+    loop {
+        let reply = service::ask(bus, POWER, "Inhibit", &(program, reason)).await.ok();
+        let given = reply.as_ref().and_then(|r| Some((r.header().sender()?.to_string(), r.body().deserialize::<u32>().ok()?)));
+        let other = async {
+            loop {
+                let Some(change) = owners.next().await else { future::pending().await };
+                let new = change.args().ok().and_then(|a| a.new_owner().as_ref().map(ToString::to_string));
+                if new.is_some() && new.as_ref() != given.as_ref().map(|(who, _)| who) {
+                    return false;
+                }
+            }
+        };
+        if future::or(async { over.recv().await.is_err() }, other).await {
+            let Some((who, number)) = given else { return Ok(()) };
+            return service::tell(bus, [&who, POWER[1], POWER[2]], "UnInhibit", &number).await;
+        }
+    }
+}
+
+async fn terminate(bus: &Connection, (panel, view): &View, (number, text): (u32, String)) -> zbus::Result<()> {
+    service::tell(bus, [panel, view.as_str(), VIEW], "terminate", &(number, text, State::new())).await
 }
 
 /// Nothing if this desktop doesn't have it
-async fn request(bus: &Connection, program: &str, state: &State) -> Result<OwnedObjectPath> {
+async fn request(bus: &Connection, program: &str, state: &State) -> Result<View> {
     let mut hints = copy(state)?;
     hints.insert("immediate", true.into());
     let reply = service::ask(bus, [SERVER, "/JobViewServer", "org.kde.JobViewServerV2"], "requestView", &(program, CAN_END, hints)).await?;
-    Ok(reply.body().deserialize()?)
+    Ok((reply.header().sender().context("nobody has answered")?.to_string(), reply.body().deserialize()?))
 }
 
 /// Which one it is, as soon as the panel has said it. It never does if it wasn't asked.
-async fn answer(asked: Option<&Receiver<Option<OwnedObjectPath>>>) -> Option<OwnedObjectPath> {
+async fn answer(asked: Option<&Receiver<Option<View>>>) -> Option<View> {
     let Some(asked) = asked else { return future::pending().await };
     asked.recv().await.ok().flatten()
 }
@@ -119,21 +139,21 @@ impl Progress {
         Ok(())
     }
 
-    async fn begin(&mut self, view: Option<OwnedObjectPath>) {
+    async fn begin(&mut self, view: Option<View>) {
         (self.view, self.asked) = (view, None);
-        if let Some(view) = &self.view {
-            // Something can have happened since we asked. And an older panel only takes it this way.
-            let _ = service::tell(&self.bus, [SERVER, view.as_str(), VIEW], "update", &self.state).await;
-        }
+        // Something can have happened since we asked. And an older panel only takes it this way.
+        let _ = self.update(&self.state).await;
+    }
+
+    async fn update(&self, state: &State) -> zbus::Result<()> {
+        let Some((panel, view)) = &self.view else { return Ok(()) };
+        service::tell(&self.bus, [panel, view.as_str(), VIEW], "update", state).await
     }
 
     pub async fn set(&mut self, changes: State) -> Result<()> {
         let new = copy(&changes)?;
         self.state.extend(new);
-        if let Some(view) = &self.view {
-            service::tell(&self.bus, [SERVER, view.as_str(), VIEW], "update", &changes).await?;
-        }
-        Ok(())
+        Ok(self.update(&changes).await?)
     }
 
     /// Waits until somebody wants to stop it.
@@ -145,13 +165,20 @@ impl Progress {
             match future::or(server, future::or(answer, signal)).await.context("the bus is gone")? {
                 News::View(view) => self.begin(view).await,
                 News::Server(change) => {
+                    let new = change.args()?.new_owner().as_ref().map(ToString::to_string);
+                    if new.is_some() && new.as_ref() == self.view.as_ref().map(|(panel, _)| panel) {
+                        continue;
+                    }
                     (self.view, self.asked) = (None, None);
-                    if change.args()?.new_owner().is_some() {
+                    if new.is_some() {
                         self.show()?;
                     }
                 }
                 News::Signal(message) => {
-                    if message?.header().path().is_some_and(|p| self.view.as_ref().is_some_and(|v| v.as_str() == p.as_str())) {
+                    let message = message?;
+                    let header = message.header();
+                    let is = |(panel, view): &View| header.sender().is_some_and(|s| s.as_str() == panel) && header.path().is_some_and(|p| p.as_str() == view.as_str());
+                    if self.view.as_ref().is_some_and(is) {
                         return Ok(());
                     }
                 }
@@ -165,7 +192,17 @@ impl Progress {
             let view = answer(self.asked.as_ref()).await;
             self.begin(view).await;
         }
-        let Some(view) = &self.view else { return Ok(()) };
-        Ok(terminate(&self.bus, view, error.unwrap_or_default()).await?)
+        let Some(view) = self.view.take() else { return Ok(()) };
+        Ok(terminate(&self.bus, &view, error.unwrap_or_default()).await?)
+    }
+}
+
+/// Nobody has said how it ended.
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if let Some(view) = self.view.take() {
+            let bus = self.bus.clone();
+            self.bus.executor().spawn(async move { _ = terminate(&bus, &view, Default::default()).await }, "the end of progress").detach();
+        }
     }
 }

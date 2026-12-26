@@ -198,10 +198,12 @@ async fn watch(teller: Teller, there: Receiver<()>) -> Result<()> {
                 said.clone_from(&words.text);
                 shown = Shown::new(&teller.bus, &event, words).await.unwrap_or_else(|e| {
                     eprintln!("nobody shows that {} is full: {e:#}", teller.place);
-                    // So it still has to be said.
-                    space.closed(Instant::now(), true);
                     None
                 });
+                // Nobody sees it, perhaps because the user has switched such messages off. They can switch them on again.
+                if shown.is_none() {
+                    space.closed(Instant::now(), true);
+                }
             }
             (Step::Change, Some(shown), Some(room)) => {
                 let words = teller.words(room);

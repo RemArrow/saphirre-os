@@ -16,8 +16,8 @@ for name in modules guests ask-window menu-window space-window; do
   install -Dm755 "$programs/saphirre-$name" "$dest/usr/lib/saphirre/$name"
 done
 mkdir -p "$dest/usr/lib/systemd/user/plasma-kded6.service.d"
-# Programs that start with the session look for the tray.
-printf '[Unit]\nBefore=xdg-desktop-autostart.target\n\n[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/modules\n' > "$dest/usr/lib/systemd/user/plasma-kded6.service.d/saphirre.conf"
+# Programs that start with the session look for the tray. At the end, first the modules and then the settings have five seconds.
+printf '[Unit]\nBefore=xdg-desktop-autostart.target\n\n[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/modules\nTimeoutStopSec=15\n' > "$dest/usr/lib/systemd/user/plasma-kded6.service.d/saphirre.conf"
 # The bus starts these when somebody calls them. It looks in /usr/local/share before /usr/share, where KDE's are.
 mkdir -p "$dest/usr/local/share/dbus-1/services"
 on_bus() { printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/%s\n' "$1" "$2" > "$dest/usr/local/share/dbus-1/services/$1.service"; }

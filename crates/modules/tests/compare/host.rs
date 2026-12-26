@@ -160,3 +160,18 @@ fn fresh(program: &str) -> Result<()> {
 fn same_news() -> Result<()> {
     thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || fresh(p))).into_iter().try_for_each(|t| t.join().expect("side")))
 }
+
+#[test]
+#[ignore = "needs a private bus"]
+fn quit_answers() -> Result<()> {
+    for (path, interface) in [("/kded", DAEMON), ("/MainApplication", "org.qtproject.Qt.QCoreApplication")] {
+        let mut side = Side::new(PROGRAMS[1])?;
+        side.bus.call_method(Some(DAEMON), path, Some(interface), "quit", &())?;
+        let start = Instant::now();
+        while side.world.running() {
+            ensure!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}

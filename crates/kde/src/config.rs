@@ -121,6 +121,7 @@ impl Value for Vec<String> {
     }
 }
 
+#[derive(Clone)]
 pub struct Config {
     name: String,
     file: PathBuf,
@@ -326,21 +327,21 @@ impl Config {
     pub async fn saved(self) -> Result<()> { self.save_soon().recv().await? }
 
     /// Without waiting for it. One file is written after the other.
-    pub fn save_soon(self) -> Receiver<Result<()>> { write(Some(self)) }
+    pub fn save_soon(mut self) -> Receiver<Result<()>> { soon(move || self.save()) }
 
     /// Where D-Bus says that somebody changed these settings: a signal `ConfigChanged` of `org.kde.kconfig.notify`.
     pub fn bus_path(&self) -> String { format!("/{}", self.name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '/', "_")) }
 }
 
-/// Nothing is only for whoever wants to know when everything before that is done.
-type Job = (Option<Config>, Sender<Result<()>>);
+type Job = (Box<dyn FnOnce() -> Result<()> + Send>, Sender<Result<()>>);
 
-fn write(settings: Option<Config>) -> Receiver<Result<()>> {
+/// Writes something after everything else that is to be written. A disk can hang, and nobody else has to wait for it.
+pub fn soon(work: impl FnOnce() -> Result<()> + Send + 'static) -> Receiver<Result<()>> {
     static WRITER: LazyLock<Sender<Job>> = LazyLock::new(|| {
         let (sender, jobs) = async_channel::unbounded::<Job>();
         thread::spawn(move || {
-            while let Ok((settings, done)) = jobs.recv_blocking() {
-                if let Err(e) = done.try_send(settings.map_or(Ok(()), |mut s| s.save())) && let Err(e) = e.into_inner() {
+            while let Ok((work, done)) = jobs.recv_blocking() {
+                if let Err(e) = done.try_send(work()) && let Err(e) = e.into_inner() {
                     eprintln!("the settings aren't saved: {e:#}");
                 }
             }
@@ -348,22 +349,38 @@ fn write(settings: Option<Config>) -> Receiver<Result<()>> {
         sender
     });
     let (sender, done) = async_channel::bounded(1);
-    let _ = WRITER.try_send((settings, sender));
+    let _ = WRITER.try_send((Box::new(work), sender));
     done
 }
 
 /// Waits until all settings are written, before the program ends.
-pub async fn written() { let _ = write(None).recv().await; }
+pub async fn written() { let _ = soon(|| Ok(())).recv().await; }
 
-/// Nobody ever sees half of the new text. An empty file is removed.
+/// Where a link leads, and what that leads to, also if there is nothing yet
+fn end_of(file: &Path) -> PathBuf {
+    let mut file = file.to_owned();
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&file) else { break };
+        file = file.parent().unwrap_or(Path::new("/")).join(next);
+    }
+    file
+}
+
+/// Nobody ever sees half of the new text. An empty file is removed. A link stays, because some people keep their settings
+/// somewhere else.
 pub fn replace(file: &Path, text: &[u8]) -> Result<()> {
+    let is_link = file.is_symlink();
+    let file = &end_of(file);
+    if is_link && let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
     let old = fs::metadata(file).ok();
     let mine = old.as_ref().is_none_or(|m| m.uid() == rustix::process::getuid().as_raw());
     if !mine {
         return Ok(fs::write(file, text)?);
     }
     let mode = old.map_or(0o600, |m| m.permissions().mode() & 0o7777);
-    if text.is_empty() && mode == 0o600 {
+    if text.is_empty() && mode == 0o600 && !is_link {
         return match fs::remove_file(file) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),

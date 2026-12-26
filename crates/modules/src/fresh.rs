@@ -4,6 +4,8 @@
 
 //! Keeps KDE's list of programs and file types fresh, and tells programs about new icons. When a new version of a program
 //! has other settings than before, this also changes the user's.
+use crate::guests;
+use crate::host::Host;
 use anyhow::Result;
 use async_io::Timer;
 use futures_lite::future;
@@ -30,6 +32,8 @@ enum What {
     /// Which settings a new version of a program calls differently
     Settings,
     Icons,
+    /// Modules from other packages
+    Modules,
 }
 
 /// If it fails, there will be another time.
@@ -53,7 +57,8 @@ fn look(watched: &mut watch::Folders<What>) -> Vec<(PathBuf, What)> {
             there.push((folder, What::Programs));
         }
     }
-    for (folder, what) in inside("kconf_update").map(|f| (f, What::Settings)).chain(inside("icons").map(|f| (f, What::Icons))) {
+    let modules = guests::folders().into_iter().map(|f| (f, What::Modules));
+    for (folder, what) in inside("kconf_update").map(|f| (f, What::Settings)).chain(inside("icons").map(|f| (f, What::Icons))).chain(modules) {
         if watched.add(&folder, what) {
             there.push((folder, what));
         }
@@ -61,7 +66,7 @@ fn look(watched: &mut watch::Folders<What>) -> Vec<(PathBuf, What)> {
     there
 }
 
-pub async fn run(bus: Connection) -> Result<()> {
+pub async fn run(bus: Connection, host: Host) -> Result<()> {
     let wanted = |key| Config::open("kded5rc").get("General", key, true);
     let mut watched = watch::Folders::new()?;
     let mut there = Vec::new();
@@ -70,6 +75,8 @@ pub async fn run(bus: Connection) -> Result<()> {
     }
     if wanted("CheckSycoca") {
         renew(ALL).await;
+    } else {
+        renew(SETTINGS).await;
     }
     loop {
         watched.wait().await?;
@@ -86,6 +93,9 @@ pub async fn run(bus: Connection) -> Result<()> {
         }
         if changed.contains(&What::Icons) {
             bus.emit_signal(None::<&str>, "/KIconLoader", "org.kde.KIconLoader", "iconChanged", &0_i32).await?;
+        }
+        if changed.contains(&What::Modules) {
+            host.look_for_guests().await;
         }
         for (what, program) in [(What::Programs, PROGRAMS), (What::Settings, SETTINGS)] {
             if changed.contains(&what) {

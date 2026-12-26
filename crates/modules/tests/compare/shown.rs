@@ -122,6 +122,7 @@ fn same_searches() -> Result<()> {
     // Unlike KDE's, ours knows that another window still shows it.
     let ours = &sides[1];
     let found = || -> Result<bool> {
+        thread::sleep(Duration::from_millis(60));
         ours.windows[1].emit_signal(None::<&str>, "/files", "org.kde.baloo", "updated", &())?;
         thread::sleep(Duration::from_millis(60));
         Ok(ours.heard().iter().any(|h| h.contains("tags:/both")))

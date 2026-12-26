@@ -88,13 +88,21 @@ pub async fn run(bus: Connection) -> Result<()> {
     let mut shown = Shown::new(&bus, is_in_share).await?;
     // What is dropped here ends its program.
     let mut watched: HashMap<String, Sender<()>> = HashMap::new();
+    let (end, ends) = async_channel::unbounded();
     loop {
-        if let Some(folder) = shown.next().await? {
+        let ended = async {
+            let _ = ends.recv().await;
+            Ok(None)
+        };
+        if let Some(folder) = future::or(shown.next(), ended).await? {
             // Somebody opens it again, so it's worth another try.
             watched.retain(|f, helper| *f != folder || !helper.is_closed());
         }
-        let last: Vec<_> = shown.folders().rev().take(MOST).collect();
-        watched.retain(|folder, _| last.contains(&&**folder));
+        // One that has ended makes room for another one, but doesn't start again.
+        let has_ended = |folder: &str| watched.get(folder).is_some_and(Sender::is_closed);
+        let last: Vec<_> = shown.folders().rev().filter(|f| !has_ended(f)).take(MOST).collect();
+        let there: Vec<_> = shown.folders().collect();
+        watched.retain(|folder, helper| last.contains(&&**folder) || helper.is_closed() && there.contains(&&**folder));
         for folder in last {
             if watched.contains_key(folder) {
                 continue;
@@ -102,11 +110,14 @@ pub async fn run(bus: Connection) -> Result<()> {
             let (sender, dropped) = async_channel::bounded(1);
             let folder = folder.to_owned();
             watched.insert(folder.clone(), sender);
+            let tell = end.clone();
             bus.executor().spawn(async move {
                 let end = async {
                     let _ = dropped.recv().await;
                 };
                 future::or(watch(&folder), end).await;
+                drop(dropped);
+                let _ = tell.try_send(());
             }, "share").detach();
         }
     }

@@ -28,6 +28,29 @@ namespace {
 
 const QString FOLDER = QStringLiteral("kf6/kded");
 
+// A name on the bus, for as long as its module is there
+struct GiveBack {
+    void operator()(QString *name) const
+    {
+        QDBusConnection::sessionBus().interface()->unregisterService(*name);
+        delete name;
+    }
+};
+using Name = std::unique_ptr<QString, GiveBack>;
+
+Name named(const QString &name)
+{
+    if (name.isEmpty())
+        return {};
+    QDBusConnection::sessionBus().interface()->registerService(name, QDBusConnectionInterface::QueueService);
+    return Name(new QString(name));
+}
+
+struct Loaded {
+    Name name;
+    std::unique_ptr<KDEDModule> module;
+};
+
 class Guests : public QDBusVirtualObject
 {
 public:
@@ -106,13 +129,10 @@ public:
             std::fprintf(stderr, "%s doesn't work: %s\n", qPrintable(name), qPrintable(factory.errorText));
             return false;
         }
-        const QString bus = module.value(QStringLiteral("X-KDE-DBus-ServiceName"));
-        if (!bus.isEmpty())
-            QDBusConnection::sessionBus().interface()->registerService(bus, QDBusConnectionInterface::QueueService);
-        std::unique_ptr<KDEDModule> one(factory.plugin->create<KDEDModule>());
-        if (!one)
+        Loaded one{named(module.value(QStringLiteral("X-KDE-DBus-ServiceName"))), std::unique_ptr<KDEDModule>(factory.plugin->create<KDEDModule>())};
+        if (!one.module)
             return false;
-        one->setModuleName(name);
+        one.module->setModuleName(name);
         m_loaded.emplace(name, std::move(one));
         return true;
     }
@@ -131,10 +151,13 @@ private:
             else if (!onDemand(module))
                 m_loaded.erase(module.pluginId());
         }
+        // Their packages are gone.
+        for (auto one = m_loaded.begin(); one != m_loaded.end();)
+            one = find(one->first).isValid() ? std::next(one) : m_loaded.erase(one);
     }
 
     QStringList m_ours;
-    std::map<QString, std::unique_ptr<KDEDModule>> m_loaded;
+    std::map<QString, Loaded> m_loaded;
 };
 
 }
@@ -170,6 +193,8 @@ std::int32_t run()
         return 1;
     std::printf("%s\n", qPrintable(bus.baseService()));
     std::fflush(stdout);
+    // Nobody reads anything else here.
+    dup2(STDERR_FILENO, STDOUT_FILENO);
     QSocketNotifier over(STDIN_FILENO, QSocketNotifier::Read);
     QObject::connect(&over, &QSocketNotifier::activated, &app, &QCoreApplication::quit);
     return QApplication::exec();

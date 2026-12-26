@@ -5,7 +5,7 @@
 //! The keys to log out, shut down and restart.
 use anyhow::{Result, bail};
 use futures_lite::{StreamExt, stream};
-use saphirre_kde::keys::{self, Action};
+use saphirre_kde::keys::{self, Keys};
 use saphirre_kde::login::{LOGIN, is_possible, may_log_out};
 use saphirre_kde::service::{self, Place};
 use saphirre_kde::text::Texts;
@@ -65,14 +65,9 @@ async fn press(bus: &Connection, key: &Key) -> Result<()> {
     Ok(())
 }
 
-async fn register(bus: &Connection, first_time: bool) {
+fn keys(bus: &Connection) -> Keys {
     let texts = Texts::load("session-shortcuts-kded");
-    for key in &KEYS {
-        let action: Action = [COMPONENT.into(), key.id.into(), texts.get("", "Session Management"), texts.get(key.context, key.name)];
-        if let Err(e) = keys::register(bus, &action, &[key.key], first_time).await {
-            return eprintln!("no keys to log out: {e}");
-        }
-    }
+    Keys::new(bus, KEYS.iter().map(|key| ([COMPONENT.into(), key.id.into(), texts.get("", "Session Management"), texts.get(key.context, key.name)], vec![key.key])))
 }
 
 pub async fn run(bus: Connection) -> Result<()> {
@@ -80,10 +75,11 @@ pub async fn run(bus: Connection) -> Result<()> {
     let forgotten = keys::forgotten(&bus).await?;
     // Holding them down changes nothing.
     let mut news = std::pin::pin!(stream::or(pressed.filter_map(|(key, held)| (!held).then_some(Some(key))), forgotten.map(|()| None)));
-    register(&bus, true).await;
+    let keys = keys(&bus);
+    keys.register(true).await;
     while let Some(key) = news.next().await {
         let Some(id) = key else {
-            register(&bus, false).await;
+            keys.register(false).await;
             continue;
         };
         if let Some(key) = KEYS.iter().find(|k| k.id == id) && let Err(e) = press(&bus, key).await {

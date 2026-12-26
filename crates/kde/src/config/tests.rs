@@ -235,3 +235,21 @@ fn lists() {
         assert_eq!(all.text(), text);
     }
 }
+
+#[test]
+fn linked_settings() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let f = Folder::new("links");
+    let file = f.0.join("user/testrc");
+    let next = f.0.join("system/next");
+    symlink("../system/next", &file)?;
+    symlink(f.0.join("dot/files/settings"), &next)?;
+    for n in [1,2] {
+        let mut c = f.open(false);
+        c.set("A","n",&n);
+        c.save()?;
+        assert!(file.is_symlink() && next.is_symlink());
+        assert_eq!(f.read("dot/files/settings"),format!("[A]\nn={n}\n"));
+    }
+    Ok(())
+}

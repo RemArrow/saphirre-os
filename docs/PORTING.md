@@ -38,6 +38,7 @@ These are whole programs that others only reach over D-Bus, so they are replaced
 3. KDE's package stays installed: it has the translations, the D-Bus description and often helper programs. `packages/saphirre-services/install.sh` adds one line that makes KDE's unit start ours. Removing our package brings KDE's back.
 
 ## Things that go wrong
+- Listen to signals with `service::listen`. Any program can send one to us alone, and zbus's own streams don't check who it was. If the rule names a service, `listen` does.
 - zbus reads nothing more from the bus while 64 messages wait for somebody who listens, not even the answer that this somebody waits for. Use `service::listen`, `owners` and `flow`, which have room for all of them, and never a stream of zbus itself.
 - Everything in one program shares one thread. Whatever can take long, like looking at a disk or saving settings (`Config::saved`), goes on another one.
 - Something that is dropped halfway, because somebody gave up, must not leave anything open: a message, a session, a connection.
@@ -99,8 +100,8 @@ KDE's `kded6` is one program with 29 modules. `crates/modules` has the same name
 | statusnotifierwatcher | `tray.rs` | the list of tray icons |
 | wpad_detector | `proxy.rs` | a slow search for a proxy |
 
-- `host.rs` starts and stops modules. `gate.rs` holds a call for a module that doesn't run until it does: some only start when a program needs them. `fresh.rs` keeps KDE's list of programs fresh, with KDE's `kbuildsycoca6`.
-- Modules of other packages, like Plasma Vault's, are written for Qt. `guests.rs` starts `crates/guests` for them, a small program in C++ that loads them, and everybody still finds them at `org.kde.kded6`. It only runs if there are any. If one of them crashes, ours go on.
+- `host.rs` starts and stops modules. `gate.rs` holds a call for a module that doesn't run until it does: some only start when a program needs them. Each module gets its calls in the order in which they came. `fresh.rs` keeps KDE's list of programs fresh, with KDE's `kbuildsycoca6`.
+- Modules of other packages, like Plasma Vault's, are written for Qt. `guests.rs` starts `crates/guests` for them, a small program in C++ that loads them, and everybody still finds them at `org.kde.kded6`. It only runs if there are any. If one of them crashes, ours go on. A package that comes or goes is noticed at once.
 - `kded_accounts` is KDE's own and counts as one of those. It does nothing with the accounts that KDE has, so it's only loaded when a package adds an account with files.
 - Windows are programs of their own that only run while they are open: `crates/ask-window` for passwords, `crates/space-window` for the settings of the disk warning, `crates/menu-window` for menus from a title bar. That one stays five minutes after the last menu.
 - For folders on Windows shares it starts KDE's `smbnotifier`, because Samba's library blocks a whole program. KDE's `plasma-apply-lookandfeel` still applies the looks.
@@ -108,7 +109,7 @@ KDE's `kded6` is one program with 29 modules. `crates/modules` has the same name
 Different on purpose:
 - The warning about a full disk also comes when the disk was full before the login.
 - A look that doesn't exist changes nothing, while KDE's puts Breeze in its place. When somebody switches the change between day and night off, nothing changes later because it was waiting for a quiet moment.
-- Title bars of GTK programs get the buttons of any theme for title bars, also of those that came with the system, and their pictures for inactive windows. KDE's only finds themes among the user's files. While it draws Breeze's buttons, it changes the user's settings for animations, and puts them back; ours draws them without KDE's library. Without a colour scheme, title bars aren't black on black.
+- Title bars of GTK programs get the buttons of any theme for title bars, also of those that came with the system, and their pictures for inactive windows. KDE's only finds themes among the user's files. They are only written for GTK 3, because nothing reads them in GTK 4. While it draws Breeze's buttons, it changes the user's settings for animations, and puts them back; ours draws them without KDE's library. Without a colour scheme, title bars aren't black on black.
 - GTK gets words for fonts that it understands ("Semi-Bold" instead of "Demi Bold", which became a part of the family's name), and GNOME's own numbers for the style of toolbars.
 - A folder that isn't on a disk of this computer is watched as long as any window shows it. KDE's stops when the first one is closed. If there are too many, the others get their turn later. KDE's notices nothing any more after somebody has looked at a printer of another computer.
 - Asks about Thunderbolt devices that were there before the login, and only starts bolt on computers that need it. When a device goes, only the messages about it go, and nobody is asked about 0 devices. The device that is nearer to the computer is always authorized first.
@@ -121,16 +122,23 @@ Different on purpose:
 - An OpenVPN server that wants to know two things gets both, KDE's asks for the last one only. For a connection over the modem of a Bluetooth phone, people type in what the provider says. KDE's has a list of countries and providers.
 - The button to log in to a network comes back when the panel or NetworkManager starts anew. A SIM card that takes longer than its modem is asked about as well.
 - Each program has one session with the wallet. KDE's opens one for each question, and the service for the wallet keeps all of them.
-- Bluetooth: a second file of the same name gets a number. KDE's loses it. A name from outside can't say where the file goes. When the other side gives up, the question closes. A folder of a phone that somebody has put among the places stays there. The panel shows files that are on their way once, also if it starts anew in between.
-- Disks: the volume inside an encrypted disk is opened once, not twice, also if that didn't work. A password for a disk without a number of its own isn't saved, because nobody could find it again.
-- Volume: holding the key for mute doesn't switch it on and off all the time, and a new microphone's volume is its own, not the last speaker's. Somebody who has muted all microphones stays muted when they plug in a headset; KDE's switches all of them on again.
-- Printers: if it isn't allowed to go on with a paused printer, it opens the printer's settings instead of asking for a password.
+- Bluetooth: a second file of the same name gets a number. KDE's loses it. A name from outside can't say where the file goes. When the other side gives up, the question closes. A folder of a phone that somebody has put among the places stays there, also when Bluetooth is switched off. The panel shows files that are on their way once, also if it starts anew in between. When BlueZ ends, its questions close. If it doesn't take us as the one who answers for the user, it is asked again.
+- Disks: the volume inside an encrypted disk is opened once, not twice, also if that didn't work. When UDisks starts again, disks that come later are still opened. A password for a disk without a number of its own isn't saved, because nobody could find it again.
+- Volume: holding the key for mute doesn't switch it on and off all the time, and a new microphone's volume is its own, not the last speaker's. Somebody who has muted all microphones stays muted when they plug in a headset; KDE's switches all of them on again. Pressing a key quickly several times counts each time, also before the sound server has answered. PipeWire forgets the second one of two quick changes, so ours looks what has become of them: after a tap on the key for talking, KDE's can leave the microphone on. If the sound server or the service for keys ends while somebody holds the key to talk, the microphone doesn't stay on.
+- Printers: it asks the printing system again after a few seconds if that isn't there yet, and after the computer has slept. KDE's waits for almost an hour. If it isn't allowed to go on with a paused printer, it opens the printer's settings instead of asking for a password.
 - The time zone by place: an answer that comes late doesn't count for the network that the computer is in now.
 - New programs are noticed in folders inside `applications`, too, and at any time. KDE's doesn't look for 1.5 seconds after the last time.
-- A module that was stopped gives back its names on the bus and closes its connections. It can start again at once.
+- A module that was stopped gives back its names on the bus and its keys, and closes its connections. It can start again at once.
 - A service that doesn't say what it has (UDisks, BlueZ and others) is asked again, after a second and then less and less often.
+- When the compositor starts again, somebody still says which screens are plugged in or out. A message that is still open from the panel before isn't mixed up with one of the next panel.
+- Which messages somebody wants to see and hear is looked up for each one, so a change in the settings counts at once.
+- A long copy keeps the computer awake also after the power service has started again.
+- Files that are links stay links, also if they lead to a file that doesn't exist yet. A folder with settings that is moved away and made anew is still watched.
 - Settings are written by a thread of their own. KDE's stands still for as long as another program has the file.
 - Programs may still say which windows they have (`registerWindowId`). None of our modules needs that, and those of other packages don't hear of it.
+
+## Only with X11
+Programs for X11 need helpers: for tray icons (`xembedsniproxy`), menus (`gmenudbusmenuproxy`), beeps (`kaccess`) and settings (`xsettingsd`). The compositor starts Xwayland for the first program that connects to it. In KDE's desktop the helpers do that at every login. Ours come with Xwayland: it runs `/etc/xdg/Xwayland-session.d/50-saphirre`, which starts `saphirre-x11.service`, and that starts them. Until then their units are skipped.
 
 ## In place of kiod6
 KDE's `kiod6` helps programs with files in the network. The bus starts it when somebody needs it. `crates/kiod` does the same under the same names:

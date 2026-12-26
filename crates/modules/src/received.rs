@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND GPL-3.0-or-later
 
 //! Files that come over Bluetooth, and looking at those on a phone. The service "obexd" moves them.
-use crate::bluetooth::{Bluetooth, End, preferred_target, question, texts};
+use crate::bluetooth::{Bluetooth, End, SignUp, Step, preferred_target, question, texts};
 use crate::host::Ready;
 use crate::locked;
 use anyhow::{Context, Result, bail};
@@ -27,6 +27,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::message::Type;
+use zbus::names::OwnedUniqueName;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 use zbus::{DBusError, MatchRule, Message, interface};
 
@@ -146,12 +147,11 @@ fn store(from: &Path, folder: &Path, name: &str) -> Result<PathBuf> {
     bail!("there are too many of these already")
 }
 
-/// Where it goes until it is complete
+/// Where it goes until it is complete. Two with the same name can come at once, so each of them has a folder.
 fn waiting_place(name: &str) -> Result<PathBuf> {
     let cache = env::var_os("XDG_CACHE_HOME").filter(|c| !c.is_empty()).map_or_else(|| env::home_dir().unwrap_or_default().join(".cache"), PathBuf::from).join("obexd");
     fs::create_dir_all(&cache)?;
-    let place = (0..).map(|n| cache.join(if n == 0 { name.into() } else { format!("{name}{}", n - 1) })).find(|p| !p.exists());
-    place.context("no name is free")
+    Ok(tempfile::Builder::new().prefix("").tempdir_in(cache)?.keep().join(name))
 }
 
 /// How fast it is
@@ -289,6 +289,10 @@ impl File {
             Ok(Outcome::Stopped) => Some((STOPPED, String::new())),
             Ok(Outcome::Failed) | Err(_) => Some((FAILED, texts.get("", "Bluetooth transfer failed"))),
         };
+        // Only if nothing is left in it
+        if let Some(folder) = place.parent() {
+            let _ = fs::remove_dir(folder);
+        }
         if let Some(address) = &self.address {
             let mut last = locked(&self.last);
             if error.is_none() { last.insert(address.clone(), Instant::now()) } else { last.remove(address) };
@@ -347,6 +351,11 @@ impl Agent {
     fn cancel(&self) { self.end.now(); }
 
     fn release(&self) {}
+}
+
+/// What comes already goes on without us. Nobody can answer questions any more.
+impl Drop for Agent {
+    fn drop(&mut self) { self.end.now(); }
 }
 
 /// Connections to look at files, by the address of the phone
@@ -414,6 +423,25 @@ impl Files {
     }
 }
 
+/// Says that nobody answers here any more: obexd only knows our connection, and other modules have the same one.
+struct SignedUp {
+    bus: zbus::Connection,
+    /// Of obexd. Without it, there is nobody to tell.
+    with: Option<OwnedUniqueName>,
+}
+
+impl Drop for SignedUp {
+    fn drop(&mut self) {
+        let Some(with) = self.with.take() else { return };
+        let bus = self.bus.clone();
+        service::leave(&self.bus, async move {
+            if let Ok(agent) = ObjectPath::from_static_str(AGENT) {
+                let _ = service::tell(&bus, [with.as_str(), AGENTS[1], AGENTS[2]], "UnregisterAgent", &agent).await;
+            }
+        });
+    }
+}
+
 /// Everything about files. `module` is where others look for it.
 pub async fn run(bluetooth: &Bluetooth, module: &str, ready: Ready) -> Result<()> {
     let session = &bluetooth.session;
@@ -422,26 +450,31 @@ pub async fn run(bluetooth: &Bluetooth, module: &str, ready: Ready) -> Result<()
     let _files = Offer::new(session, module, Files { bluetooth: bluetooth.clone(), is_there: tree.known(), sessions: sessions.clone() }).await?;
     let _agent = Offer::new(session, AGENT, Agent { bluetooth: bluetooth.clone(), last: Last::default(), end: End::default() }).await?;
     drop(ready);
-    let mut was_there = None;
+    let mut place = SignUp::default();
+    let mut signed_up = SignedUp { bus: session.clone(), with: None };
     loop {
-        tree.next().await?;
+        place.wait(&mut tree).await?;
         let known = tree.known();
-        let is_there = {
+        let (step, owner) = {
             let known = locked(&known);
             locked(&sessions).open.retain(|_, path| known.objects.contains_key(path));
-            known.is_there
+            (place.step(&known), known.owner.clone())
         };
-        if was_there.replace(is_there) == Some(is_there) {
-            continue;
-        }
-        if is_there {
-            let agent = ObjectPath::from_static_str(AGENT)?;
-            if let Err(e) = service::ask(session, AGENTS, "RegisterAgent", &agent).await {
-                eprintln!("nobody receives files: {e}");
+        match step {
+            Some(Step::Start) => {
+                signed_up.with = None;
+                // Not everybody has it.
+                let _ = service::tell(session, DAEMON, "StartServiceByName", &(OBEX, 0u32)).await;
             }
-        } else {
-            // Not everybody has it.
-            let _ = service::tell(session, DAEMON, "StartServiceByName", &(OBEX, 0u32)).await;
+            Some(Step::SignUp { .. }) => {
+                let agent = ObjectPath::from_static_str(AGENT)?;
+                let done = service::ask(session, AGENTS, "RegisterAgent", &agent).await;
+                signed_up.with = owner;
+                if let Err(e) = place.done(done) {
+                    eprintln!("nobody receives files: {e}");
+                }
+            }
+            None => {}
         }
     }
 }

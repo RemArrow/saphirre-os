@@ -4,11 +4,12 @@
 //! The sound server: which speakers and microphones there are, how loud they are, and who listens. PulseAudio has a
 //! protocol for it that PipeWire speaks, too. This is the part of it that needs no sound itself.
 use anyhow::{Context, Result, bail, ensure};
-use async_io::Async;
+use async_io::{Async, Timer};
 use futures_lite::future;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 /// 100 %
@@ -22,6 +23,10 @@ const VERSION: u32 = 19;
 /// Which news we want: sinks, sources, who records, the server.
 const WANTED: u32 = 0x01 | 0x02 | 0x08 | 0x80;
 const HEAD: usize = 20;
+/// PipeWire confirms a change, and still has the old state for a moment. If the next change comes in this moment and means
+/// that old state, it does nothing. So we look what has become of it, and say it again.
+const SETTLED: Duration = Duration::from_millis(20);
+const TRIES: u32 = 3;
 /// Nothing that we ask for is anywhere near as long.
 const LONGEST: usize = 16 << 20;
 
@@ -82,7 +87,7 @@ impl Device {
     pub fn percent(&self) -> i32 { percent(self.volume()) }
 
     /// What the volumes have to be so that the loudest one is `new`, and the balance stays.
-    fn scaled(&self, new: u32) -> Vec<u32> {
+    pub fn scaled(&self, new: u32) -> Vec<u32> {
         let old = i64::from(self.volume());
         let more = i64::from(new) - old;
         self.volumes.iter().map(|v| (i64::from(*v) + if old == 0 { more } else { more * i64::from(*v) / old }).clamp(0, MOST) as u32).collect()
@@ -124,6 +129,10 @@ enum Asked {
     Server,
     Card(u32),
     Sample(String),
+    /// Something of ours that is new about a device
+    Change(Kind, u32),
+    /// What has become of it
+    Settled(Kind, u32),
 }
 
 /// What comes in: values, each of them with a letter for its type
@@ -332,10 +341,33 @@ fn cookie() -> Vec<u8> {
     fs::read(file).ok().filter(|c| c.len() == 256).unwrap_or_else(|| vec![0; 256])
 }
 
+#[derive(Default)]
+struct Changing {
+    /// So many changes aren't confirmed yet.
+    left: usize,
+    /// When to look at the device, after the last one was
+    then: Option<Instant>,
+    /// How often we have said it again
+    tries: u32,
+    volumes: Option<Vec<u32>>,
+    is_muted: Option<bool>,
+}
+
+impl Changing {
+    /// What the server has forgotten
+    fn missing(&self, device: &Device) -> (Option<Vec<u32>>, Option<bool>) {
+        // Some have only a few steps.
+        let is_near = |all: &[u32]| all.len() == device.volumes.len() && all.iter().zip(&device.volumes).all(|(a, b)| a.abs_diff(*b) < NORMAL / 200);
+        (self.volumes.clone().filter(|v| !is_near(v)), self.is_muted.filter(|m| *m != device.is_muted))
+    }
+}
+
 /// A connection
 pub struct Sound {
     socket: Async<UnixStream>,
     asked: HashMap<u32, Asked>,
+    /// What we are changing. Until it's quiet, what the server says about these devices can be old.
+    changing: BTreeMap<(Kind, u32), Changing>,
     next: u32,
     read: Vec<u8>,
     write: Vec<u8>,
@@ -347,7 +379,7 @@ impl Sound {
     pub async fn new(program: &str) -> Result<Self> {
         let place = place().context("there is no place for a sound server")?;
         let socket = Async::<UnixStream>::connect(&place).await?;
-        let mut sound = Self { socket, asked: HashMap::new(), next: 0, read: Vec::new(), write: Vec::new(), news: VecDeque::new() };
+        let mut sound = Self { socket, asked: HashMap::new(), changing: BTreeMap::new(), next: 0, read: Vec::new(), write: Vec::new(), news: VecDeque::new() };
         sound.ask(say::AUTH, Writer::default().number(VERSION).bytes(&cookie()), Asked::Hello);
         sound.ask(say::SET_CLIENT_NAME, Writer::default().properties(&[("application.name", program)]), Asked::Hello);
         while !sound.asked.is_empty() {
@@ -374,15 +406,56 @@ impl Sound {
         self.write.extend(with.0);
     }
 
+    fn change(&mut self, kind: Kind, device: u32, volumes: Option<Vec<u32>>, is_muted: Option<bool>) {
+        let (is_sink, with) = (kind == Kind::Sink, || Writer::default().number(device).nothing());
+        let mut all = Vec::new();
+        if let Some(volumes) = &volumes {
+            all.push((if is_sink { say::SET_SINK_VOLUME } else { say::SET_SOURCE_VOLUME }, with().volumes(volumes)));
+        }
+        if let Some(is_muted) = is_muted {
+            all.push((if is_sink { say::SET_SINK_MUTE } else { say::SET_SOURCE_MUTE }, with().yes(is_muted)));
+        }
+        let changing = self.changing.entry((kind, device)).or_default();
+        changing.left += all.len();
+        changing.then = None;
+        changing.volumes = volumes.or(changing.volumes.take());
+        changing.is_muted = is_muted.or(changing.is_muted);
+        for (what, with) in all {
+            self.ask(what, with, Asked::Change(kind, device));
+        }
+    }
+
+    fn look_at(&mut self, kind: Kind, device: u32, asked: Asked) {
+        let what = if kind == Kind::Sink { say::GET_SINK } else { say::GET_SOURCE };
+        self.ask(what, Writer::default().number(device).nothing(), asked);
+    }
+
+    /// After our changes
+    fn settled(&mut self, kind: Kind, device: Device) {
+        let place = (kind, device.number);
+        let Some(changing) = self.changing.get_mut(&place) else { return };
+        // There is a newer one.
+        if changing.left > 0 || changing.then.is_some() {
+            return;
+        }
+        let (volumes, is_muted) = changing.missing(&device);
+        if changing.tries < TRIES && (volumes.is_some() || is_muted.is_some()) {
+            changing.tries += 1;
+            return self.change(kind, device.number, volumes, is_muted);
+        }
+        self.changing.remove(&place);
+        self.news.push_back(News::Device(kind, device));
+    }
+
     /// Keeps the balance.
     pub fn set_volume(&mut self, kind: Kind, device: &Device, volume: u32) {
-        let what = if kind == Kind::Sink { say::SET_SINK_VOLUME } else { say::SET_SOURCE_VOLUME };
-        self.ask(what, Writer::default().number(device.number).nothing().volumes(&device.scaled(volume)), Asked::Nothing);
+        self.changing.entry((kind, device.number)).or_default().tries = 0;
+        self.change(kind, device.number, Some(device.scaled(volume)), None);
     }
 
     pub fn set_muted(&mut self, kind: Kind, device: u32, muted: bool) {
-        let what = if kind == Kind::Sink { say::SET_SINK_MUTE } else { say::SET_SOURCE_MUTE };
-        self.ask(what, Writer::default().number(device).nothing().yes(muted), Asked::Nothing);
+        self.changing.entry((kind, device)).or_default().tries = 0;
+        self.change(kind, device, None, Some(muted));
     }
 
     pub fn card(&mut self, number: u32) { self.ask(say::GET_CARD, Writer::default().number(number).nothing(), Asked::Card(number)); }
@@ -415,7 +488,23 @@ impl Sound {
             }
             self.socket.writable().await.map(|()| None)
         };
-        let has_come = future::or(async { self.socket.readable().await.map(Some) }, out).await?;
+        let then = self.changing.values().filter_map(|c| c.then).min();
+        let quiet = async {
+            match then {
+                Some(then) => _ = Timer::at(then).await,
+                None => future::pending().await,
+            }
+            Ok(Some(false))
+        };
+        let has_come = future::or(async { self.socket.readable().await.map(|()| Some(true)) }, future::or(out, quiet)).await?;
+        if has_come == Some(false) {
+            let now = Instant::now();
+            let due = self.changing.iter_mut().filter_map(|(place, c)| c.then.take_if(|t| *t <= now).map(|_| *place)).collect::<Vec<_>>();
+            for (kind, device) in due {
+                self.look_at(kind, device, Asked::Settled(kind, device));
+            }
+            return Ok(());
+        }
         if has_come.is_some() {
             match std::io::Read::read(&mut self.socket.get_ref(), &mut buffer) {
                 Ok(0) => bail!("the sound server has ended"),
@@ -451,24 +540,31 @@ impl Sound {
         if what == say::NEWS {
             let (kind, number) = (message.number()?, message.number()?);
             let is_gone = kind & 0x30 == 0x20;
-            let by_number = Writer::default().number(number);
             match kind & 0x0f {
                 0 if is_gone => self.news.push_back(News::NoDevice(Kind::Sink, number)),
                 1 if is_gone => self.news.push_back(News::NoDevice(Kind::Source, number)),
                 3 if is_gone => self.news.push_back(News::NoListener(number)),
-                0 => self.ask(say::GET_SINK, by_number.nothing(), Asked::Devices(Kind::Sink)),
-                1 => self.ask(say::GET_SOURCE, by_number.nothing(), Asked::Devices(Kind::Source)),
-                3 => self.ask(say::GET_LISTENER, by_number, Asked::Listeners),
+                0 => self.look_at(Kind::Sink, number, Asked::Devices(Kind::Sink)),
+                1 => self.look_at(Kind::Source, number, Asked::Devices(Kind::Source)),
+                3 => self.ask(say::GET_LISTENER, Writer::default().number(number), Asked::Listeners),
                 7 => self.ask(say::GET_SERVER, Writer::default(), Asked::Server),
                 _ => {}
             }
             return Ok(());
         }
         let Some(asked) = self.asked.remove(&number) else { return Ok(()) };
+        if let Asked::Change(kind, device) = asked {
+            if let Some(changing) = self.changing.get_mut(&(kind, device)) {
+                changing.left -= 1;
+                changing.then = (changing.left == 0).then(|| Instant::now() + SETTLED * (1 << changing.tries));
+            }
+            return Ok(());
+        }
         if what == say::ERROR {
             match asked {
                 Asked::Hello => bail!("the sound server doesn't want us: {}", message.number()?),
                 Asked::Sample(name) => self.news.push_back(News::NoSample(name)),
+                Asked::Settled(kind, device) => _ = self.changing.remove(&(kind, device)),
                 // Whatever we asked for is gone already, and the news about that are on their way.
                 _ => {}
             }
@@ -477,8 +573,14 @@ impl Sound {
                 Asked::Devices(kind) => {
                     while !message.0.is_empty() {
                         let device = message.device(kind)?;
-                        self.news.extend((!device.is_monitor).then_some(News::Device(kind, device)));
+                        // We ask again when it's quiet.
+                        let is_old = self.changing.contains_key(&(kind, device.number));
+                        self.news.extend((!device.is_monitor && !is_old).then_some(News::Device(kind, device)));
                     }
+                }
+                Asked::Settled(kind, _) => {
+                    let device = message.device(kind)?;
+                    self.settled(kind, device);
                 }
                 Asked::Listeners => {
                     while !message.0.is_empty() {
@@ -487,7 +589,7 @@ impl Sound {
                 }
                 Asked::Server => self.news.push_back(News::Defaults(message.defaults()?)),
                 Asked::Card(number) => self.news.push_back(News::Card(number, message.card()?)),
-                Asked::Nothing | Asked::Hello | Asked::Sample(_) => {}
+                Asked::Nothing | Asked::Hello | Asked::Sample(_) | Asked::Change(..) => {}
             }
         }
         Ok(())
@@ -505,6 +607,16 @@ mod tests {
         assert_eq!(device(&[0, 0]).scaled(NORMAL), [NORMAL, NORMAL]);
         assert_eq!(device(&[3, 1]).scaled(0), [0, 0]);
         assert_eq!([device(&[]).percent(), device(&[1, 32768]).percent(), percent(98304)], [0, 50, 150]);
+    }
+
+    #[test]
+    fn what_the_server_forgets() {
+        let device = |volume, is_muted| Device { volumes: vec![volume; 2], is_muted, ..Device::default() };
+        let changing = Changing { volumes: Some(vec![NORMAL; 2]), is_muted: Some(true), ..Changing::default() };
+        assert_eq!(changing.missing(&device(NORMAL - 9, true)), (None, None));
+        assert_eq!(changing.missing(&device(NORMAL, false)), (None, Some(true)));
+        assert_eq!(changing.missing(&device(NORMAL / 100 * 99, true)), (Some(vec![NORMAL; 2]), None), "the smallest step");
+        assert_eq!(Changing::default().missing(&device(7, true)), (None, None), "nobody has changed it");
     }
 
     fn sink(number: u32) -> Vec<u8> {

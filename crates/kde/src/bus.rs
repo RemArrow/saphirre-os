@@ -96,6 +96,8 @@ const LONG: Duration = Duration::from_mins(1);
 pub struct Known {
     /// Whether the service runs, and has said what it has
     pub is_there: bool,
+    /// Which one that was. After a new start, it's another one.
+    pub owner: Option<OwnedUniqueName>,
     pub objects: Objects,
 }
 
@@ -118,12 +120,10 @@ pub struct Tree {
 impl Tree {
     /// Knows nothing before the first `next`.
     pub async fn new(bus: &Connection, service: &'static str, root: &'static str, pause: Duration) -> Result<Self> {
-        let rule = || MatchRule::builder().msg_type(message::Type::Signal).sender(service);
         let daemon = DBusProxy::new(bus).await?;
         let owners = service::owners(bus, &[(0, service)]).await?;
-        let objects = service::listen(bus, rule()?.path(root)?.interface("org.freedesktop.DBus.ObjectManager")?.build()).await?;
-        let properties = rule()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
-        let signals = stream::or(objects, service::listen(bus, properties).await?).boxed();
+        // With one rule for each kind, an object could come after what is new about it.
+        let signals = service::listen(bus, MatchRule::builder().msg_type(message::Type::Signal).sender(service)?.build()).await?.boxed();
         let owner = daemon.get_name_owner(BusName::try_from(service)?).await.ok();
         Ok(Self { bus: bus.clone(), service, root, pause, owner, is_new: true, again: None, owners, signals, known: Arc::default() })
     }
@@ -141,7 +141,7 @@ impl Tree {
                 if self.owner.is_some() {
                     Timer::after(self.pause).await;
                     match objects(&self.bus, self.service, self.root).await {
-                        Ok(objects) => (new, self.again) = (Known { is_there: true, objects }, None),
+                        Ok(objects) => (new, self.again) = (Known { is_there: true, owner: self.owner.clone(), objects }, None),
                         Err(e) => {
                             eprintln!("{} doesn't say what it has: {e:#}", self.service);
                             self.again = Some((Instant::now() + wait, (wait * 2).min(LONG)));
@@ -183,18 +183,19 @@ impl Tree {
     fn apply(&self, message: &Message) -> Result<bool> {
         let (header, body) = (message.header(), message.body());
         let mut known = self.change();
-        match header.member().map_or("", |m| m.as_str()) {
-            "PropertiesChanged" => {
+        let is_root = header.path().is_some_and(|p| p == self.root);
+        match (header.interface().map_or("", |i| i.as_str()), header.member().map_or("", |m| m.as_str())) {
+            ("org.freedesktop.DBus.Properties", "PropertiesChanged") => {
                 let (interface, new, gone): (String, Properties, Vec<String>) = body.deserialize()?;
                 let Some(all) = header.path().and_then(|p| known.objects.get_mut(p.as_str())?.get_mut(&interface)) else { return Ok(false) };
                 all.retain(|k, _| !gone.contains(k));
                 all.extend(new);
             }
-            "InterfacesAdded" => {
+            ("org.freedesktop.DBus.ObjectManager", "InterfacesAdded") if is_root => {
                 let (path, interfaces): (OwnedObjectPath, BTreeMap<String, Properties>) = body.deserialize()?;
                 known.objects.entry(path.as_str().into()).or_default().extend(interfaces);
             }
-            "InterfacesRemoved" => {
+            ("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved") if is_root => {
                 let (path, interfaces): (OwnedObjectPath, Vec<String>) = body.deserialize()?;
                 let Some(object) = known.objects.get_mut(path.as_str()) else { return Ok(false) };
                 object.retain(|k, _| !interfaces.contains(k));

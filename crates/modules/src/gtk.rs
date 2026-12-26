@@ -14,16 +14,17 @@ use futures_lite::{StreamExt, future};
 use gio::glib::Variant;
 use gio::glib::variant::ToVariant;
 use gio::prelude::SettingsExt;
-use rustix::process::{Pid, Signal, getuid, kill_process};
+use rustix::process::{Pid, PidfdFlags, Signal, getuid, kill_process, pidfd_open, pidfd_send_signal};
 use saphirre_kde::colors::{Color, State, shades};
 use saphirre_kde::config::{Config, replace, user_folder};
 use saphirre_kde::mime::data_folders;
 use saphirre_kde::service::{self, Offer};
 use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::Duration;
 use std::{env, fs, thread};
 use zbus::message::Type;
@@ -161,7 +162,7 @@ impl Wanted {
         all.gnome.push(("org.gnome.desktop.sound", "event-sounds", has_sounds.to_variant()));
 
         // Programs on X11 count in the screen's pixels.
-        let scale = compositor.get("Xwayland", "Scale", 1.).clamp(1., 5.);
+        let scale = Some(compositor.get("Xwayland", "Scale", 1.)).filter(|s: &f64| s.is_finite()).unwrap_or(1.).clamp(1., 5.);
         let whole = scale as i32;
         let cursor = input.get("Mouse", "cursorTheme", "breeze_cursors".to_owned());
         let size = input.get("Mouse", "cursorSize", 24);
@@ -420,7 +421,7 @@ fn tried<T: Default>(what: &str, result: Result<T>) -> T {
     })
 }
 
-/// The pictures come first, because programs read all of it again when the last file changes.
+/// For GTK 3: only its module reads them. The pictures come first, because programs read all of it again when the last file changes.
 fn change_buttons(all: &[(String, String)]) -> Result<()> {
     let folder = gtk_folder(3);
     let style = folder.join("window_decorations.css");
@@ -485,12 +486,6 @@ fn change(last: &Wanted, new: &Wanted) -> [bool; 2] {
     if !new.buttons.is_empty() {
         has_modules |= tried("GTK's modules", add_module("window-decorations-gtk-module"));
     }
-    if last.colors != new.colors {
-        if has_modules {
-            thread::sleep(LOADING);
-        }
-        tried("GTK's colours", change_colors(&new.colors));
-    }
     [has_modules, three || four]
 }
 
@@ -513,7 +508,7 @@ impl Settings {
 /// For System Settings
 struct Themes {
     changed: Sender<()>,
-    preview: Option<Child>,
+    preview: Option<OwnedFd>,
 }
 
 #[interface(name = "org.kde.GtkConfig")]
@@ -535,16 +530,18 @@ impl Themes {
     /// Opens a window in this theme. If there is one already, it's closed instead.
     #[zbus(name = "showGtkThemePreview")]
     fn preview(&mut self, theme_name: &str) {
-        if let Some(mut old) = self.preview.take() && matches!(old.try_wait(), Ok(None)) {
-            let _ = old.kill().and_then(|()| old.wait());
+        if self.preview.take().is_some_and(|old| pidfd_send_signal(&old, Signal::KILL).is_ok()) {
             return;
         }
         let color = Config::open("kdeglobals").get("Colors:Window", "BackgroundNormal", Color::rgb(239, 240, 241));
         let variant = if color.is_dark() { "dark" } else { "light" };
-        match Command::new("/usr/lib/gtk3_preview").env("GTK_THEME", format!("{theme_name}:{variant}")).spawn() {
-            Ok(child) => self.preview = Some(child),
-            Err(e) => eprintln!("no preview: {e}"),
-        }
+        let open = || -> Result<OwnedFd> {
+            let mut child = Command::new("/usr/lib/gtk3_preview").env("GTK_THEME", format!("{theme_name}:{variant}")).spawn()?;
+            let window = pidfd_open(Pid::from_child(&child), PidfdFlags::empty());
+            thread::spawn(move || child.wait());
+            Ok(window?)
+        };
+        self.preview = tried("a preview", open().map(Some));
     }
 }
 
@@ -567,18 +564,19 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     // Whoever wants programs to ask the portal doesn't need this.
     let mut settings = None;
     if env::var("GTK_USE_PORTAL").as_deref() != Ok("1") {
-        settings.insert(Offer::new(&bus, path, Settings).await?).name("org.gtk.Settings").await?;
+        // If somebody else has the name, for example GNOME's service, programs get these from there.
+        tried("GTK's settings on the bus", settings.insert(Offer::new(&bus, path, Settings).await?).name("org.gtk.Settings").await.map_err(Into::into));
     }
     drop(ready);
     let mut last = Wanted::default();
     loop {
-        let news_for_programs;
-        (last, news_for_programs) = blocking::unblock(move || {
+        let (is_new, [modules, animations]);
+        (last, is_new, [modules, animations]) = blocking::unblock(move || {
             let new = Wanted::new(&current(THEME));
             let changed = change(&last, &new);
-            (new, changed)
+            let is_new = last.colors != new.colors;
+            (new, is_new, changed)
         }).await;
-        let [modules, animations] = news_for_programs;
         if let Ok(object) = bus.object_server().interface::<_, Settings>(path).await {
             let to: &SignalEmitter = object.signal_emitter();
             if modules {
@@ -587,6 +585,13 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
             if animations {
                 Settings.enable_animations_changed(to).await?;
             }
+        }
+        if is_new {
+            if modules {
+                Timer::after(LOADING).await;
+            }
+            let colors = last.colors.clone();
+            blocking::unblock(move || tried("GTK's colours", change_colors(&colors))).await;
         }
         let next = async {
             loop {
@@ -638,6 +643,11 @@ mod tests {
         assert!(change_lines(&file, '=', &[("a", &Number(2))]).unwrap());
         assert_eq!(fs::read(&file).unwrap(), b"# f\xfcr mich\na=2\n");
         assert!(!change_lines(&file, '=', &[("a", &Number(2))]).unwrap());
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink("gtkrc", &link).unwrap();
+        assert!(change_lines(&link, '=', &[("a", &Number(3))]).unwrap());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&file).unwrap(), b"# f\xfcr mich\na=3\n");
         // Nobody can read a folder either.
         let other = folder.path().join("other");
         fs::create_dir(&other).unwrap();

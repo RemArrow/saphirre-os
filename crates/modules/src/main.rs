@@ -132,9 +132,10 @@ async fn work(bus: Connection, open: Open, calls: Receiver<Message>) -> Result<(
     for path in ["/kded", "/kbuildsycoca"] {
         bus.object_server().at(path, host.clone()).await?;
     }
-    begin(&bus, "the list of programs", fresh::run(bus.clone()));
+    begin(&bus, "the list of programs", fresh::run(bus.clone(), host.clone()));
     let answers = host.clone().answer(calls);
     begin(&bus, "calls for modules", async { answers.await; Ok(()) });
+    let quit = service::on_quit();
     // Some remember something at the end.
     let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
     host.look().await;
@@ -156,7 +157,7 @@ async fn work(bus: Connection, open: Open, calls: Receiver<Message>) -> Result<(
         bail!("the bus is gone")
     };
     let over = async {
-        signals.next().await;
+        future::or(async { _ = signals.next().await }, async { _ = quit.recv().await }).await;
         Ok(())
     };
     let result = future::or(lost, over).await;

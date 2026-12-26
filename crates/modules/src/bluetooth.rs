@@ -22,8 +22,9 @@ use saphirre_kde::text::{Texts, fill, html};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zbus::message::Type;
+use zbus::names::OwnedUniqueName;
 use zbus::zvariant::{ObjectPath, Value};
 use zbus::{Connection, DBusError, MatchRule, interface};
 
@@ -41,6 +42,8 @@ const NOKIA: &str = "00005005-0000-1000-8000-0002EE000001";
 const SETTINGS: &str = "bluedevilglobalrc";
 /// An adapter that has just come isn't always ready to be switched on.
 const PAUSE: Duration = Duration::from_secs(1);
+/// The longest time until we try again
+const LONG: Duration = Duration::from_mins(1);
 
 pub fn texts() -> Texts { Texts::load("bluedevil") }
 
@@ -91,6 +94,56 @@ pub async fn question(bus: &Connection, end: Receiver<()>, event: &str, words: W
     answer?
 }
 
+/// Whoever answers for the user has to say so each time that the service starts.
+#[derive(Default)]
+pub struct SignUp {
+    /// Which one we have seen last, or that there was none
+    seen: Option<Option<OwnedUniqueName>>,
+    /// It didn't work. When to try again, and how long to wait after that.
+    again: Option<(Instant, Duration)>,
+}
+
+pub enum Step {
+    /// There is no service.
+    Start,
+    /// `is_new` if it's another one than before
+    SignUp { is_new: bool },
+}
+
+impl SignUp {
+    /// Until something is different, or it's time to try again
+    pub async fn wait(&self, tree: &mut Tree) -> Result<()> {
+        let late = async {
+            _ = self.again.map_or_else(Timer::never, |(at, _)| Timer::at(at)).await;
+            Ok(())
+        };
+        future::or(tree.next(), late).await
+    }
+
+    pub fn step(&mut self, known: &Known) -> Option<Step> {
+        let now = known.owner.clone();
+        if self.seen.as_ref() != Some(&now) {
+            self.again = None;
+            let is_there = now.is_some();
+            self.seen = Some(now);
+            return Some(if is_there { Step::SignUp { is_new: true } } else { Step::Start });
+        }
+        self.again.is_some_and(|(at, _)| at <= Instant::now()).then_some(Step::SignUp { is_new: false })
+    }
+
+    /// Whether we have to say that it hasn't worked: once is enough.
+    pub fn done<T, E>(&mut self, how: Result<T, E>) -> Result<(), E> {
+        let wait = self.again.map_or(PAUSE, |(_, wait)| wait);
+        let is_first = self.again.is_none();
+        let Err(e) = how else {
+            self.again = None;
+            return Ok(());
+        };
+        self.again = Some((Instant::now() + wait, (wait * 2).min(LONG)));
+        if is_first { Err(e) } else { Ok(()) }
+    }
+}
+
 #[derive(Clone)]
 pub struct Bluetooth {
     pub session: Connection,
@@ -98,6 +151,8 @@ pub struct Bluetooth {
     known: Arc<Mutex<Known>>,
     /// Switched off
     off: Arc<AtomicBool>,
+    /// The adapter that we use, for as long as it's switched on
+    used: Arc<Mutex<Option<String>>>,
     end: End,
 }
 
@@ -139,7 +194,15 @@ impl Bluetooth {
 
     fn is_on(&self) -> bool { !self.off.load(Ordering::Relaxed) && self.usable().is_some() }
 
-    fn usable(&self) -> Option<String> { self.adapters().into_iter().find(|(_, a)| bus::yes(a, "Powered")).map(|(path, _)| path) }
+    /// The search for devices has to end where it has begun, so another one doesn't take its place.
+    fn usable(&self) -> Option<String> {
+        let on: Vec<_> = self.adapters().into_iter().filter(|(_, a)| bus::yes(a, "Powered")).map(|(path, _)| path).collect();
+        let mut used = locked(&self.used);
+        if !used.as_ref().is_some_and(|u| on.contains(u)) {
+            *used = on.into_iter().next();
+        }
+        used.clone()
+    }
 
     fn name(&self, path: &ObjectPath) -> Result<String, No> {
         let known = locked(&self.known);
@@ -160,7 +223,8 @@ impl Bluetooth {
         }
     }
 
-    fn save(&self) -> Receiver<Result<()>> {
+    /// Gives what it writes, too: nobody knows whether that works.
+    fn save(&self) -> (Config, Receiver<Result<()>>) {
         let mut config = Config::open(SETTINGS);
         let off = self.off.load(Ordering::Relaxed);
         config.set_unless("General", "bluetoothBlocked", &off, false);
@@ -175,11 +239,10 @@ impl Bluetooth {
         }
         let connected: Vec<_> = self.devices().iter().filter(|(_, d)| bus::yes(d, "Connected")).map(|(_, d)| bus::text(d, "Address")).collect();
         config.set_unless("Devices", "connectedDevices", &connected, Vec::new());
-        config.save_soon()
+        (config.clone(), config.save_soon())
     }
 
-    async fn restore(&self) {
-        let config = Config::open(SETTINGS);
+    async fn restore(&self, config: Config) {
         self.switch(config.get("General", "bluetoothBlocked", false)).await;
         for (path, adapter) in self.adapters() {
             if let Some(on) = config.text("Adapters", &key(&adapter)) {
@@ -208,7 +271,7 @@ impl Bluetooth {
             "enable" => false,
             "disable" => true,
             _ => {
-                self.restore().await;
+                self.restore(config).await;
                 return Ok(());
             }
         };
@@ -227,7 +290,6 @@ impl Bluetooth {
         config.saved().await
     }
 
-    /// Whoever answers for the user has to say so each time that bluez starts.
     async fn sign_up(&self) -> Result<()> {
         let agent = ObjectPath::from_static_str(AGENT)?;
         service::ask(&self.system, AGENTS, "RegisterAgent", &(&agent, "DisplayYesNo")).await?;
@@ -236,24 +298,23 @@ impl Bluetooth {
     }
 
     /// A phone with files is a place as long as it's connected.
-    fn place(&self, device: &Properties) -> Result<()> {
+    fn place(&self, device: &Properties) {
         if !services(device).iter().any(|s| s == FILES) {
-            return Ok(());
+            return;
         }
         let address = format!("obexftp://{}", bus::text(device, "Address").replace(':', "-").to_lowercase());
         if !bus::yes(device, "Connected") {
             return places::remove_one(&address);
         }
         let icon = icon(device);
-        places::add(&bus::text(device, "Alias"), &address, if icon == "phone" { "smartphone" } else { &icon })
+        places::add(bus::text(device, "Alias"), address, if icon == "phone" { "smartphone".into() } else { icon });
     }
 
     async fn follow(&self, mut tree: Tree) -> Result<()> {
-        let (mut begun, mut was_there, mut was_on) = (false, None, false);
+        let (mut begun, mut place, mut was_on) = (false, SignUp::default(), false);
         let (mut adapters, mut devices) = (BTreeSet::new(), BTreeMap::new());
         loop {
-            tree.next().await?;
-            let is_there = locked(&self.known).is_there;
+            place.wait(&mut tree).await?;
             for (path, adapter) in self.adapters() {
                 if adapters.insert(path.clone()) {
                     let me = self.clone();
@@ -272,43 +333,60 @@ impl Bluetooth {
                 let is_connected = bus::yes(device, "Connected");
                 let before = devices.insert(path.clone(), is_connected);
                 if before != Some(is_connected) {
-                    self.place(device).unwrap_or_else(|e| eprintln!("no place for a phone: {e:#}"));
+                    self.place(device);
                 }
                 if before.is_none() {
                     self.session.emit_signal(None::<&str>, "/", shown::INTERFACE, "FilesAdded", &"bluetooth:/").await?;
                 }
             }
             devices.retain(|d, _| now.iter().any(|(path, _)| path == d));
-            self.tidy(&mut was_on)?;
-            if was_there.replace(is_there) == Some(is_there) {
-                continue;
-            }
-            if !is_there {
-                // Without an adapter it doesn't start. It does as soon as there is one.
-                let _ = service::tell(&self.system, DAEMON, "StartServiceByName", &(BLUEZ, 0u32)).await;
-                continue;
-            }
-            self.sign_up().await.unwrap_or_else(|e| eprintln!("nobody answers for the user: {e:#}"));
-            if !std::mem::replace(&mut begun, true) {
-                self.begin().await?;
+            self.tidy(&mut was_on);
+            let step = place.step(&locked(&self.known));
+            match step {
+                Some(Step::Start) => {
+                    // Whoever has asked something is gone.
+                    self.end.now();
+                    // Without an adapter it doesn't start. It does as soon as there is one.
+                    let _ = service::tell(&self.system, DAEMON, "StartServiceByName", &(BLUEZ, 0u32)).await;
+                }
+                Some(Step::SignUp { is_new }) => {
+                    if is_new {
+                        self.end.now();
+                    }
+                    if let Err(e) = place.done(self.sign_up().await) {
+                        eprintln!("nobody answers for the user: {e:#}");
+                    }
+                    if !std::mem::replace(&mut begun, true) {
+                        self.begin().await.unwrap_or_else(|e| eprintln!("the state of Bluetooth isn't saved: {e:#}"));
+                    }
+                }
+                None => {}
             }
         }
     }
 
     /// Without Bluetooth, there are no files to see.
-    fn tidy(&self, was_on: &mut bool) -> Result<()> {
+    fn tidy(&self, was_on: &mut bool) {
         let is_on = self.is_on();
         if std::mem::replace(was_on, is_on) && !is_on {
-            places::remove_all("obexftp")?;
+            places::remove_phones();
         }
-        Ok(())
     }
 
     async fn sleep(&self) -> Result<()> {
         let rule = MatchRule::builder().msg_type(Type::Signal).sender("org.freedesktop.login1")?.interface("org.freedesktop.login1.Manager")?.member("PrepareForSleep")?.build();
         let mut signals = service::listen(&self.system, rule).await?;
+        let mut before = None;
         while let Some(message) = signals.next().await {
-            if message?.body().deserialize::<bool>()? { self.save().recv().await?? } else { self.restore().await }
+            if message?.body().deserialize::<bool>()? {
+                let (config, saved) = self.save();
+                before = Some(config);
+                if let Ok(Err(e)) = saved.recv().await {
+                    eprintln!("the state of Bluetooth isn't saved: {e:#}");
+                }
+            } else {
+                self.restore(before.take().unwrap_or_else(|| Config::open(SETTINGS))).await;
+            }
         }
         anyhow::bail!("the bus is gone")
     }
@@ -396,7 +474,7 @@ impl Agent {
 
     fn cancel(&self) { self.0.end.now(); }
 
-    fn release(&self) {}
+    fn release(&self) { self.0.end.now(); }
 }
 
 /// For the list of devices in file windows
@@ -481,7 +559,7 @@ impl Drop for Memory {
 async fn work(session: &Connection, system: &Connection, ready: Ready) -> Result<()> {
     let mut radio = Radio::open();
     let tree = Tree::new(system, BLUEZ, "/", Duration::ZERO).await?;
-    let me = Bluetooth { session: session.clone(), system: system.clone(), known: tree.known(), off: Arc::new(radio.is_off().into()), end: End::default() };
+    let me = Bluetooth { session: session.clone(), system: system.clone(), known: tree.known(), off: Arc::new(radio.is_off().into()), used: Arc::default(), end: End::default() };
     let _memory = Memory(me.clone());
     let _agent = Offer::new(system, AGENT, Agent(me.clone())).await?;
     let _shop = Offer::new(session, MODULE, Shop { bluetooth: me.clone(), search: Arc::default() }).await?;
@@ -490,7 +568,7 @@ async fn work(session: &Connection, system: &Connection, ready: Ready) -> Result
         loop {
             radio.next().await;
             me.off.store(radio.is_off(), Ordering::Relaxed);
-            me.tidy(&mut was_on)?;
+            me.tidy(&mut was_on);
         }
     };
     let files = received::run(&me, MODULE, ready);

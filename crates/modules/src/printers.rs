@@ -20,7 +20,10 @@ use zbus::{Connection, MatchRule, interface};
 
 /// Until then, the printing system tells us what happens. A bit earlier, we say that we still want to know.
 const LEASE: i32 = 3600;
-const RENEW: Duration = Duration::from_secs(3500);
+const EARLY: i32 = 100;
+/// Before the printing system is asked again. It may not have started yet.
+const SHORT: Duration = Duration::from_secs(5);
+const LONG: Duration = Duration::from_mins(5);
 const STOPPED: i32 = 5;
 
 fn texts() -> Texts { Texts::load("print-manager") }
@@ -214,20 +217,21 @@ impl Watcher {
     }
 }
 
-/// Says that we want to hear about jobs. Gives the number of that wish.
-async fn subscribe(old: Option<i32>) -> Result<i32> {
+/// Says that we want to hear about jobs. Gives the number of that wish, and for how many seconds it's good.
+async fn subscribe(old: Option<i32>) -> Result<(i32, i32)> {
+    let granted = |groups: &Groups| groups.iter().find_map(|(_, all)| if let Value::Number(n) = all.get("notify-lease-duration")?.first()? { Some(*n) } else { None }).filter(|n| *n > 0).unwrap_or(LEASE);
     if let Some(id) = old {
         let mut request = Request::new(What::Renew, None);
         request.number(INTEGER, "notify-subscription-id", id).group(SUBSCRIPTION).number(INTEGER, "notify-lease-duration", LEASE);
-        if ipp::ask(request).await.is_ok() {
-            return Ok(id);
+        if let Ok(groups) = ipp::ask(request).await {
+            return Ok((id, granted(&groups)));
         }
     }
     let mut request = Request::new(What::Subscribe, None);
     request.group(SUBSCRIPTION).number(INTEGER, "notify-lease-duration", LEASE).text(KEYWORD, "notify-events", &["job-created", "job-progress", "job-completed"]).text(URI, "notify-recipient-uri", &["dbus://"]);
     let groups = ipp::ask(request).await?;
     let id = groups.iter().find_map(|(_, all)| all.get("notify-subscription-id")?.first().cloned());
-    if let Some(Value::Number(id)) = id { Ok(id) } else { anyhow::bail!("a wish without a number") }
+    if let Some(Value::Number(id)) = id { Ok((id, granted(&groups))) } else { anyhow::bail!("a wish without a number") }
 }
 
 /// Tells the printing system at the end that nobody listens any more.
@@ -251,16 +255,23 @@ async fn listen(bus: &Connection, system: &Connection) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).path("/org/cups/cupsd/Notifier")?.interface("org.cups.cupsd.Notifier")?.build();
     let mut news = service::listen(system, rule).await?;
     let (watcher, mut told) = (Watcher { bus: bus.clone(), open: Arc::default() }, BTreeSet::new());
+    // While the computer sleeps, only the printing system's clock goes on.
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender("org.freedesktop.login1")?.interface("org.freedesktop.login1.Manager")?.member("PrepareForSleep")?.build();
+    let mut wakes = service::listen(system, rule).await?.filter(|m| m.as_ref().is_ok_and(|m| m.body().deserialize().is_ok_and(|sleeps: bool| !sleeps)));
     let wish = async {
-        let mut wish = Wish(None);
+        let (mut wish, mut wait) = (Wish(None), SHORT);
         loop {
+            let mut good = None;
             if ipp::is_there() {
                 match subscribe(wish.0).await {
-                    Ok(id) => wish.0 = Some(id),
-                    Err(e) => eprintln!("nobody says what the printers do: {e:#}"),
+                    Ok((id, time)) => (wish.0, good) = (Some(id), Some(Duration::from_secs((time - EARLY).max(time / 2).max(1) as u64))),
+                    Err(e) if wait == SHORT => eprintln!("nobody says what the printers do: {e:#}"),
+                    Err(_) => {}
                 }
             }
-            Timer::after(RENEW).await;
+            let now = good.unwrap_or(wait);
+            wait = if good.is_some() { SHORT } else { (wait * 2).min(LONG) };
+            future::or(async { _ = Timer::after(now).await }, async { _ = wakes.next().await }).await;
         }
     };
     let jobs = async {

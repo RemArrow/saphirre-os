@@ -137,7 +137,12 @@ impl Here {
             }
             future::pending().await
         };
-        let zone = future::or(fetch(self.texts.get("", "Received no or an invalid time zone.")), others).await;
+        // It can also take long to set it.
+        future::or(self.learn(network, tell), others).await;
+    }
+
+    async fn learn(&mut self, network: Network, tell: impl Fn(&fdo::Result<String>)) {
+        let zone = fetch(self.texts.get("", "Received no or an invalid time zone.")).await;
         tell(&zone);
         let zone = match zone {
             Ok(zone) => zone,

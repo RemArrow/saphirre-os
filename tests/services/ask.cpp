@@ -67,7 +67,9 @@ static void ask(const QDialog *dialog, const QString &home)
         keep = nullptr;
     const auto without = dialog->findChild<QRadioButton *>(QStringLiteral("anonymousRadioButton"));
     const QJsonObject asked{{"title", dialog->windowTitle()}, {"text", text(dialog)}, {"fields", all},
-                            {"keep", keep ? keep->text().remove(u'&') : QString()}, {"kept", keep && keep->isChecked()}, {"is_without", without && without->isVisible() && without->isChecked()}};
+                            {"keep", keep ? keep->text().remove(u'&') : QString()}, {"kept", keep && keep->isChecked()}, {"is_without", without && without->isVisible() && without->isChecked()},
+                            // Only our wallet asks like this.
+                            {"other", ""}, {"careful", false}};
     QFile file(home + "/asked");
     if (file.open(QIODevice::Append))
         file.write(QJsonDocument(asked).toJson(QJsonDocument::Compact) + '\n');

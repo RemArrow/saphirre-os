@@ -11,7 +11,7 @@ use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::{StreamExt, future, stream};
 use saphirre_kde::config::Config;
-use saphirre_kde::keys::{self, Action};
+use saphirre_kde::keys::{self, Keys, Move};
 use saphirre_kde::service::{self, Offer, Place};
 use saphirre_kde::sound::{self, Device, Kind, Listener, NORMAL, News, Properties, Sound};
 use saphirre_kde::text::{self, Texts};
@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zbus::zvariant::{DynamicType, OwnedValue};
-use zbus::{Connection, interface};
+use zbus::{Connection, Task, interface};
 
 const PATH: &str = "/modules/audioshortcutsservice";
 const SCREEN: Place = ["org.kde.plasmashell", "/org/kde/osdService", "org.kde.osdService"];
@@ -31,6 +31,7 @@ const COMPONENT: &str = "kmix";
 const SHIFT: i32 = 0x0200_0000;
 const META: i32 = 0x1000_0000;
 const MUTE: i32 = 0x0100_0071;
+const TALK: &str = "push_to_talk";
 const KEYS: [(&str, &str, &str, &[i32]); 9] = [
     ("increase_volume", "", "Increase Volume", &[0x0100_0072]),
     ("decrease_volume", "", "Decrease Volume", &[0x0100_0070]),
@@ -40,10 +41,12 @@ const KEYS: [(&str, &str, &str, &[i32]); 9] = [
     ("decrease_microphone_volume", "", "Decrease Microphone Volume", &[0x0100_011e]),
     ("mute", "", "Mute", &[MUTE]),
     ("mic_mute", "", "Mute Microphone", &[0x0100_0113, META | MUTE]),
-    ("push_to_talk", "Microphone unmuted only while holding the key", "Push to talk", &[]),
+    (TALK, "Microphone unmuted only while holding the key", "Push to talk", &[]),
 ];
 /// The sound server makes this one up when there are no speakers.
 const DUMMY: &str = "auto_null";
+/// In a text that waits for the real number
+const UNKNOWN: i32 = -1;
 const SAMPLE: &str = "audio-volume-change";
 /// These only show how loud it is.
 const METERS: [&str; 4] = ["org.PulseAudio.pavucontrol", "org.gnome.VolumeControl", "org.kde.kmixd", "org.kde.plasma-pa"];
@@ -167,6 +170,8 @@ struct Volume {
     texts: Texts,
     sound: Sound,
     devices: BTreeMap<(Kind, u32), Device>,
+    /// What we have changed since the server last said something about them
+    coming: BTreeMap<(Kind, u32), Device>,
     listeners: BTreeMap<u32, Listener>,
     /// Names of the sink and the source that everybody uses
     defaults: [String; 2],
@@ -174,6 +179,8 @@ struct Volume {
     last: Option<u32>,
     /// A new default sink whose card may know how full its battery is
     waiting: Option<(u32, &'static str, String)>,
+    /// Asks the headphones themselves. That can take long.
+    asking: Option<Task<()>>,
     /// Somebody listens to these, but they are muted. The user knows it by now.
     reminded: BTreeSet<u32>,
     /// The theme of the sound that the server keeps
@@ -229,22 +236,37 @@ impl Volume {
         }
     }
 
+    /// With everything that we have changed. Somebody can press a key twice before the server has answered.
+    fn soon(&mut self, kind: Kind, number: u32) -> Option<&mut Device> {
+        let now = self.devices.get(&(kind, number))?;
+        Some(self.coming.entry((kind, number)).or_insert_with(|| now.clone()))
+    }
+
+    fn set_muted(&mut self, kind: Kind, number: u32, is_muted: bool) {
+        self.sound.set_muted(kind, number, is_muted);
+        if let Some(device) = self.soon(kind, number) {
+            device.is_muted = is_muted;
+        }
+    }
+
     fn change(&mut self, kind: Kind, more: i32) -> Option<i32> {
-        let device = self.default(kind)?.clone();
+        let number = self.default(kind)?.number;
+        let device = self.soon(kind, number)?.clone();
         let new = stepped(device.volume(), more, if setting("RaiseMaximumVolume", false) { 150 } else { 100 });
         let percent = sound::percent(new);
         // In this order, nobody sees the old volume again.
         self.sound.set_volume(kind, &device, new);
-        self.sound.set_muted(kind, device.number, percent == 0);
+        self.soon(kind, number)?.volumes = device.scaled(new);
+        self.set_muted(kind, number, percent == 0);
         Some(percent)
     }
 
     /// Mutes everything, or brings back what was muted that way.
     async fn mute_all(&mut self, kind: Kind, on: bool) {
         let mut muting = Muting::new(kind);
-        let changes: Vec<_> = self.all(kind).filter_map(|d| Some((d.number, muting.apply(d, on)?))).collect();
+        let changes: Vec<_> = self.all(kind).filter_map(|d| Some((d.number, muting.apply(self.coming.get(&(kind, d.number)).unwrap_or(d), on)?))).collect();
         for (number, muted) in changes {
-            self.sound.set_muted(kind, number, muted);
+            self.set_muted(kind, number, muted);
         }
         muting.save(on).await;
     }
@@ -281,7 +303,7 @@ impl Volume {
             _ if is_held => {}
             "mute" => self.mute(Kind::Sink, !Muting::new(Kind::Sink).is_on()).await,
             "mic_mute" => self.mute(Kind::Source, !Muting::new(Kind::Source).is_on()).await,
-            "push_to_talk" => self.talk(true).await,
+            TALK => self.talk(true).await,
             _ => {}
         }
     }
@@ -315,7 +337,7 @@ impl Volume {
             return;
         }
         let before = std::mem::replace(&mut self.last, now);
-        self.waiting = None;
+        (self.waiting, self.asking) = (None, None);
         // Not at the start, and not if the sound was gone altogether.
         let (Some(sink), true, true) = (sink, before.is_some(), setting("DefaultOutputDeviceOsd", true)) else { return };
         let icon = icon(&sink);
@@ -340,16 +362,26 @@ impl Volume {
         let headphones = properties.get("api.bluez5.path").filter(|p| !p.is_empty());
         let text = match (battery, headphones) {
             (Some(percent), _) => self.with_battery(&name, percent),
-            (None, Some(path)) => battery_of(path).await.map_or_else(|_| name.clone(), |p| self.with_battery(&name, p.into())),
+            (None, Some(path)) => {
+                let (bus, path, full) = (self.bus.clone(), path.clone(), self.with_battery(&name, UNKNOWN));
+                let ask = async move {
+                    let text = battery_of(&path).await.map_or(name, |p| full.replace(&UNKNOWN.to_string(), &p.to_string()));
+                    let _ = service::tell(&bus, SCREEN, "showText", &(icon, text)).await;
+                };
+                self.asking = Some(self.bus.executor().spawn(ask, "how full the headphones are"));
+                return;
+            }
             _ => name,
         };
         self.show("showText", &(icon, text)).await;
     }
 
     async fn know_device(&mut self, kind: Kind, device: Device) {
+        let ours = self.coming.remove(&(kind, device.number));
         let old = self.devices.insert((kind, device.number), device.clone());
         if let Some(old) = &old {
-            let is_louder = old.volumes != device.volumes;
+            // Everybody has seen what we have changed.
+            let is_louder = ours.as_ref().unwrap_or(old).volumes != device.volumes;
             if wants_to_hear(old, &device) && Muting::new(kind).is_on() {
                 self.mute(kind, false).await;
             }
@@ -365,7 +397,7 @@ impl Volume {
             let mut muting = Muting::new(kind);
             let on = muting.is_on();
             if let Some(muted) = muting.apply(&device, on) {
-                self.sound.set_muted(kind, device.number, muted);
+                self.set_muted(kind, device.number, muted);
                 muting.save(on).await;
             }
         }
@@ -396,6 +428,7 @@ impl Volume {
             News::Device(kind, device) => self.know_device(kind, device).await,
             News::NoDevice(kind, number) => {
                 self.devices.remove(&(kind, number));
+                self.coming.remove(&(kind, number));
                 if kind == Kind::Source {
                     self.reminded.remove(&number);
                 }
@@ -426,13 +459,16 @@ async fn battery_of(path: &str) -> Result<u8> {
     Ok(reply.body().deserialize::<OwnedValue>()?.try_into()?)
 }
 
-async fn register(bus: &Connection, first_time: bool) {
+fn keys(bus: &Connection) -> Keys {
     let texts = Texts::load("kcm_pulseaudio");
-    for (id, context, name, keys) in KEYS {
-        let action: Action = [COMPONENT.into(), id.into(), texts.get("", "Audio Volume"), texts.get(context, name)];
-        if let Err(e) = keys::register(bus, &action, keys, first_time).await {
-            return eprintln!("no keys for the volume: {e}");
-        }
+    Keys::new(bus, KEYS.map(|(id, context, name, keys)| ([COMPONENT.into(), id.into(), texts.get("", "Audio Volume"), texts.get(context, name)], keys.to_vec())))
+}
+
+/// Somebody has pressed this key or let it go while there was no sound server. The next one hears of it.
+async fn talk_later(bus: &Connection, on: bool) {
+    Muting::new(Kind::Source).save(!on).await;
+    if !on && setting("PushToTalkOsd", true) {
+        let _ = service::tell(bus, SCREEN, "hide", &()).await;
     }
 }
 
@@ -444,7 +480,7 @@ enum Event {
 }
 
 /// As long as there is a sound server, and nobody wants a new connection
-async fn work(volume: &mut Volume, events: &mut (impl futures_lite::Stream<Item = Event> + Unpin), again: &Receiver<()>) -> Result<()> {
+async fn work(volume: &mut Volume, events: &mut (impl futures_lite::Stream<Item = Event> + Unpin), again: &Receiver<()>, keys: &Keys, is_talking: &mut bool) -> Result<()> {
     loop {
         enum Next {
             News(News),
@@ -456,10 +492,22 @@ async fn work(volume: &mut Volume, events: &mut (impl futures_lite::Stream<Item 
         let next = future::or(wishes, future::or(async { volume.sound.next().await.map(Next::News) }, again)).await?;
         match next {
             Next::News(news) => volume.know(news).await,
-            Next::Event(Event::Press(key, is_held)) => volume.press(&key, is_held).await,
-            Next::Event(Event::Release(key)) if key == "push_to_talk" => volume.talk(false).await,
+            Next::Event(Event::Press(key, is_held)) => {
+                *is_talking |= key == TALK;
+                volume.press(&key, is_held).await;
+            }
+            Next::Event(Event::Release(key)) if key == TALK => {
+                *is_talking = false;
+                volume.talk(false).await;
+            }
             Next::Event(Event::Release(_)) => {}
-            Next::Event(Event::Forgotten) => register(&volume.bus, false).await,
+            Next::Event(Event::Forgotten) => {
+                // Nobody says any more when the key is let go.
+                if std::mem::take(is_talking) {
+                    volume.talk(false).await;
+                }
+                keys.register(false).await;
+            }
             Next::Again => return Ok(()),
         }
     }
@@ -468,12 +516,13 @@ async fn work(volume: &mut Volume, events: &mut (impl futures_lite::Stream<Item 
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let (state, (again, wishes)) = (Arc::<State>::default(), async_channel::bounded(1));
     let _own = Offer::new(&bus, PATH, Shortcuts { state: state.clone(), again }).await?;
-    let held = keys::pressed(&bus, COMPONENT).await?.map(|(key, is_held)| Event::Press(key, is_held));
-    let released = keys::released(&bus, COMPONENT).await?.map(Event::Release);
+    let moves = keys::moves(&bus, COMPONENT).await?.map(|(key, how)| if how == Move::Up { Event::Release(key) } else { Event::Press(key, how == Move::Held) });
     let forgotten = keys::forgotten(&bus).await?.map(|()| Event::Forgotten);
-    let mut events = std::pin::pin!(stream::or(held, stream::or(released, forgotten)));
+    let mut events = std::pin::pin!(stream::or(moves, forgotten));
     drop(ready);
-    register(&bus, true).await;
+    let keys = keys(&bus);
+    keys.register(true).await;
+    let mut is_talking = false;
     let object = bus.object_server().interface::<_, Shortcuts>(PATH).await?;
     let tell = async |connected: bool, trying: bool| -> Result<()> {
         if state.is_connected.swap(connected, Ordering::Relaxed) != connected {
@@ -492,8 +541,8 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
             Ok(sound) => {
                 tell(true, false).await?;
                 tries = 0;
-                let mut volume = Volume { bus: bus.clone(), texts: Texts::load("kcm_pulseaudio"), sound, devices: BTreeMap::new(), listeners: BTreeMap::new(), defaults: Default::default(), last: None, waiting: None, reminded: BTreeSet::new(), theme: String::new() };
-                let Err(e) = work(&mut volume, &mut events, &wishes).await else { continue };
+                let mut volume = Volume { bus: bus.clone(), texts: Texts::load("kcm_pulseaudio"), sound, devices: BTreeMap::new(), coming: BTreeMap::new(), listeners: BTreeMap::new(), defaults: Default::default(), last: None, waiting: None, asking: None, reminded: BTreeSet::new(), theme: String::new() };
+                let Err(e) = work(&mut volume, &mut events, &wishes, &keys, &mut is_talking).await else { continue };
                 eprintln!("no sound any more: {e:#}");
             }
             Err(_) if tries < TRIES => tries += 1,
@@ -517,10 +566,19 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
             Ok(())
         };
         let lost = async {
-            // Without a server, only this one matters.
+            // Without a server, only these matter.
             while let Some(event) = events.next().await {
-                if matches!(event, Event::Forgotten) {
-                    register(&bus, false).await;
+                let is_key = |key: &str| key == TALK;
+                match event {
+                    Event::Press(key, false) if is_key(&key) => (is_talking, _) = (true, talk_later(&bus, true).await),
+                    Event::Release(key) if is_key(&key) => (is_talking, _) = (false, talk_later(&bus, false).await),
+                    Event::Forgotten => {
+                        if std::mem::take(&mut is_talking) {
+                            talk_later(&bus, false).await;
+                        }
+                        keys.register(false).await;
+                    }
+                    _ => {}
                 }
             }
             anyhow::bail!("the bus is gone")

@@ -4,20 +4,22 @@
 //! A program that exists once per session, with the interfaces that KDE's programs expect from each other.
 use anyhow::Result;
 use async_channel::Receiver;
-use async_io::Timer;
-use futures_lite::{Stream, StreamExt, future};
+use async_io::{Async, Timer};
+use futures_lite::{Stream, StreamExt, future, stream};
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::pin::{Pin, pin};
-use std::process::{self, Command, ExitStatus};
-use std::sync::{Mutex, PoisonError};
+use std::process::{self, Child, Command, ExitStatus};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 use zbus::fdo::{DBusProxy, NameOwnerChanged, RequestNameFlags, RequestNameReply};
 use zbus::message::Flags;
+use zbus::names::{BusName, OwnedUniqueName};
 use zbus::object_server::Interface;
 use zbus::zvariant::{DynamicType, OwnedValue};
 use zbus::proxy::CacheProperties;
@@ -57,7 +59,24 @@ impl Program {
     fn application_name(&self) -> &str { &self.name }
 
     #[zbus(name = "quit")]
-    fn quit(&self) { process::exit(0) }
+    fn quit(&self) { quit() }
+}
+
+static QUIT: OnceLock<async_channel::Sender<()>> = OnceLock::new();
+
+/// Somebody wants this program to end.
+pub fn quit() {
+    match QUIT.get() {
+        Some(tell) => _ = tell.try_send(()),
+        None => process::exit(0),
+    }
+}
+
+/// Says when somebody wants us to end. Without this, `quit` ends the program right away.
+pub fn on_quit() -> Receiver<()> {
+    let (tell, wish) = async_channel::bounded(1);
+    let _ = QUIT.set(tell);
+    wish
 }
 
 /// The part of systemd that looks after the session.
@@ -125,8 +144,34 @@ pub fn flow<T: Send + 'static>(bus: &Connection, from: impl Stream<Item = T> + S
     Box::pin(all)
 }
 
-/// Signals
-pub async fn listen(bus: &Connection, rule: MatchRule<'_>) -> zbus::Result<Signals> { Ok(flow(bus, MessageStream::for_match_rule(rule, bus, None).await?)) }
+/// Signals. If the rule says which service they come from, that is true: any program can send one to us alone and say
+/// that somebody else's computer goes to sleep. The bus doesn't check such ones, and neither does zbus.
+pub async fn listen(bus: &Connection, rule: MatchRule<'_>) -> zbus::Result<Signals> {
+    let service = match rule.sender() {
+        Some(BusName::WellKnown(name)) => Some(name.to_owned()),
+        _ => None,
+    };
+    let all = flow(bus, MessageStream::for_match_rule(rule, bus, None).await?);
+    let Some(service) = service else { return Ok(all) };
+    let names = DBusProxy::builder(bus).cache_properties(CacheProperties::No).build().await?;
+    let owner = names.get_name_owner(BusName::from(service.clone())).await.ok();
+    // Only what is waiting without a limit can wait for the bus to answer.
+    Ok(flow(bus, stream::unfold((all, names, owner), move |(mut all, names, mut owner)| {
+        let service = BusName::from(service.clone());
+        async move {
+            loop {
+                let message = all.next().await?;
+                let Some(sender) = message.as_ref().ok().and_then(|m| Some(OwnedUniqueName::from(m.header().sender()?.to_owned()))) else { return Some((message, (all, names, owner))) };
+                if owner.as_ref() != Some(&sender) {
+                    owner = names.get_name_owner(service.clone()).await.ok();
+                }
+                if owner.as_ref() == Some(&sender) {
+                    return Some((message, (all, names, owner)));
+                }
+            }
+        }
+    })))
+}
 
 /// Who comes and goes on the bus. In `which`, 0 is the name, and 2 with nothing is for those that go.
 pub async fn owners(bus: &Connection, which: &[(u8, &str)]) -> zbus::Result<Owners> {
@@ -158,15 +203,26 @@ pub async fn tell(bus: &Connection, [service, path, interface]: Place<'_>, metho
     bus.send(&message).await
 }
 
+/// Ends the program if nobody waits for it any more.
+struct Helper(Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Start a program and wait for its end, but not for good. Everything else goes on meanwhile.
 pub async fn wait(mut command: Command, limit: Duration) -> io::Result<ExitStatus> {
-    let (sender, over) = async_channel::bounded(1);
-    thread::spawn(move || sender.try_send(command.status()));
+    let mut helper = Helper(command.spawn()?);
+    let end = Async::new(pidfd_open(Pid::from_child(&helper.0), PidfdFlags::NONBLOCK)?)?;
     let late = async {
         Timer::after(limit).await;
         Err(io::Error::new(io::ErrorKind::TimedOut, format!("still running after {} seconds", limit.as_secs())))
     };
-    future::or(async { over.recv().await.unwrap_or_else(|e| Err(io::Error::other(e))) }, late).await
+    future::or(end.readable(), late).await?;
+    helper.0.wait()
 }
 
 /// An object on the bus, for as long as somebody has this.
@@ -197,36 +253,50 @@ pub async fn gone(bus: &Connection) {
 impl<T: Interface> Offer<T> {
     pub async fn new(bus: &Connection, path: &str, object: T) -> zbus::Result<Self> {
         gone(bus).await;
-        bus.object_server().at(path, object).await?;
+        if !bus.object_server().at(path, object).await? {
+            return Err(zbus::Error::Failure(format!("{path} is there already")));
+        }
         Ok(Self { bus: bus.clone(), path: path.into(), name: None, kind: PhantomData })
     }
 
     /// Others find it under this name. It fails if somebody else has that.
     pub async fn name(&mut self, name: &'static str) -> zbus::Result<()> {
-        self.bus.request_name_with_flags(name, RequestNameFlags::DoNotQueue.into()).await?;
+        // If nobody waits for the answer any more, it still has to be given back.
         self.keep(name);
-        Ok(())
+        let got = self.bus.request_name_with_flags(name, RequestNameFlags::DoNotQueue.into()).await;
+        if got.is_err() {
+            self.name = None;
+        }
+        got.map(drop)
     }
 
     /// Gives this name back, too. We have it already.
     pub fn keep(&mut self, name: &'static str) { self.name = Some(name); }
 }
 
+/// Does this before anybody makes another `Offer`.
+pub fn leave(bus: &Connection, work: impl Future<Output = ()> + Send + 'static) {
+    let (end, over) = async_channel::bounded::<()>(1);
+    let mut leaving = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    leaving.retain(|(_, r)| !r.is_closed());
+    leaving.push((who(bus), over));
+    drop(leaving);
+    bus.executor().spawn(async move {
+        work.await;
+        drop(end);
+    }, "goodbye").detach();
+}
+
 impl<T: Interface> Drop for Offer<T> {
     fn drop(&mut self) {
         let (bus, path, name) = (self.bus.clone(), std::mem::take(&mut self.path), self.name);
-        let (end, over) = async_channel::bounded::<()>(1);
-        let mut leaving = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
-        leaving.retain(|(_, r)| !r.is_closed());
-        leaving.push((who(&bus), over));
-        drop(leaving);
-        self.bus.executor().spawn(async move {
-            if let Some(name) = name {
-                let _ = bus.release_name(name).await;
+        leave(&self.bus, async move {
+            // zbus only knows it once the answer has come.
+            if let Some(name) = name && !bus.release_name(name).await.unwrap_or(false) {
+                let _ = tell(&bus, ["org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"], "ReleaseName", &name).await;
             }
             let _ = bus.object_server().remove::<T, _>(path).await;
-            drop(end);
-        }, "goodbye").detach();
+        });
     }
 }
 
@@ -258,7 +328,11 @@ mod tests {
             async_io::block_on(wait(command, Duration::from_millis(500)))
         };
         assert_eq!(ends("exit 3").unwrap().code(), Some(3));
-        assert_eq!(ends("exec sleep 3").unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let file = std::env::temp_dir().join(format!("sleeper-{}", process::id()));
+        assert_eq!(ends(&format!("echo $$ > {} && exec sleep 3", file.display())).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let pid = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
         assert!(async_io::block_on(wait(Command::new("/no/program"), SOON)).is_err() && start.elapsed() < Duration::from_secs(3));
     }
 }

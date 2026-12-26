@@ -137,6 +137,14 @@ impl DynamicType for Content<'_> {
     }
 }
 
+/// Says no, if whoever has called wants to know.
+pub async fn refuse(bus: &Connection, call: &Message, name: &str, why: &str) -> zbus::Result<()> {
+    if !call.primary_header().flags().contains(Flags::NoReplyExpected) {
+        bus.reply_error(&call.header(), name, &why).await?;
+    }
+    Ok(())
+}
+
 /// Gives a call to somebody else, and what comes back to the one who called. For `to`, we are the ones who call. Says
 /// what came back, if it isn't an error.
 pub async fn pass_on(bus: &Connection, call: &Message, to: &str) -> Result<Option<Message>> {

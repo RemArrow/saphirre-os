@@ -75,14 +75,18 @@ pub async fn remember(bus: &Connection, key: &str, reply: &Reply) {
 /// Which program wants to open which disk
 type Asked = (String, String);
 
-#[derive(Clone, Default)]
-struct Unlock(Arc<Mutex<HashMap<Asked, Sender<()>>>>);
-
-impl Unlock {
-    fn asked(&self) -> MutexGuard<'_, HashMap<Asked, Sender<()>>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+#[derive(Clone)]
+struct Unlock {
+    asked: Arc<Mutex<HashMap<Asked, Sender<()>>>>,
+    /// Closed when the module ends
+    over: Receiver<()>,
 }
 
-async fn answer(bus: &Connection, asked: &Asked, object: &str, again: &Receiver<()>) -> Result<()> {
+impl Unlock {
+    fn asked(&self) -> MutexGuard<'_, HashMap<Asked, Sender<()>>> { self.asked.lock().unwrap_or_else(PoisonError::into_inner) }
+}
+
+async fn answer(bus: &Connection, asked: &Asked, object: &str, again: &Receiver<()>, over: &Receiver<()>) -> Result<()> {
     let (service, id) = asked;
     let disks = async {
         let system = service::system().await?;
@@ -93,7 +97,11 @@ async fn answer(bus: &Connection, asked: &Asked, object: &str, again: &Receiver<
         eprintln!("nobody knows this disk: {e:#}");
         Objects::new()
     });
-    let reply = if all.contains_key(id) { ask(bus, &all, id, Some(again)).await } else { None };
+    let over = async {
+        let _ = over.recv().await;
+        None
+    };
+    let reply = if all.contains_key(id) { future::or(ask(bus, &all, id, Some(again)), over).await } else { None };
     let password = reply.as_ref().map_or("", Reply::text);
     bus.call_method(Some(&**service), object, None::<&str>, "passphraseReply", &password).await.context("the program doesn't take the password")?;
     if let Some(reply) = &reply {
@@ -117,7 +125,7 @@ impl Unlock {
         self.asked().insert(asked.clone(), again);
         let (all, bus) = (self.clone(), bus.clone());
         crate::begin(&bus.clone(), "the password for a disk", async move {
-            let done = answer(&bus, &asked, &return_object, &wanted).await;
+            let done = answer(&bus, &asked, &return_object, &wanted, &all.over).await;
             all.asked().remove(&asked);
             done
         });
@@ -125,7 +133,8 @@ impl Unlock {
 }
 
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
-    let _offer = Offer::new(&bus, "/modules/soliduiserver", Unlock::default()).await?;
+    let (_here, over) = async_channel::bounded(1);
+    let _offer = Offer::new(&bus, "/modules/soliduiserver", Unlock { asked: Arc::default(), over }).await?;
     drop(ready);
     future::pending().await
 }

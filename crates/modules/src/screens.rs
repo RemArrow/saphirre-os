@@ -3,14 +3,16 @@
 
 //! Which screens are plugged in. The compositor also tells about those that are switched off.
 use anyhow::{Context, Result};
-use async_io::Async;
+use async_io::{Async, Timer};
+use futures_lite::future::{self, FutureExt};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
+use std::time::Duration;
 use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_registry::WlRegistry};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
 
 #[allow(clippy::all, clippy::pedantic, dead_code, unused_imports, missing_docs)]
 mod device {
@@ -23,7 +25,7 @@ mod device {
     use self::__interfaces::*;
     wayland_scanner::generate_client_code!("/usr/share/plasma-wayland-protocols/kde-output-device-v2.xml");
 }
-use device::kde_output_device_mode_v2::KdeOutputDeviceModeV2;
+use device::kde_output_device_mode_v2::{self, KdeOutputDeviceModeV2};
 use device::kde_output_device_registry_v2::{self, KdeOutputDeviceRegistryV2};
 use device::kde_output_device_v2::{self, KdeOutputDeviceV2};
 
@@ -63,7 +65,7 @@ impl Screens {
     fn open() -> Result<Self> {
         let connection = Connection::connect_to_env().context("no compositor")?;
         let (globals, mut queue) = registry_queue_init::<State>(&connection)?;
-        let _: KdeOutputDeviceRegistryV2 = globals.bind(&queue.handle(), 21..=21, ())?;
+        let _: KdeOutputDeviceRegistryV2 = globals.bind(&queue.handle(), 21..=26, ())?;
         let mut state = State::default();
         // The screens come with the first answer, and what they're like with the second.
         for _ in 0..2 {
@@ -92,6 +94,55 @@ impl Screens {
             match read.read() {
                 Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
                 other => _ = other?,
+            }
+        }
+    }
+}
+
+/// Looks for a compositor again when there is none any more.
+pub struct Monitor {
+    screens: Option<Screens>,
+    opening: Option<future::Boxed<Result<Screens>>>,
+    wait: Duration,
+}
+
+const SHORT: Duration = Duration::from_secs(1);
+const LONG: Duration = Duration::from_mins(1);
+
+impl Monitor {
+    pub fn new() -> Self { Self { screens: None, opening: None, wait: Duration::ZERO } }
+
+    pub fn count(&self) -> usize { self.screens.as_ref().map_or(0, Screens::count) }
+
+    /// Without any news, everything can be different now. It can be given up at any time.
+    pub async fn next(&mut self) -> Vec<News> {
+        loop {
+            if let Some(screens) = &mut self.screens {
+                match screens.next().await {
+                    Ok(news) => return news,
+                    Err(e) => eprintln!("the compositor is gone: {e:#}"),
+                }
+                (self.screens, self.wait) = (None, SHORT);
+                return Vec::new();
+            }
+            let wait = self.wait;
+            let opening = self.opening.get_or_insert_with(|| async move {
+                Timer::after(wait).await;
+                Screens::new().await
+            }.boxed());
+            let new = opening.await;
+            self.opening = None;
+            match new {
+                Ok(screens) => {
+                    self.screens = Some(screens);
+                    return Vec::new();
+                }
+                Err(e) => {
+                    if wait.is_zero() {
+                        eprintln!("nobody says which screens there are: {e:#}");
+                    }
+                    self.wait = (wait * 2).clamp(SHORT, LONG);
+                }
             }
         }
     }
@@ -134,4 +185,10 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
 }
 
-delegate_noop!(State: ignore KdeOutputDeviceModeV2);
+impl Dispatch<KdeOutputDeviceModeV2, ()> for State {
+    fn event(_: &mut Self, mode: &KdeOutputDeviceModeV2, event: kde_output_device_mode_v2::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, kde_output_device_mode_v2::Event::Removed) && mode.version() >= kde_output_device_mode_v2::REQ_RELEASE_SINCE {
+            mode.release();
+        }
+    }
+}

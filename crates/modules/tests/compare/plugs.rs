@@ -171,3 +171,34 @@ fn others_have_messages_too() -> Result<()> {
     ensure!(over.recv_timeout(Duration::from_secs(5)) == Ok(true), "it doesn't listen any more");
     Ok(())
 }
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_after_compositor() -> Result<()> {
+    let side = side(PROGRAMS[1], false)?;
+    drop(side.stage);
+    thread::sleep(Duration::from_millis(300));
+    let stage = Stage::open(&side.world.folder.join("wayland"), vec![Screen::new("eDP-1", 1, 5000)])?;
+    thread::sleep(Duration::from_secs(2));
+    stage.add(Screen::new("DP-9", 2, 5000));
+    thread::sleep(Duration::from_millis(500));
+    ensure!(side.log.lock().expect("log").len() == 1, "{:?}", side.world.read("log"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_after_panel() -> Result<()> {
+    let side = side(PROGRAMS[1], false)?;
+    side.stage.add(Screen::new("DP-9", 2, 5000));
+    thread::sleep(Duration::from_millis(500));
+    ensure!(side.log.lock().expect("log").len() == 1, "nobody hears of it");
+    side.panel.release_name("org.freedesktop.Notifications")?;
+    let log = Log::default();
+    let _new = connection::Builder::address(&*side.world.session.address)?.name("org.freedesktop.Notifications")?.serve_at(MESSAGES, Panel { log: log.clone(), next: 1 })?.build()?;
+    side.stage.remove("DP-9");
+    thread::sleep(Duration::from_secs(3));
+    let log = log.lock().expect("log");
+    ensure!(log.len() == 1 && !log[0].starts_with("close"), "{log:?}");
+    Ok(())
+}

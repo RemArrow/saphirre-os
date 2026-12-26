@@ -346,3 +346,22 @@ fn others_start_again() -> Result<()> {
     ensure!(news.len() == 1 && news[0].contains("Zwei"), "{news:#?}\n{:?}", side.world.read("log"));
     Ok(())
 }
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_after_muting() -> Result<()> {
+    let mut side = Side::new(PROGRAMS[1])?;
+    let place = side.mount("first")?;
+    let file = "config/freespacenotifier.notifyrc";
+    side.world.write(file, "[Event/freespacenotif]\nAction=None\n")?;
+    side.start(PROGRAMS[1])?;
+    side.add("sdb1", "Eins", false, &[&place])?;
+    side.leave("first", 5)?;
+    side.wait(2 * MINUTE)?;
+    ensure!(side.news().is_empty(), "nobody wanted to see it");
+    side.world.write(file, "[Event/freespacenotif]\nAction=Popup\n")?;
+    side.wait(2 * MINUTE)?;
+    let news = side.news();
+    ensure!(news.len() == 1, "heard {news:#?}");
+    Ok(())
+}

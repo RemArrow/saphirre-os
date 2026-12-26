@@ -16,7 +16,7 @@ mkdir -p "$WORK/preview/$name"
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   mkdir -p $R/src $R/work; mount --rbind /src $R/src; mount --rbind /work $R/work
   [[ -z "${TARGET:-}" ]] || mount --bind /work/$TARGET $R/work/target
-  # An X server that nobody sees, for the programs that need one.
-  cp -a /usr/bin/Xvfb $R/usr/bin/
+  # An X server that nobody sees, for the programs that need one. Two that make this folder at the same time would fail.
+  cp -a /usr/bin/Xvfb $R/usr/bin/; mkdir -m1777 $R/tmp/.X11-unix
   gcc -O2 -Wall -Wextra -shared -fPIC -o $R/tmp/clock.so /src/tests/services/clock.c
   exec chroot $R env -i HOME=/root USER=root PATH=/usr/bin LANG=C.UTF-8 XDG_RUNTIME_DIR=/tmp QT_FORCE_STDERR_LOGGING=1 ${SEED:+SEED="$SEED"} "$@"' inside "$name" "$@"

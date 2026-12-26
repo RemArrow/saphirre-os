@@ -9,7 +9,7 @@ use async_channel::Sender;
 use async_io::Timer;
 use futures_lite::{StreamExt, future, stream};
 use saphirre_kde::bus::{self, properties};
-use saphirre_kde::notify::{Answer, Event, Shown, Words};
+use saphirre_kde::notify::{self, Answer, Event, Shown, Words};
 use saphirre_kde::service::{self, Place};
 use saphirre_kde::text::{Texts, fill};
 use std::time::Duration;
@@ -22,6 +22,7 @@ const DEVICE: &str = "org.freedesktop.bolt1.Device";
 const NAME: &str = "kded_bolt";
 /// Devices that are plugged into each other come together.
 const PAUSE: Duration = Duration::from_millis(500);
+const AGAIN: Duration = Duration::from_secs(5);
 /// Without a key for later, and with a note for the computer's start
 const HOW: &str = "nokey | boot";
 
@@ -96,16 +97,27 @@ async fn trust(session: &Connection, system: &Connection, devices: Vec<Device>, 
 /// Until somebody answers, or `gone`
 async fn question(session: &Connection, system: &Connection, devices: Vec<Device>, gone: async_channel::Receiver<()>) -> Result<()> {
     let event = Event::new(NAME, "unauthorizedDeviceConnected");
-    let Some(mut shown) = Shown::new(session, &event, words(&Texts::load(NAME), &devices)).await? else { return Ok(()) };
-    let answer = async { Some(shown.answer().await) };
+    let mut shown = None;
+    let ask = async {
+        loop {
+            notify::somebody(session).await?;
+            let Some(new) = Shown::new(session, &event, words(&Texts::load(NAME), &devices)).await? else { return Ok(None) };
+            match shown.insert(new).answer().await {
+                Answer::Button(which, _) => return anyhow::Ok(Some(which)),
+                // The panel has crashed, and nobody has answered.
+                Answer::Gone => _ = Timer::after(PAUSE).await,
+                _ => return Ok(None),
+            }
+        }
+    };
     let gone = async {
         let _ = gone.recv().await;
-        None
+        Ok(None)
     };
-    match future::or(answer, gone).await {
-        Some(Answer::Button(which, _)) => trust(session, system, devices, which == 2).await,
-        Some(_) => Ok(()),
-        None => shown.close().await,
+    match (future::or(async { ask.await.map(Some) }, gone).await?, shown) {
+        (Some(Some(which)), _) => trust(session, system, devices, which == 2).await,
+        (None, Some(shown)) => shown.close().await,
+        _ => Ok(()),
     }
 }
 
@@ -113,7 +125,14 @@ enum News {
     /// These, or all that are there
     Come(Option<String>),
     Gone(String),
+    /// The service has ended.
+    Lost,
     Quiet,
+}
+
+async fn all_devices(system: &Connection) -> Result<Vec<String>> {
+    let reply = service::ask(system, BOLT, "ListDevices", &()).await?;
+    Ok(reply.body().deserialize::<Vec<OwnedObjectPath>>()?.iter().map(ToString::to_string).collect())
 }
 
 fn news(message: &zbus::Message) -> Option<News> {
@@ -132,19 +151,28 @@ pub async fn run(session: Connection) -> Result<()> {
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
         let signals = service::listen(&system, rule).await?.filter_map(|m| news(&m.ok()?));
         let dbus = fdo::DBusProxy::new(&system).await?;
-        let starts = service::owners(&system, &[(0, name)]).await?.filter_map(|s| s.args().ok()?.new_owner().is_some().then_some(News::Come(None)));
+        let starts = service::owners(&system, &[(0, name)]).await?.filter_map(|s| Some(if s.args().ok()?.new_owner().is_some() { News::Come(None) } else { News::Lost }));
         let mut all = stream::or(signals, starts);
         // Computers without Thunderbolt don't need the service, so nobody starts it here.
         let mut next = dbus.name_has_owner(name.try_into()?).await?.then_some(News::Come(None));
         let mut waiting: Vec<Device> = Vec::new();
         let mut asked: Vec<(Vec<Device>, Sender<()>)> = Vec::new();
+        // Nobody could say which devices there are.
+        let mut again = false;
         loop {
             let news = match next.take() {
                 Some(news) => news,
                 None => {
                     let quiet = async {
-                        if waiting.is_empty() { future::pending().await } else { Timer::after(PAUSE).await };
-                        Some(News::Quiet)
+                        if !waiting.is_empty() {
+                            Timer::after(PAUSE).await;
+                            return Some(News::Quiet);
+                        }
+                        if !again {
+                            future::pending::<()>().await;
+                        }
+                        Timer::after(AGAIN).await;
+                        Some(News::Come(None))
                     };
                     future::or(all.next(), quiet).await.context("the bus is gone")?
                 }
@@ -154,7 +182,11 @@ pub async fn run(session: Connection) -> Result<()> {
                 News::Come(which) => {
                     let paths = match which {
                         Some(path) => vec![path],
-                        None => service::ask(&system, BOLT, "ListDevices", &()).await?.body().deserialize::<Vec<OwnedObjectPath>>()?.iter().map(ToString::to_string).collect(),
+                        None => {
+                            let all = all_devices(&system).await.inspect_err(|e| eprintln!("which Thunderbolt devices there are: {e:#}"));
+                            again = all.is_err();
+                            all.unwrap_or_default()
+                        }
                     };
                     for path in paths {
                         let known = waiting.iter().chain(asked.iter().flat_map(|(devices, _)| devices)).any(|d| d.path == path);
@@ -170,6 +202,11 @@ pub async fn run(session: Connection) -> Result<()> {
                         waiting.extend(devices.into_iter().filter(|d| d.path != path));
                         drop(open);
                     }
+                }
+                // It asks again when it's back.
+                News::Lost => {
+                    waiting.clear();
+                    asked.clear();
                 }
                 News::Quiet => {
                     // Meanwhile, bolt may have found out that it knows them.

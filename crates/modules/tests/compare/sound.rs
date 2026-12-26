@@ -188,6 +188,8 @@ fn run(settings: &str, seed: u64, steps: usize) -> Result<usize> {
     let mut stages = [Stage::new(PROGRAMS[0], settings)?, Stage::new(PROGRAMS[1], settings)?];
     let [theirs, ours] = [&stages[0], &stages[1]].map(|s| s.registered.lock().expect("log").clone());
     let sorted = |mut all: Vec<String>| {
+        // KDE's scripts for new versions also do something with keys, for as long as they take.
+        all.retain(|l| l.contains("\"kmix\""));
         all.sort();
         all.dedup();
         all
@@ -312,5 +314,37 @@ fn same_server() -> Result<()> {
     stage.press("globalShortcutPressed", "mic_mute")?;
     thread::sleep(Duration::from_millis(300));
     ensure!(control(&stage.world, &["get-source-mute", "new"])? == "Mute: no\n", "the new one stays muted");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a private sound server"]
+fn quick_keys() -> Result<()> {
+    let mut stage = Stage::new(PROGRAMS[1], "[General]\nAudioFeedback=false\n")?;
+    control(&stage.world, &["set-sink-volume", "@DEFAULT_SINK@", "50%"])?;
+    stage.press("globalShortcutPressed", "mic_mute")?;
+    thread::sleep(Duration::from_millis(300));
+    for _ in 0..2 {
+        stage.press("globalShortcutPressed", "increase_volume")?;
+    }
+    // PipeWire forgets the second one of two quick changes, now and then.
+    for _ in 0..5 {
+        stage.press("globalShortcutPressed", "push_to_talk")?;
+        stage.press("globalShortcutReleased", "push_to_talk")?;
+        thread::sleep(Duration::from_millis(400));
+        ensure!(control(&stage.world, &["get-source-mute", "mic"])? == "Mute: yes\n", "the microphone stays on");
+    }
+    ensure!(control(&stage.world, &["get-sink-volume", "@DEFAULT_SINK@"])?.contains("60%"), "it has missed a key");
+    stage.press("globalShortcutPressed", "push_to_talk")?;
+    thread::sleep(Duration::from_millis(300));
+    let mut pulse = stage.servers.pop().context("no server")?;
+    pulse.kill()?;
+    pulse.wait()?;
+    stage.wait_for(false)?;
+    stage.press("globalShortcutReleased", "push_to_talk")?;
+    stage.servers.extend(servers_again(&stage.world)?);
+    stage.wait_for(true)?;
+    thread::sleep(Duration::from_millis(300));
+    ensure!(stage.world.read("config/plasmaparc").is_some_and(|t| t.contains("GlobalMuteSources=true")), "the microphone is on with the next server: {:?}", stage.world.read("config/plasmaparc"));
     Ok(())
 }

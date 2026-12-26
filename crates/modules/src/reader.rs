@@ -19,12 +19,15 @@ async fn is(bus: &Connection, key: &str, wanted: &str) -> bool {
     reply.is_ok_and(|r| r.body().deserialize::<OwnedValue>().is_ok_and(|v| String::try_from(v).is_ok_and(|v| v == wanted)))
 }
 
-async fn switch(bus: &Connection, on: bool) {
+/// Whether that has worked
+async fn switch(bus: &Connection, on: bool) -> bool {
     let files = if on { service::ask(bus, service::SYSTEMD, "EnableUnitFiles", &([UNIT].as_slice(), false, false)).await } else { service::ask(bus, service::SYSTEMD, "DisableUnitFiles", &([UNIT].as_slice(), false)).await };
     let unit = service::ask(bus, service::SYSTEMD, if on { "StartUnit" } else { "StopUnit" }, &(UNIT, "replace")).await;
-    for e in [files, unit].into_iter().filter_map(Result::err) {
+    let errors: Vec<_> = [files, unit].into_iter().filter_map(Result::err).collect();
+    for e in &errors {
         eprintln!("the screen reader doesn't go {}: {e}", if on { "on" } else { "off" });
     }
+    errors.is_empty()
 }
 
 struct Reader;
@@ -32,7 +35,7 @@ struct Reader;
 #[interface(name = "org.kde.screenreader")]
 impl Reader {
     #[zbus(name = "toggle")]
-    async fn toggle(&self, #[zbus(connection)] bus: &Connection) { switch(bus, !is(bus, "ActiveState", "active").await).await }
+    async fn toggle(&self, #[zbus(connection)] bus: &Connection) { _ = switch(bus, !is(bus, "ActiveState", "active").await).await }
 
     #[zbus(name = "enabled")]
     async fn enabled(&self, #[zbus(connection)] bus: &Connection) -> bool { is(bus, "UnitFileState", "enabled").await }
@@ -41,19 +44,18 @@ impl Reader {
     fn enabled_by_default(&self) -> bool { false }
 
     #[zbus(name = "setEnabled")]
-    async fn set_enabled(&self, enabled: bool, #[zbus(connection)] bus: &Connection) { switch(bus, enabled).await }
+    async fn set_enabled(&self, enabled: bool, #[zbus(connection)] bus: &Connection) { _ = switch(bus, enabled).await }
 }
 
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     // Older versions of KDE started it themselves.
     let (mut settings, group) = (Config::open("kaccessrc"), "ScreenReader");
     if !settings.get(group, "SystemdManaged", false) {
-        let is_on = settings.get(group, "Enabled", false);
-        settings.set(group, "SystemdManaged", &true);
-        settings.delete(group, "Enabled");
-        settings.saved().await?;
-        if is_on {
-            switch(&bus, true).await;
+        // If there is none yet, it's switched on after somebody has installed one.
+        if !settings.get(group, "Enabled", false) || switch(&bus, true).await {
+            settings.set(group, "SystemdManaged", &true);
+            settings.delete(group, "Enabled");
+            settings.saved().await?;
         }
     }
     let _own = Offer::new(&bus, "/modules/screenreader", Reader).await?;

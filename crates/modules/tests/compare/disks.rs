@@ -316,7 +316,7 @@ impl Side {
             }
             all.push(format!("mount {path} {options:?}"));
             // The disks in encrypted ones always open.
-            match if path.contains("dm") { 7 } else { (luck + i * 7) % 8 } {
+            match if luck == 8 { 0 } else if path.contains("dm") { 7 } else { (luck + i * 7) % 8 } {
                 0 => refuse("NotAuthorized")?,
                 1 => refuse("NotAuthorizedDismissed")?,
                 2 => refuse("Strange")?,
@@ -522,5 +522,32 @@ fn same_unlock() -> Result<()> {
     let last = ours.last().and_then(|o| o.0.clone()).context("no question")?;
     ensure!(last["kept"] == false && last["fields"][0]["text"] == "" && !ours[29].2.is_empty(), "{last}");
     println!("{} questions, 0 differ", ours.len());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_after_unlock() -> Result<()> {
+    let mut objects = drives()?;
+    objects.insert(path(2), disk(2, false, false)?);
+    let side = Side::new(PROGRAMS[1], "[General]\nAutomountEnabled=true\nAutomountOnLogin=true\nAutomountOnPlugin=true\nAutomountUnknownDevices=true\n", objects)?;
+    until("question", || Ok(!side.asked()?.is_empty()))?;
+    say(&side.world, &json!({"texts": ["right"], "kept": false}))?;
+    let calls = side.serve(8)?;
+    ensure!(calls.iter().filter(|s| s.starts_with("mount")).count() == 1, "{calls:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_after_udisks() -> Result<()> {
+    let side = Side::new(PROGRAMS[1], "[General]\nAutomountEnabled=true\nAutomountOnPlugin=true\nAutomountUnknownDevices=true\n", drives()?)?;
+    thread::sleep(Duration::from_millis(400));
+    side.disks.bus.release_name(SERVICE)?;
+    side.disks.add(&path(1), disk(1, false, false)?)?;
+    thread::sleep(Duration::from_millis(500));
+    side.disks.bus.request_name(SERVICE)?;
+    thread::sleep(Duration::from_secs(2));
+    ensure!(!side.serve(7)?.is_empty(), "{:?}", side.world.read("log"));
     Ok(())
 }

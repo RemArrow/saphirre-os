@@ -76,6 +76,12 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
         Wish(PathBuf),
     }
     loop {
+        let before = open.len();
+        open.retain(|f| *f == desktop || f.starts_with(&desktop) && f.is_dir());
+        if open.len() != before {
+            // Their numbers are others now.
+            watched = Folders::new()?;
+        }
         for (number, folder) in open.iter().enumerate() {
             watched.add(folder, number);
         }
@@ -100,7 +106,8 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
             News::File(_) => {
                 let now = current(&dirs).context("no home")?;
                 if now != desktop {
-                    open.push(now.clone());
+                    open = vec![now.clone()];
+                    watched = Folders::new()?;
                     desktop = now;
                     shown::changed(&bus, &["desktop:/"]).await?;
                 }

@@ -126,6 +126,7 @@ impl JobView {
 struct Side {
     world: World,
     bluez: Pretend,
+    login: Connection,
     obex: Pretend,
     bus: Connection,
     panel: Connection,
@@ -204,6 +205,10 @@ fn side(program: &str, start: &Objects, settings: &str, off: bool) -> Result<Sid
     let mut all = objects(start)?;
     all.insert("/org/bluez".into(), BTreeMap::from([("org.bluez.AgentManager1".into(), none()), ("org.bluez.ProfileManager1".into(), none())]));
     let bluez = pretend(&world.system, "org.bluez", &calls, all)?;
+    let login = world.system.connect()?;
+    // It knows nothing, but says so.
+    login.object_server();
+    login.request_name("org.freedesktop.login1")?;
     let session = properties([("Source", "AA:BB:CC:DD:EE:00".into()), ("Destination", DEVICES[0].0.into())]);
     let mut all = Objects::from([("/org/bluez/obex".into(), BTreeMap::from([("org.bluez.obex.Client1".into(), none()), ("org.bluez.obex.AgentManager1".into(), none())]))]);
     all.insert("/org/bluez/obex/server/session0".into(), BTreeMap::from([("org.bluez.obex.Session1".into(), session)]));
@@ -215,7 +220,7 @@ fn side(program: &str, start: &Objects, settings: &str, off: bool) -> Result<Sid
     let obex = pretend(&world.session, "org.bluez.obex", &calls, all)?;
     let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.name("org.kde.JobViewServer")?.name("org.kde.kuiserver")?.serve_at(MESSAGES, Panel { log: messages.clone(), next: 0 })?.serve_at("/JobViewServer", JobServer(jobs.clone()))?.serve_at("/JobViewServer", Shows)?.build()?;
     let bus = begin_with(&mut world, &format!("{APART} {program}"), &ONLY)?;
-    Ok(Side { world, bluez, obex, bus, panel, messages, calls, jobs, radio, open: Vec::new(), asked: 0 })
+    Ok(Side { world, bluez, login, obex, bus, panel, messages, calls, jobs, radio, open: Vec::new(), asked: 0 })
 }
 
 impl Side {
@@ -283,6 +288,8 @@ impl Side {
             parts.sort();
             format!("{g} {k}={parts:?}")
         }).collect::<Vec<_>>()).collect();
+        // KDE's also writes down that nothing is connected.
+        all.retain(|l| !l.ends_with("=[\"\"]"));
         all.sort();
         all
     }
@@ -373,11 +380,13 @@ fn story(seed: u64, settings: &str, off: bool, steps: usize) -> Result<BTreeMap<
                     format!("radio off {off}")
                 }
                 7 => {
-                    let sleeps = r.below(2) == 0;
+                    let (sleeps, is_true) = (r.below(2) == 0, r.below(4) > 0);
                     for side in &sides {
-                        side.bluez.bus.emit_signal(None::<&str>, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep", &sleeps)?;
+                        // Not everybody who says so knows.
+                        let by = if is_true { &side.login } else { &side.bluez.bus };
+                        by.emit_signal(None::<&str>, "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep", &sleeps)?;
                     }
-                    format!("sleep {sleeps}")
+                    format!("sleep {sleeps}, {is_true}")
                 }
                 8 | 9 if !asking && sides[0].open.is_empty() => {
                     asking = true;
@@ -482,7 +491,10 @@ fn story(seed: u64, settings: &str, off: bool, steps: usize) -> Result<BTreeMap<
                 let how = r.below(4);
                 done.push(format!("the file comes, {how}"));
                 for side in &sides {
-                    side.world.write(&format!("home/.cache/obexd/{name}"), "content")?;
+                    // Ours has a folder for each of them.
+                    let place = side.world.folder.join("home/.cache/obexd");
+                    let own = fs::read_dir(&place)?.flatten().map(|f| f.path()).find(|p| p.is_dir());
+                    fs::write(own.unwrap_or(place).join(&name), "content")?;
                     side.obex.set(&path, TRANSFER, "Status", "active")?;
                     thread::sleep(Duration::from_millis(30));
                     side.obex.set(&path, TRANSFER, "Transferred", size / 3)?;
@@ -549,5 +561,33 @@ fn same_bluetooth() -> Result<()> {
         }
     }
     println!("{} steps, 0 differ: {all:?}", steps * cases.len());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_discovery() -> Result<()> {
+    let side = side(OURS, &Objects::from([(adapter(0), new_adapter(0, false)), (adapter(1), new_adapter(1, true))]), "", false)?;
+    thread::sleep(Duration::from_millis(700));
+    side.bus.call_method(Some(DAEMON), MODULE, Some("org.kde.BlueDevil"), "startDiscovering", &600u32)?;
+    side.bluez.set(&adapter(1), ADAPTER, "Discovering", true)?;
+    side.bluez.set(&adapter(0), ADAPTER, "Powered", true)?;
+    thread::sleep(Duration::from_secs(1));
+    let log = side.calls.lock().expect("log");
+    ensure!(log.iter().any(|l| l.contains("hci1 StopDiscovery")), "{log:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the finished system"]
+fn again_pairing() -> Result<()> {
+    let side = side(OURS, &Objects::from([(adapter(0), new_adapter(0, true)), (device(0, 0), new_device(0, 0, false))]), "", false)?;
+    thread::sleep(Duration::from_millis(700));
+    side.question(&side.bluez.bus, "/modules/bluedevil/Agent", "org.bluez.Agent1", "RequestAuthorization", ObjectPath::try_from(device(0, 0))?);
+    thread::sleep(Duration::from_millis(500));
+    ensure!(!side.messages.lock().expect("messages").is_empty(), "it doesn't ask");
+    side.bluez.bus.release_name("org.bluez")?;
+    thread::sleep(Duration::from_millis(500));
+    ensure!(side.messages.lock().expect("messages").iter().any(|s| s.starts_with("close")), "it still asks");
     Ok(())
 }

@@ -7,7 +7,7 @@
 //! The keys for music and videos. They go to the player that plays, or did last.
 use anyhow::{Result, bail};
 use futures_lite::{Stream, StreamExt, stream};
-use saphirre_kde::keys::{self, Action};
+use saphirre_kde::keys::{self, Keys};
 use saphirre_kde::service::{self, Place};
 use saphirre_kde::text::Texts;
 use saphirre_kde::menu;
@@ -359,15 +359,10 @@ impl Service {
     }
 }
 
-/// Without them, everything else goes on.
-async fn register(bus: &Connection, first_time: bool) {
+fn keys(bus: &Connection) -> Keys {
     let texts = Texts::load("libkmpris");
-    for (id, name, key) in KEYS {
-        let action: Action = [COMPONENT.into(), id.into(), texts.get("@title Name for global shortcuts category", "Media Controller"), texts.get("@title shortcut", name)];
-        if let Err(e) = keys::register(bus, &action, &[key], first_time).await {
-            return eprintln!("no keys for media: {e}");
-        }
-    }
+    let action = |id: &str, name| [COMPONENT.into(), id.into(), texts.get("@title Name for global shortcuts category", "Media Controller"), texts.get("@title shortcut", name)];
+    Keys::new(bus, KEYS.map(|(id, name, key)| (action(id, name), vec![key])))
 }
 
 async fn news(bus: &Connection, own: async_channel::Receiver<News>) -> Result<impl Stream<Item = News>> {
@@ -390,7 +385,8 @@ pub async fn run(bus: Connection) -> Result<()> {
     let (sender, own) = async_channel::unbounded();
     let mut news = std::pin::pin!(news(&bus, own).await?);
     let mut service = Service { bus: bus.clone(), players: Players::default(), asked: HashMap::new(), heard: HashMap::new(), news: sender };
-    register(&bus, true).await;
+    let keys = keys(&bus);
+    keys.register(true).await;
     let names = DBusProxy::new(&bus).await?;
     for name in names.list_names().await?.iter().filter(|n| n.starts_with(PREFIX)) {
         if let Ok(owner) = names.get_name_owner(name.inner().clone()).await {
@@ -418,7 +414,7 @@ pub async fn run(bus: Connection) -> Result<()> {
             }
             News::Volume { name, before, taken } => service.volume(&name, before, taken).await,
             News::Forgotten => {
-                register(&bus, false).await;
+                keys.register(false).await;
                 Ok(())
             }
             // Holding this one must not switch back and forth.

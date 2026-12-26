@@ -357,12 +357,14 @@ fn thunderbolt() -> Result<()> {
     thread::sleep(Duration::from_millis(300));
     let calls: Vec<_> = port.log().into_iter().filter(|l| l.starts_with("authorize")).collect();
     ensure!(calls == ["a", "b", "c"].map(|d| format!("authorize {d} nokey | boot")), "{calls:?}");
-    // The service starts again.
+    // The service starts again. Nobody can say yes in between, and then it's one question about both.
     port.bolt.release_name("org.freedesktop.bolt")?;
+    thread::sleep(Duration::from_millis(300));
+    ensure!(last()?.starts_with("close "), "{:?}", port.log());
     port.plug("later", "host", "connected")?;
     port.bolt.object_server().interface::<_, Manager>(BOLT)?.get_mut().devices = vec!["later".into(), "second".into()];
     port.bolt.request_name("org.freedesktop.bolt")?;
     thread::sleep(Duration::from_millis(900));
-    ensure!(last()?.contains("Dock later"), "{:?}", port.log());
+    ensure!(last()?.contains("2 nicht autorisierte"), "{:?}", port.log());
     Ok(())
 }

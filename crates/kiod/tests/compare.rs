@@ -493,6 +493,10 @@ fn own_uploads() -> Result<()> {
     ensure!(ask["text"].as_str().is_some_and(|t| t.contains("b.txt") && !t.contains('<') && !t.contains("%1")) && ask["yes"] != "" && ask["no"] != "", "{ask}");
     side.say(&json!({"texts": [], "kept": false}))?;
     until("upload", 10, || fs::read(&to).is_ok_and(|t| t == b"newest"))?;
+    // It's only over when the program that did it has ended.
+    let name = to.to_str().context("path")?.as_bytes();
+    let is_busy = || fs::read_dir("/proc").into_iter().flatten().flatten().any(|p| fs::read(p.path().join("cmdline")).is_ok_and(|c| c.windows(name.len()).any(|w| w == name)));
+    until("end of the upload", 20, || !is_busy())?;
     thread::sleep(Duration::from_millis(800));
     // At the end, only what isn't anywhere else stays.
     let other = file.with_file_name("c.txt");

@@ -43,7 +43,7 @@ protocol!(device "/usr/share/plasma-wayland-protocols/kde-output-device-v2.xml")
 protocol!(management "/usr/share/plasma-wayland-protocols/kde-output-management-v2.xml" device);
 protocol!(lamp "/usr/share/plasma-wayland-protocols/kde-external-brightness-v1.xml");
 
-use device::kde_output_device_mode_v2::KdeOutputDeviceModeV2;
+use device::kde_output_device_mode_v2::{self, KdeOutputDeviceModeV2};
 use device::kde_output_device_registry_v2::{self, KdeOutputDeviceRegistryV2};
 use device::kde_output_device_v2::{self, KdeOutputDeviceV2};
 use dpms::org_kde_kwin_dpms::{self, OrgKdeKwinDpms};
@@ -166,7 +166,7 @@ impl Compositor {
                 state.add_output(globals.registry(), global.name, &handle);
             }
         });
-        let _: Option<KdeOutputDeviceRegistryV2> = globals.bind(&handle, 21..=21, ()).ok();
+        let _: Option<KdeOutputDeviceRegistryV2> = globals.bind(&handle, 21..=26, ()).ok();
         let (management, lamps) = (globals.bind(&handle, 11..=12, ()).ok(), globals.bind(&handle, 1..=3, ()).ok());
         // The screens come with the first answer, and what they're like with the second.
         for _ in 0..2 {
@@ -396,9 +396,16 @@ impl Dispatch<KdeExternalBrightnessDeviceV1, String> for State {
     }
 }
 
+impl Dispatch<KdeOutputDeviceModeV2, ()> for State {
+    fn event(_: &mut Self, mode: &KdeOutputDeviceModeV2, event: kde_output_device_mode_v2::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, kde_output_device_mode_v2::Event::Removed) && mode.version() >= kde_output_device_mode_v2::REQ_RELEASE_SINCE {
+            mode.release();
+        }
+    }
+}
+
 delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ignore WlOutput);
-delegate_noop!(State: ignore KdeOutputDeviceModeV2);
 delegate_noop!(State: ExtIdleNotifierV1);
 delegate_noop!(State: OrgKdeKwinDpmsManager);
 delegate_noop!(State: KdeOutputManagementV2);

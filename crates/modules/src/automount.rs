@@ -22,6 +22,9 @@ use zbus::Connection;
 const FILE: &str = "kded_device_automounterrc";
 /// Until everybody has heard what is in an encrypted disk that is open now
 const LATE: Duration = Duration::from_secs(2);
+/// Before the disks are asked for again, if nobody has answered. Each time, it takes longer.
+const SHORT: Duration = Duration::from_secs(1);
+const LONG: Duration = Duration::from_mins(1);
 
 fn is_on(settings: &Config) -> bool { settings.get("General", "AutomountEnabled", false) }
 
@@ -79,14 +82,16 @@ impl Disks {
             }
         }
         self.known = now;
-        settings.saved().await?;
+        if let Err(e) = settings.saved().await {
+            eprintln!("which disks there were isn't saved: {e:#}");
+        }
         for id in wanted {
             let (bus, system, opening) = (self.bus.clone(), self.system.clone(), self.opening.clone());
             self.opening().insert(id.clone());
             // One can take long, or needs a password.
             self.system.executor().spawn(async move {
-                if let Err(e) = open(&bus, &system, &id).await {
-                    eprintln!("{id}: {e:#}");
+                let done = open(&bus, &system, &id).await.inspect_err(|e| eprintln!("{id}: {e:#}"));
+                if !done.is_ok_and(|is_open| is_open) {
                     // It can be open, and only what is inside doesn't work. That isn't new when it appears.
                     Timer::after(LATE).await;
                 }
@@ -103,10 +108,23 @@ async fn work(bus: &Connection, settings: &Watch) -> Result<()> {
     let follow = async {
         let mut changes = changes(&system).await?;
         let mut disks = Disks { bus: bus.clone(), system: system.clone(), names: Names::new(), known: BTreeMap::new(), opening: Arc::default() };
-        disks.look(true).await?;
+        let (mut is_start, mut wait) = (true, SHORT);
         loop {
-            changes.next().await;
-            disks.look(false).await?;
+            let again = match disks.look(is_start).await {
+                Ok(()) => {
+                    (is_start, wait) = (false, SHORT);
+                    Timer::never()
+                }
+                Err(e) => {
+                    if wait == SHORT {
+                        eprintln!("nobody knows the disks: {e:#}");
+                    }
+                    let now = wait;
+                    wait = (wait * 2).min(LONG);
+                    Timer::after(now)
+                }
+            };
+            future::or(changes.next(), async { _ = again.await }).await;
         }
     };
     let off = async {

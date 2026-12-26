@@ -154,7 +154,8 @@ async fn set_up(bus: &Connection, system: &Connection, all: &Objects, id: &str) 
     Ok(Some(()))
 }
 
-pub async fn open(bus: &Connection, system: &Connection, id: &str) -> Result<()> {
+/// Whether that has worked. If not, other programs have heard why.
+pub async fn open(bus: &Connection, system: &Connection, id: &str) -> Result<bool> {
     let all = objects(system).await?;
     say(bus, id, "setupRequested", &()).await;
     let (number, text) = match set_up(bus, system, &all, id).await {
@@ -163,7 +164,7 @@ pub async fn open(bus: &Connection, system: &Connection, id: &str) -> Result<()>
         Err(e) => explain(&e),
     };
     say(bus, id, "setupDone", &(number, text)).await;
-    Ok(())
+    Ok(number == 0)
 }
 
 #[cfg(test)]

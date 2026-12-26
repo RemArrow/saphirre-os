@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use futures_lite::{StreamExt, stream};
 use saphirre_kde::service;
 use std::collections::HashSet;
+use zbus::fdo::DBusProxy;
 use zbus::message::Type;
 use zbus::{Connection, MatchRule};
 
@@ -45,6 +46,11 @@ fn news(message: &zbus::Message) -> Option<News> {
     Some(kind(header.sender()?.to_string(), body.deserialize().ok()?))
 }
 
+async fn is_there(names: &DBusProxy<'_>, program: &str) -> bool {
+    let Ok(name) = program.try_into() else { return false };
+    names.name_has_owner(name).await.unwrap_or(false)
+}
+
 pub struct Shown {
     news: stream::Boxed<News>,
     wanted: fn(&str) -> bool,
@@ -56,7 +62,17 @@ impl Shown {
     /// Only those that are `wanted`
     pub async fn new(bus: &Connection, wanted: fn(&str) -> bool) -> Result<Self> {
         let rule = MatchRule::builder().msg_type(Type::Signal).interface(INTERFACE)?.build();
-        let opened = service::listen(bus, rule).await?.filter_map(|m| news(&m.ok()?));
+        let names = DBusProxy::new(bus).await?;
+        // We can hear of its end first. Then nobody would ever close this.
+        let opened = service::listen(bus, rule).await?.filter_map(|m| news(&m.ok()?)).then(move |news| {
+            let names = names.clone();
+            async move {
+                match news {
+                    News::Opened(program, folder) if !is_there(&names, &program).await => News::Closed(program, folder),
+                    news => news,
+                }
+            }
+        });
         let ended = service::owners(bus, &[(2, "")]).await?;
         let ended = ended.filter_map(|s| Some(News::Ended(s.args().ok()?.name().to_string())));
         Ok(Self { news: stream::or(opened, ended).boxed(), wanted, folders: Vec::new() })

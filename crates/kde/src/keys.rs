@@ -28,31 +28,67 @@ pub async fn register(bus: &Connection, action: &Action, keys: &[i32], first_tim
     Ok(())
 }
 
+/// The actions of a program that ends before its connection does. Their keys work for as long as somebody has this.
+pub struct Keys {
+    bus: Connection,
+    all: Vec<(Action, Vec<i32>)>,
+}
+
+impl Keys {
+    pub fn new(bus: &Connection, all: impl IntoIterator<Item = (Action, Vec<i32>)>) -> Self { Self { bus: bus.clone(), all: all.into_iter().collect() } }
+
+    /// Without them, everything else goes on.
+    pub async fn register(&self, first_time: bool) {
+        for (action, keys) in &self.all {
+            if let Err(e) = register(&self.bus, action, keys, first_time).await {
+                return eprintln!("no keys for {}: {e}", action[0]);
+            }
+        }
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        let (bus, all) = (self.bus.clone(), std::mem::take(&mut self.all));
+        service::leave(&self.bus, async move {
+            for (action, _) in all {
+                let _ = give_up(&bus, &action).await;
+            }
+        });
+    }
+}
+
 /// The keys do nothing any more, until somebody registers them again.
 pub async fn give_up(bus: &Connection, action: &Action) -> zbus::Result<()> { service::tell(bus, PLACE, "setInactive", &(&action[..],)).await }
 
-/// Actions of a program whose keys somebody presses, and whether it is only because they hold them.
-pub async fn pressed(bus: &Connection, program: &str) -> Result<impl Stream<Item = (String, bool)> + use<>> {
+/// What somebody does with a key
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    Down,
+    /// Still down
+    Held,
+    Up,
+}
+
+/// Actions of a program, and what happens with their keys, in this order: somebody can be very quick.
+pub async fn moves(bus: &Connection, program: &str) -> Result<impl Stream<Item = (String, Move)> + use<>> {
     let rule = MatchRule::builder().msg_type(Type::Signal).path(format!("/component/{program}"))?.interface("org.kde.kglobalaccel.Component")?.build();
     Ok(service::listen(bus, rule).await?.filter_map(|message| {
         let message = message.ok()?;
-        let held = match message.header().member()?.as_str() {
-            "globalShortcutPressed" => false,
-            "globalShortcutRepeated" => true,
+        let how = match message.header().member()?.as_str() {
+            "globalShortcutPressed" => Move::Down,
+            "globalShortcutRepeated" => Move::Held,
+            "globalShortcutReleased" => Move::Up,
             _ => return None,
         };
         let (_, action, _): (String, String, i64) = message.body().deserialize().ok()?;
-        Some((action, held))
+        Some((action, how))
     }))
 }
 
-/// Actions of a program whose keys nobody presses any more.
-pub async fn released(bus: &Connection, program: &str) -> Result<impl Stream<Item = String> + use<>> {
-    let rule = MatchRule::builder().msg_type(Type::Signal).path(format!("/component/{program}"))?.interface("org.kde.kglobalaccel.Component")?.member("globalShortcutReleased")?.build();
-    Ok(service::listen(bus, rule).await?.filter_map(|message| {
-        let (_, action, _): (String, String, i64) = message.ok()?.body().deserialize().ok()?;
-        Some(action)
-    }))
+/// Actions of a program whose keys somebody presses, and whether it is only because they hold them.
+pub async fn pressed(bus: &Connection, program: &str) -> Result<impl Stream<Item = (String, bool)> + use<>> {
+    Ok(moves(bus, program).await?.filter_map(|(action, how)| (how != Move::Up).then_some((action, how == Move::Held))))
 }
 
 /// Every time the window manager starts again and knows nothing any more.

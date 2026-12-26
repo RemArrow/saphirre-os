@@ -5,14 +5,13 @@
 //! The list of modules. Each can be started and stopped by itself: System Settings does that.
 use crate::gate::{self, Open};
 use crate::guests::Guests;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::future::{self, Boxed};
 use saphirre_kde::config::Config;
-use saphirre_kde::service;
+use saphirre_kde::{gate as passing, service};
 use std::collections::BTreeMap;
-use std::process;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use zbus::{Connection, Message, interface};
@@ -121,7 +120,8 @@ impl Host {
             eprintln!("{} takes very long to start", module.name);
         }
         let running = self.running();
-        let is_there = is_ready && running.contains_key(module.name);
+        // By now, it can have ended, and another one can have begun that isn't ready.
+        let is_there = is_ready && running.get(module.name).is_some_and(|r| r.ready.same_channel(ready) && !r.stop.is_closed());
         if is_there {
             self.open.set(module.name, true);
         }
@@ -130,35 +130,75 @@ impl Host {
 
     /// Calls for modules that can't be called yet. Like KDE's daemon, this starts those that programs may start.
     pub async fn answer(self, calls: Receiver<Message>) {
+        let mut lines = BTreeMap::<String, Sender<Message>>::new();
         while let Ok(call) = calls.recv().await {
-            let me = self.clone();
-            crate::begin(&self.bus, "a call for a module", async move {
-                if let Err(e) = me.answer_one(&call).await {
-                    // Whoever has called must not wait for nothing.
-                    me.bus.reply_error(&call.header(), "org.freedesktop.DBus.Error.Failed", &format!("{e:#}")).await?;
-                    return Err(e);
-                }
-                Ok(())
+            let Some(name) = call.header().path().and_then(|p| gate::module(p)).map(str::to_owned) else { continue };
+            if self.find(&name).is_none() && !self.guests.has(&name) {
+                self.refuse(&call, &name).await;
+                continue;
+            }
+            // Each module gets them in the order in which they have come, whichever others take longer.
+            let line = lines.entry(name).or_insert_with_key(|name| {
+                let (line, calls) = async_channel::unbounded();
+                let (me, name) = (self.clone(), name.clone());
+                self.bus.executor().spawn(async move { me.answer_all(&name, calls).await }, "calls for a module").detach();
+                line
             });
+            let _ = line.try_send(call);
         }
     }
 
-    async fn answer_one(&self, call: &Message) -> Result<()> {
-        let header = call.header();
-        let path = header.path().context("no path")?;
-        let name = gate::module(path).context("no module")?;
-        let place = if let Some(module) = self.find(name) {
-            let is_there = (module.on_demand || self.running().contains_key(module.name)) && self.opens(module, &self.begin(module).await).await;
-            // This time it gets through.
-            is_there.then(|| self.bus.unique_name().map(ToString::to_string)).flatten()
-        } else if self.guests.has(name) {
-            self.guests.load(name, true).await?
-        } else {
-            None
-        };
-        match place {
-            Some(place) => saphirre_kde::gate::pass_on(&self.bus, call, &place).await.map(drop),
-            None => Ok(self.bus.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &format!("No such object path '{path}'")).await?),
+    async fn answer_all(&self, name: &str, calls: Receiver<Message>) {
+        while let Ok(first) = calls.recv().await {
+            let place = self.place(name).await;
+            // If it takes long and then doesn't start, not each of them has to wait for that.
+            for call in std::iter::once(first).chain(std::iter::from_fn(|| calls.try_recv().ok())) {
+                match &place {
+                    Ok(Some(place)) => self.pass_on(call, name, place).await,
+                    Ok(None) => self.refuse(&call, name).await,
+                    Err(e) => {
+                        eprintln!("a call for {name}: {e:#}");
+                        // Whoever has called must not wait for nothing.
+                        let _ = passing::refuse(&self.bus, &call, "org.freedesktop.DBus.Error.Failed", &format!("{e:#}")).await;
+                        self.open.answered(name);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn refuse(&self, call: &Message, name: &str) {
+        let why = call.header().path().map(|p| format!("No such object path '{p}'")).unwrap_or_default();
+        let _ = passing::refuse(&self.bus, call, "org.freedesktop.DBus.Error.UnknownObject", &why).await;
+        self.open.answered(name);
+    }
+
+    /// Whom to call for this module, once that is possible
+    async fn place(&self, name: &str) -> Result<Option<String>> {
+        let Some(module) = self.find(name) else { return self.guests.load(name, true).await };
+        // The settings start and stop the strict ones, and nobody else.
+        let ready = if module.on_demand { Some(self.begin(module).await) } else { self.running().get(name).map(|r| r.ready.clone()) };
+        let Some(ready) = ready else { return Ok(None) };
+        // This time it gets through.
+        Ok(self.opens(module, &ready).await.then(|| self.bus.unique_name().map(ToString::to_string)).flatten())
+    }
+
+    /// It goes out before the next one. The answer can take longer.
+    async fn pass_on(&self, call: Message, name: &str, place: &str) {
+        let (bus, to) = (self.bus.clone(), place.to_owned());
+        let is_ours = bus.unique_name().is_some_and(|n| n.as_str() == place);
+        let mut rest = Box::pin(async move {
+            if let Err(e) = passing::pass_on(&bus, &call, &to).await {
+                eprintln!("a call doesn't get through: {e:#}");
+                let _ = passing::refuse(&bus, &call, "org.freedesktop.DBus.Error.Failed", &format!("{e:#}")).await;
+            }
+        });
+        if future::poll_once(&mut rest).await.is_none() {
+            self.bus.executor().spawn(rest, "an answer").detach();
+        }
+        // Those for ourselves come back through the door.
+        if !is_ours {
+            self.open.answered(name);
         }
     }
 
@@ -207,9 +247,11 @@ impl Host {
         }
     }
 
+    async fn loaded_guests(&self) -> Vec<String> { self.guests.loaded().await.inspect_err(|e| eprintln!("modules from other packages: {e:#}")).unwrap_or_default() }
+
     /// `None` if there is no such module, or if it can't say.
     async fn ask_guest(&self, method: &str, name: &str) -> Option<bool> {
-        if !self.guests.has(name) {
+        if !self.guests.has(name) && !self.loaded_guests().await.iter().any(|n| n == name) {
             return None;
         }
         self.guests.ask(method, &name).await.inspect_err(|e| eprintln!("{method} {name}: {e:#}")).ok()
@@ -241,14 +283,14 @@ impl Host {
     async fn unload_module(&self, module: String) -> bool {
         match self.find(&module) {
             Some(module) => self.end(module.name).await,
-            None => self.guests.loaded().await.contains(&module) && self.ask_guest("unloadModule", &module).await == Some(true),
+            None => self.loaded_guests().await.contains(&module) && self.ask_guest("unloadModule", &module).await == Some(true),
         }
     }
 
     #[zbus(name = "loadedModules")]
     async fn loaded_modules(&self) -> Vec<String> {
         let mut all: Vec<_> = self.running().keys().map(|n| (*n).to_owned()).collect();
-        all.extend(self.guests.loaded().await);
+        all.extend(self.loaded_guests().await);
         all.sort();
         all
     }
@@ -294,5 +336,5 @@ impl Host {
     }
 
     #[zbus(name = "quit")]
-    fn quit(&self) { process::exit(0) }
+    fn quit(&self) { service::quit() }
 }
