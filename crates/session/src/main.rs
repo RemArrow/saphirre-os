@@ -9,6 +9,7 @@ mod console;
 mod defaults;
 mod desktop;
 mod environment;
+mod login;
 mod mode;
 mod switch;
 
@@ -34,6 +35,7 @@ saphirre-session: the desktop and console mode
 Used by the login screen:
   desktop          start the desktop
   console          start console mode (Steam on the whole screen)
+  login            start the login screen itself
 
 Used by the desktop:
   compositor       start the compositor, and start it again if it crashes
@@ -61,6 +63,11 @@ fn main() -> Result<()> {
     match args[..] {
         ["desktop"] => session(Mode::Desktop),
         ["console"] => session(Mode::Console),
+        ["login"] => {
+            let (quit, asked) = async_channel::bounded(1);
+            on_signals(move || _ = quit.try_send(()))?;
+            login::run(&asked)
+        }
         ["switch", to] => match Mode::from_name(to) {
             Some(mode) => switch::request(mode),
             None => bail!("switch to what? Either 'desktop' or 'console'"),
@@ -92,7 +99,8 @@ fn session(first: Mode) -> Result<()> {
     let (tx, events) = channel();
     // Without the socket there is no changing over, but there is still a session.
     let _socket = switch::listen(tx.clone()).inspect_err(|e| eprintln!("saphirre-session: {e:#}")).ok();
-    listen_for_signals(tx.clone())?;
+    let quit = tx.clone();
+    on_signals(move || _ = quit.send(News::Quit))?;
     let (mut mode, mut short) = (first, 0);
     loop {
         let from = Instant::now();
@@ -247,12 +255,13 @@ fn watch(mode: Mode, program: &Program, events: &Receiver<News>) -> Result<(Opti
     Ok((wish.map(|(m, _)| m), quit.is_some()))
 }
 
-fn listen_for_signals(tx: Sender<News>) -> Result<()> {
+/// Whoever has started us wants us to end.
+fn on_signals(mut then: impl FnMut() + Send + 'static) -> Result<()> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])?;
     thread::spawn(move || {
         for _ in signals.forever() {
-            let _ = tx.send(News::Quit);
+            then();
         }
     });
     Ok(())

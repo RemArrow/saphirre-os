@@ -4,6 +4,7 @@
 //! Our start of the desktop next to KDE's `startplasma-wayland`. systemd is made up. Only for tests/services/compare.sh,
 //! which sets everything up.
 mod compositor;
+mod login;
 
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::{Random, World};
@@ -45,6 +46,15 @@ pub struct Systemd {
 
 impl Systemd {
     fn call(&self, what: impl Into<String>) { self.state.lock().expect("state").calls.push(what.into()); }
+
+    /// Says so a moment later.
+    fn done(&self, to: SignalEmitter<'_>, unit: String) {
+        let (result, to) = (self.state.lock().expect("state").result.clone(), to.to_owned());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            zbus::block_on(Self::job_removed(&to, 7, ObjectPath::from_static_str_unchecked(JOB), unit, result))
+        });
+    }
 
     fn list(&self, name: &str, mut all: Vec<String>) {
         all.sort();
@@ -119,14 +129,19 @@ impl Systemd {
                 me.call("the end");
                 let _ = me.others.release_name("org.kde.Shutdown");
             });
+        } else if unit == login::SCREEN {
+            self.done(to, unit);
         }
         ObjectPath::from_static_str_unchecked(JOB).into()
     }
 
-    fn stop_unit(&self, unit: &str, mode: &str) -> OwnedObjectPath {
+    fn stop_unit(&self, #[zbus(signal_emitter)] to: SignalEmitter<'_>, unit: String, mode: &str) -> OwnedObjectPath {
         self.call(format!("StopUnit {unit} {mode}"));
+        self.done(to, unit);
         ObjectPath::from_static_str_unchecked(JOB).into()
     }
+
+    fn get_unit(&self, _unit: &str) -> OwnedObjectPath { ObjectPath::from_static_str_unchecked(login::UNIT).into() }
 
     #[zbus(signal)]
     async fn job_removed(to: &SignalEmitter<'_>, id: u32, job: ObjectPath<'_>, unit: String, result: String) -> zbus::Result<()>;
@@ -190,7 +205,14 @@ fn run(program: &str, result: &str, prepare: &dyn Fn(&mut World) -> Result<()>) 
     let _locale = connection::Builder::address(&*world.system.address)?.serve_at("/org/freedesktop/locale1", Locale)?.name("org.freedesktop.locale1")?.build()?;
     let start = Instant::now();
     let mut child = world.command(program).stdin(Stdio::null()).stderr(fs::File::create(world.folder.join("log"))?).spawn()?;
+    let mut is_asked = false;
     while child.try_wait()?.is_none() {
+        // Nobody logs in. The login screen only ends when it's told to.
+        if !is_asked && state.lock().expect("state").calls.iter().any(|c| c.contains(login::SCREEN)) {
+            is_asked = true;
+            thread::sleep(Duration::from_millis(300));
+            rustix::process::kill_process(rustix::process::Pid::from_child(&child), rustix::process::Signal::TERM)?;
+        }
         if start.elapsed() > Duration::from_secs(20) {
             child.kill()?;
             anyhow::bail!("{program} doesn't end: {:?} {}", state.lock().expect("state").calls, world.read("log").unwrap_or_default());
@@ -215,29 +237,38 @@ fn run(program: &str, result: &str, prepare: &dyn Fn(&mut World) -> Result<()>) 
 }
 
 /// What isn't the same
-#[derive(Default)]
-struct Differences(Vec<String>);
+struct Differences {
+    programs: [&'static str; 2],
+    all: Vec<String>,
+}
+
+impl Default for Differences {
+    fn default() -> Self { Self { programs: PROGRAMS, all: Vec::new() } }
+}
 
 impl Differences {
     fn same(&mut self, name: &str, prepare: &(dyn Fn(&mut World) -> Result<()> + Sync)) -> Option<Outcome> {
-        same(name, prepare).inspect_err(|e| self.0.push(format!("{e:#}"))).ok()
+        same(self.programs, name, prepare).inspect_err(|e| self.all.push(format!("{e:#}"))).ok()
     }
 
     fn end(self) -> Result<()> {
-        ensure!(self.0.is_empty(), "{}", self.0.join("\n\n"));
+        ensure!(self.all.is_empty(), "{}", self.all.join("\n\n"));
         Ok(())
     }
 }
 
-fn same(name: &str, prepare: &(dyn Fn(&mut World) -> Result<()> + Sync)) -> Result<Outcome> {
-    let [a, b] = thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || run(p, "done", prepare))).map(|t| t.join().expect("a run")));
+fn same(programs: [&str; 2], name: &str, prepare: &(dyn Fn(&mut World) -> Result<()> + Sync)) -> Result<Outcome> {
+    let [a, b] = thread::scope(|s| programs.map(|p| s.spawn(move || run(p, "done", prepare))).map(|t| t.join().expect("a run")));
     let ((kde, _, slow), (ours, _, fast)) = (a.context("KDE's")?, b.context("ours")?);
     let differ = |what: &str, a: BTreeSet<String>, b: BTreeSet<String>| {
         let lines: Vec<_> = a.symmetric_difference(&b).map(|l| format!("{} {l}", if a.contains(l) { "KDE:" } else { "ours:" })).collect();
         ensure!(lines.is_empty(), "{name}: {what}:\n{}", lines.join("\n"));
         Ok(())
     };
-    ensure!(kde.calls.first() == ours.calls.first() && kde.calls.iter().collect::<BTreeSet<_>>() == ours.calls.iter().collect::<BTreeSet<_>>(), "{name}: {:#?} {:#?}", kde.calls, ours.calls);
+    // KDE's login screen has no second chance after a few crashes.
+    let calls = |o: &Outcome| -> Vec<String> { o.calls.iter().filter(|c| programs == PROGRAMS || *c != "ResetFailed").cloned().collect() };
+    let (theirs, own) = (calls(&kde), calls(&ours));
+    ensure!(theirs.first() == own.first() && theirs.iter().collect::<BTreeSet<_>>() == own.iter().collect::<BTreeSet<_>>(), "{name}: {theirs:#?} {own:#?}");
     for list in kde.lists.keys().chain(ours.lists.keys()).collect::<BTreeSet<_>>() {
         let all = |o: &Outcome| o.lists.get(list).cloned().unwrap_or_default().into_iter().collect();
         differ(list, all(&kde), all(&ours))?;

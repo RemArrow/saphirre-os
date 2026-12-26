@@ -37,7 +37,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const START: Duration = Duration::from_secs(1);
 
 /// systemd's answer, or nothing if it isn't there
-async fn systemd(bus: &Connection, method: &str, what: &(impl zbus::export::serde::Serialize + zbus::zvariant::DynamicType)) -> Option<Message> {
+pub async fn systemd(bus: &Connection, method: &str, what: &(impl zbus::export::serde::Serialize + zbus::zvariant::DynamicType)) -> Option<Message> {
     service::ask(bus, SYSTEMD, method, what).await.inspect_err(|e| eprintln!("saphirre-session: systemd doesn't {method}: {e}")).ok()
 }
 
@@ -48,11 +48,8 @@ async fn theirs(bus: &Connection) -> BTreeMap<String, String> {
     bus::list::<String>(&all, "Environment").iter().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
-/// All that programs of the desktop need to know
-async fn prepare() -> Result<Environment> {
-    let mut all = Environment::now();
-    fs::create_dir_all(Places::new(&all).config)?;
-    // The keyboard of the login screen and the console
+/// The keyboard of the console, if nobody has chosen another one
+pub async fn add_keyboard(all: &mut Environment) {
     let [service, path, interface] = LOCALE;
     let locale = async {
         let system = service::system().await?;
@@ -66,6 +63,13 @@ async fn prepare() -> Result<Environment> {
         Ok(locale) => KEYBOARD.iter().map(|(name, key)| (name, bus::text(&locale, key))).filter(|(_, v)| !v.is_empty()).for_each(|(name, v)| all.set(name, v)),
         Err(e) => eprintln!("saphirre-session: the keyboard of the system is unknown: {e:#}"),
     }
+}
+
+/// All that programs of the desktop need to know
+async fn prepare() -> Result<Environment> {
+    let mut all = Environment::now();
+    fs::create_dir_all(Places::new(&all).config)?;
+    add_keyboard(&mut all).await;
     all.run_scripts().unwrap_or_else(|e| eprintln!("saphirre-session: {e:#}"));
     all.add_desktop();
     let places = Places::new(&all);
@@ -111,35 +115,52 @@ pub async fn tell(bus: &Connection, all: &Environment) -> Result<()> {
     Ok(())
 }
 
+/// The same for a new session. Variables of an earlier one can still be there. Says which there were.
+pub async fn give(bus: &Connection, all: &Environment) -> Result<BTreeMap<String, String>> {
+    let before = theirs(bus).await;
+    let old: Vec<_> = before.keys().filter(|name| is_of_session(name) && !all.0.contains_key(*name)).collect();
+    systemd(bus, "UnsetEnvironment", &old).await;
+    tell(bus, all).await?;
+    Ok(before)
+}
+
+/// Asks systemd to start something, and gives what to wait for until it has started.
+pub async fn begin<'a>(bus: &'a Connection, unit: &'static str) -> Result<impl Future<Output = Result<()>> + 'a> {
+    systemd(bus, "Subscribe", &()).await;
+    let rule = MatchRule::builder().msg_type(Type::Signal).interface(SYSTEMD[2])?.member("JobRemoved")?.build();
+    let mut done = service::listen(bus, rule).await?;
+    let job: OwnedObjectPath = service::ask(bus, SYSTEMD, "StartUnit", &(unit, "fail")).await?.body().deserialize()?;
+    Ok(async move {
+        loop {
+            let message = done.next().await.context("no bus")??;
+            let (_, which, _, result): (u32, OwnedObjectPath, String, String) = message.body().deserialize()?;
+            if which == job {
+                return if result == "done" { Ok(()) } else { bail!("{unit} doesn't start: {result}") };
+            }
+        }
+    })
+}
+
 /// Starts everything. Fails if the compositor doesn't start.
 async fn start(bus: &Connection) -> Result<()> {
     // Whatever has crashed too often in an earlier session has another chance.
     systemd(bus, "ResetFailed", &()).await;
     // It looks for programs that start with the session.
     systemd(bus, "Reload", &()).await;
-    systemd(bus, "Subscribe", &()).await;
-    let rule = MatchRule::builder().msg_type(Type::Signal).interface(SYSTEMD[2])?.member("JobRemoved")?.build();
-    let mut done = service::listen(bus, rule).await?;
-    let job: OwnedObjectPath = service::ask(bus, SYSTEMD, "StartUnit", &(DESKTOP, "fail")).await?.body().deserialize()?;
+    let started = begin(bus, DESKTOP).await?;
     let splash = Config::open("ksplashrc");
     if splash.get("KSplash", "Engine", "KSplashQML".to_owned()) == "KSplashQML" {
         // The bus keeps this until the splash screen is there. It counts to six before it ends, and this is one of them.
         service::tell(bus, SPLASH, "setStage", &"startPlasma").await?;
         systemd(bus, "StartUnit", &("plasma-ksplash.service", "fail")).await;
     }
-    loop {
-        let message = done.next().await.context("no bus")??;
-        let (_, which, _, result): (u32, OwnedObjectPath, String, String) = message.body().deserialize()?;
-        if which == job {
-            return if result == "done" { Ok(()) } else { bail!("the desktop doesn't start: {result}") };
-        }
-    }
+    started.await
 }
 
 /// If the compositor can't start, systemd stops everything that needs it.
-async fn is_over(bus: &Connection) -> bool {
+pub async fn is_over(bus: &Connection, unit: &str) -> bool {
     let state = async {
-        let unit: OwnedObjectPath = service::ask(bus, SYSTEMD, "GetUnit", &DESKTOP).await?.body().deserialize()?;
+        let unit: OwnedObjectPath = service::ask(bus, SYSTEMD, "GetUnit", &unit).await?.body().deserialize()?;
         bus::properties(bus, SYSTEMD[0], &unit, "org.freedesktop.systemd1.Unit").await
     };
     state.await.is_ok_and(|all| matches!(&*bus::text(&all, "ActiveState"), "inactive" | "failed"))
@@ -166,7 +187,7 @@ async fn wait(bus: &Connection, [compositor, end]: &mut [Owners; 2]) -> Result<(
         };
         if change.or(late).await?.is_some() {
             has_begun = true;
-        } else if is_over(bus).await {
+        } else if is_over(bus, DESKTOP).await {
             bail!("the compositor doesn't start");
         }
     }
@@ -201,10 +222,7 @@ pub fn run(quit: &Receiver<()>) -> Result<()> {
         let bus = service::own_session().await?;
         service::drive(&bus, async {
             let all = prepare().await?;
-            let before = theirs(&bus).await;
-            let old: Vec<_> = before.keys().filter(|name| is_of_session(name) && !all.0.contains_key(*name)).collect();
-            systemd(&bus, "UnsetEnvironment", &old).await;
-            tell(&bus, &all).await?;
+            let before = give(&bus, &all).await?;
             let mut changes = [service::owners(&bus, &[(0, ALIVE[0])]).await?, service::owners(&bus, &[(0, ALIVE[1])]).await?];
             let asked = async {
                 let _ = quit.recv().await;

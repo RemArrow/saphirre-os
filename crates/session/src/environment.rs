@@ -76,6 +76,19 @@ impl Environment {
             ("_JAVA_AWT_WM_NONREPARENTING", "1"),
         ];
         all.iter().for_each(|(name, value)| self.set(name, *value));
+        self.add_defaults();
+    }
+
+    /// The login screen isn't a whole desktop, so Qt has to be told whose settings and look it uses.
+    pub fn add_login_screen(&mut self) {
+        for (name, value) in [("QT_WAYLAND_RECONNECT", "1"), ("QT_AUTO_SCREEN_SCALE_FACTOR", "0"), ("QT_QPA_PLATFORMTHEME", "kde"), ("KDE_APPLICATIONS_AS_SCOPE", "1")] {
+            self.set(name, value);
+        }
+        self.add_defaults();
+    }
+
+    /// What the global theme wants comes before the settings of the system.
+    fn add_defaults(&mut self) {
         let places = Places::new(self);
         self.set("XDG_CONFIG_DIRS", format!("{}:{}", places.defaults().display(), self.get("XDG_CONFIG_DIRS").unwrap_or("/etc/xdg")));
     }
