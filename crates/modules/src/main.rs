@@ -5,6 +5,7 @@
 //! packages/saphirre-services/system.kdeglobals says which.
 mod accent;
 mod automount;
+mod bluetooth;
 mod buttons;
 mod desktop;
 mod disks;
@@ -21,10 +22,13 @@ mod media;
 mod memory;
 mod menus;
 mod names;
+mod places;
 mod plugs;
 mod printers;
 mod proxy;
+mod radio;
 mod reader;
+mod received;
 mod screens;
 mod search;
 mod session;
@@ -39,7 +43,8 @@ mod volume;
 mod zone;
 
 use anyhow::{Context, Result, bail, ensure};
-use futures_lite::StreamExt;
+use async_signal::{Signal, Signals};
+use futures_lite::{StreamExt, future};
 use host::{Host, Module};
 use saphirre_kde::service;
 use std::process::{Command, Stdio};
@@ -60,6 +65,7 @@ const MODULES: &[Module] = &[
     module!("appmenu", menus::run, ready).strict(),
     module!("audioshortcutsservice", volume::run, ready),
     module!("baloosearchmodule", search::run).strict(),
+    module!("bluedevil", bluetooth::run, ready).strict(),
     module!("desktopnotifier", desktop::run, ready).waiting(),
     module!("device_automounter", automount::run).strict(),
     module!("devicenotifications", plugs::run, ready),
@@ -111,16 +117,27 @@ async fn work(bus: Connection, is_alone: bool) -> Result<()> {
         }
         begin(&bus, "the list of programs", fresh::run(bus.clone()));
     }
+    // Some remember something at the end.
+    let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
     host.look().await;
     if is_alone {
         ensure!(service::register(&bus, DAEMON).await?, "KDE's daemon is running");
     }
-    while let Some(name) = lost.next().await {
-        if name.args().is_ok_and(|a| a.name() == DAEMON) {
-            bail!("somebody else looks after the modules now");
+    let lost = async {
+        while let Some(name) = lost.next().await {
+            if name.args().is_ok_and(|a| a.name() == DAEMON) {
+                bail!("somebody else looks after the modules now");
+            }
         }
-    }
-    bail!("the bus is gone")
+        bail!("the bus is gone")
+    };
+    let over = async {
+        signals.next().await;
+        Ok(())
+    };
+    let result = future::or(lost, over).await;
+    host.end_all().await;
+    result
 }
 
 /// With `--alone` in place of KDE's kded6. Without it, only what that leaves out runs.

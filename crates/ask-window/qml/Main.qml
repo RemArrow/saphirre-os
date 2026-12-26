@@ -13,8 +13,12 @@ Kirigami.AbstractApplicationWindow {
     readonly property var ask: JSON.parse(Talk.ask)
     readonly property int fitting: column.implicitHeight + 2 * column.anchors.margins
 
+    readonly property bool fits: !ask.pattern || (password.text.length > 0 && password.acceptableInput)
+
     function accept() {
-        Talk.reply(password.text, keep.visible && keep.checked)
+        if (fits) {
+            Talk.reply(password.text, keep.visible && keep.checked)
+        }
     }
 
     title: ask.title
@@ -100,6 +104,10 @@ Kirigami.AbstractApplicationWindow {
                         Accessible.name: root.ask.label
                         focus: true
                         text: root.ask.password
+                        showPassword: root.ask.open
+                        validator: RegularExpressionValidator {
+                            regularExpression: new RegExp(root.ask.pattern || "[^]*")
+                        }
                         onAccepted: root.accept()
                     }
                 }
@@ -115,9 +123,12 @@ Kirigami.AbstractApplicationWindow {
         }
 
         QQC2.DialogButtonBox {
+            id: buttons
+
             Layout.fillWidth: true
             padding: 0
             standardButtons: QQC2.DialogButtonBox.Ok | QQC2.DialogButtonBox.Cancel
+            Component.onCompleted: standardButton(QQC2.DialogButtonBox.Ok).enabled = Qt.binding(() => root.fits)
             onAccepted: root.accept()
             onRejected: Talk.cancel()
         }

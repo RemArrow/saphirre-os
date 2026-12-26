@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Objects of other services, with their properties.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_io::Timer;
 use futures_lite::{StreamExt, future, stream};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use zbus::fdo::DBusProxy;
+use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream, message};
+use zbus::names::{BusName, OwnedUniqueName};
+use zbus::{Connection, MatchRule, Message, MessageStream, message};
 
 pub type Properties = BTreeMap<String, OwnedValue>;
 /// By path and interface.
@@ -82,5 +84,108 @@ impl Changes {
         }
         Timer::after(Duration::from_millis(100)).await;
         while let Some(Some(())) = future::poll_once(self.0.next()).await {}
+    }
+}
+
+#[derive(Default)]
+pub struct Known {
+    /// Whether the service runs, and has said what it has
+    pub is_there: bool,
+    pub objects: Objects,
+}
+
+/// All objects of a service, which we follow without asking again.
+pub struct Tree {
+    bus: Connection,
+    service: &'static str,
+    root: &'static str,
+    /// How long it takes from its name to its objects
+    pause: Duration,
+    owner: Option<OwnedUniqueName>,
+    is_new: bool,
+    owners: NameOwnerChangedStream,
+    signals: stream::Boxed<zbus::Result<Message>>,
+    known: Arc<Mutex<Known>>,
+}
+
+/// So many messages can come while we wait for the first answer.
+const MANY: usize = 4096;
+
+impl Tree {
+    /// Knows nothing before the first `next`.
+    pub async fn new(bus: &Connection, service: &'static str, root: &'static str, pause: Duration) -> Result<Self> {
+        let rule = || MatchRule::builder().msg_type(message::Type::Signal).sender(service);
+        let daemon = DBusProxy::new(bus).await?;
+        let owners = daemon.receive_name_owner_changed_with_args(&[(0, service)]).await?;
+        let objects = MessageStream::for_match_rule(rule()?.path(root)?.interface("org.freedesktop.DBus.ObjectManager")?.build(), bus, Some(MANY)).await?;
+        let properties = rule()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
+        let signals = stream::or(objects, MessageStream::for_match_rule(properties, bus, Some(MANY)).await?).boxed();
+        let owner = daemon.get_name_owner(BusName::try_from(service)?).await.ok();
+        Ok(Self { bus: bus.clone(), service, root, pause, owner, is_new: true, owners, signals, known: Arc::default() })
+    }
+
+    pub fn known(&self) -> Arc<Mutex<Known>> { self.known.clone() }
+
+    fn change(&self) -> MutexGuard<'_, Known> { self.known.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    /// Waits until something is different. Whoever stops waiting doesn't miss anything.
+    pub async fn next(&mut self) -> Result<()> {
+        loop {
+            if self.is_new {
+                let new = if self.owner.is_some() {
+                    Timer::after(self.pause).await;
+                    let objects = objects(&self.bus, self.service, self.root).await;
+                    objects.inspect_err(|e| eprintln!("{} doesn't say what it has: {e:#}", self.service)).map_or_else(|_| Known::default(), |objects| Known { is_there: true, objects })
+                } else {
+                    Known::default()
+                };
+                self.is_new = false;
+                *self.change() = new;
+                return Ok(());
+            }
+            let owner = async { self.owners.next().await.map(Ok) };
+            let signal = async { self.signals.next().await.map(Err) };
+            match future::or(owner, signal).await.context("the bus is gone")? {
+                Ok(change) => {
+                    self.owner = change.args()?.new_owner().as_ref().map(|o| o.to_owned().into());
+                    self.is_new = true;
+                }
+                Err(message) => {
+                    let message = message?;
+                    let is_ours = message.header().sender().is_some_and(|s| self.owner.as_ref().is_some_and(|o| o == s));
+                    if is_ours && self.apply(&message).unwrap_or(false) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether that made a difference
+    fn apply(&self, message: &Message) -> Result<bool> {
+        let (header, body) = (message.header(), message.body());
+        let mut known = self.change();
+        match header.member().map_or("", |m| m.as_str()) {
+            "PropertiesChanged" => {
+                let (interface, new, gone): (String, Properties, Vec<String>) = body.deserialize()?;
+                let Some(all) = header.path().and_then(|p| known.objects.get_mut(p.as_str())?.get_mut(&interface)) else { return Ok(false) };
+                all.retain(|k, _| !gone.contains(k));
+                all.extend(new);
+            }
+            "InterfacesAdded" => {
+                let (path, interfaces): (OwnedObjectPath, BTreeMap<String, Properties>) = body.deserialize()?;
+                known.objects.entry(path.as_str().into()).or_default().extend(interfaces);
+            }
+            "InterfacesRemoved" => {
+                let (path, interfaces): (OwnedObjectPath, Vec<String>) = body.deserialize()?;
+                let Some(object) = known.objects.get_mut(path.as_str()) else { return Ok(false) };
+                object.retain(|k, _| !interfaces.contains(k));
+                if object.is_empty() {
+                    known.objects.remove(path.as_str());
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 }

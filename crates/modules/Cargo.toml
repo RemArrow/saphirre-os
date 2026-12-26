@@ -10,6 +10,7 @@ description = "Small things that the desktop needs in the background, in place o
 anyhow.workspace = true
 async-channel = "2"
 async-io.workspace = true
+async-signal = "0.2"
 bitflags = "2"
 blocking.workspace = true
 enumflags2 = "0.7"

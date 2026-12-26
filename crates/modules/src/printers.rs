@@ -290,8 +290,8 @@ async fn listen(bus: &Connection, system: &Connection) -> Result<()> {
 
 pub async fn run(bus: Connection) -> Result<()> {
     let system = service::system().await?;
-    let _fresh = Offer::new(&system, "/com/redhat/NewPrinterNotification", Fresh(bus.clone())).await?;
     service::drive(&system, async {
+        let _fresh = Offer::new(&system, "/com/redhat/NewPrinterNotification", Fresh(bus.clone())).await?;
         // Somebody else on this computer may have the name, and then we get it afterwards. Without system-config-printer,
         // nobody may have it.
         let _ = system.request_name_with_flags("com.redhat.NewPrinterNotification", BitFlags::empty()).await;

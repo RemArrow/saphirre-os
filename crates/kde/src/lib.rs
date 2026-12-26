@@ -15,6 +15,7 @@ pub mod menu;
 pub mod mime;
 pub mod notify;
 pub mod plural;
+pub mod progress;
 pub mod qt;
 pub mod service;
 pub mod sound;

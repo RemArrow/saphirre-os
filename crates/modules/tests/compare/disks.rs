@@ -27,10 +27,10 @@ const DAEMON: &str = "org.kde.kded6";
 const SERVICE: &str = "org.freedesktop.UDisks2";
 const ROOT: &str = "/org/freedesktop/UDisks2";
 const FILE: &str = "kded_device_automounterrc";
-const OURS: &str = "/tmp/ours/modules --alone";
+pub const OURS: &str = "/tmp/ours/modules --alone";
 const COUNT: usize = 12;
 
-fn prepare() {
+pub fn prepare() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let flags = Command::new("pkg-config").args(["--cflags", "--libs", "Qt6Widgets"]).output().expect("pkg-config");

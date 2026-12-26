@@ -121,6 +121,20 @@ impl World {
         Ok((number("Private"), number("Rss:"), ticks * 10))
     }
 
+    /// The way that the end of a session ends it
+    pub fn quit(&mut self) -> Result<bool> {
+        let Some(child) = self.child.as_mut() else { return Ok(false) };
+        ensure!(Command::new("kill").arg(child.id().to_string()).status()?.success(), "it's gone");
+        for _ in 0..500 {
+            if child.try_wait()?.is_some() {
+                self.child = None;
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(false)
+    }
+
     pub fn running(&mut self) -> bool { self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) }
 
     /// How it ended and what it said.

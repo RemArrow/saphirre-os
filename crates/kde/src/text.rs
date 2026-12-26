@@ -157,6 +157,9 @@ pub fn number(n: i64, group: &str) -> String {
     text
 }
 
+/// What comes from somebody else must not look like a part of our message.
+pub fn html(text: &str) -> String { text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
+
 /// Puts the first text where it says %1, and so on.
 pub fn fill(text: &str, with: &[&str]) -> String {
     let mut parts = text.split('%');

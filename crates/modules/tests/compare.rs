@@ -4,6 +4,8 @@
 //! Our modules and those in KDE's kded6. Only for tests/services/compare.sh, which sets everything up.
 #[path = "compare/accent.rs"]
 mod accent;
+#[path = "compare/bluetooth.rs"]
+mod bluetooth;
 #[path = "compare/disks.rs"]
 mod disks;
 #[path = "compare/donation.rs"]

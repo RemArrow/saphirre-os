@@ -23,6 +23,10 @@ pub struct Ask {
     pub label: String,
     /// What is in the field at first
     pub password: String,
+    /// Everybody may see it.
+    pub open: bool,
+    /// What can be in the field, as a regular expression. Without one, that is everything.
+    pub pattern: String,
     /// The text of the box for having it remembered, and whether it's ticked. Without a text there is none.
     pub keep: String,
     pub kept: bool,

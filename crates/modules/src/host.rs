@@ -107,6 +107,18 @@ impl Host {
         true
     }
 
+    /// Not for good if one of them hangs
+    pub async fn end_all(&self) {
+        let all: Vec<_> = self.running().iter().map(|(name, r)| (*name, r.over.clone())).collect();
+        self.running().values().for_each(|r| _ = r.stop.close());
+        let over = async {
+            for (_, over) in all {
+                let _ = over.recv().await;
+            }
+        };
+        future::or(over, async { _ = Timer::after(LIMIT).await }).await;
+    }
+
     /// Runs what the settings say, and waits until all of it can be called.
     pub async fn look(&self) {
         let mut all = Vec::new();

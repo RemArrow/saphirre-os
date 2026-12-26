@@ -11,6 +11,8 @@ mkdir -p "$WORK/preview/$name"
   D=/work/preview/$1 R=/work/preview/$1/root; shift; mkdir -p $D/{upper,work,root}
   mount -t overlay -o userxattr,lowerdir=/work/core,upperdir=$D/upper,workdir=$D/work overlay $R
   mount -t proc proc $R/proc; mount --rbind /sys $R/sys; mount --rbind /dev $R/dev
+  # Nothing in here may switch off the radios of this computer.
+  [[ ! -e $R/dev/rfkill ]] || mount --bind /dev/null $R/dev/rfkill
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   mkdir -p $R/src $R/work; mount --rbind /src $R/src; mount --rbind /work $R/work
   [[ -z "${TARGET:-}" ]] || mount --bind /work/$TARGET $R/work/target

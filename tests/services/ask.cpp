@@ -5,15 +5,49 @@
 #include <KPasswordDialog>
 #include <QApplication>
 #include <QCheckBox>
+#include <QDialog>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
 #include <QTimer>
+
+// The only other one asks for the PIN of a Bluetooth device.
+static bool answered(QDialog *dialog, const QString &home)
+{
+    const auto pin = dialog->findChild<QLineEdit *>(QStringLiteral("pin"));
+    if (!pin || !dialog->isVisible())
+        return false;
+    if (!dialog->property("seen").toBool()) {
+        dialog->setProperty("seen", true);
+        QFile asked(home + "/asked");
+        const QJsonObject all{{"title", dialog->windowTitle()}, {"text", dialog->findChild<QLabel *>(QStringLiteral("descLabel"))->text()}};
+        if (asked.open(QIODevice::Append))
+            asked.write(QJsonDocument(all).toJson(QJsonDocument::Compact) + '\n');
+        return true;
+    }
+    QFile say(home + "/say");
+    if (!say.open(QIODevice::ReadOnly))
+        return false;
+    const auto reply = QJsonDocument::fromJson(say.readAll()).object();
+    say.remove();
+    // As if somebody types it, so that it can refuse some of it.
+    pin->clear();
+    pin->insert(reply["password"].toString());
+    if (reply.isEmpty() || !pin->hasAcceptableInput())
+        dialog->reject();
+    else
+        dialog->accept();
+    return true;
+}
 
 static void look()
 {
     const QString home = qEnvironmentVariable("HOME");
     for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (auto dialog = qobject_cast<QDialog *>(w); dialog && answered(dialog, home))
+            return;
         auto dialog = qobject_cast<KPasswordDialog *>(w);
         if (!dialog || !dialog->isVisible())
             continue;

@@ -36,6 +36,7 @@ networkmanager
 wpa_supplicant
 wireless-regdb
 bluez
+bluez-obex
 bluez-utils
 pipewire
 pipewire-alsa

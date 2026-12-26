@@ -26,6 +26,8 @@ SIZE="${SIZE:-1600x900}" "$ROOT/tools/ns.sh" bash -euc '
   D=/work/preview/$name; R=$D/root; mkdir -p $D/{upper,work,root}
   mount -t overlay -o userxattr,lowerdir=$lower,upperdir=$D/upper,workdir=$D/work overlay $R
   mount -t proc proc $R/proc; mount --rbind /sys $R/sys; mount --rbind /dev $R/dev
+  # Nothing in here may switch off the radios of this computer.
+  [[ ! -e $R/dev/rfkill ]] || mount --bind /dev/null $R/dev/rfkill
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   mkdir -p $R/src; mount --rbind /src $R/src
   shopt -s nullglob; for i in /src/packages/*/install.sh; do bash "$i" $R; done

@@ -1518,6 +1518,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-io",
+ "async-signal",
  "bitflags",
  "blocking",
  "enumflags2",
