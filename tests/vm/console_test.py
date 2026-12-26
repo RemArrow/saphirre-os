@@ -94,10 +94,12 @@ def main():
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
         # The splash screen ends when everybody has said that they are ready, and otherwise only after half a minute.
-        times = vm.run(f"{session.replace('busctl', 'systemctl')} show plasma-ksplash.service -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic")
-        times = dict(line.split("=") for line in times.split())
-        splash = (int(times["ExecMainExitTimestampMonotonic"]) - int(times["ExecMainStartTimestampMonotonic"])) / 1e6
-        assert 0 < splash < 25, f"the splash screen was there for {splash} seconds: {times}"
+        # systemd forgets a unit's times soon after its end, but the journal has them.
+        lines = vm.run("LC_ALL=C journalctl -b --no-pager -o short-monotonic USER_UNIT=plasma-ksplash.service | grep -E ' (Starting|Finished) '").splitlines()
+        assert len(lines) == 2, f"the splash screen didn't start and end once: {lines}"
+        started, ended = (float(line.strip("[ ").split("]")[0]) for line in lines)
+        assert 0 < ended - started < 25, f"the splash screen was there for {ended - started} seconds: {lines}"
+        say(NAME, f"the splash screen was there for {ended - started:.1f} seconds")
         # The compositor tells our portal which windows there are, and KDE's portal only runs for a window of its own.
         windows = vm.run(f"{session} call org.freedesktop.impl.portal.desktop.saphirre /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Background GetAppState")
         assert windows.startswith("a{sv}"), windows
@@ -125,17 +127,18 @@ def main():
         # What each program of the session needs: its share of everything, and what only it has. In MB
         each = 'for p in $(pgrep -u %s); do echo "$(awk \'/^Pss:/{a=$2} /^Private_Dirty/{b=$2} END{printf "%%6.1f %%6.1f", a/1024, b/1024}\' /proc/$p/smaps_rollup) $(cat /proc/$p/comm)"; done 2>/dev/null | sort -rn' % USER
         (SHOTS / f"{NAME}-memory.txt").write_text(vm.run(each, 60, check=False) + "\n")
-        # Programs stay when the compositor crashes, and find the next one.
+        # Programs stay when the compositor crashes, and find the next one. The panel doesn't want to, and systemd starts it again.
         user("systemd-run --user --quiet --collect --unit=stays konsole")
         until("a window", "pgrep -x konsole >/dev/null && echo yes")
         time.sleep(3)
-        stay = vm.run("pgrep -x konsole; pgrep -x plasmashell")
+        stays, panel = vm.run("pgrep -x konsole"), vm.run("pgrep -x plasmashell")
         old = vm.run("pgrep -x kwin_wayland")
         vm.run(f"kill -s KILL {old}")
         until("the next compositor", f"p=$(pgrep -x kwin_wayland); [ -n \"$p\" ] && [ $p != {old} ] && echo yes")
+        until("the next panel", f"p=$(pgrep -x plasmashell); [ -n \"$p\" ] && [ $p != {panel} ] && echo yes")
         time.sleep(8)
         shot("2-after-a-crash")
-        assert vm.run("pgrep -x konsole; pgrep -x plasmashell") == stay, "programs are gone after a crash of the compositor"
+        assert vm.run("pgrep -x konsole", check=False) == stays, "programs are gone after a crash of the compositor"
         user("systemctl --user stop stays")
         say(NAME, "ok: the desktop survives a crash of the compositor")
         # What needs an administrator asks for the password, in a window that gets the keyboard. The first one is wrong.

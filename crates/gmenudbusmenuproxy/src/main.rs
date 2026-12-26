@@ -396,6 +396,8 @@ async fn work(bus: &Connection) -> Result<()> {
             gtk::set(on.get())?;
             let changed = async { Ok(owners.next().await.context("the session is over")?.args()?.new_owner().is_some()) };
             let there = if on.get() {
+                // Before the first menu, there is nothing to ask for, but everybody gets an answer.
+                bus.object_server();
                 bus.request_name(NAME).await?;
                 let all = Windows::default();
                 let there = future::or(changed, async { follow(bus, &desktop, &all, &count).await.map(|()| false) }).await?;

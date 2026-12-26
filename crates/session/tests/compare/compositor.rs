@@ -105,7 +105,13 @@ impl Session {
     fn has_name(&mut self) -> Result<Duration> {
         let bus = self.world.session.connect()?;
         let names = zbus::blocking::fdo::DBusProxy::new(&bus)?;
-        self.wait("no name", |_| Ok(names.name_has_owner(ALIVE.try_into()?)?))
+        let time = self.wait("no name", |_| Ok(names.name_has_owner(ALIVE.try_into()?)?))?;
+        // It can't do anything, but whoever asks gets an answer.
+        let start = Instant::now();
+        bus.call_method(Some(ALIVE), "/", Some("org.freedesktop.DBus.Peer"), "Ping", &())?;
+        ensure!(bus.call_method(Some(ALIVE), "/x", Some("org.example"), "Nothing", &()).is_err(), "it does something");
+        ensure!(start.elapsed() < Duration::from_secs(2), "it answers after {:?}", start.elapsed());
+        Ok(time)
     }
 
     fn ready(&mut self, times: usize) -> Result<Duration> { self.wait("no compositor", |s| Ok(s.world.read("home/ready").unwrap_or_default().len() == times)) }

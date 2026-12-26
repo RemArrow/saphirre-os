@@ -249,6 +249,8 @@ fn tell(all: &Environment) -> Result<()> {
         let bus = service::session().await?;
         service::drive(&bus, async {
             desktop::tell(&bus, all).await?;
+            // Nobody can ask us for anything, but everybody gets an answer.
+            bus.object_server();
             bus.request_name(NAME).await?;
             // The name goes away with us.
             std::future::pending().await
