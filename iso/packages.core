@@ -75,6 +75,8 @@ kwin
 plasma-workspace
 plasma-desktop
 plasma-login-manager
+# The wallet opens with the password of the login. Without this, it wants one of its own.
+kwallet-pam
 plasma-nm
 plasma-pa
 plasma-keyboard

@@ -77,6 +77,11 @@ def main():
             ("org.kde.ksmserver", "/KSMServer", "/usr/lib/saphirre/ksmserver"),
             ("org.kde.kaccess", "/", "/usr/lib/saphirre/kaccess"),
             ("org.kde.Shutdown", "/Shutdown", "/usr/lib/saphirre/shutdown"),  # started by this call
+            # The bus starts these four with this call, too.
+            ("org.kde.kpasswdserver6", "/modules/kpasswdserver", "/usr/lib/saphirre/kiod"),
+            ("org.kde.kssld6", "/modules/kssld", "/usr/lib/saphirre/kiod"),
+            ("org.kde.kioexecd6", "/modules/kioexecd", "/usr/lib/saphirre/kiod"),
+            ("org.kde.kmtpd5", "/modules/kmtpd", "/usr/lib/saphirre/guests"),
             ("org.kde.kded6", "/kded", "/usr/lib/saphirre/modules"),
             ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "/usr/lib/saphirre/modules"),
         ):
@@ -93,6 +98,11 @@ def main():
         tray = f"{session} status org.kde.StatusNotifierWatcher 2>/dev/null | sed -n 's/^PID=//p'"
         until("the tray after a crash", f"p=$({tray}); [ -n \"$p\" ] && [ $p != {old} ] && readlink /proc/$p/exe | grep -qx /usr/lib/saphirre/modules && echo yes")
         vm.run(f"{session} call org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.freedesktop.DBus.Peer Ping")
+        # The login has made a wallet and opened it. Nobody has to think of a password for it.
+        wallet = f"{session} call org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet"
+        assert vm.run(f"{wallet} networkWallet") == 's "kdewallet"', "no wallet"
+        locked = "org.freedesktop.secrets /org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked"
+        assert vm.run(f"{session} get-property {locked}") == "b false", "the wallet is locked"
         # What needs an administrator asks for the password, in a window that gets the keyboard. The first one is wrong.
         user("systemd-run --user --quiet --collect bash -c 'pkexec id -un > /tmp/asked 2>&1'")
         until("the window for the password", "pgrep -f ^/usr/lib/saphirre/polkit-window >/dev/null && echo yes")

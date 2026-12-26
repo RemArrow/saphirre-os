@@ -18,10 +18,15 @@ done
 mkdir -p "$dest/usr/lib/systemd/user/plasma-kded6.service.d"
 # Programs that start with the session look for the tray.
 printf '[Unit]\nBefore=xdg-desktop-autostart.target\n\n[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/modules\n' > "$dest/usr/lib/systemd/user/plasma-kded6.service.d/saphirre.conf"
-# The bus starts these two when somebody calls them. It looks in /usr/local/share before /usr/share, where KDE's are.
-install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
+# The bus starts these when somebody calls them. It looks in /usr/local/share before /usr/share, where KDE's are.
 mkdir -p "$dest/usr/local/share/dbus-1/services"
-printf '[D-BUS Service]\nName=org.kde.Shutdown\nExec=/usr/lib/saphirre/shutdown\n' > "$dest/usr/local/share/dbus-1/services/org.kde.Shutdown.service"
+on_bus() { printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/%s\n' "$1" "$2" > "$dest/usr/local/share/dbus-1/services/$1.service"; }
+install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
+on_bus org.kde.Shutdown shutdown
+# In place of kiod6. KDE's module for phones needs a library in C, so it stays.
+install -Dm755 "$programs/saphirre-kiod" "$dest/usr/lib/saphirre/kiod"
+for name in org.kde.{kpasswdserver6,kssld6,kioexecd6}; do on_bus "$name" kiod; done
+on_bus org.kde.kmtpd5 "guests --only kf6/kiod/kmtpd"
 printf '[D-BUS Service]\nName=org.kde.kded6\nExec=/usr/lib/saphirre/modules\nSystemdService=plasma-kded6.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.kded6.service"
 # The system's bus starts these, as root. One program for all of KDE's power helpers.
 install -Dm755 "$programs/saphirre-power-helper" "$dest/usr/lib/saphirre/power-helper"

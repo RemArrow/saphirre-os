@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: LGPL-2.0-only AND GPL-3.0-or-later
 
 // The part of KDE's kded6 that loads modules, for those that aren't ours. The arguments are the names of ours.
+// With "--only FOLDER/NAME" it is just that module, under the name that it wants on the bus. The bus starts it like that.
 #include "guests.h"
 #include <KAboutData>
 #include <KConfigGroup>
@@ -93,8 +94,13 @@ private:
         const QString name = module.pluginId();
         if (m_loaded.count(name))
             return true;
-        if (asked && !onDemand(module))
-            return false;
+        return (!asked || onDemand(module)) && begin(module);
+    }
+
+public:
+    bool begin(const KPluginMetaData &module)
+    {
+        const QString name = module.pluginId();
         auto factory = KPluginFactory::loadFactory(module);
         if (!factory) {
             std::fprintf(stderr, "%s doesn't work: %s\n", qPrintable(name), qPrintable(factory.errorText));
@@ -111,6 +117,7 @@ private:
         return true;
     }
 
+private:
     // What the settings say
     void look()
     {
@@ -134,26 +141,31 @@ private:
 
 std::int32_t run()
 {
-    // Whoever has started this ends it, too, and the modules may want to remember something. Unlike SIG_IGN, this isn't for
-    // the programs that they start.
-    for (int one : {SIGTERM, SIGINT, SIGHUP})
-        std::signal(one, [](int) {});
-    QCoreApplication::setAttribute(Qt::AA_DisableSessionManager);
-    static char name[] = "kded6";
-    static char *names[] = {name, nullptr};
-    int count = 1;
     QStringList ours;
     QFile arguments(QStringLiteral("/proc/self/cmdline"));
     if (arguments.open(QIODevice::ReadOnly)) {
         for (const QByteArray &one : arguments.readAll().split('\0').mid(1))
             ours << QString::fromUtf8(one);
     }
+    const bool isOnlyOne = ours.value(0) == QLatin1String("--only");
+    // Whoever has started this ends it, too, and the modules may want to remember something. Unlike SIG_IGN, this isn't for
+    // the programs that they start.
+    for (int one : {SIGTERM, SIGINT, SIGHUP}) {
+        if (!isOnlyOne)
+            std::signal(one, [](int) {});
+    }
+    QCoreApplication::setAttribute(Qt::AA_DisableSessionManager);
+    static char name[] = "kded6";
+    static char *names[] = {name, nullptr};
+    int count = 1;
     QApplication app(count, names);
     QApplication::setQuitOnLastWindowClosed(false);
     QCoreApplication::setQuitLockEnabled(false);
     KAboutData::setApplicationData(KAboutData(QStringLiteral("kded6"), QString(), QStringLiteral("6")));
     Guests guests(ours);
     QDBusConnection bus = QDBusConnection::sessionBus();
+    if (isOnlyOne)
+        return guests.begin(KPluginMetaData(ours.value(1))) ? QApplication::exec() : 1;
     if (!bus.registerVirtualObject(QStringLiteral("/guests"), &guests, QDBusConnection::SingleNode))
         return 1;
     std::printf("%s\n", qPrintable(bus.baseService()));

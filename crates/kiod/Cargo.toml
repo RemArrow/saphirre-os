@@ -1,0 +1,24 @@
+[package]
+name = "saphirre-kiod"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Passwords for network folders, exceptions for certificates and changed files from the network, in place of KDE's kiod6"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+async-signal = "0.2"
+event-listener.workspace = true
+futures-lite.workspace = true
+jiff.workspace = true
+md-5 = "0.10"
+saphirre-kde.workspace = true
+serde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+async-io.workspace = true
+saphirre-kde = { workspace = true, features = ["testing"] }
+serde_json.workspace = true

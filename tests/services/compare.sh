@@ -8,6 +8,7 @@ name="${1:?which service?}"; shift
 one_at_a_time light
 [[ -z "${QUICK:-}" ]] || export TARGET=target-quick
 [[ $name != polkit-agent ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-polkit-window
+[[ $name != kiod ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-guests
 [[ $name != modules ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-menu-window -p saphirre-guests
 # This builds the program, too.
 "$ROOT/tools/cargo.sh" test --release --offline --quiet --no-run -p "saphirre-$name" --test compare --features saphirre-kde/testing

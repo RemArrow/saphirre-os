@@ -130,3 +130,29 @@ Different on purpose:
 - A module that was stopped gives back its names on the bus and closes its connections. It can start again at once.
 - Settings are written by a thread of their own. KDE's stands still for as long as another program has the file.
 - Programs may still say which windows they have (`registerWindowId`). None of our modules needs that, and those of other packages don't hear of it.
+
+## In place of kiod6
+KDE's `kiod6` helps programs with files in the network. The bus starts it when somebody needs it. `crates/kiod` does the same under the same names:
+
+| Name | File | What it does |
+|---|---|---|
+| org.kde.kpasswdserver6 | `passwords.rs`, `cache.rs`, `address.rs` | asks for logins of servers, and remembers them for a while or in the wallet |
+| org.kde.kssld6 | `rules.rs` | exceptions for servers whose certificate isn't right |
+| org.kde.kioexecd6 | `uploads.rs` | brings a file back to its server when a program has changed the copy |
+
+The fourth module, for Android phones, needs a library in C and stays KDE's. `crates/guests` runs it for the bus.
+
+Different on purpose:
+- Only the program that has asked gets a password. KDE's sends it to everybody on the session's bus, twice.
+- Two questions about different servers can be open at once, also if one is still being answered. When the program that has asked ends, its question closes.
+- A wrong password gets one window, with the reason in it. KDE's asks first whether to ask again.
+- KDE's module for web pages and WebDAV first asks whether a password is known, also when the server has just refused the one that it got. Ours notices that and has the user asked again. With KDE's, a wrong password stays until the next login.
+- After somebody has typed in another user than the one in the address, KDE's never answers for that address any more. Ours does.
+- If a program wants the password of a certain user, that name stays in the window, and other logins in the wallet are there to pick. KDE's puts in the one that it knows.
+- Without a wallet, it uses the name that a new one gets, so the first password that somebody wants to have remembered isn't lost.
+- Text from a server is shown as text. Tags for bold print and the like are taken out, and nothing in it can become a link or a picture.
+- `addAuthInfo` only writes to the wallet what the user wanted to have saved.
+- Somebody who doesn't want to unlock the wallet is asked once. It's used again when it opens for another reason. KDE's leaves it alone until the next login. While the wallet waits for the user, everything else goes on.
+- It says that it has found a login only if it has. KDE's also says so if the wallet just knows other users of that server.
+- Its old functions with Qt's own data format are left out. KDE's library doesn't use them any more.
+- Uploads: a program that writes a new file in place of the old one counts, too. There is one question once it has finished writing. The older file on the server is replaced, because that is what the user has said yes to. At the end only copies go away that KDE's `kioexec` has made and that have nothing new in them.
