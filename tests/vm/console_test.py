@@ -77,12 +77,17 @@ def main():
             ("org.kde.ksmserver", "/KSMServer", "/usr/lib/saphirre/ksmserver"),
             ("org.kde.kaccess", "/", "/usr/lib/saphirre/kaccess"),
             ("org.kde.Shutdown", "/Shutdown", "/usr/lib/saphirre/shutdown"),  # started by this call
+            ("org.kde.kded6", "/kded", "/usr/lib/saphirre/modules"),
             ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "/usr/lib/saphirre/modules"),
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
-        # KDE's daemon waits for the tray's name. If ours ends unexpectedly, it has to get the name back.
+        loaded = vm.run(f"{session} call org.kde.kded6 /kded org.kde.kded6 loadedModules")
+        missing = [m for m in ("appmenu", "audioshortcutsservice", "bluedevil", "gtkconfig", "ktimezoned", "networkmanagement", "statusnotifierwatcher") if f'"{m}"' not in loaded]
+        assert not missing, f"{missing} don't run: {loaded}"
+        assert vm.run("pgrep -x kded6 || true") == "", "KDE's daemon runs, too"
+        # If it ends unexpectedly, it has to come back, and the tray with it.
         old = vm.run("pgrep -f ^/usr/lib/saphirre/modules")
         vm.run(f"kill -s KILL {old}")
         tray = f"{session} status org.kde.StatusNotifierWatcher 2>/dev/null | sed -n 's/^PID=//p'"

@@ -9,7 +9,7 @@ import os, socket, struct, sys, time
 
 BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 KEYS = {"esc": 1, "backspace": 14, "tab": 15, "enter": 28, "ctrl": 29, "shift": 42, "alt": 56, "space": 57, "f10": 68, "home": 102,
-        "up": 103, "pageup": 104, "left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109, "delete": 111, "meta": 125, "menu": 127}
+        "up": 103, "pageup": 104, "left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109, "delete": 111, "mute": 113, "volumedown": 114, "volumeup": 115, "meta": 125, "menu": 127}
 for row, first in (("1234567890-=", 2), ("qwertyuiop[]", 16), ("asdfghjkl;'`", 30), ("\\zxcvbnm,./", 43)):
     KEYS.update({c: first + i for i, c in enumerate(row)})
 SHIFTED = dict(zip('!@#$%^&*()_+{}:"~|<>?', "1234567890-=[];'`\\,./"))

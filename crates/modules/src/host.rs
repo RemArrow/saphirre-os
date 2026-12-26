@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: LGPL-2.0-only AND GPL-3.0-or-later
 
 //! The list of modules. Each can be started and stopped by itself: System Settings does that.
-use anyhow::Result;
+use crate::gate::{self, Open};
+use crate::guests::{self, Guests};
+use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::future::{self, Boxed};
@@ -12,7 +14,7 @@ use std::collections::BTreeMap;
 use std::process;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use zbus::{Connection, interface};
+use zbus::{Connection, Message, interface};
 
 /// kded6 still calls its file so.
 const FILE: &str = "kded5rc";
@@ -39,6 +41,8 @@ impl Module {
 }
 
 struct Running {
+    /// Closes when others can call it.
+    ready: Receiver<()>,
     /// Dropping it stops the module.
     stop: Sender<()>,
     over: Receiver<()>,
@@ -48,15 +52,17 @@ struct Running {
 pub struct Host {
     bus: Connection,
     modules: &'static [Module],
-    /// We are here in place of KDE's daemon. Otherwise we only run what it leaves out.
-    is_alone: bool,
+    /// Those that can be called. `calls` for others wait until they can.
+    open: Open,
+    /// Not ours
+    guests: Guests,
     running: Arc<Mutex<BTreeMap<&'static str, Running>>>,
 }
 
 fn group(name: &str) -> String { format!("Module-{name}") }
 
 impl Host {
-    pub fn new(bus: Connection, modules: &'static [Module], is_alone: bool) -> Self { Self { bus, modules, is_alone, running: Arc::default() } }
+    pub fn new(bus: Connection, modules: &'static [Module], open: Open, guests: Guests) -> Self { Self { bus, modules, open, guests, running: Arc::default() } }
 
     fn running(&self) -> MutexGuard<'_, BTreeMap<&'static str, Running>> {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
@@ -67,21 +73,16 @@ impl Host {
 
     fn find(&self, name: &str) -> Option<&'static Module> { self.modules.iter().find(|m| m.name == name) }
 
-    fn is_wanted(&self, module: &Module) -> bool {
-        let autoload = |other| Config::open(FILE).get(&group(module.name), "autoload", other);
-        if self.is_alone { autoload(module.autoload) } else { !autoload(true) }
-    }
-
     /// One that fails doesn't take the others with it. What comes back closes when the module can be called.
     fn begin(&self, module: &'static Module) -> Receiver<()> {
-        let (ready, is_ready) = async_channel::bounded(1);
         let mut running = self.running();
-        if running.contains_key(module.name) {
-            return is_ready;
+        if let Some(it) = running.get(module.name) {
+            return it.ready.clone();
         }
+        let (ready, is_ready) = async_channel::bounded(1);
         let ((stop, stopped), (end, over)) = (async_channel::bounded::<()>(1), async_channel::bounded(1));
-        running.insert(module.name, Running { stop, over });
-        let bus = self.bus.clone();
+        running.insert(module.name, Running { ready: is_ready.clone(), stop, over });
+        let (bus, open) = (self.bus.clone(), self.open.clone());
         self.bus.executor().spawn(async move {
             let work = async {
                 (module.run)(bus, ready).await?;
@@ -95,9 +96,51 @@ impl Host {
             if let Err::<(), anyhow::Error>(e) = future::or(work, stopped).await {
                 eprintln!("{} doesn't work: {e:#}", module.name);
             }
+            open.set(module.name, false);
             drop::<Sender<()>>(end);
         }, module.name).detach();
         is_ready
+    }
+
+    /// Whether others can call it, sooner or later.
+    async fn opens(&self, module: &'static Module, ready: &Receiver<()>) -> bool {
+        let is_ready = is_ready(ready).await;
+        if !is_ready {
+            eprintln!("{} takes very long to start", module.name);
+        }
+        let running = self.running();
+        let is_there = is_ready && running.contains_key(module.name);
+        if is_there {
+            self.open.set(module.name, true);
+        }
+        is_there
+    }
+
+    /// Calls for modules that can't be called yet. Like KDE's daemon, this starts those that programs may start.
+    pub async fn answer(self, calls: Receiver<Message>) {
+        while let Ok(call) = calls.recv().await {
+            let me = self.clone();
+            crate::begin(&self.bus, "a call for a module", async move { me.answer_one(&call).await });
+        }
+    }
+
+    async fn answer_one(&self, call: &Message) -> Result<()> {
+        let header = call.header();
+        let path = header.path().context("no path")?;
+        let name = gate::module(path).context("no module")?;
+        let place = if let Some(module) = self.find(name) {
+            let is_there = (module.on_demand || self.running().contains_key(module.name)) && self.opens(module, &self.begin(module)).await;
+            // This time it gets through.
+            is_there.then(|| self.bus.unique_name().map(ToString::to_string)).flatten()
+        } else if self.guests.has(name) {
+            self.guests.load(name, true).await?
+        } else {
+            None
+        };
+        match place {
+            Some(place) => guests::pass_on(&self.bus, call, &place).await,
+            None => Ok(self.bus.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &format!("No such object path '{path}'")).await?),
+        }
     }
 
     async fn end(&self, name: &str) -> bool {
@@ -115,6 +158,7 @@ impl Host {
             for (_, over) in all {
                 let _ = over.recv().await;
             }
+            self.guests.end().await;
         };
         future::or(over, async { _ = Timer::after(LIMIT).await }).await;
     }
@@ -123,19 +167,33 @@ impl Host {
     pub async fn look(&self) {
         let mut all = Vec::new();
         for module in self.modules {
-            if self.is_wanted(module) {
-                all.push((module.name, self.begin(module)));
+            if is_wanted(module) {
+                all.push((module, self.begin(module)));
             } else if !module.on_demand {
                 self.end(module.name).await;
             }
         }
-        for (name, ready) in all {
-            if !is_ready(&ready).await {
-                eprintln!("{name} takes very long to start");
-            }
+        for (module, ready) in all {
+            self.opens(module, &ready).await;
         }
     }
+
+    pub async fn look_for_guests(&self) {
+        if let Err(e) = self.guests.look().await {
+            eprintln!("modules from other packages don't work: {e:#}");
+        }
+    }
+
+    /// `None` if there is no such module, or if it can't say.
+    async fn ask_guest(&self, method: &str, name: &str) -> Option<bool> {
+        if !self.guests.has(name) {
+            return None;
+        }
+        self.guests.ask(method, &name).await.inspect_err(|e| eprintln!("{method} {name}: {e:#}")).ok()
+    }
 }
+
+fn is_wanted(module: &Module) -> bool { Config::open(FILE).get(&group(module.name), "autoload", module.autoload) }
 
 async fn is_ready(ready: &Receiver<()>) -> bool {
     let is_ready = async {
@@ -149,29 +207,52 @@ async fn is_ready(ready: &Receiver<()>) -> bool {
 impl Host {
     #[zbus(name = "loadModule")]
     async fn load_module(&self, module: String) -> bool {
-        let Some(module) = self.find(&module) else { return false };
-        is_ready(&self.begin(module)).await && self.running().contains_key(module.name)
+        match self.find(&module) {
+            Some(module) => self.opens(module, &self.begin(module)).await,
+            None if self.guests.has(&module) => self.guests.load(&module, false).await.inspect_err(|e| eprintln!("{module}: {e:#}")).is_ok_and(|p| p.is_some()),
+            None => false,
+        }
     }
 
     #[zbus(name = "unloadModule")]
-    async fn unload_module(&self, module: String) -> bool { self.end(&module).await }
+    async fn unload_module(&self, module: String) -> bool {
+        match self.find(&module) {
+            Some(module) => self.end(module.name).await,
+            None => self.guests.loaded().await.contains(&module) && self.ask_guest("unloadModule", &module).await == Some(true),
+        }
+    }
 
     #[zbus(name = "loadedModules")]
-    fn loaded_modules(&self) -> Vec<&'static str> { self.running().keys().copied().collect() }
+    async fn loaded_modules(&self) -> Vec<String> {
+        let mut all: Vec<_> = self.running().keys().map(|n| (*n).to_owned()).collect();
+        all.extend(self.guests.loaded().await);
+        all.sort();
+        all
+    }
 
     #[zbus(name = "isModuleAutoloaded")]
-    fn is_module_autoloaded(&self, module: String) -> bool { self.find(&module).is_some_and(|m| self.is_wanted(m)) }
+    async fn is_module_autoloaded(&self, module: String) -> bool {
+        match self.find(&module) {
+            Some(module) => is_wanted(module),
+            None => self.ask_guest("isModuleAutoloaded", &module).await == Some(true),
+        }
+    }
 
     #[zbus(name = "isModuleLoadedOnDemand")]
-    fn is_module_loaded_on_demand(&self, module: String) -> bool { self.find(&module).is_some_and(|m| m.on_demand) }
+    async fn is_module_loaded_on_demand(&self, module: String) -> bool {
+        match self.find(&module) {
+            Some(module) => module.on_demand,
+            None => self.ask_guest("isModuleLoadedOnDemand", &module).await == Some(true),
+        }
+    }
 
     #[zbus(name = "setModuleAutoloading")]
     fn set_module_autoloading(&self, module: String, autoload: bool) {
-        if let Some(module) = self.find(&module) {
+        if self.find(&module).is_some() || self.guests.has(&module) {
             let mut settings = Config::open(FILE);
-            settings.set(&group(module.name), "autoload", &autoload);
+            settings.set(&group(&module), "autoload", &autoload);
             if let Err(e) = settings.save() {
-                eprintln!("the settings for {}: {e:#}", module.name);
+                eprintln!("the settings for {module}: {e:#}");
             }
         }
     }
@@ -184,7 +265,10 @@ impl Host {
     fn unregister_window_id(&self, _window: i64) {}
 
     #[zbus(name = "reconfigure")]
-    async fn reconfigure(&self) { self.look().await }
+    async fn reconfigure(&self) {
+        self.look().await;
+        self.look_for_guests().await;
+    }
 
     #[zbus(name = "quit")]
     fn quit(&self) { process::exit(0) }

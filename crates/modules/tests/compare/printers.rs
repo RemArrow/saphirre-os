@@ -3,7 +3,7 @@
 
 //! Printers without paper, ink or drivers. The test is the printing system, and somebody who clicks on the messages.
 use super::questions::{answer, desk};
-use super::{ALONE, Log, PROGRAMS, begin_with, settled};
+use super::{Log, PROGRAMS, begin_with, settled};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::{Random, World};
 use std::collections::BTreeMap;
@@ -255,7 +255,7 @@ fn same_printers() -> Result<()> {
     for seed in 1..=2 {
         let mut r = Random(seed);
         let (printers, missing) = (Printers::default(), Arc::new(Mutex::new(None)));
-        let mut sides = [side(PROGRAMS[0], &printers, &missing)?, side(ALONE, &printers, &missing)?];
+        let mut sides = [side(PROGRAMS[0], &printers, &missing)?, side(PROGRAMS[1], &printers, &missing)?];
         thread::sleep(Duration::from_millis(300));
         // KDE's changes its wish while it starts.
         let wishes = sides.each_mut().map(|s| s.news().map(|n| n.into_iter().rfind(|l| l.starts_with("0x16"))));

@@ -3,7 +3,7 @@
 
 //! Keys for the volume. Both programs have a sound server of their own, with made-up speakers and microphones.
 use super::media::Manager;
-use super::{ALONE, Log, PROGRAMS, begin_with, world_with};
+use super::{Log, PROGRAMS, begin_with, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
 use std::fs;
@@ -185,7 +185,7 @@ fn compare(stages: &[Stage; 2], what: &str) -> Result<usize> {
 const PLAYER: &str = "#!/bin/sh\necho \"$@\" >> \"$HOME/played\"\nexec pactl upload-sample /usr/share/sounds/ocean/stereo/audio-volume-change.oga audio-volume-change\n";
 
 fn run(settings: &str, seed: u64, steps: usize) -> Result<usize> {
-    let mut stages = [Stage::new(PROGRAMS[0], settings)?, Stage::new(ALONE, settings)?];
+    let mut stages = [Stage::new(PROGRAMS[0], settings)?, Stage::new(PROGRAMS[1], settings)?];
     let [theirs, ours] = [&stages[0], &stages[1]].map(|s| s.registered.lock().expect("log").clone());
     let sorted = |mut all: Vec<String>| {
         all.sort();
@@ -301,9 +301,9 @@ fn servers_again(world: &World) -> Result<Vec<Child>> {
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_server() -> Result<()> {
-    thread::scope(|s| [PROGRAMS[0], ALONE].map(|p| s.spawn(move || server(p))).into_iter().try_for_each(|t| t.join().expect("side")))?;
+    thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || server(p))).into_iter().try_for_each(|t| t.join().expect("side")))?;
     // KDE's confuses new microphones with speakers.
-    let stage = Stage::new(ALONE, "[General]\nAudioFeedback=false\n")?;
+    let stage = Stage::new(PROGRAMS[1], "[General]\nAudioFeedback=false\n")?;
     stage.press("globalShortcutPressed", "mic_mute")?;
     thread::sleep(Duration::from_millis(200));
     control(&stage.world, &["load-module", "module-null-sink", "media.class=Audio/Source/Virtual", "sink_name=new"])?;

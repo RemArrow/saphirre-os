@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The screen reader, files on the desktop and searches for file names.
-use super::{ALONE, Log, PROGRAMS, begin_with, listen, world_with};
+use super::{Log, PROGRAMS, begin_with, listen, world_with};
 use anyhow::{Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
 use std::fs;
@@ -68,7 +68,7 @@ fn reader(program: &str, settings: &str, state: [&'static str; 2]) -> Result<Vec
     let bus = begin_with(&mut world, program, &only)?;
     let mut all = Vec::new();
     let place = "/modules/screenreader";
-    if program == ALONE {
+    if program == PROGRAMS[1] {
         println!("{:?} {state:?}: {}", settings, interface(&bus, DAEMON, place)?.len());
     }
     let call = |method: &str, on: Option<bool>| {
@@ -91,7 +91,7 @@ fn reader(program: &str, settings: &str, state: [&'static str; 2]) -> Result<Vec
 fn same_reader() -> Result<()> {
     for settings in ["", "[ScreenReader]\nEnabled=true\n", "[ScreenReader]\nEnabled=false\nOther=1\n", "[ScreenReader]\nSystemdManaged=true\nEnabled=true\n"] {
         for state in [["disabled", "inactive"], ["enabled", "active"], ["", "failed"]] {
-            let [theirs, ours] = [PROGRAMS[0], ALONE].map(|p| reader(p, settings, state));
+            let [theirs, ours] = PROGRAMS.map(|p| reader(p, settings, state));
             let (theirs, ours) = (theirs?, ours?);
             ensure!(theirs == ours, "{settings} {state:?}\n{theirs:#?}\n{ours:#?}");
         }
@@ -144,7 +144,7 @@ impl Side {
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_desktop() -> Result<()> {
-    let sides = [Side::new(PROGRAMS[0])?, Side::new(ALONE)?];
+    let sides = [Side::new(PROGRAMS[0])?, Side::new(PROGRAMS[1])?];
     let compare = |what: &str| -> Result<usize> {
         thread::sleep(Duration::from_millis(250));
         let [theirs, ours] = [&sides[0], &sides[1]].map(|s| s.heard("nothing"));
@@ -200,7 +200,7 @@ fn same_desktop() -> Result<()> {
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_names() -> Result<()> {
-    let sides = [Side::new(PROGRAMS[0])?, Side::new(ALONE)?];
+    let sides = [Side::new(PROGRAMS[0])?, Side::new(PROGRAMS[1])?];
     let searches = ["filenamesearch:?search=a b&url=file:///home/sam&title=x", "filenamesearch:/?url=file:///home&search=ü", "file:///home/sam", "tags:/red"];
     let folders = ["file:///home/sam", "file:///home/sam/a b", "file:///home/sam/grün/x%23y", "smb://server/home/sam", "trash:/"];
     let mut r = Random(6);

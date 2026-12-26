@@ -1388,6 +1388,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-guests"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt-build",
+]
+
+[[package]]
 name = "saphirre-installer"
 version = "0.1.0"
 dependencies = [
@@ -1520,6 +1528,7 @@ dependencies = [
  "async-io",
  "async-lock",
  "async-signal",
+ "async-trait",
  "bitflags",
  "blocking",
  "enumflags2",

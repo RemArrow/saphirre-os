@@ -16,6 +16,8 @@ mod folders;
 mod geo;
 #[path = "compare/gtk.rs"]
 mod gtk;
+#[path = "compare/guests.rs"]
+mod guests;
 #[path = "compare/host.rs"]
 mod host;
 #[path = "compare/looks.rs"]
@@ -63,15 +65,12 @@ use zbus::{MatchRule, fdo, interface};
 
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
-/// The second only runs what the first leaves out.
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
-/// In place of KDE's
-const ALONE: &str = "/work/target/release/saphirre-modules --alone";
 const MODULES: [&str; 12] = ["appmenu", "donationmessage", "freespacenotifier", "lookandfeelautoswitcher", "plasma_accentcolor_service", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
 fn world(program: &str) -> Result<World> { world_with(program, &MODULES) }
 
-/// Both programs with only these modules. KDE's runs what ours doesn't, and the other way round.
+/// Both programs with only these modules
 fn world_with(program: &str, modules: &[&str]) -> Result<World> {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| drop(std::process::Command::new("localedef").args(["-i", "de_DE", "-f", "UTF-8", "de_DE.UTF-8"]).output()));
@@ -80,8 +79,7 @@ fn world_with(program: &str, modules: &[&str]) -> Result<World> {
     let mut off = String::new();
     for file in fs::read_dir("/usr/lib/qt6/plugins/kf6/kded")? {
         let name = file?.file_name().to_string_lossy().replace(".so", "");
-        let is_on = modules.contains(&&*name) == (program != PROGRAMS[1]);
-        off += &format!("[Module-{name}]\nautoload={is_on}\n");
+        off += &format!("[Module-{name}]\nautoload={}\n", modules.contains(&&*name));
     }
     // That is what kded6 calls its file.
     world.write("system/kded5rc", &off)?;
@@ -97,17 +95,16 @@ fn begin(world: &mut World, program: &str) -> Result<Connection> { begin_with(wo
 fn begin_with(world: &mut World, program: &str, modules: &[&str]) -> Result<Connection> {
     let bus = world.start(program, NAME)?;
     let start = Instant::now();
-    // Ours has everything as soon as it has its name.
-    if program != PROGRAMS[1] {
-        loop {
-            let reply = bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), "loadedModules", &());
-            let loaded: Vec<String> = reply.map_or_else(|_| Ok(Vec::new()), |r| r.body().deserialize())?;
-            if modules.iter().all(|m| loaded.iter().any(|l| l == m)) {
-                break;
-            }
-            ensure!(start.elapsed() < Duration::from_secs(10), "only {loaded:?}");
-            thread::sleep(Duration::from_millis(10));
+    loop {
+        let reply = bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), "loadedModules", &());
+        // Ours has everything as soon as it has its name, but for what can't work here.
+        let is_there = reply.is_ok() && program != PROGRAMS[0];
+        let loaded: Vec<String> = reply.map_or_else(|_| Ok(Vec::new()), |r| r.body().deserialize())?;
+        if is_there || modules.iter().all(|m| loaded.iter().any(|l| l == m)) {
+            break;
         }
+        ensure!(start.elapsed() < Duration::from_secs(10), "only {loaded:?}");
+        thread::sleep(Duration::from_millis(10));
     }
     thread::sleep(Duration::from_millis(200));
     Ok(bus)
@@ -311,54 +308,6 @@ fn same_interface() -> Result<()> {
     ensure!(all[0].len() > 8, "{all:?}");
     assert_eq!(all[0], all[1]);
     Ok(())
-}
-
-/// The file that we install keeps KDE's modules out, and nothing else.
-#[test]
-#[ignore = "needs KDE's program"]
-fn left_out() -> Result<()> {
-    let mut world = world(PROGRAMS[0])?;
-    fs::remove_file(world.folder.join("system/kded5rc"))?;
-    fs::copy("/src/packages/saphirre-services/system.kdeglobals", world.folder.join("system/system.kdeglobals"))?;
-    let bus = world.start(PROGRAMS[0], "org.kde.kded6")?;
-    let loaded = || -> Result<Vec<String>> {
-        let mut all: Vec<String> = bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), "loadedModules", &())?.body().deserialize()?;
-        all.sort();
-        Ok(all)
-    };
-    thread::sleep(Duration::from_millis(1000));
-    let loaded = settled(loaded, None)?;
-    println!("still in kded6: {loaded:?}");
-    ensure!(loaded.len() > 5 && MODULES.iter().all(|m| !loaded.iter().any(|l| l == m)), "{loaded:?}");
-    // Now it has the tray's name, without a tray. That is how it is after ours ended unexpectedly.
-    let names = DBusProxy::new(&bus)?;
-    let owner = |name: &'static str| anyhow::Ok(names.get_name_owner(name.try_into()?)?);
-    ensure!(owner(NAME)? == owner("org.kde.kded6")?);
-    let daemon = names.get_connection_unix_process_id("org.kde.kded6".try_into()?)?;
-    let systemd = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.systemd1")?.serve_at("/org/freedesktop/systemd1", Restarts(daemon))?.build()?;
-    let mut ours = world.command(PROGRAMS[1]).spawn()?;
-    let there = settled(|| Ok(names.get_connection_unix_process_id(NAME.try_into()?).ok()), Some(&Some(ours.id())));
-    let icons = bus.call_method(Some(NAME), "/StatusNotifierWatcher", Some("org.freedesktop.DBus.Properties"), "Get", &(NAME, "RegisteredStatusNotifierItems"));
-    drop(systemd);
-    ours.kill()?;
-    ours.wait()?;
-    ensure!(there? == Some(ours.id()) && icons.is_ok(), "{icons:?}");
-    Ok(())
-}
-
-/// Ends KDE's daemon if somebody wants it to start again.
-struct Restarts(u32);
-
-#[interface(name = "org.freedesktop.systemd1.Manager")]
-impl Restarts {
-    fn subscribe(&self) {}
-
-    fn restart_unit(&self, name: &str, _mode: &str) -> zbus::zvariant::OwnedObjectPath {
-        if name == "plasma-kded6.service" {
-            std::process::Command::new("kill").arg(self.0.to_string()).status().expect("kill");
-        }
-        zbus::zvariant::OwnedObjectPath::try_from("/job").expect("path")
-    }
 }
 
 /// Two in one session: the second must not disturb the first.

@@ -4,7 +4,7 @@
 //! Screens and things with USB, plugged in and pulled out. The test says what otherwise udev and the compositor do.
 use super::questions::{MESSAGES, Panel, answer};
 use super::stage::{Screen, Stage};
-use super::{ALONE, Log, PROGRAMS, begin_with, world_with};
+use super::{Log, PROGRAMS, begin_with, world_with};
 use anyhow::{Context, Result, ensure};
 use rustix::net::netlink::{KOBJECT_UEVENT, SocketAddrNetlink};
 use rustix::net::{AddressFamily, SendFlags, SocketType, sendto, socket};
@@ -102,7 +102,7 @@ fn same_plugs() -> Result<()> {
     let udev = socket(AddressFamily::NETLINK, SocketType::DGRAM, Some(KOBJECT_UEVENT))?;
     let mut shown = 0;
     for (seed, internal) in [(1, true), (2, false)] {
-        let mut sides = [side(PROGRAMS[0], internal)?, side(ALONE, internal)?];
+        let mut sides = [side(PROGRAMS[0], internal)?, side(PROGRAMS[1], internal)?];
         let mut r = Random(seed);
         let mut plugged = [false; ALL.len()];
         let mut screens = vec!["HDMI-A-1", "DP-9"];
@@ -158,7 +158,7 @@ fn same_plugs() -> Result<()> {
 #[test]
 #[ignore = "needs KDE's program"]
 fn others_have_messages_too() -> Result<()> {
-    let side = side(ALONE, false)?;
+    let side = side(PROGRAMS[1], false)?;
     side.stage.add(Screen::new("DP-9", 3, 5000));
     thread::sleep(Duration::from_millis(500));
     ensure!(side.log.lock().expect("log").len() == 1, "no message about the screen");

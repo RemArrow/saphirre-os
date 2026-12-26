@@ -6,7 +6,7 @@ export TAG="${1:-$(basename "$script" .sh)}"
 export HOME=/root USER=root SHELL=/bin/bash LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/0 OUT=/src/out/preview
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6
 # The first folder is what a chosen global theme brings along; a real login sets this too.
-export XDG_DATA_DIRS=/usr/share XDG_CONFIG_DIRS=$HOME/.config/kdedefaults:/etc/xdg XDG_MENU_PREFIX=plasma-
+export XDG_DATA_DIRS=/usr/local/share:/usr/share XDG_CONFIG_DIRS=$HOME/.config/kdedefaults:/etc/xdg XDG_MENU_PREFIX=plasma-
 export QT_QPA_PLATFORM=wayland KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
 export QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="${QT_LOGGING_RULES:-}"
 [[ -z "${SOFTWARE:-}" ]] || export LIBGL_ALWAYS_SOFTWARE=1

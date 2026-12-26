@@ -5,17 +5,6 @@
 ## What a piece is
 Code that decides or computes something: layouts, rules, state machines, parsing, matching, colour and geometry maths. Not worth porting now: code that only passes things between Qt, Wayland, X11 and OpenGL objects.
 
-Different on purpose in `crates/modules`:
-- The warning about a full disk also comes when the disk was full before the login.
-- A look that doesn't exist changes nothing, while KDE's puts Breeze in its place. When somebody switches the change between day and night off, nothing changes later because it was waiting for a quiet moment.
-- Title bars of GTK programs get the buttons of any theme for title bars, also of those that came with the system, and their pictures for inactive windows. KDE's only finds themes among the user's files. While it draws Breeze's buttons, it changes the user's settings for animations, and puts them back; ours draws them without KDE's library. Without a colour scheme, title bars aren't black on black.
-- GTK gets words for fonts that it understands ("Semi-Bold" instead of "Demi Bold", which became a part of the family's name), and GNOME's own numbers for the style of toolbars.
-- A folder that isn't on a disk of this computer is watched as long as any window shows it. KDE's stops when the first one is closed. If there are too many, the others get their turn later. KDE's notices nothing any more after somebody has looked at a printer of another computer.
-- Asks about Thunderbolt devices that were there before the login, and only starts bolt on computers that need it. When a device goes, only the messages about it go, and nobody is asked about 0 devices. The device that is nearer to the computer is always authorized first.
-- Says that looking for a proxy is slow only when it is, and once. KDE's never finds its helper program, so it says that every time.
-- Files of GTK that are links stay links, nobody sees half of a file, and files that wouldn't change aren't written. Lines that somebody has commented out stay as they are.
-- `gtkconfig` is there and compared, but not switched on: System Settings only shows its page for GTK themes if `kded6` says that it runs this module. That comes with our own `kded6`.
-
 ## How
 1. Read the original, its callers and its tests. Write down for yourself what it does in odd cases (empty lists, zero sizes, NaN, negative numbers, rounding, order of equal items).
 2. Put the logic into a crate in `facet/rust`, without unsafe code (`#![forbid(unsafe_code)]`), without outside crates and without knowing Qt. Plain data in, plain data out. State that belongs to the logic can live in a Rust struct.
@@ -41,7 +30,7 @@ Like the code that is there: short, plain names, comments that say why. No abbre
 
 # Porting one of KDE's background services
 
-These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. `crates/polkit-agent` asks for passwords; its window is a program of its own, `crates/polkit-window`, that only runs while it is needed. `crates/ksmserver` lets programs save at a logout and brings them back after the next login; it speaks X11's session protocol by itself, without libICE and libSM. `crates/shutdown` ends the session in order; the bus starts it for that. `crates/kaccess` passes on the beeps of old programs. `crates/power-helper` is the part of KDE's power service that needs root's rights: brightness, the limit for charging, and what Linux has to know before it sleeps. Unlike KDE's, it notices when Linux refuses a value, and gets the two charge limits right in any order. `crates/power` is the rest of that service: dimming, sleeping, the lid, the keys for brightness, warnings about the battery, and who may keep the computer awake. `crates/modules` is one program for what KDE has in modules of its `kded6`, one file each: the list of tray icons, the time zone, the keys for media and for logging out, changes in the trash and in network folders, notices when memory ran out or a disk is almost full, the menus of programs for title bars and panels, the accent colour that comes from the wallpaper, one look by day and another by night, fonts and colours for GTK programs, folders that are searches or on other computers, new Thunderbolt devices, a slow search for a proxy, and KDE's yearly wish for a donation. For each folder of another computer it starts KDE's `smbnotifier`, because Samba's library blocks a whole program. KDE's `plasma-apply-lookandfeel` still applies the looks. The settings for the disk warning are a window of their own, `crates/space-window`. The menus that open from a title bar are drawn by `crates/menu-window`, which starts with the first one and ends after five minutes without any. `packages/saphirre-services/system.kdeglobals` tells `kded6` to leave them out, and our program to run them: whoever sets `autoload=true` for one of them in `~/.config/kded5rc` gets KDE's back. What they share is in `crates/kde`: settings files, translations, file types, entries of the menu, colour schemes, notifications, watching files, the disks that UDisks2 knows, the clock, when it gets dark, and tools for tests.
+These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. `crates/polkit-agent` asks for passwords; its window is a program of its own, `crates/polkit-window`, that only runs while it is needed. `crates/ksmserver` lets programs save at a logout and brings them back after the next login; it speaks X11's session protocol by itself, without libICE and libSM. `crates/shutdown` ends the session in order; the bus starts it for that. `crates/kaccess` passes on the beeps of old programs. `crates/power-helper` is the part of KDE's power service that needs root's rights: brightness, the limit for charging, and what Linux has to know before it sleeps. Unlike KDE's, it notices when Linux refuses a value, and gets the two charge limits right in any order. `crates/power` is the rest of that service: dimming, sleeping, the lid, the keys for brightness, warnings about the battery, and who may keep the computer awake. `crates/modules` stands in for KDE's `kded6`; more about it is at the end. What they share is in `crates/kde`: settings files, translations, file types, entries of the menu, colour schemes, notifications, watching files, the disks that UDisks2 knows, the clock, when it gets dark, and tools for tests.
 
 ## How
 1. Read the service's source for the version we ship, its D-Bus description, and who calls it. The same name, paths, interfaces, types and signals have to come out.
@@ -75,3 +64,59 @@ It is not switched on yet: `packages/saphirre-services/install.sh` leaves it out
 - Its D-Bus description names the types that are really sent.
 - The command for the end of a power profile is over before the one for the next begins, unless it takes longer than half a second. KDE's starts both without waiting. The one for the end doesn't run at a logout.
 - It talks to screens on a cable (DDC/CI) by itself, without the library of ddcutil, and only over wires of graphics cards. `POWERDEVIL_NO_DDCUTIL=1` switches that off, as with KDE's. The tests use a pretend screen: try it with a real one after a change.
+
+## In place of kded6
+KDE's `kded6` is one program with 29 modules. `crates/modules` has the same names, paths and settings (`~/.config/kded5rc`), and System Settings lists and switches its modules like KDE's. Each module is one file:
+
+| Module | File | What it does |
+|---|---|---|
+| appmenu | `menus.rs` | menus of programs for title bars and panels |
+| audioshortcutsservice | `volume.rs`, `buttons.rs` | keys for volume and microphone |
+| baloosearchmodule, filenamesearchmodule | `search.rs`, `names.rs` | folders that are searches |
+| bluedevil | `bluetooth.rs`, `received.rs` | pairing, and files that come over Bluetooth |
+| desktopnotifier | `desktop.rs` | changes in the desktop's folder |
+| device_automounter, soliduiserver | `automount.rs`, `unlock.rs`, `disks.rs` | opens disks by itself, and asks for their passwords |
+| devicenotifications | `plugs.rs`, `usb.rs`, `screens.rs` | what was plugged in or out |
+| donationmessage | `donation.rs` | KDE's yearly wish for a donation |
+| freespacenotifier | `space.rs` | a disk is almost full |
+| geotimezoned, ktimezoned | `geo.rs`, `zone.rs` | the time zone, also by where the computer is |
+| gtkconfig | `gtk.rs` | fonts, colours and title bars for GTK programs |
+| kded_bolt | `thunderbolt.rs` | new Thunderbolt devices |
+| lookandfeelautoswitcher | `looks.rs` | one look by day and another by night |
+| mprisservice | `media.rs` | keys for music and films |
+| networkmanagement | `networks.rs`, `secrets.rs`, `passwords.rs`, `vpn.rs`, `modems.rs`, `phones.rs` | messages about networks, and passwords for them |
+| oom_notifier | `memory.rs` | memory ran out |
+| plasma_accentcolor_service | `accent.rs` | the accent colour that comes from the wallpaper |
+| plasma_session_shortcuts | `session.rs` | keys for logging out |
+| printmanager | `printers.rs`, `ipp.rs` | new printers and what is printed |
+| remotenotifier, trashdirnotify, smbwatcher | `folders.rs`, `shares.rs` | changes in network folders, in the trash and on Windows shares |
+| screenreader | `reader.rs` | switches Orca on and off |
+| statusnotifierwatcher | `tray.rs` | the list of tray icons |
+| wpad_detector | `proxy.rs` | a slow search for a proxy |
+
+- `host.rs` starts and stops modules. `gate.rs` holds a call for a module that doesn't run until it does: some only start when a program needs them. `fresh.rs` keeps KDE's list of programs fresh, with KDE's `kbuildsycoca6`.
+- Modules of other packages, like Plasma Vault's, are written for Qt. `guests.rs` starts `crates/guests` for them, a small program in C++ that loads them, and everybody still finds them at `org.kde.kded6`. It only runs if there are any. If one of them crashes, ours go on.
+- `kded_accounts` is KDE's own and counts as one of those. It does nothing with the accounts that KDE has, so it's only loaded when a package adds an account with files.
+- Windows are programs of their own that only run while they are open: `crates/ask-window` for passwords, `crates/space-window` for the settings of the disk warning, `crates/menu-window` for menus from a title bar. That one stays five minutes after the last menu.
+- For folders on Windows shares it starts KDE's `smbnotifier`, because Samba's library blocks a whole program. KDE's `plasma-apply-lookandfeel` still applies the looks.
+
+Different on purpose:
+- The warning about a full disk also comes when the disk was full before the login.
+- A look that doesn't exist changes nothing, while KDE's puts Breeze in its place. When somebody switches the change between day and night off, nothing changes later because it was waiting for a quiet moment.
+- Title bars of GTK programs get the buttons of any theme for title bars, also of those that came with the system, and their pictures for inactive windows. KDE's only finds themes among the user's files. While it draws Breeze's buttons, it changes the user's settings for animations, and puts them back; ours draws them without KDE's library. Without a colour scheme, title bars aren't black on black.
+- GTK gets words for fonts that it understands ("Semi-Bold" instead of "Demi Bold", which became a part of the family's name), and GNOME's own numbers for the style of toolbars.
+- A folder that isn't on a disk of this computer is watched as long as any window shows it. KDE's stops when the first one is closed. If there are too many, the others get their turn later. KDE's notices nothing any more after somebody has looked at a printer of another computer.
+- Asks about Thunderbolt devices that were there before the login, and only starts bolt on computers that need it. When a device goes, only the messages about it go, and nobody is asked about 0 devices. The device that is nearer to the computer is always authorized first.
+- Says that looking for a proxy is slow only when it is, and once. KDE's never finds its helper program, so it says that every time.
+- Files of GTK that are links stay links, nobody sees half of a file, and files that wouldn't change aren't written. Lines that somebody has commented out stay as they are.
+- Networks: a network that wants somebody to log in always gets its button for that. KDE's leaves it out if there was a message about limited internet before. Reasons that are newer than KDE's list get a text instead of an empty message.
+- Network passwords: whoever forgets a network also forgets its password, and NetworkManager hears that it's done. KDE's leaves some in the wallet and never answers. What isn't supposed to be saved isn't. What belongs in the wallet gets there also if other users may use the network, also for VPNs. A SIM's PIN and the password for its network don't replace each other. A wrong PIN asks again and says why; one may start with 0. OpenConnect's window is the one that comes with NetworkManager's own plugin.
+- Only NetworkManager gets passwords from it.
+- Bluetooth: a second file of the same name gets a number. KDE's loses it. A name from outside can't say where the file goes. When the other side gives up, the question closes.
+- Disks: the volume inside an encrypted disk is opened once, not twice. A password for a disk without a number of its own isn't saved, because nobody could find it again.
+- Volume: holding the key for mute doesn't switch it on and off all the time, and a new microphone's volume is its own, not the last speaker's.
+- Printers: if it isn't allowed to go on with a paused printer, it opens the printer's settings instead of asking for a password.
+- The time zone by place: an answer that comes late doesn't count for the network that the computer is in now.
+- New programs are noticed in folders inside `applications`, too, and at any time. KDE's doesn't look for 1.5 seconds after the last time.
+- A module that was stopped gives back its names on the bus.
+- Programs may still say which windows they have (`registerWindowId`). None of our modules needs that, and those of other packages don't hear of it.

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Small things that the desktop needs in the background. Each file is one module of KDE's kded6, which leaves it to us:
-//! packages/saphirre-services/system.kdeglobals says which.
+//! Small things that the desktop needs in the background, in place of KDE's kded6. Most files are one of its modules.
 mod accent;
 mod automount;
 mod bluetooth;
@@ -12,8 +11,10 @@ mod disks;
 mod donation;
 mod folders;
 mod fresh;
+mod gate;
 mod geo;
 mod gtk;
+mod guests;
 mod host;
 mod idle;
 mod ipp;
@@ -49,17 +50,20 @@ mod vpn;
 mod zone;
 
 use anyhow::{Context, Result, bail, ensure};
+use async_channel::Receiver;
 use async_signal::{Signal, Signals};
 use futures_lite::{StreamExt, future};
+use gate::Open;
+use guests::Guests;
 use host::{Host, Module};
 use saphirre_kde::service;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
-use zbus::Connection;
+use zbus::{Connection, Message};
 use zbus::fdo::DBusProxy;
 
-/// KDE's daemon. We can be there in its place.
+/// KDE's daemon. We are there in its place.
 const DAEMON: &str = "org.kde.kded6";
 
 /// With `ready`, others call something in it.
@@ -118,21 +122,28 @@ fn start(program: &str, args: &[&str], token: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn work(bus: Connection, is_alone: bool) -> Result<()> {
+async fn work(bus: Connection, open: Open, calls: Receiver<Message>) -> Result<()> {
     let mut lost = DBusProxy::new(&bus).await?.receive_name_lost().await?;
-    let host = Host::new(bus.clone(), MODULES, is_alone);
-    if is_alone {
-        for path in ["/kded", "/kbuildsycoca"] {
-            bus.object_server().at(path, host.clone()).await?;
-        }
-        begin(&bus, "the list of programs", fresh::run(bus.clone()));
+    let (guests, crashes) = Guests::new(bus.clone(), MODULES.iter().map(|m| m.name).collect());
+    let host = Host::new(bus.clone(), MODULES, open, guests);
+    for path in ["/kded", "/kbuildsycoca"] {
+        bus.object_server().at(path, host.clone()).await?;
     }
+    begin(&bus, "the list of programs", fresh::run(bus.clone()));
+    let answers = host.clone().answer(calls);
+    begin(&bus, "calls for modules", async { answers.await; Ok(()) });
     // Some remember something at the end.
     let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
     host.look().await;
-    if is_alone {
-        ensure!(service::register(&bus, DAEMON).await?, "KDE's daemon is running");
-    }
+    ensure!(service::register(&bus, DAEMON).await?, "KDE's daemon is running");
+    let other = host.clone();
+    begin(&bus, "modules from other packages", async move {
+        other.look_for_guests().await;
+        while crashes.recv().await.is_ok() {
+            other.look_for_guests().await;
+        }
+        Ok(())
+    });
     let lost = async {
         while let Some(name) = lost.next().await {
             if name.args().is_ok_and(|a| a.name() == DAEMON) {
@@ -150,11 +161,9 @@ async fn work(bus: Connection, is_alone: bool) -> Result<()> {
     result
 }
 
-/// With `--alone` in place of KDE's kded6. Without it, only what that leaves out runs.
 fn main() -> Result<()> {
-    let is_alone = std::env::args().any(|a| a == "--alone");
     service::run(async {
-        let bus = service::session().await?;
-        service::drive(&bus, work(bus.clone(), is_alone)).await
+        let (bus, open, calls) = gate::session().await?;
+        service::drive(&bus, work(bus.clone(), open, calls)).await
     })
 }

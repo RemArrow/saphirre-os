@@ -3,7 +3,7 @@
 
 //! Disks that open by themselves, and passwords for encrypted ones. The disks, the wallet and the user are made up:
 //! a library answers KDE's dialog, and a script is there in place of our window.
-use super::{ALONE, DBusProxy, Log, PROGRAMS, begin_with, listen, world_with};
+use super::{DBusProxy, Log, PROGRAMS, begin_with, listen, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::config::{Config, INSIDE};
 use saphirre_kde::testing::pretend::{Objects, Pretend, Properties, properties};
@@ -27,7 +27,7 @@ const DAEMON: &str = "org.kde.kded6";
 const SERVICE: &str = "org.freedesktop.UDisks2";
 const ROOT: &str = "/org/freedesktop/UDisks2";
 const FILE: &str = "kded_device_automounterrc";
-pub const OURS: &str = "/tmp/ours/modules --alone";
+pub const OURS: &str = "/tmp/ours/modules";
 const COUNT: usize = 12;
 
 pub fn prepare() {
@@ -38,7 +38,7 @@ pub fn prepare() {
         let kde = ["-I/usr/include/KF6/KWidgetsAddons", "-lKF6WidgetsAddons"];
         assert!(Command::new("g++").args(["-O1", "-shared", "-fPIC", "-o", "/tmp/ask.so", "/src/tests/services/ask.cpp"]).args(flags.split_whitespace()).args(kde).status().expect("g++").success());
         fs::create_dir_all("/tmp/ours").expect("folder");
-        fs::copy(ALONE.split(' ').next().expect("a program"), "/tmp/ours/modules").expect("ours");
+        fs::copy(PROGRAMS[1], "/tmp/ours/modules").expect("ours");
         let script = r#"#!/usr/bin/python3 -I
 import json, os, re, select, sys
 home = os.environ["HOME"]
@@ -395,7 +395,7 @@ fn same_automount() -> Result<()> {
             ensure!(side.world.running(), "{}", side.world.end());
             Ok(seen.into_iter().map(|(what, calls, _, state)| (what, calls, state, Vec::new())).chain([("questions".into(), Vec::new(), Default::default(), questions)]).collect::<Vec<_>>())
         };
-        let [theirs, ours] = thread::scope(|s| [PROGRAMS[0], ALONE].map(|p| s.spawn(move || run(p))).map(|t| t.join().expect("no panic")));
+        let [theirs, ours] = thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || run(p))).map(|t| t.join().expect("no panic")));
         let (theirs, ours) = (theirs?, ours?);
         for (a, b) in theirs.iter().zip(&ours) {
             ensure!(a == b, "seed {seed}, {}: {:?}\n{}", a.0, a.1, different(a, b));
@@ -467,7 +467,7 @@ fn same_unlock() -> Result<()> {
             let asker = Asker::new(&side.world, r.below(4) > 0)?;
             let id = path(r.one(&[2, 6, 10]));
             side.wallet.0.lock().expect("wallet").refuses = r.below(6) == 0;
-            if program == ALONE && step == 29 {
+            if program == PROGRAMS[1] && step == 29 {
                 // KDE's only looks once.
                 side.world.write("config/kwalletrc", "[Wallet]\nEnabled=false\n")?;
             }
@@ -493,7 +493,7 @@ fn same_unlock() -> Result<()> {
         ensure!(DBusProxy::new(&side.bus)?.name_has_owner(DAEMON.try_into()?)?);
         Ok(seen)
     };
-    let (theirs, ours) = (run(PROGRAMS[0])?, run(ALONE)?);
+    let (theirs, ours) = (run(PROGRAMS[0])?, run(PROGRAMS[1])?);
     for (i, (a, b)) in theirs.iter().zip(&ours).enumerate().take(29) {
         ensure!(a == b, "step {i}\n{a:#?}\n{b:#?}");
     }

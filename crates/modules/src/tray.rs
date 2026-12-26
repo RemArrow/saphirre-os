@@ -5,21 +5,16 @@
 //! Knows the icons in the tray. Programs say here that they have one, and the panel asks here for all of them.
 use crate::host::Ready;
 use anyhow::{Context, Result, bail};
-use async_io::Timer;
-use enumflags2::BitFlags;
-use futures_lite::{StreamExt, future};
-use saphirre_kde::service::{self, Offer};
+use futures_lite::StreamExt;
+use saphirre_kde::service::Offer;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
-use zbus::fdo::{DBusProxy, RequestNameReply};
+use zbus::fdo::DBusProxy;
 use zbus::message::Header;
-use zbus::names::BusName;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
 
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
-const DAEMON: &str = "org.kde.kded6";
 /// Where a program has its icon if it doesn't say so.
 const USUAL: &str = "/StatusNotifierItem";
 
@@ -100,31 +95,12 @@ impl Tray {
     async fn status_notifier_host_unregistered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-/// KDE's daemon takes the names of all its modules, even of those that it leaves to others, or waits in line for them.
-/// So it has ours if this program ended unexpectedly, and only gives it back when it ends itself.
-async fn take_name(bus: &Connection) -> Result<()> {
-    let names = DBusProxy::new(bus).await?;
-    // zbus' usual flags would take the name away from another one of us.
-    let mut ours = names.receive_name_acquired_with_args(&[(0, NAME)]).await?;
-    if bus.request_name_with_flags(NAME, BitFlags::empty()).await? != RequestNameReply::InQueue {
-        return Ok(());
-    }
-    let owner = async |name| anyhow::Ok(names.get_name_owner(BusName::from_static_str(name)?).await?);
-    if owner(NAME).await? != owner(DAEMON).await? {
-        bail!("somebody else has the tray");
-    }
-    service::ask(bus, service::SYSTEMD, "RestartUnit", &("plasma-kded6.service", "replace")).await?;
-    let late = async { Timer::after(Duration::from_secs(10)).await; None };
-    future::or(ours.next(), late).await.map(|_| ()).context("KDE's daemon doesn't let go of the tray")
-}
-
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let tray = Tray::default();
     // Whoever loses a name and has no other owner for it. The bus says that for every program that ends.
     let mut endings = DBusProxy::new(&bus).await?.receive_name_owner_changed_with_args(&[(2, "")]).await?;
     let mut own = Offer::new(&bus, PATH, tray.clone()).await?;
-    take_name(&bus).await?;
-    own.keep(NAME);
+    own.name(NAME).await.context("somebody else has the tray")?;
     drop(ready);
     let emitter = SignalEmitter::new(&bus, PATH)?;
     while let Some(ending) = endings.next().await {

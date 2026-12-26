@@ -8,7 +8,7 @@ name="${1:?which service?}"; shift
 one_at_a_time light
 [[ -z "${QUICK:-}" ]] || export TARGET=target-quick
 [[ $name != polkit-agent ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-polkit-window
-[[ $name != modules ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-menu-window
+[[ $name != modules ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-menu-window -p saphirre-guests
 # This builds the program, too.
 "$ROOT/tools/cargo.sh" test --release --offline --quiet --no-run -p "saphirre-$name" --test compare --features saphirre-kde/testing
 test="$(find "$WORK/${TARGET:-target}/release" -name 'compare-*' -path "*$name*" -type f -perm -u+x -printf '%T@ %P\n' | sort -n | tail -1 | cut -d' ' -f2)"

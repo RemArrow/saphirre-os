@@ -21,7 +21,7 @@ type Options = HashMap<String, OwnedValue>;
 /// Service, path and interface.
 pub type Place<'a> = [&'a str; 3];
 /// For answers that no person has to think about.
-const SOON: Duration = Duration::from_secs(25);
+pub const SOON: Duration = Duration::from_secs(25);
 
 struct Application;
 

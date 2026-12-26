@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KDE's daemon itself: modules that come and go, and what it keeps fresh.
-use super::{ALONE, Log, PROGRAMS, begin_with, listen, world_with};
+use super::{Log, PROGRAMS, begin_with, listen, world_with};
 use anyhow::{Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
 use std::fs;
@@ -29,7 +29,7 @@ impl Side {
     fn new(program: &str) -> Result<Self> {
         let mut world = world_with(program, &ONLY)?;
         let bus = begin_with(&mut world, program, &ONLY)?;
-        Ok(Self { world, bus, is_ours: program == ALONE })
+        Ok(Self { world, bus, is_ours: program == PROGRAMS[1] })
     }
 
     /// What it answers, as text
@@ -62,7 +62,7 @@ impl Side {
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_daemon() -> Result<()> {
-    let sides = [Side::new(PROGRAMS[0])?, Side::new(ALONE)?];
+    let sides = [Side::new(PROGRAMS[0])?, Side::new(PROGRAMS[1])?];
     for path in ["/kded", "/kbuildsycoca", "/MainApplication", "/org/kde/kded6", "/kded6"] {
         let [theirs, ours] = [&sides[0], &sides[1]].map(|s| interface(&s.bus, DAEMON, path).map(|all| all.into_iter().filter(|l| !l.starts_with("org.qtproject") && !l.starts_with("node ")).collect::<Vec<_>>()).map_err(|_| "nothing there"));
         println!("{path}: {}", ours.as_ref().map_or(0, Vec::len));
@@ -158,5 +158,5 @@ fn fresh(program: &str) -> Result<()> {
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_news() -> Result<()> {
-    thread::scope(|s| [PROGRAMS[0], ALONE].map(|p| s.spawn(move || fresh(p))).into_iter().try_for_each(|t| t.join().expect("side")))
+    thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || fresh(p))).into_iter().try_for_each(|t| t.join().expect("side")))
 }

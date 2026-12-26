@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The time zone of the place, without the internet: a library answers for Qt, and a script in place of curl.
-use super::{ALONE, Log, PROGRAMS, begin_with, world_with};
+use super::{Log, PROGRAMS, begin_with, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::pretend::{Objects, Pretend, properties};
 use saphirre_kde::testing::{Random, World};
@@ -155,7 +155,7 @@ fn same_geo() -> Result<()> {
     prepare();
     let (mut steps, mut requests, mut texts) = (0, 0, 0);
     for seed in [3, 4] {
-        let [theirs, ours] = thread::scope(|s| [PROGRAMS[0], ALONE].map(|p| s.spawn(move || run(p, seed, 11))).map(|t| t.join().expect("no panic")));
+        let [theirs, ours] = thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || run(p, seed, 11))).map(|t| t.join().expect("no panic")));
         let (theirs, ours) = (theirs?, ours?);
         for (i, (a, b)) in theirs.iter().zip(&ours).enumerate() {
             ensure!(a == b, "seed {seed}, step {i}:\n{a:#?}\n{b:#?}");
