@@ -110,8 +110,11 @@ static void look()
         auto dialog = qobject_cast<QDialog *>(w);
         if (!dialog || !dialog->isVisible())
             continue;
-        if (!dialog->property("seen").toBool()) {
-            dialog->setProperty("seen", true);
+        // Some come back with another text after a wrong password.
+        const auto password = qobject_cast<const KPasswordDialog *>(dialog);
+        const QString seen = u'x' + (password ? password->prompt() : QString());
+        if (dialog->property("seen").toString() != seen) {
+            dialog->setProperty("seen", seen);
             ask(dialog, home);
             // KDE's asks whether it should ask again, or it's something that people can only read. Uploads are a question.
             const auto buttons = dialog->findChild<QDialogButtonBox *>();

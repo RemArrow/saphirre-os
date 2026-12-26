@@ -27,6 +27,10 @@ on_bus org.kde.Shutdown shutdown
 install -Dm755 "$programs/saphirre-kiod" "$dest/usr/lib/saphirre/kiod"
 for name in org.kde.{kpasswdserver6,kssld6,kioexecd6}; do on_bus "$name" kiod; done
 on_bus org.kde.kmtpd5 "guests --only kf6/kiod/kmtpd"
+# In place of ksecretd and kwalletd6. The login starts it, so that the wallet opens with the same password.
+install -Dm755 "$programs/saphirre-wallet" "$dest/usr/lib/saphirre/wallet"
+for name in org.freedesktop.secrets org.freedesktop.impl.portal.desktop.kwallet org.kde.{kwalletd5,kwalletd6,secretservicecompat}; do on_bus "$name" wallet; done
+for name in plasmalogin plasmalogin-autologin; do install -Dm644 "$here/pam/$name" "$dest/etc/pam.d/$name"; done
 printf '[D-BUS Service]\nName=org.kde.kded6\nExec=/usr/lib/saphirre/modules\nSystemdService=plasma-kded6.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.kded6.service"
 # The system's bus starts these, as root. One program for all of KDE's power helpers.
 install -Dm755 "$programs/saphirre-power-helper" "$dest/usr/lib/saphirre/power-helper"

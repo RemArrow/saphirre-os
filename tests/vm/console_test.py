@@ -84,6 +84,8 @@ def main():
             ("org.kde.kmtpd5", "/modules/kmtpd", "/usr/lib/saphirre/guests"),
             ("org.kde.kded6", "/kded", "/usr/lib/saphirre/modules"),
             ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "/usr/lib/saphirre/modules"),
+            ("org.kde.kwalletd6", "/modules/kwalletd6", "/usr/lib/saphirre/wallet"),
+            ("org.freedesktop.secrets", "/org/freedesktop/secrets", "/usr/lib/saphirre/wallet"),
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
@@ -103,6 +105,8 @@ def main():
         assert vm.run(f"{wallet} networkWallet") == 's "kdewallet"', "no wallet"
         locked = "org.freedesktop.secrets /org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked"
         assert vm.run(f"{session} get-property {locked}") == "b false", "the wallet is locked"
+        assert "--pam-login" in vm.run("tr '\\0' ' ' < /proc/$(pgrep -f ^/usr/lib/saphirre/wallet)/cmdline"), "the login hasn't started the wallet"
+        assert vm.run("pgrep -x 'ksecretd|kwalletd6' || true") == "", "KDE's wallet runs, too"
         # What needs an administrator asks for the password, in a window that gets the keyboard. The first one is wrong.
         user("systemd-run --user --quiet --collect bash -c 'pkexec id -un > /tmp/asked 2>&1'")
         until("the window for the password", "pgrep -f ^/usr/lib/saphirre/polkit-window >/dev/null && echo yes")

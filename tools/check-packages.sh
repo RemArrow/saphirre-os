@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Would every bundle and graphics driver install on top of the core system, on the pinned date?
 # Asks pacman against a copy of the core's package database. Downloads only package lists.
-# And does everything of ours find the libraries it was built with in the core system?
+# And does everything of ours find the libraries it was built with in the core system? Is the login still what we know?
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -d "$MAIN/core/var/lib/pacman/local" ]] || die "build the ISO first"
@@ -31,4 +31,7 @@ set -euo pipefail
   programs=$(pacman -r /work/core -Qlq $ours | grep -v "/$" | while read -r f; do [[ -L $f || "$(head -c4 "$f" 2>/dev/null | tr -d "\0")" != $'"'\\x7fELF'"' ]] || echo "${f#/work/core}"; done)
   missing=$(for f in $programs; do chroot /work/core ldd -r "$f" 2>&1 | grep -E "not found|undefined symbol" | sed "s|^\s*|$f: |"; done | sort -u)
   if [[ -n $programs && -z $missing ]]; then echo "ok    libraries: $(wc -l <<<"$programs") programs"; else echo "FAIL  libraries"; (grep "not found" <<<"$missing" || cat <<<"$missing") | head -20; bad=1; fi
+  for f in plasmalogin plasmalogin-autologin; do
+    if diff <(sed "s| kwalletd=/usr/lib/saphirre/wallet||" /work/core/etc/pam.d/$f) /work/core/usr/lib/pam.d/$f; then echo "ok    $f"; else echo "FAIL  KDE has changed $f, so ours in packages/saphirre-services/pam is old"; bad=1; fi
+  done
   exit $bad'

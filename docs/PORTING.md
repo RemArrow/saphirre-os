@@ -156,3 +156,34 @@ Different on purpose:
 - It says that it has found a login only if it has. KDE's also says so if the wallet just knows other users of that server.
 - Its old functions with Qt's own data format are left out. KDE's library doesn't use them any more.
 - Uploads: a program that writes a new file in place of the old one counts, too. There is one question once it has finished writing. The older file on the server is replaced, because that is what the user has said yes to. At the end only copies go away that KDE's `kioexec` has made and that have nothing new in them.
+
+## In place of ksecretd and kwalletd6
+The wallet keeps the passwords of all programs in encrypted files. KDE has two programs for it, and the second one only translates for the first. `crates/wallet` is one program under all of their names:
+
+| Name | File | For whom |
+|---|---|---|
+| org.freedesktop.secrets | `secrets.rs`, `session.rs` | everything with libsecret or QtKeychain: browsers, git, mail, editors |
+| org.kde.kwalletd6, org.kde.kwalletd5 | `kwallet.rs` | KDE's own programs |
+| org.freedesktop.impl.portal.desktop.kwallet | `portal.rs` | a key for each Flatpak |
+
+`file.rs` reads and writes the same files as KDE's, with a password or with a key of GPG, so people can go back at any time. KDE's checksum isn't quite SHA-1, and this is where that is written down. `safe.rs` knows what is in the wallets, `house.rs` asks the user and decides when something is written. The login starts it with the key (`packages/saphirre-services/pam`), and the bus does if somebody is faster. That one makes room as soon as the login's is there.
+
+Different on purpose:
+- What is new is in the file after half a second, and before the end of the session. KDE's waits for five seconds, and loses it when the session ends before that. Whatever is written is read again before it takes the place of the old file.
+- If the disk is full, the old file stays whole, the user hears about it, and the wallet stays open until it is written.
+- If somebody else has changed the file, for example a program that has it on several computers, the wallet shows what is in it now. If both have something new, a copy of the other one stays.
+- The first wallet is the one that the login can open, also if a program calls it "Default keyring".
+- An entry that says nothing about itself never replaces another one. With KDE's, it takes the place of the first one in the wallet.
+- An entry in a wallet that is locked is an error. KDE's gives out an empty password, and some programs save that.
+- Only the program that has opened a session or a question can use it. Both end with that program.
+- A label that an entry has already doesn't change its name in the file. With KDE's, its own programs don't find it after that.
+- One name is one entry. KDE's can have three of them: a password, bytes and a map.
+- `hasFolder` only knows whole names, and empty folders stay until the end. `entriesList` works with empty entries. `openAsync` also answers if the user doesn't want to. `close` with force locks the wallet, and programs hear about it.
+- Signals come once, and a changed entry isn't called a new one.
+- Nobody can read its memory, not even other programs of the same user, and it leaves nothing behind when it crashes.
+- A wallet with a key of GPG waits until somebody needs it. KDE's tries it at the login, where nobody can be asked for the passphrase.
+- Its messages are in the journal. The login closes the way that KDE's would say something on.
+
+In `kwalletrc`, `Enabled` of `[KSecretD]` and `apiEnabled` of `[org.freedesktop.secrets]` work like with KDE's: somebody who wants another program for the passwords can have it. KDE's `kwalletd6` talks to that one then.
+
+One program needs 1.6 MB instead of 16 MB for two, and a tenth of the time for writing and reading.
