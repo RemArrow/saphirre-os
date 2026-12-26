@@ -76,6 +76,8 @@ pub struct Transition {
 }
 
 const TOLERANCE: i64 = 60;
+/// So close to the change it has happened. In milliseconds
+const CLOSE: i64 = 5000;
 const HALF_A_DAY: i64 = 12 * 3600 * 1000;
 /// What KDE's programs write into their settings begins with this.
 const VERSION: i32 = 1;
@@ -127,6 +129,16 @@ impl Schedule {
             let day = self.0[index].on(now, zone)?;
             Some(day.previous(now).unwrap_or_else(|| day.both()[1].days_later(-1, zone)))
         })
+    }
+
+    /// Whether a theme for the day fits, and until when. Dawn and dusk change it in their middle.
+    pub fn is_day(&self, now: i64, zone: &TimeZone) -> Option<(bool, i64)> {
+        let last = self.previous(now, zone)?;
+        let is_morning = last.kind == Kind::Morning;
+        if last.middle() - now > CLOSE {
+            return Some((!is_morning, last.middle()));
+        }
+        Some((is_morning, self.next(now, zone)?.middle()))
     }
 
     pub fn next(&self, now: i64, zone: &TimeZone) -> Option<Transition> {

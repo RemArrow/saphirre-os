@@ -87,10 +87,18 @@ def main():
             ("org.kde.kwalletd6", "/modules/kwalletd6", "/usr/lib/saphirre/wallet"),
             ("org.freedesktop.secrets", "/org/freedesktop/secrets", "/usr/lib/saphirre/wallet"),
             ("org.kde.baloo", "/", "/usr/lib/saphirre/search"),
+            ("org.kde.KWinWrapper", "/", "/usr/bin/saphirre-session"),
+            ("org.freedesktop.impl.portal.desktop.saphirre", "/org/freedesktop/portal/desktop", "/usr/lib/saphirre/portal"),
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
+        # The compositor tells our portal which windows there are, and KDE's portal only runs for a window of its own.
+        windows = vm.run(f"{session} call org.freedesktop.impl.portal.desktop.saphirre /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Background GetAppState")
+        assert windows.startswith("a{sv}"), windows
+        vm.run(f"{session} get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.FileChooser version")
+        assert vm.run("pgrep -f ^/usr/lib/xdg-desktop-portal-kde || true") == "", "KDE's portal runs for nothing"
+        assert vm.run("pgrep -f ^/usr/lib/xdg-desktop-portal-gtk || true") == "", "GTK's portal runs for nothing"
         loaded = vm.run(f"{session} call org.kde.kded6 /kded org.kde.kded6 loadedModules")
         missing = [m for m in ("appmenu", "audioshortcutsservice", "bluedevil", "gtkconfig", "ktimezoned", "networkmanagement", "statusnotifierwatcher") if f'"{m}"' not in loaded]
         assert not missing, f"{missing} don't run: {loaded}"
@@ -108,6 +116,23 @@ def main():
         assert vm.run(f"{session} get-property {locked}") == "b false", "the wallet is locked"
         assert "--pam-login" in vm.run("tr '\\0' ' ' < /proc/$(pgrep -f ^/usr/lib/saphirre/wallet)/cmdline"), "the login hasn't started the wallet"
         assert vm.run("pgrep -x 'ksecretd|kwalletd6' || true") == "", "KDE's wallet runs, too"
+        assert vm.run("pgrep 'startplasma|kwin_wayland_wr' || true") == "", "KDE's programs start the desktop, too"
+        # What each program of the session needs: its share of everything, and what only it has. In MB
+        each = 'for p in $(pgrep -u %s); do echo "$(awk \'/^Pss:/{a=$2} /^Private_Dirty/{b=$2} END{printf "%%6.1f %%6.1f", a/1024, b/1024}\' /proc/$p/smaps_rollup) $(cat /proc/$p/comm)"; done 2>/dev/null | sort -rn' % USER
+        (SHOTS / f"{NAME}-memory.txt").write_text(vm.run(each, 60, check=False) + "\n")
+        # Programs stay when the compositor crashes, and find the next one.
+        user("systemd-run --user --quiet --collect --unit=stays konsole")
+        until("a window", "pgrep -x konsole >/dev/null && echo yes")
+        time.sleep(3)
+        stay = vm.run("pgrep -x konsole; pgrep -x plasmashell")
+        old = vm.run("pgrep -x kwin_wayland")
+        vm.run(f"kill -s KILL {old}")
+        until("the next compositor", f"p=$(pgrep -x kwin_wayland); [ -n \"$p\" ] && [ $p != {old} ] && echo yes")
+        time.sleep(8)
+        shot("2-after-a-crash")
+        assert vm.run("pgrep -x konsole; pgrep -x plasmashell") == stay, "programs are gone after a crash of the compositor"
+        user("systemctl --user stop stays")
+        say(NAME, "ok: the desktop survives a crash of the compositor")
         # What needs an administrator asks for the password, in a window that gets the keyboard. The first one is wrong.
         user("systemd-run --user --quiet --collect bash -c 'pkexec id -un > /tmp/asked 2>&1'")
         until("the window for the password", "pgrep -f ^/usr/lib/saphirre/polkit-window >/dev/null && echo yes")
@@ -148,6 +173,7 @@ def main():
         vm.key("ret")
         until("the desktop to close", "pgrep -x plasmashell >/dev/null || echo yes")
         until("gamescope", "pgrep -x 'gamescope(-wl)?' >/dev/null && echo yes")
+        assert "KDE_FULL_SESSION" not in vm.run(f"{session.replace('busctl', 'systemctl')} show-environment"), "the desktop's variables stay"
         say(NAME, "changed over to console mode, without logging in again")
         until("Steam's window", "pgrep -f steamwebhelper >/dev/null && echo yes", 600)
         time.sleep(45)

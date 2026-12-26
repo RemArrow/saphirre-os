@@ -10,7 +10,7 @@ use crate::text::languages;
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
 use rustix::fs::FlockOperation;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -130,6 +130,7 @@ pub struct Config {
     global: Map,
     now: Map,
     changes: BTreeMap<(String, Name), Entry>,
+    reverted: BTreeSet<(String, Name)>,
 }
 
 fn folder(variable: &str, below_home: &str) -> PathBuf {
@@ -165,6 +166,7 @@ impl Config {
             global: Map::default(),
             now: Map::default(),
             changes: BTreeMap::new(),
+            reverted: BTreeSet::new(),
         };
         config.reload();
         config
@@ -173,6 +175,7 @@ impl Config {
     /// Read everything again. Forgets what has not been saved.
     pub fn reload(&mut self) {
         self.changes.clear();
+        self.reverted.clear();
         self.defaults = Map::default();
         let mut map = Map::default();
         if self.globals {
@@ -238,6 +241,21 @@ impl Config {
         if default.is_none() && built_in == *value { self.delete(group, key) } else { self.set(group, key, value) }
     }
 
+    /// Takes the user's value away, so that the one of the system counts again.
+    pub fn revert(&mut self, group: &str, key: &str) {
+        let key = Name::from(key);
+        let Some(entries) = self.now.groups.get_mut(group).filter(|g| !g.immutable).map(|g| &mut g.entries) else { return };
+        if self.now.immutable || entries.get(&key).is_none_or(|e| e.immutable) {
+            return;
+        }
+        match self.defaults.groups.get(group).and_then(|g| g.entries.get(&key)) {
+            Some(usual) => _ = entries.insert(key.clone(), usual.clone()),
+            None => _ = entries.remove(&key),
+        }
+        self.changes.remove(&(group.into(), key.clone()));
+        self.reverted.insert((group.into(), key));
+    }
+
     pub fn delete(&mut self, group: &str, key: &str) { self.change(group, key, None, false); }
 
     fn change(&mut self, group: &str, key: &str, value: Option<String>, expand: bool) {
@@ -257,6 +275,7 @@ impl Config {
         }
         let entry = Entry { value, expand, ..Entry::default() };
         map.groups.entry(group.into()).or_default().entries.insert(key.clone(), entry.clone());
+        self.reverted.remove(&(group.into(), key.clone()));
         self.changes.insert((group.into(), key), entry);
     }
 
@@ -266,7 +285,7 @@ impl Config {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        if self.changes.is_empty() {
+        if self.changes.is_empty() && self.reverted.is_empty() {
             return Ok(());
         }
         let file = fs::canonicalize(&self.file).unwrap_or_else(|_| self.file.clone());
@@ -284,6 +303,9 @@ impl Config {
         if map.immutable {
             bail!("{} may not be changed", file.display());
         }
+        for (group, key) in &self.reverted {
+            map.groups.get_mut(group).map(|g| g.entries.remove(key));
+        }
         for ((group, key), entry) in &self.changes {
             let known = |m: &Map| m.groups.get(group).is_some_and(|g| g.entries.contains_key(key));
             let hide = known(&self.defaults) || known(&self.global);
@@ -296,6 +318,7 @@ impl Config {
         }
         replace(&file, &map.write()).with_context(|| format!("can't write {}", file.display()))?;
         self.changes.clear();
+        self.reverted.clear();
         Ok(())
     }
 

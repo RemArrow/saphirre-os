@@ -8,5 +8,15 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-rustix = { version = "1", features = ["process"] }
+async-channel = "2"
+async-io.workspace = true
+futures-lite.workspace = true
+jiff.workspace = true
+rustix = { workspace = true, features = ["fs", "net", "process", "rand", "system"] }
+saphirre-kde.workspace = true
+serde_json.workspace = true
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use saphirre_kde::clock::Clock;
 use saphirre_kde::config::Config;
-use saphirre_kde::daylight::{Kind, Schedule, Subscription, Times};
+use saphirre_kde::daylight::{Schedule, Subscription, Times};
 use saphirre_kde::idle;
 use saphirre_kde::service;
 use std::collections::HashMap;
@@ -27,8 +27,6 @@ const BREEZE: &str = "org.kde.breeze.desktop";
 const STATE: [&str; 3] = ["lookandfeelautoswitcherstaterc", "DarkLightCycle", "SerializedSchedule"];
 /// How long a new look may take.
 const LIMIT: Duration = Duration::from_secs(60);
-/// So close to the change it has happened. In milliseconds
-const CLOSE: i64 = 5000;
 
 struct Settings {
     on: bool,
@@ -52,16 +50,6 @@ impl Settings {
             now: look("LookAndFeelPackage", BREEZE),
         }
     }
-}
-
-/// Whether it's day, and until when. Dawn and dusk change it in their middle.
-fn plan(schedule: &Schedule, now: i64, zone: &TimeZone) -> Option<(bool, i64)> {
-    let last = schedule.previous(now, zone)?;
-    let is_morning = last.kind == Kind::Morning;
-    if last.middle() - now > CLOSE {
-        return Some((!is_morning, last.middle()));
-    }
-    Some((is_morning, schedule.next(now, zone)?.middle()))
 }
 
 /// Without that, a look that the user chooses would end the switching.
@@ -105,7 +93,7 @@ async fn switch(bus: &Connection, news: &mut service::Signals) -> Result<()> {
             return Ok(());
         }
         let now = Timestamp::now().as_millisecond();
-        let plan = plan(&schedule, now, &TimeZone::system());
+        let plan = schedule.is_day(now, &TimeZone::system());
         if let Some((is_day, _)) = plan {
             let look = if is_day { &settings.light } else { &settings.dark };
             if *look == settings.now {
@@ -179,13 +167,13 @@ mod tests {
         let schedule = Times::default().schedule(Timestamp::from_millisecond(20_000 * day).unwrap(), &zone);
         let look = |minutes: i64, seconds: i64| {
             let time = 20_000 * day + minutes * 60_000 + seconds * 1000;
-            let (is_day, end) = plan(&schedule, time, &zone).unwrap();
+            let (is_day, end) = schedule.is_day(time, &zone).unwrap();
             (is_day, (end - 20_000 * day) / 60_000)
         };
         let (morning, evening, next) = (6 * 60 + 15, 18 * 60 + 15, 30 * 60 + 15);
         assert_eq!([look(0, 0), look(6 * 60 + 5, 0), look(morning, -6)], [(false, morning); 3]);
         assert_eq!([look(morning, -5), look(morning, 0), look(12 * 60, 0), look(evening, -6)], [(true, evening); 4]);
         assert_eq!([look(evening, -5), look(20 * 60, 0)], [(false, next); 2]);
-        assert_eq!(plan(&Schedule::default(), 0, &zone), None);
+        assert_eq!(Schedule::default().is_day(0, &zone), None);
     }
 }

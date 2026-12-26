@@ -1,4 +1,5 @@
-//! The whole program with stand-ins for Plasma, gamescope and Steam.
+//! The whole program with stand-ins for Plasma, gamescope and Steam. The desktop is started in KDE's way here, since that
+//! doesn't need systemd. For ours, see compare.rs.
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -37,6 +38,8 @@ impl Pretend {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("session-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::create_dir_all(dir.join(".config")).unwrap();
+        fs::write(dir.join(".config/startkderc"), "[General]\nsystemdBoot=false\n").unwrap();
         for (name, text) in PROGRAMS {
             let file = dir.join("bin").join(name);
             fs::write(&file, format!("#!/bin/bash\nT={}\n{text}\n", dir.display())).unwrap();

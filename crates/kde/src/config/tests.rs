@@ -65,6 +65,23 @@ fn only_changes_are_written() {
 }
 
 #[test]
+fn the_systems_value_comes_back() {
+    let f = Folder::new("revert");
+    f.write("system/testrc", "[G]\nx=1\n");
+    f.write("user/testrc", "[G]\nx=2\ny=3\nz=4\n");
+    let mut c = f.open(false);
+    ["x", "y", "nothing"].iter().for_each(|key| c.revert("G", key));
+    assert_eq!((c.text("G", "x").as_deref(), c.text("G", "y")), (Some("1"), None));
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "[G]\nz=4\n");
+    // Whoever changes it afterwards means that.
+    c.revert("G", "z");
+    c.set("G", "z", &5);
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "[G]\nz=5\n");
+}
+
+#[test]
 fn defaults_are_not_written() {
     let f = Folder::new("defaults");
     f.write("system/testrc", "[A]\nsize=5\n");

@@ -1,5 +1,5 @@
 //! Asking the running session to change over.
-use crate::Event;
+use crate::News;
 use crate::mode::Mode;
 use anyhow::{Context, Result, bail};
 use std::io::{BufRead, BufReader, Write};
@@ -31,7 +31,7 @@ impl Drop for Socket {
     }
 }
 
-pub fn listen(tx: Sender<Event>) -> Result<Socket> {
+pub fn listen(tx: Sender<News>) -> Result<Socket> {
     let path = socket()?;
     if UnixStream::connect(&path).is_ok() {
         bail!("this user is logged in twice; only the first session can change over");
@@ -46,7 +46,7 @@ pub fn listen(tx: Sender<Event>) -> Result<Socket> {
             if BufReader::new(&stream).read_line(&mut line).is_ok()
                 && let Some(mode) = Mode::from_name(line.trim())
             {
-                let _ = tx.send(Event::Asked(mode, stream));
+                let _ = tx.send(News::Asked(mode, stream));
             }
         }
     });

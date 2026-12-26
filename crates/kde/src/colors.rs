@@ -111,6 +111,12 @@ impl Color {
         Self::real(parts.map(|p| light.min(1.) * (1. - strong * (high - p) / (high - low))), self.alpha())
     }
 
+    /// Red, green and blue from 0 to 1, as Qt says them
+    pub fn floats(self) -> [f64; 3] {
+        let [r, g, b, _] = self.0;
+        [r, g, b].map(|p| f64::from(f32::from(p) / FULL))
+    }
+
     /// `#rrggbb`
     pub fn hex(self) -> String {
         let [r, g, b, _] = self.bytes();
@@ -456,8 +462,21 @@ impl Scheme {
     }
 }
 
+/// Settings with the colours that programs use now
+pub fn now() -> Config {
+    let settings = Config::open("kdeglobals");
+    if !settings.keys("Colors:View").is_empty() {
+        return settings;
+    }
+    let file = find(&settings.text("General", "ColorScheme").unwrap_or_default()).or_else(|| find("BreezeLight"));
+    file.map_or(settings, |f| Config::at(&f.to_string_lossy(), PathBuf::new(), Vec::new(), false))
+}
+
 /// Where the file of a colour scheme is
 pub fn find(name: &str) -> Option<PathBuf> { data_folders().iter().map(|f| f.join(format!("color-schemes/{name}.colors"))).find(|f| f.is_file()) }
+
+/// What the settings know about the file of a scheme, to notice an update
+pub fn mark(file: &[u8]) -> String { format!("{:x}", Sha1::digest(file)) }
 
 /// Puts a scheme's colours into the settings that all programs read (kdeglobals), with an accent colour if there is one.
 /// The caller saves them.
@@ -465,7 +484,7 @@ pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Resul
     let accent = accent.or_else(|| Color::read(&settings.text("General", "AccentColor")?)).filter(|a| *a != Color::CLEAR);
     let bytes = fs::read(file).with_context(|| format!("can't read {}", file.display()))?;
     // At the next login KDE looks at this to see whether the scheme has changed.
-    settings.set("General", "ColorSchemeHash", &format!("{:x}", Sha1::digest(&bytes)));
+    settings.set("General", "ColorSchemeHash", &mark(&bytes));
     let name = file.to_str().context("odd name")?;
     let from = Scheme(Config::at(name, PathBuf::new(), Vec::new(), false));
     let is_title_accented = from.0.get("General", "TitlebarIsAccentColored", from.0.get("General", "accentActiveTitlebar", false));

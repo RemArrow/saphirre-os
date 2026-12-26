@@ -241,3 +241,23 @@ Different on purpose:
 - If a program wants to stay when somebody asks whether the session can end, the others hear that it goes on. KDE's leaves them waiting. At the moment nobody asks, neither in KDE nor here.
 - Programs in a sandbox have only one name in the list of programs with windows. KDE's adds the name of the window when it becomes active.
 - Changes of light and dark or of the accent colour are only news if they are different from before.
+
+## In place of startplasma-wayland
+
+`saphirre-session` starts the desktop itself (`crates/session/src/desktop.rs`): it collects the variables that all programs need, gives them to systemd and the bus, starts `plasma-workspace-wayland.target`, and waits until the compositor and the logout are both gone. Then it puts systemd's variables back as they were.
+
+- **Variables** (`environment.rs`) don't become ours. Console mode, which can come next, starts as if there had been no desktop.
+- **The theme** (`defaults.rs`) writes what it wants into `~/.config/kdedefaults`, which is in front of the system's settings. That happens only if the theme isn't the one from last time: after a change by hand in another program, an update that replaced it, or at night. The colours follow the file of the scheme, which has a checksum in the settings.
+- KDE doesn't find colour schemes whose file has another name than it expects (`rice-onyx` would have to be in `RiceOnyx.colors`), so an update of them never arrives. Ours finds them.
+- KDE waits for good if the desktop doesn't start; one has to know how to get to a console. Ours ends after a second, and the login screen is back.
+- `systemdBoot=false` in `startkderc` still starts KDE's program. It's the only way without systemd, and good for comparing.
+
+**The keeper of the compositor** is the same program again, `saphirre-session compositor`, in place of `kwin_wayland_wrapper`. It opens the sockets for programs, starts the compositor, and starts it again after a crash; programs that know how wait for the next one. KDE's gives up after the eleventh crash of a session, ours only if they come within ten minutes of each other. A drop-in for `plasma-kwin_wayland.service` in `saphirre-shell` switches it on. `saphirre-session sound` plays the sound at login if somebody wants one.
+
+| | KDE's | ours |
+|---|---|---|
+| until the desktop is asked to start | 42 ms | 7 ms |
+| memory of the starter | 3.9 MB | 0.6 MB |
+| memory of the keeper | 2.1 MB | 0.4 MB |
+
+The comparison (`tests/services/compare.sh session`) has a made-up systemd. It compares the calls, what was given to systemd and to the bus, what programs find that the bus starts, and every file in the settings: for each theme that we have, for random ones, by day and by night, with scripts, languages and old folders. The keeper runs with a made-up compositor, which writes down what it gets and then ends in all kinds of ways.

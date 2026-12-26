@@ -3,5 +3,5 @@ Type=Application
 Name=Saphirre
 Comment=The Saphirre desktop
 Exec=/usr/bin/saphirre-session desktop
-TryExec=/usr/bin/startplasma-wayland
+TryExec=/usr/bin/saphirre-session
 DesktopNames=KDE
