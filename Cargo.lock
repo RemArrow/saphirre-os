@@ -1359,6 +1359,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "saphirre-ask-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "rustix",
+ "saphirre-kde",
+ "serde_json",
+]
+
+[[package]]
 name = "saphirre-gmenudbusmenuproxy"
 version = "0.1.0"
 dependencies = [
@@ -1432,6 +1447,7 @@ dependencies = [
  "jiff",
  "rustix",
  "serde",
+ "serde_json",
  "sha1",
  "zbus",
 ]

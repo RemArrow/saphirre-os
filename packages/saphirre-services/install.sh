@@ -15,6 +15,7 @@ install -Dm755 "$programs/saphirre-polkit-window" "$dest/usr/lib/saphirre/polkit
 install -Dm755 "$programs/saphirre-modules" "$dest/usr/lib/saphirre/modules"
 install -Dm755 "$programs/saphirre-menu-window" "$dest/usr/lib/saphirre/menu-window"
 install -Dm755 "$programs/saphirre-space-window" "$dest/usr/lib/saphirre/space-window"
+install -Dm755 "$programs/saphirre-ask-window" "$dest/usr/lib/saphirre/ask-window"
 here="$(dirname "${BASH_SOURCE[0]}")"
 install -Dm644 "$here/saphirre-modules.service" "$dest/usr/lib/systemd/user/saphirre-modules.service"
 mkdir -p "$dest/usr/lib/systemd/user/plasma-core.target.wants"

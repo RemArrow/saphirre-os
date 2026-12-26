@@ -108,6 +108,9 @@ impl Names {
     pub fn name(&self, block: &Object, drive: &Object) -> String {
         const PLACES: &str = "%1 is the size, %2 is the block device name e.g. sda, sda1";
         let first = |keys: &[&str]| keys.iter().map(|k| block.text(k)).find(|t| !t.is_empty());
+        if let Some(name) = first(&["HintName"]) {
+            return name;
+        }
         if block.is("Loop") {
             let file = block.file("BackingFile");
             return first(&["IdLabel"]).or_else(|| file.rsplit('/').next().filter(|f| !f.is_empty()).map(Into::into)).unwrap_or_else(|| self.words.get("", "Loop Device"));

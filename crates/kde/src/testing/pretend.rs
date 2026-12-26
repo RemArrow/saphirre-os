@@ -27,13 +27,16 @@ pub struct Pretend {
 
 impl Pretend {
     /// `getters` are methods that return a property: names of both.
-    pub fn new(bus: &Bus, service: &str, root: &str, getters: &'static [(&str, &str)], objects: Objects) -> Result<Self> {
+    pub fn new(bus: &Bus, service: &str, root: &str, getters: &'static [(&str, &str)], objects: Objects) -> Result<Self> { Self::with(bus, service, root, getters, objects, |_| false) }
+
+    /// `other` says whether somebody else answers this.
+    pub fn with(bus: &Bus, service: &str, root: &str, getters: &'static [(&str, &str)], objects: Objects, other: impl Fn(&Message) -> bool + Send + 'static) -> Result<Self> {
         let (bus, objects) = (bus.connect()?, Arc::new(Mutex::new(objects)));
         let messages = MessageIterator::from(&bus);
         let (me, all, root) = (bus.clone(), objects.clone(), root.to_owned());
         let answers = root.clone();
         thread::spawn(move || {
-            for message in messages.flatten().filter(|m| m.message_type() == Type::MethodCall) {
+            for message in messages.flatten().filter(|m| m.message_type() == Type::MethodCall && !other(m)) {
                 let objects = all.lock().unwrap_or_else(PoisonError::into_inner);
                 if answer(&me, &message, &objects, &answers, getters).is_err() {
                     let _ = me.reply_error(&message.header(), "org.freedesktop.DBus.Error.UnknownMethod", &"there is no such thing");

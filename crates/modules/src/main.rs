@@ -4,8 +4,10 @@
 //! Small things that the desktop needs in the background. Each file is one module of KDE's kded6, which leaves it to us:
 //! packages/saphirre-services/system.kdeglobals says which.
 mod accent;
+mod automount;
 mod buttons;
 mod desktop;
+mod disks;
 mod donation;
 mod folders;
 mod fresh;
@@ -29,6 +31,7 @@ mod shown;
 mod space;
 mod thunderbolt;
 mod tray;
+mod unlock;
 mod usb;
 mod volume;
 mod zone;
@@ -56,6 +59,7 @@ const MODULES: &[Module] = &[
     module!("audioshortcutsservice", volume::run, ready),
     module!("baloosearchmodule", search::run).strict(),
     module!("desktopnotifier", desktop::run, ready).waiting(),
+    module!("device_automounter", automount::run).strict(),
     module!("devicenotifications", plugs::run),
     module!("donationmessage", donation::run),
     module!("filenamesearchmodule", names::run).waiting(),
@@ -72,6 +76,7 @@ const MODULES: &[Module] = &[
     module!("remotenotifier", folders::network),
     module!("screenreader", reader::run, ready),
     module!("smbwatcher", shares::run),
+    module!("soliduiserver", unlock::run, ready).waiting(),
     module!("trashdirnotify", folders::trash),
     module!("wpad_detector", proxy::run),
     // Programs that start with the session wait for its name.
