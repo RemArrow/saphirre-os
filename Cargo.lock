@@ -1566,6 +1566,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-lock",
+ "async-trait",
  "blocking",
  "futures-lite",
  "jiff",
@@ -1664,7 +1665,6 @@ dependencies = [
  "async-io",
  "async-lock",
  "async-signal",
- "async-trait",
  "bitflags",
  "blocking",
  "enumflags2",
@@ -1716,6 +1716,25 @@ dependencies = [
  "saphirre-kde",
  "saphirre-polkit-agent",
  "serde_json",
+]
+
+[[package]]
+name = "saphirre-portal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "async-lock",
+ "blocking",
+ "futures-lite",
+ "rustix",
+ "saphirre-kde",
+ "serde",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
+ "zbus",
 ]
 
 [[package]]

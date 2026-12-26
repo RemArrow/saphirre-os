@@ -10,6 +10,8 @@ pub mod colors;
 pub mod config;
 pub mod daylight;
 pub mod disks;
+#[cfg(feature = "gate")]
+pub mod gate;
 #[cfg(feature = "idle")]
 pub mod idle;
 pub mod keys;

@@ -217,3 +217,27 @@ Different on purpose:
 - Many changes are written together. KDE's writes each removed file by itself and waits for the disk every time.
 - When KDE adds names to its list of files that nobody wants, they count at once. KDE's adds them and then forgets them again.
 - It hears from the compositor when nobody is at the computer. KDE has a program of its own for that, which runs all the time.
+
+## In front of xdg-desktop-portal-kde
+Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for a window, and ends five minutes after the last one. Ours needs 0.7 MB instead of 7 to 14, and is ready after 0.06 seconds instead of 0.5.
+
+| Part | Who | |
+|---|---|---|
+| Settings | `settings.rs` | light or dark, the accent colour, animations, `kdeglobals`, the keyboard on the screen, a folded screen |
+| Settings, Lockdown | `gnome.rs` | the settings of GTK's programs, and what nobody may do: see where the computer is, for example |
+| Inhibit | `inhibit.rs` | keeps the computer awake for a program, and says when the session is locked or about to end |
+| Background | `background.rs`, `windows.rs` | which programs have windows, and which ones start with the session |
+| everything else | `theirs.rs` | passes the calls on to KDE's program, and what that says back |
+
+xdg-desktop-portal finds the programs for a desktop by name, and KDE's settings name `kde`. Our `packages/saphirre-services/portal/kde.portal` gets into `/usr/local/share`, which comes first, so that name means ours. Settings of our own wouldn't be enough: it reads KDE's as well, and asks everybody who is named in any of them for the settings of programs, which would start KDE's program at every login. Without our package, everything is KDE's again.
+
+The settings of GTK's programs used to come from another program, xdg-desktop-portal-gtk, which started at every login only for that. It needed 20 MB and half a second of work. GLib's tool `gsettings` prints them all in 0.03 seconds; ours reads that when a program asks for the first time, and again when dconf says that something is new. Our `gtk.portal` in `/usr/local/share` leaves the two parts out, so nobody starts GTK's portal for them.
+
+What passes through keeps its order, its files and its errors (`crates/kde/src/gate.rs`, which the modules use as well). KDE's program stays as long as there is a session with it: a shared screen, for example, or shortcuts of a program. Since it isn't always there, ours says so if it crashes, and the program that shares a screen hears that this is over. If somebody closes a question right after asking it, KDE's program doesn't know it yet and its window would stay; ours tries again until it's gone.
+
+Different on purpose:
+- KDE's wakes xdg-desktop-portal up for ten seconds whenever another window becomes the active one. Ours only says something when a program in a sandbox opens its first window or closes its last one, and doesn't look at windows at all while there is no sandbox.
+- If xdg-desktop-portal ends, the computer may sleep again. With KDE's, whatever a program asked for before that stays.
+- If a program wants to stay when somebody asks whether the session can end, the others hear that it goes on. KDE's leaves them waiting. At the moment nobody asks, neither in KDE nor here.
+- Programs in a sandbox have only one name in the list of programs with windows. KDE's adds the name of the window when it becomes active.
+- Changes of light and dark or of the accent colour are only news if they are different from before.

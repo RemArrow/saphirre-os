@@ -26,7 +26,7 @@ impl Bus {
         let config = folder.join(format!("{name}.conf"));
         fs::write(&config, format!(
             "<busconfig><type>session</type><listen>unix:path={}</listen><policy context='default'><allow send_destination='*' eavesdrop='true'/>\
-             <allow eavesdrop='true'/><allow own='*'/></policy></busconfig>", folder.join(name).display()))?;
+             <allow eavesdrop='true'/><allow own='*'/></policy><servicedir>{}</servicedir></busconfig>", folder.join(name).display(), folder.join("services").display()))?;
         let mut daemon = Command::new("dbus-daemon").arg("--nofork").arg("--print-address").arg("--config-file").arg(config).stdout(Stdio::piped()).spawn()?;
         let mut address = String::new();
         BufReader::new(daemon.stdout.take().context("no output")?).read_line(&mut address)?;
@@ -36,11 +36,15 @@ impl Bus {
     pub fn connect(&self) -> Result<Connection> { Ok(connection::Builder::address(&*self.address)?.method_timeout(Duration::from_secs(15)).build()?) }
 }
 
-impl Drop for Bus {
-    fn drop(&mut self) {
+impl Bus {
+    fn end(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
     }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) { self.end(); }
 }
 
 /// What KDE's programs need so that nobody has to look at their windows (`LD_PRELOAD`)
@@ -116,7 +120,7 @@ impl World {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         // Not in /tmp, because some services ignore what is there.
         let folder = Path::new("/run").join(format!("world-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        for inside in ["config", "state", "system", "home"] {
+        for inside in ["config", "state", "system", "home", "services"] {
             fs::create_dir_all(folder.join(inside))?;
         }
         let clock = File::options().read(true).write(true).create(true).truncate(true).open(folder.join("clock"))?;
@@ -212,6 +216,9 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         self.stop();
+        // They'd complain about their files.
+        self.session.end();
+        self.system.end();
         let _ = fs::remove_dir_all(&self.folder);
     }
 }

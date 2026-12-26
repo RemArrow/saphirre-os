@@ -1,0 +1,11 @@
+[Unit]
+Description=What programs in a sandbox may know and ask
+PartOf=graphical-session.target
+After=plasma-core.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.saphirre
+ExecStart=/usr/lib/saphirre/portal
+Slice=session.slice
+Restart=on-failure

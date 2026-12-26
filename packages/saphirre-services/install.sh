@@ -37,6 +37,17 @@ install -Dm755 "$programs/saphirre-search" "$dest/usr/lib/saphirre/search"
 mkdir -p "$dest/usr/lib/systemd/user/kde-baloo.service.d"
 printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search\nNice=19\nCPUSchedulingPolicy=batch\nIOSchedulingClass=idle\nRestart=on-failure\n' > "$dest/usr/lib/systemd/user/kde-baloo.service.d/saphirre.conf"
 printf '[D-BUS Service]\nName=org.kde.baloo\nExec=/usr/lib/saphirre/search\nSystemdService=kde-baloo.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.baloo.service"
+# In front of xdg-desktop-portal-kde, which starts when somebody needs one of its windows. The settings of KDE say that
+# programs ask "kde" for everything. Our file with this name comes first, so that means us.
+install -Dm755 "$programs/saphirre-portal" "$dest/usr/lib/saphirre/portal"
+portal=org.freedesktop.impl.portal.desktop.saphirre
+install -Dm644 "$here/portal/saphirre-portal.service" "$dest/usr/lib/systemd/user/saphirre-portal.service"
+install -Dm644 "$here/portal/kde.portal" "$dest/usr/local/share/xdg-desktop-portal/portals/kde.portal"
+# Ours knows the settings of GTK's programs as well. Without them in its file, GTK's portal doesn't have to start.
+install -Dm644 "$here/portal/gtk.portal" "$dest/usr/local/share/xdg-desktop-portal/portals/gtk.portal"
+# The compositor only tells programs with such a file about windows.
+install -Dm644 "$here/portal/$portal.desktop" "$dest/usr/share/applications/$portal.desktop"
+printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/portal\nSystemdService=saphirre-portal.service\n' $portal > "$dest/usr/local/share/dbus-1/services/$portal.service"
 # The system's bus starts these, as root. One program for all of KDE's power helpers.
 install -Dm755 "$programs/saphirre-power-helper" "$dest/usr/lib/saphirre/power-helper"
 install -Dm644 "$here/saphirre-power@.service" "$dest/usr/lib/systemd/system/saphirre-power@.service"

@@ -4,7 +4,7 @@
 
 //! The list of modules. Each can be started and stopped by itself: System Settings does that.
 use crate::gate::{self, Open};
-use crate::guests::{self, Guests};
+use crate::guests::Guests;
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
@@ -157,7 +157,7 @@ impl Host {
             None
         };
         match place {
-            Some(place) => guests::pass_on(&self.bus, call, &place).await,
+            Some(place) => saphirre_kde::gate::pass_on(&self.bus, call, &place).await.map(drop),
             None => Ok(self.bus.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &format!("No such object path '{path}'")).await?),
         }
     }

@@ -1,0 +1,25 @@
+[package]
+name = "saphirre-portal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What programs in a sandbox may know and ask, in place of KDE's xdg-desktop-portal-kde while that has nothing to show"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+async-lock = "3"
+blocking.workspace = true
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+saphirre-kde = { workspace = true, features = ["gate"] }
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+serde.workspace = true
