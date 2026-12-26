@@ -52,6 +52,15 @@ impl Systemd {
     }
 }
 
+/// The splash screen. It isn't there yet when the first message for it comes: the bus keeps it.
+struct Splash(Systemd);
+
+#[interface(name = "org.kde.KSplash")]
+impl Splash {
+    #[zbus(name = "setStage")]
+    fn stage(&self, stage: String) { self.0.state.lock().expect("state").lists.entry("splash".into()).or_default().push(stage); }
+}
+
 #[interface(name = "org.freedesktop.systemd1.Manager")]
 impl Systemd {
     #[zbus(property)]
@@ -80,6 +89,13 @@ impl Systemd {
 
     fn start_unit(&self, #[zbus(signal_emitter)] to: SignalEmitter<'_>, unit: String, mode: &str) -> OwnedObjectPath {
         self.call(format!("StartUnit {unit} {mode}"));
+        if unit == "plasma-ksplash.service" {
+            let me = self.clone();
+            thread::spawn(move || {
+                let _ = me.others.object_server().at("/KSplash", Splash(me.clone()));
+                let _ = me.others.request_name("org.kde.KSplash");
+            });
+        }
         if unit == "plasma-workspace-wayland.target" {
             let (me, to) = (self.clone(), to.to_owned());
             thread::spawn(move || {
@@ -166,6 +182,7 @@ fn run(program: &str, result: &str, prepare: &dyn Fn(&mut World) -> Result<()>) 
     prepare(&mut world)?;
     let service = format!("[D-BUS Service]\nName=org.example.Env\nExec=/bin/sh -c \"env -0 > {}/env; exit 1\"\n", world.folder.display());
     world.write("services/org.example.Env.service", &service)?;
+    world.write("services/org.kde.KSplash.service", &fs::read_to_string("/usr/share/dbus-1/services/org.kde.KSplash.service")?)?;
     let others = world.session.connect()?;
     let environment = ["DISPLAY=:9", "XDG_SEAT=old", "EDITOR=vim", "LANG=C"].map(str::to_owned).into();
     let state = Arc::new(Mutex::new(State { result: result.into(), environment, ..State::default() }));

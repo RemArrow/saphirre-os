@@ -21,6 +21,7 @@ use zbus::message::Type;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, MatchRule, Message};
 
+const SPLASH: Place = ["org.kde.KSplash", "/KSplash", "org.kde.KSplash"];
 const LOCALE: Place = ["org.freedesktop.locale1", "/org/freedesktop/locale1", "org.freedesktop.locale1"];
 const KEYBOARD: [(&str, &str); 4] =
     [("XKB_DEFAULT_MODEL", "X11Model"), ("XKB_DEFAULT_LAYOUT", "X11Layout"), ("XKB_DEFAULT_VARIANT", "X11Variant"), ("XKB_DEFAULT_OPTIONS", "X11Options")];
@@ -122,6 +123,8 @@ async fn start(bus: &Connection) -> Result<()> {
     let job: OwnedObjectPath = service::ask(bus, SYSTEMD, "StartUnit", &(DESKTOP, "fail")).await?.body().deserialize()?;
     let splash = Config::open("ksplashrc");
     if splash.get("KSplash", "Engine", "KSplashQML".to_owned()) == "KSplashQML" {
+        // The bus keeps this until the splash screen is there. It counts to six before it ends, and this is one of them.
+        service::tell(bus, SPLASH, "setStage", &"startPlasma").await?;
         systemd(bus, "StartUnit", &("plasma-ksplash.service", "fail")).await;
     }
     loop {

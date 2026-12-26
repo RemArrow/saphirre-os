@@ -93,6 +93,11 @@ def main():
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
+        # The splash screen ends when everybody has said that they are ready, and otherwise only after half a minute.
+        times = vm.run(f"{session.replace('busctl', 'systemctl')} show plasma-ksplash.service -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic")
+        times = dict(line.split("=") for line in times.split())
+        splash = (int(times["ExecMainExitTimestampMonotonic"]) - int(times["ExecMainStartTimestampMonotonic"])) / 1e6
+        assert 0 < splash < 25, f"the splash screen was there for {splash} seconds: {times}"
         # The compositor tells our portal which windows there are, and KDE's portal only runs for a window of its own.
         windows = vm.run(f"{session} call org.freedesktop.impl.portal.desktop.saphirre /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Background GetAppState")
         assert windows.startswith("a{sv}"), windows
