@@ -223,12 +223,13 @@ impl Side {
 
     /// Everything that programs can see of all entries, without their paths
     fn everything(&self) -> Result<BTreeSet<String>> {
-        let session = ObjectPath::from(self.session.clone());
-        self.find(&[])?.iter().map(|path| {
-            let secret = self.ask([SERVICE[0], path, ITEM], "GetSecret", vec![session.to_owned().into()]);
-            let about = self.property(path, ITEM, "Attributes");
-            Ok(json!([self.property(path, ITEM, "Label"), about, self.property(path, ITEM, "Type"), secret[2], secret[3]]).to_string())
-        }).collect()
+        self.find(&[])?.iter().map(|path| Ok(self.one(path))).collect()
+    }
+
+    fn one(&self, path: &str) -> String {
+        let secret = self.ask([SERVICE[0], path, ITEM], "GetSecret", vec![ObjectPath::from(self.session.clone()).into()]);
+        let about = self.property(path, ITEM, "Attributes");
+        json!([self.property(path, ITEM, "Label"), about, self.property(path, ITEM, "Type"), secret[2], secret[3]]).to_string()
     }
 
     fn log(&mut self) -> String { self.world.end() }
@@ -316,8 +317,8 @@ fn same(sides: &[Side; 2], what: &str, ask: impl Fn(&Side) -> Json) -> Result<Js
 
 /// None of them is a part of another one, because KDE's `hasFolder` mixes those up.
 const FOLDERS: [&str; 5] = ["Passwords", "Form Data", "ä ö", "100%", "x;y"];
-/// Names with their type. KDE's keeps one entry for each type of the same name.
-const KEYS: [(&str, i32); 9] = [("mail", 1), ("a/b", 1), ("Schlüssel 🦀", 1), ("x__3_", 1), ("%20", 1), ("bytes", 2), ("raw/", 2), ("pairs", 3), ("more \"pairs\"", 3)];
+/// Names with their type. KDE's leaves out what looks like a number at the end of a label, such as `x__3_`, and keeps one entry for each type of the same name.
+const KEYS: [(&str, i32); 9] = [("mail", 1), ("a/b", 1), ("Schlüssel 🦀", 1), ("x__3", 1), ("%20", 1), ("bytes", 2), ("raw/", 2), ("pairs", 3), ("more \"pairs\"", 3)];
 const TEXTS: [&str; 5] = ["secret", "", "pä🦀ss", "a\nb\tc", "{\"a\":1}"];
 
 /// Qt's map of texts in bytes
@@ -447,7 +448,7 @@ fn same_kwallet() -> Result<()> {
     Ok(())
 }
 
-const LABELS: [&str; 8] = ["mail", "Passwords/mail", "a/b/c", "x/", "/y", "ä 🦀/%", "x__3_", "same"];
+const LABELS: [&str; 8] = ["mail", "Passwords/mail", "a/b/c", "x/", "/y", "ä 🦀/%", "x__3", "same"];
 const KINDS: [&str; 4] = ["text/plain", "text/plain; charset=utf8", "application/octet-stream", ""];
 const DEFAULT: &str = "/org/freedesktop/secrets/aliases/default";
 const WALLET: &str = "/org/freedesktop/secrets/collection/kdewallet";
@@ -457,6 +458,10 @@ fn numbered(sides: &[Side; 2], number: u64) -> Result<Option<[String; 2]>> {
     let number = number.to_string();
     let mut all = [sides[0].find(&[("n", &number)])?, sides[1].find(&[("n", &number)])?];
     ensure!(all[0].len() == all[1].len(), "{number}: {all:?}");
+    // There can be several, and each side has them in an order of its own.
+    for (side, all) in sides.iter().zip(&mut all).filter(|(_, all)| all.len() > 1) {
+        all.sort_by_cached_key(|path| side.one(path));
+    }
     Ok(all[0].pop().zip(all[1].pop()).map(|(a, b)| [a, b]))
 }
 
@@ -484,6 +489,9 @@ fn same_secrets() -> Result<()> {
         let place = r.one(&[DEFAULT, WALLET]);
         let paths = numbered(&sides, number)?;
         let replace = r.below(3) > 0;
+        // KDE's also replaces one that has more words about it than these ones, and `own_rules` shows that ours doesn't.
+        let has_more = what > 5 && replace && paths.is_some() && !sides[1].find(&[("n", &number.to_string()), ("ä", "")])?.is_empty();
+        let more = more || has_more;
         done.push(format!("{step}: {what} {number} {label:?} {kind:?} {value:?} {more} {replace} at {paths:?}"));
         let recent = &done[done.len().saturating_sub(10)..];
         let mut answers = Vec::new();

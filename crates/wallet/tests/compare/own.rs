@@ -165,21 +165,38 @@ fn own_other_files() -> Result<()> {
     side.put("k", "new")?;
     side.put("k2", "new")?;
     thread::sleep(WRITTEN);
-    let bring_back = || -> Result<()> {
-        fs::copy(&old, file.with_extension("part"))?;
+    let new = side.world.folder.join("new");
+    fs::copy(&file, &new)?;
+    let bring_back = |which: &PathBuf| -> Result<()> {
+        fs::copy(which, file.with_extension("part"))?;
         Ok(fs::rename(file.with_extension("part"), &file)?)
     };
-    bring_back()?;
+    bring_back(&old)?;
     until("it sees the other file", || side.get("k") == json!("old"))?;
     ensure!(side.wallet("entryList", &["f".into()]) == json!(["k"]) && side.is_open("kdewallet"), "it isn't the other file");
     // Both have something new. Nobody's is lost.
     side.put("k3", "ours")?;
-    bring_back()?;
-    fs::File::options().append(true).open(&file)?.set_modified(std::time::SystemTime::now())?;
+    bring_back(&new)?;
     thread::sleep(WRITTEN * 2);
     ensure!(side.get("k3") == json!("ours"), "ours is gone");
-    let copies: Vec<_> = side.files().into_iter().filter(|f| f.contains("-kwl")).collect();
-    ensure!(copies.len() == 1 && fs::read(side.folder().join(&copies[0]))? == fs::read(&old)?, "no copy: {:?}", side.files());
+    let copies: Vec<_> = side.files().into_iter().filter(|f| f.starts_with("kdewallet.2")).collect();
+    ensure!(copies.len() == 1 && fs::read(side.folder().join(&copies[0]).join("kdewallet.kwl"))? == fs::read(&new)?, "no copy: {:?}", side.files());
+    ensure!(side.folder().join(&copies[0]).join("kdewallet.salt").exists(), "nobody could open it");
+    // The same bytes once more are nothing new.
+    side.put("k4", "ours")?;
+    bring_back(&file)?;
+    thread::sleep(WRITTEN * 2);
+    ensure!(side.files().iter().filter(|f| f.starts_with("kdewallet.2")).count() == 1, "one more: {:?}", side.files());
+    // For a moment, it's gone. What is new then isn't lost, and neither is the salt.
+    side.put("k5", "ours")?;
+    for kind in ["kwl", "salt"] {
+        fs::remove_file(file.with_extension(kind))?;
+    }
+    thread::sleep(WRITTEN * 2);
+    ensure!(side.get("k5") == json!("ours") && file.exists() && file.with_extension("salt").exists(), "it isn't back: {:?}", side.files());
+    side.restart(&login())?;
+    side.open()?;
+    ensure!(side.get("k5") == json!("ours") && side.get("k3") == json!("ours") && side.is_quiet(), "the password doesn't open it any more");
     ensure!(side.wallets() == json!(["kdewallet"]), "{}", side.wallets());
     // A second one comes and goes.
     fs::copy(&old, side.folder().join("other%20one.kwl"))?;
@@ -276,17 +293,17 @@ fn own_new_wallet() -> Result<()> {
         ensure!(made[0].as_str().is_some_and(|p| p.starts_with(&path)), "{made}");
     }
     let items = |side: &Side| side.property(&path, COLLECTION, "Items")["ao"].as_array().map(Vec::len);
-    ensure!(items(&side) == Some(2) && side.everything()?.len() == 2, "{:?}", side.everything()?);
+    ensure!(items(&side) == Some(2) && side.everything()?.len() == 3, "{:?}", side.everything()?);
     side.ask([SERVICE[0], &path, "org.freedesktop.DBus.Properties"], "Set", vec![COLLECTION.into(), "Label".into(), Value::Value(Box::new("Briefe".into()))]);
     ensure!(side.property("/org/freedesktop/secrets/aliases/mail", COLLECTION, "Label") == json!({ "s": "Briefe" }), "{:?}", side.files());
-    ensure!(side.wallets() == json!(["Briefe", "neu ö"]) && items(&side) == Some(2) && side.everything()?.len() == 2, "{} {:?}", side.wallets(), side.everything()?);
+    ensure!(side.wallets() == json!(["Briefe", "neu ö"]) && items(&side) == Some(2) && side.everything()?.len() == 3, "{} {:?}", side.wallets(), side.everything()?);
     ensure!(side.files().iter().filter(|f| f.starts_with("Briefe")).count() == 3 && !side.files().iter().any(|f| f.contains("Mail")), "{:?}", side.files());
     // One without a password opens without a question.
     side.restart("")?;
     ensure!(side.open_later("Briefe").recv_timeout(PATIENCE)? > 0 && side.is_quiet(), "it asks");
     // Its path comes from its name, but only at the start.
     let path = side.ask(SERVICE, "ReadAlias", vec!["mail".into()]).as_str().context("no alias")?.to_owned();
-    ensure!(path.ends_with("/Briefe") && side.everything()?.len() == 2, "{path}");
+    ensure!(path.ends_with("/Briefe") && side.everything()?.len() == 3, "{path}: {:?}", side.everything()?);
     side.ask([SERVICE[0], &path, COLLECTION], "Delete", vec![]);
     let alias = side.world.read("config/kwalletrc").unwrap_or_default();
     ensure!(side.ask(SERVICE, "ReadAlias", vec!["mail".into()]) == json!("/") && !side.files().iter().any(|f| f.starts_with("Briefe")) && !alias.contains("Briefe"), "{:?}\n{alias}", side.files());
@@ -297,6 +314,84 @@ fn own_new_wallet() -> Result<()> {
     side.say(Some(PASSWORD))?;
     side.handle = opened.recv_timeout(PATIENCE)?;
     ensure!(side.get("k") == json!("x"), "KDE's doesn't open it");
+    Ok(())
+}
+
+const MAIL: &str = "/org/freedesktop/secrets/aliases/mail";
+
+/// What the review of our service has found
+#[test]
+#[ignore = "needs KDE's program"]
+fn own_rules() -> Result<()> {
+    let mut side = Side::new(OURS_ONLY)?;
+    side.open()?;
+    let error = |name: &str| json!({ "error": name });
+    // Git has one password for each protocol, and only looks for the one that it needs.
+    let git = |protocol: &'static str| [("server", "host"), ("user", "me"), ("protocol", protocol), ("xdg:schema", "org.git.Password")];
+    let make = |side: &Side, about: &[(&str, &str)], text: &str| {
+        let about: HashMap<String, String> = about.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        let properties = HashMap::from([("org.freedesktop.Secret.Item.Label".to_owned(), Value::from("Git")), ("org.freedesktop.Secret.Item.Attributes".to_owned(), about.into())]);
+        side.ask([SERVICE[0], WALLET, COLLECTION], "CreateItem", vec![properties.into(), side.secret(text.as_bytes(), "text/plain"), true.into()])[0].as_str().map(str::to_owned).context("no item")
+    };
+    let [https, smtp] = ["https", "smtp"].map(|p| make(&side, &git(p), p));
+    let (https, smtp) = (https?, smtp?);
+    ensure!(https != smtp && make(&side, &git("smtp"), "new")? == smtp && side.find(&git("https"))? == [https], "one has taken the place of the other");
+    // A program that knows less about it doesn't mean all of them.
+    ensure!(make(&side, &git("smtp")[..2], "x")? != smtp && side.find(&[])?.len() == 3, "{:?}", side.everything()?);
+    // Python's library makes a wallet when it hears this.
+    let nobody = side.property("/org/freedesktop/secrets/collection/nobody", COLLECTION, "Label");
+    ensure!(nobody == error("org.freedesktop.DBus.Error.UnknownObject"), "{nobody}");
+    // Browsers would make a new password if this one were empty.
+    let own = std::mem::replace(&mut side.handle, 12345);
+    for (method, what) in [("readPassword", 2), ("readEntry", 2), ("readMap", 2), ("hasEntry", 2), ("hasFolder", 1)] {
+        let answer = side.wallet(method, &vec![Value::from("f"); what]);
+        ensure!(answer == error("org.freedesktop.DBus.Error.Failed"), "{method}: {answer}");
+    }
+    side.handle = own;
+    ensure!(side.get("nothing") == json!(""), "{}", side.get("nothing"));
+    // Something that isn't a map doesn't take the place of one.
+    let map = [0u32.to_be_bytes().to_vec(), vec![0; 3], vec![255; 9]];
+    let write = |side: &Side, bytes: &[u8]| side.wallet("writeMap", &["f".into(), "map".into(), bytes.to_vec().into()]);
+    ensure!(write(&side, &map[0]) == json!("0") && write(&side, &map[1]) == json!("-1") && write(&side, &map[2]) == json!("-1"), "it takes anything");
+    ensure!(side.wallet("readMap", &["f".into(), "map".into()]) == json!("00000000"), "it's gone");
+    // A new folder without anything in it is there, whoever asks.
+    side.wallet("createFolder", &["empty".into()]);
+    ensure!(side.wallet("hasFolder", &["empty".into()]) == json!("true"), "there's no folder");
+    ensure!(side.kwallet("folderDoesNotExist", vec!["kdewallet".into(), "empty".into()]) == json!("false"), "there's no folder for others");
+    // Whoever opens it again and again gets the same number in the end.
+    let mut numbers = BTreeSet::new();
+    for _ in 0..300 {
+        side.open()?;
+        numbers.insert(side.handle);
+    }
+    ensure!(numbers.len() <= 100, "{} numbers", numbers.len());
+    // Nobody hears about a question that isn't wanted any more, and nothing comes of it.
+    let properties = || HashMap::from([("org.freedesktop.Secret.Collection.Label".to_owned(), Value::from("Mail"))]);
+    let answer = side.ask(SERVICE, "CreateCollection", vec![properties().into(), "mail".into()]);
+    let path = answer[1].as_str().context("no question")?.to_owned();
+    let prompt = side.prompt(&path)?;
+    side.question()?;
+    side.ask([SERVICE[0], &path, "org.freedesktop.Secret.Prompt"], "Dismiss", vec![]);
+    let end = prompt.end()?;
+    ensure!(end[0] == json!("true"), "{end}");
+    side.say_all(&["", ""])?;
+    thread::sleep(WRITTEN);
+    ensure!(side.wallets() == json!(["kdewallet"]), "{}", side.wallets());
+    let _ = fs::remove_file(side.world.folder.join("home/say"));
+    // With the same other name, there's only one.
+    side.ask(SERVICE, "SetAlias", vec!["mail".into(), ObjectPath::from_static_str(WALLET)?.into()]);
+    ensure!(side.property(MAIL, COLLECTION, "Label") == json!({ "s": "kdewallet" }), "no other name");
+    ensure!(side.ask(SERVICE, "CreateCollection", vec![properties().into(), "mail".into()]) == json!([WALLET, "/"]), "it would make a second one");
+    side.ask(SERVICE, "SetAlias", vec!["mail".into(), ObjectPath::from_static_str("/")?.into()]);
+    ensure!(side.ask(SERVICE, "ReadAlias", vec!["mail".into()]) == json!("/") && side.property(MAIL, COLLECTION, "Label")["error"].is_string(), "the other name is still there");
+    let answer = side.ask(SERVICE, "SetAlias", vec!["default".into(), ObjectPath::from_static_str("/")?.into()]);
+    ensure!(answer == error("org.freedesktop.DBus.Error.NotSupported") && side.ask(SERVICE, "ReadAlias", vec!["default".into()]) == json!(WALLET), "{answer}");
+    // Whoever sets something and asks for it right away gets what's new.
+    let set = |name: &'static str, value: Value<'static>| side.ask([SERVICE[0], &smtp, "org.freedesktop.DBus.Properties"], "Set", vec![ITEM.into(), name.into(), Value::Value(Box::new(value))]);
+    for n in 0..50 {
+        let answer = set("Label", format!("n {n}").into());
+        ensure!(answer == json!(null) && side.property(&smtp, ITEM, "Label") == json!({ "s": format!("n {n}") }), "{answer}");
+    }
     Ok(())
 }
 

@@ -5,11 +5,8 @@
 //! What programs want to know about entries before a wallet is open: which there are, and for what. That is in a file
 //! next to the wallet, which isn't encrypted (`NAME_attributes.json`).
 use anyhow::Result;
-use saphirre_kde::config;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
 const CREATED: &str = "$fdo_created";
 const MODIFIED: &str = "$fdo_modified";
@@ -24,17 +21,24 @@ pub fn now() -> u64 { jiff::Timestamp::now().as_second().try_into().unwrap_or(0)
 fn number(value: Option<&Value>) -> Option<u64> { value?.as_str()?.parse().ok() }
 
 /// Entries are known by their folder and their name, with a slash between them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Notes {
     all: Map<String, Value>,
+    /// Those that are only in the files any more. As long as they are, nothing else may have their place: if the power
+    /// failed, somebody would get the password of another one.
+    gone: Map<String, Value>,
     /// Not in the file yet
     pub is_new: bool,
+    /// There was something in the file that we don't understand.
+    pub is_broken: bool,
 }
 
 impl Notes {
-    pub fn read(file: &Path) -> Self {
-        let all = fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).inspect_err(|e| eprintln!("{}: {e}", file.display())).ok());
-        let mut notes = Self { all: all.unwrap_or_default(), is_new: false };
+    /// From the text of the file, if there is one
+    pub fn read(text: Option<&[u8]>) -> Self {
+        let all = text.filter(|t| !t.is_empty()).map(serde_json::from_slice);
+        let is_broken = matches!(all, Some(Err(_)));
+        let mut notes = Self { all: all.and_then(Result::ok).unwrap_or_default(), is_broken, ..Self::default() };
         if !notes.all.contains_key(CREATED) {
             notes.all.insert(CREATED.into(), now().to_string().into());
             notes.touch();
@@ -44,7 +48,26 @@ impl Notes {
 
     pub fn text(&self) -> Result<Vec<u8>> { Ok(serde_json::to_vec_pretty(&self.all)?) }
 
-    pub fn write(file: &Path, text: &[u8]) -> Result<()> { config::replace(file, text) }
+    /// The same for the time until the wallet is written: also with those that are still in there. Nothing if there are none.
+    pub fn first_text(&self) -> Result<Option<Vec<u8>>> {
+        if self.gone.is_empty() {
+            return Ok(None);
+        }
+        let mut all = self.gone.clone();
+        all.extend(self.all.clone());
+        Ok(Some(serde_json::to_vec_pretty(&all)?))
+    }
+
+    pub fn gone(&self) -> Vec<String> { self.gone.keys().cloned().collect() }
+
+    /// They aren't in the files any more.
+    pub fn forget(&mut self, gone: &[String]) { gone.iter().for_each(|place| _ = self.gone.remove(place)); }
+
+    /// Whether something else is there in the files
+    pub fn is_taken(&self, place: &str, about: &About) -> bool { self.gone.get(place).is_some_and(|entry| about_in(entry) != *about) }
+
+    /// Whether they say the same about all entries
+    pub fn is_like(&self, other: &Self) -> bool { self.all == other.all }
 
     fn touch(&mut self) { self.all.insert(MODIFIED.into(), now().to_string().into()); }
 
@@ -73,21 +96,19 @@ impl Notes {
     /// The type of the content
     pub fn kind(&self, place: &str) -> Option<&str> { self.entry(place)?.get(KIND)?.as_str() }
 
-    pub fn about(&self, place: &str) -> About {
-        let all = self.entry(place).and_then(|e| e.get(ABOUT)?.as_object());
-        all.into_iter().flatten().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect()
-    }
+    pub fn about(&self, place: &str) -> About { self.all.get(place).map(about_in).unwrap_or_default() }
 
     /// One of them, without copies of all
     pub fn one(&self, place: &str, key: &str) -> Option<&str> { self.entry(place)?.get(ABOUT)?.get(key)?.as_str() }
 
-    /// Entries with all of these. One that nobody has said anything about is never found.
+    /// Entries with all of these
     pub fn find<'a>(&'a self, about: &'a About) -> impl Iterator<Item = &'a str> {
-        self.places().filter(move |p| self.entry(p).is_some_and(|e| e.contains_key(ABOUT)) && about.iter().all(|(key, value)| self.one(p, key) == Some(value)))
+        self.places().filter(move |p| about.iter().all(|(key, value)| self.one(p, key) == Some(value)))
     }
 
     /// A new entry, or something new about one. The type stays the same if there is none.
     pub fn set(&mut self, place: &str, kind: Option<&str>, about: &About) {
+        self.gone.remove(place);
         if !self.has(place) {
             self.all.insert(place.into(), json!({ CREATED: now().to_string() }));
         }
@@ -102,17 +123,25 @@ impl Notes {
     }
 
     pub fn rename(&mut self, place: &str, new: &str) {
-        if let Some(entry) = self.all.remove(place) {
+        if place != new && let Some(entry) = self.all.remove(place) {
+            self.gone.insert(place.into(), entry.clone());
+            self.gone.remove(new);
             self.all.insert(new.into(), entry);
             self.changed();
         }
     }
 
     pub fn remove(&mut self, place: &str) {
-        if self.all.remove(place).is_some() {
+        if let Some(entry) = self.all.remove(place) {
+            self.gone.insert(place.into(), entry);
             self.changed();
         }
     }
+}
+
+fn about_in(entry: &Value) -> About {
+    let all = entry.get(ABOUT).and_then(Value::as_object);
+    all.into_iter().flatten().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect()
 }
 
 #[cfg(test)]
@@ -123,35 +152,38 @@ mod tests {
 
     #[test]
     fn a_file_of_kde() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("x_attributes.json");
-        fs::write(&file, r#"{"$fdo_created":"5","$fdo_modified":"9","Passwords/mail":{"$fdo_created":"7","$fdo_mime_type":"text/plain","attributes":{"server":"Passwords","user":"mail"}},"Secret Service/x":{}}"#).unwrap();
-        let mut notes = Notes::read(&file);
+        let text = br#"{"$fdo_created":"5","$fdo_modified":"9","Passwords/mail":{"$fdo_created":"7","$fdo_mime_type":"text/plain","attributes":{"server":"Passwords","user":"mail"}},"Secret Service/x":{}}"#;
+        let mut notes = Notes::read(Some(text));
         assert_eq!((notes.created(), notes.modified(), notes.is_new), (5, 9, false));
         assert_eq!(notes.places().collect::<Vec<_>>(), ["Passwords/mail", "Secret Service/x"]);
         assert_eq!((notes.entry_created("Passwords/mail"), notes.entry_modified("Passwords/mail"), notes.kind("Passwords/mail")), (7, 9, Some("text/plain")));
         let find = |notes: &Notes, a: &[(&str, &str)]| notes.find(&about(a)).map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(find(&notes, &[("user", "mail")]), ["Passwords/mail"]);
-        assert_eq!(find(&notes, &[]), ["Passwords/mail"]);
+        assert_eq!(find(&notes, &[]), ["Passwords/mail", "Secret Service/x"]);
         assert!(find(&notes, &[("user", "mail"), ("server", "x")]).is_empty() && find(&notes, &[("$fdo_created", "7")]).is_empty());
         notes.set("a/b", Some("text/plain"), &about(&[("user", "b")]));
         notes.rename("Passwords/mail", "Passwords/post");
         notes.set("Secret Service/x", None, &about(&[]));
         assert!(notes.is_new && notes.modified() > 9);
-        Notes::write(&file, &notes.text().unwrap()).unwrap();
-        let mut again = Notes::read(&file);
+        let mut again = Notes::read(Some(&notes.text().unwrap()));
         assert_eq!(again.all, notes.all);
         assert_eq!((again.entry_created("Passwords/post"), &*again.about("a/b")["user"]), (7, "b"));
         again.remove("a/b");
         assert!(!again.has("a/b") && !again.has("$fdo_created"));
+        // Until all files are written, nothing else gets a place that is still in one.
+        assert_eq!((notes.gone(), again.gone()), (vec!["Passwords/mail".to_owned()], vec!["a/b".to_owned()]));
+        assert!(notes.is_taken("Passwords/mail", &about(&[("user", "x")])) && !notes.is_taken("Passwords/mail", &about(&[("server", "Passwords"), ("user", "mail")])));
+        let between = Notes::read(notes.first_text().unwrap().as_deref());
+        assert!(between.has("Passwords/mail") && between.has("Passwords/post"));
+        notes.forget(&notes.gone());
+        assert!(notes.first_text().unwrap().is_none());
     }
 
     #[test]
     fn no_file() {
-        let folder = tempfile::tempdir().unwrap();
-        let notes = Notes::read(&folder.path().join("none"));
-        assert!(notes.places().next().is_none() && notes.created() > 0 && !notes.is_new);
-        fs::write(folder.path().join("bad"), "[1").unwrap();
-        assert!(Notes::read(&folder.path().join("bad")).places().next().is_none());
+        let notes = Notes::read(None);
+        assert!(notes.places().next().is_none() && notes.created() > 0 && !notes.is_new && !notes.is_broken);
+        let bad = Notes::read(Some(b"[1"));
+        assert!(bad.places().next().is_none() && bad.is_broken);
     }
 }

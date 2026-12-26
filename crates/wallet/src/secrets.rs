@@ -10,6 +10,8 @@ use crate::notes::About;
 use crate::safe::{self, News, SCHEMA, Wallet};
 use crate::session::{self, Key};
 use anyhow::Context;
+use async_channel::{Receiver, Sender};
+use futures_lite::future;
 use saphirre_kde::config::Config;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -72,7 +74,14 @@ impl From<anyhow::Error> for Refusal {
 }
 
 impl From<Refusal> for fdo::Error {
-    fn from(e: Refusal) -> Self { if e.0 == IS_LOCKED { Self::AccessDenied(e.1) } else { Self::Failed(e.1) } }
+    fn from(e: Refusal) -> Self {
+        match e.0 {
+            IS_LOCKED => Self::AccessDenied(e.1),
+            // Python's library makes a first wallet if it hears this about the default one.
+            NO_OBJECT => Self::UnknownObject(e.1),
+            _ => Self::Failed(e.1),
+        }
+    }
 }
 
 /// The bus only knows it by this name.
@@ -130,6 +139,13 @@ pub fn alias(settings: &Config, name: &str) -> Option<String> {
     if name == DEFAULT { Some(house::default_wallet()) } else { settings.text(OTHER_NAMES, name) }.filter(|n| !n.is_empty())
 }
 
+/// The wallet with this other name, if it's there: what it's called, and its path
+fn known_as(home: &House, name: &str) -> Option<(String, OwnedObjectPath)> {
+    let wallet = alias(&settings(), name)?;
+    let path = home.safe().path(&wallet).map(collection)?;
+    Some((wallet, path))
+}
+
 /// The names that people can't choose freely. Others wouldn't be a path.
 fn is_name(name: &str) -> bool { !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') }
 
@@ -160,12 +176,17 @@ pub async fn forget_aliases(home: &House, wallet: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     for name in &gone {
-        settings.delete(OTHER_NAMES, name);
-        if locked(&home.guests).aliases.remove(name) {
-            home.bus.object_server().remove::<Collection, _>(format!("{ALIASES}{name}")).await?;
-        }
+        forget_alias(home, &mut settings, name).await?;
     }
     settings.saved().await
+}
+
+async fn forget_alias(home: &House, settings: &mut Config, name: &str) -> anyhow::Result<()> {
+    settings.delete(OTHER_NAMES, name);
+    if locked(&home.guests).aliases.remove(name) {
+        home.bus.object_server().remove::<Collection, _>(format!("{ALIASES}{name}")).await?;
+    }
+    Ok(())
 }
 
 pub async fn rename_aliases(old: &str, new: &str) -> anyhow::Result<()> {
@@ -329,7 +350,8 @@ impl Service {
             guests.prompts.insert(path.clone(), owner.clone());
             path
         };
-        let prompt = Prompt { home: self.0.clone(), path: path.clone(), owner: owner.clone(), task, has_started: AtomicBool::new(false) };
+        let (wanted, over) = async_channel::bounded(1);
+        let prompt = Prompt { home: self.0.clone(), path: path.clone(), owner: owner.clone(), task, has_started: AtomicBool::new(false), _wanted: wanted, over };
         self.0.bus.object_server().at(&*path, prompt).await.context("no prompt")?;
         self.0.look_after(owner);
         Ok(object(path))
@@ -367,9 +389,12 @@ impl Service {
         Ok((output.try_into().context("no output")?, object(path)))
     }
 
-    /// Always asks the user for a password first.
+    /// Always asks the user for a password first, unless there is one with this alias.
     async fn create_collection(&self, properties: HashMap<String, Value<'_>>, alias: String, #[zbus(header)] header: Header<'_>) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
         let label = label(&properties, COLLECTION)?;
+        if let Some((_, path)) = known_as(&self.0, &alias) {
+            return Ok((path, nothing()));
+        }
         Ok((nothing(), self.prompt(Task::Create(label, alias), &header).await?))
     }
 
@@ -422,19 +447,16 @@ impl Service {
         Ok(all)
     }
 
-    fn read_alias(&self, name: &str) -> OwnedObjectPath {
-        let wallet = alias(&settings(), name);
-        wallet.and_then(|w| Some(collection(self.0.safe().path(&w)?))).unwrap_or_default()
-    }
+    fn read_alias(&self, name: &str) -> OwnedObjectPath { known_as(&self.0, name).map(|(_, path)| path).unwrap_or_default() }
 
     async fn set_alias(&self, name: &str, path: ObjectPath<'_>) -> Result<()> {
         if path == **nothing() {
-            if name != DEFAULT {
-                let mut settings = settings();
-                settings.delete(OTHER_NAMES, name);
-                settings.saved().await?;
+            if name == DEFAULT {
+                return Err(Refusal(NOT_SUPPORTED, "there's always a default one".into()));
             }
-            return Ok(());
+            let mut settings = settings();
+            forget_alias(&self.0, &mut settings, name).await?;
+            return Ok(settings.saved().await?);
         }
         let (_, wallet) = self.wallet_of(&path)?;
         Ok(keep_alias(&self.0, name, &wallet).await?)
@@ -563,8 +585,7 @@ impl Collection {
             if wallet.open.is_none() {
                 return Err(is_locked(path));
             }
-            // Without attributes, it would replace anything.
-            let same = if replace && !about.is_empty() { search(path, wallet, &about).first().and_then(|p| p.rsplit('/').next()?.parse().ok()) } else { None };
+            let same = if replace { wallet.same(&about) } else { None };
             let (number, news) = wallet.put(path, same, &label, Some(&kind), &about, entry)?;
             Ok((item(path, number), news))
         })??;
@@ -600,9 +621,12 @@ impl Item {
     }
 
     /// Something that needs an open wallet
-    async fn change(&self, what: impl FnOnce(&str, &mut Wallet) -> anyhow::Result<News>) -> Result<()> {
-        let news = self.with(|place, wallet| if wallet.open.is_none() { Err(is_locked(place)) } else { Ok(what(place, wallet)?) })??;
-        self.home.tell(vec![news]).await;
+    fn change(&self, what: impl FnOnce(&str, &mut Wallet) -> anyhow::Result<News>) -> Result<Vec<News>> {
+        Ok(vec![self.with(|place, wallet| if wallet.open.is_none() { Err(is_locked(place)) } else { Ok(what(place, wallet)?) })??])
+    }
+
+    fn set(&self, what: impl FnOnce(&str, &mut Wallet) -> anyhow::Result<News>) -> fdo::Result<()> {
+        self.home.tell_later(self.change(what)?);
         Ok(())
     }
 }
@@ -616,25 +640,24 @@ impl Item {
     fn attributes(&self) -> fdo::Result<Pairs> { Ok(self.with(|place, wallet| wallet.notes.about(place))?.into_iter().collect()) }
 
     #[zbus(property)]
-    async fn set_attributes(&self, about: Pairs) -> fdo::Result<()> { Ok(self.change(|_, wallet| wallet.set_about(&self.path, self.number, &about.into_iter().collect())).await?) }
+    async fn set_attributes(&self, about: Pairs) -> fdo::Result<()> { self.set(|_, wallet| wallet.set_about(&self.path, self.number, &about.into_iter().collect())) }
 
     #[zbus(property)]
     fn label(&self) -> fdo::Result<String> { Ok(self.with(|place, _| names::entry_label(place).to_owned())?) }
 
     #[zbus(property)]
-    async fn set_label(&self, label: &str) -> fdo::Result<()> { Ok(self.change(|_, wallet| wallet.set_label(&self.path, self.number, label, None)).await?) }
+    async fn set_label(&self, label: &str) -> fdo::Result<()> { self.set(|_, wallet| wallet.set_label(&self.path, self.number, label, None)) }
 
     #[zbus(property, name = "Type")]
     fn kind(&self) -> fdo::Result<String> { Ok(self.with(|place, wallet| wallet.notes.one(place, SCHEMA).unwrap_or("org.freedesktop.Secret.Generic").to_owned())?) }
 
     #[zbus(property, name = "Type")]
     async fn set_kind(&self, kind: &str) -> fdo::Result<()> {
-        let done = self.change(|place, wallet| {
+        self.set(|place, wallet| {
             let mut about = wallet.notes.about(place);
             about.insert(SCHEMA.into(), kind.into());
             wallet.set_about(&self.path, self.number, &about)
-        });
-        Ok(done.await?)
+        })
     }
 
     #[zbus(property(emits_changed_signal = "false"))]
@@ -644,7 +667,7 @@ impl Item {
     fn modified(&self) -> fdo::Result<u64> { Ok(self.with(|place, wallet| wallet.notes.entry_modified(place))?) }
 
     async fn delete(&self) -> Result<OwnedObjectPath> {
-        self.change(|_, wallet| wallet.remove(&self.path, self.number)).await?;
+        self.home.tell(self.change(|_, wallet| wallet.remove(&self.path, self.number))?).await;
         Ok(nothing())
     }
 
@@ -658,7 +681,8 @@ impl Item {
         let bytes = key(&self.home, &session, &sender(&header)?)?.show(&start, &hidden).map_err(|e| Refusal(WRONG, format!("{e:#}")))?;
         let about = self.with(|place, wallet| wallet.notes.about(place))?;
         let entry = safe::to_entry(&bytes, &kind, &about).map_err(|e| Refusal(WRONG, format!("{e:#}")))?;
-        self.change(|_, wallet| Ok(wallet.put(&self.path, Some(self.number), "", Some(&kind), &about, entry)?.1)).await
+        self.home.tell(self.change(|_, wallet| Ok(wallet.put(&self.path, Some(self.number), "", Some(&kind), &about, entry)?.1))?).await;
+        Ok(())
     }
 }
 
@@ -669,6 +693,9 @@ struct Prompt {
     owner: OwnedUniqueName,
     task: Task,
     has_started: AtomicBool,
+    /// When we are off the bus, because the program doesn't want to know any more or is gone, the other one hears it.
+    _wanted: Sender<()>,
+    over: Receiver<()>,
 }
 
 impl Prompt {
@@ -701,6 +728,10 @@ impl Prompt {
             Task::Create(label, alias) => {
                 let there: BTreeSet<String> = home.safe().names().into_iter().collect();
                 let default = house::default_wallet();
+                // Somebody else could have asked for it at the same time.
+                if let Some((wallet, path)) = known_as(home, alias) {
+                    return Ok(home.open(&wallet).await.then(|| Value::new(path)));
+                }
                 // Programs have many names for the first one, but the login only opens the one that it knows.
                 let name = if alias == DEFAULT && !there.contains(&default) { default } else { names::free(label, |n| there.contains(n)) };
                 if !home.open(&name).await {
@@ -724,11 +755,19 @@ impl Prompt {
             return Ok(());
         }
         let (home, path, owner, task) = (self.home.clone(), self.path.clone(), self.owner.clone(), self.task.clone());
+        let over = self.over.clone();
         self.home.bus.executor().spawn(async move {
-            let result = Self::work(&home, &task).await.unwrap_or_else(|e| {
-                eprintln!("no answer for {owner}: {e:#}");
+            let work = async {
+                Self::work(&home, &task).await.unwrap_or_else(|e| {
+                    eprintln!("no answer for {owner}: {e:#}");
+                    None
+                })
+            };
+            let over = async {
+                let _ = over.recv().await;
                 None
-            });
+            };
+            let result = future::or(work, over).await;
             let is_dismissed = result.is_none();
             Self::complete(&home, &path, &owner, is_dismissed, result.unwrap_or_else(|| Self::no(&task))).await;
         }, "a question").detach();

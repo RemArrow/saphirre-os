@@ -22,8 +22,6 @@ use std::{fmt, io, thread};
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"KWALLET\n\r\0\r\n";
-/// Anything shorter can't be a wallet. KDE's programs make such files when they begin a new one.
-pub const SMALLEST: u64 = 60;
 const BLOCK: usize = 8;
 const SHA1: usize = 20;
 const ROUNDS: u32 = 50_000;
@@ -33,6 +31,8 @@ pub const SIZE: usize = 56;
 const OLD_BLOWFISH: u8 = 0;
 const GPG: u8 = 2;
 const BLOWFISH: u8 = 3;
+/// How the key was made: with SHA-1 a long time ago, now with SHA-512
+const HASHES: [u8; 2] = [0, 2];
 /// More folders than that make no sense.
 const FOLDERS: u32 = 0xffff;
 
@@ -91,8 +91,8 @@ impl std::error::Error for Problem {}
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 pub enum Lock {
-    /// What became of the password and the salt
-    Key(Secret),
+    /// What became of the password and the salt, and that salt. Without it, nobody can open the file any more.
+    Key(Secret, Vec<u8>),
     /// The number of a key that `gpg` knows
     Gpg(String),
 }
@@ -243,7 +243,8 @@ impl Entry {
 pub fn pairs(value: &[u8]) -> Option<BTreeMap<String, String>> {
     let mut from = Reader(value);
     let count = from.number()?;
-    (0..count).map(|_| Some((from.text()?.to_string(), from.text()?.to_string()))).collect()
+    let all = (0..count).map(|_| Some((from.text()?.to_string(), from.text()?.to_string()))).collect::<Option<_>>()?;
+    from.0.is_empty().then_some(all)
 }
 
 fn unpack(all: &[u8]) -> Option<Folders> {
@@ -325,11 +326,14 @@ fn gpg(arguments: &[&str], input: &[u8]) -> io::Result<Secret> {
     let mut child = Command::new("gpg").args(["--batch", "--quiet", "--no-tty"]).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut to = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
     let mut out = Zeroizing::new(Vec::new());
-    thread::scope(|s| {
-        s.spawn(move || to.write_all(input));
-        child.stdout.take().map_or(Ok(0), |mut from| from.read_to_end(&mut out))
-    })?;
-    if child.wait()?.success() { Ok(out) } else { Err(io::Error::other("gpg failed")) }
+    let written = thread::scope(|s| {
+        let writer = s.spawn(move || to.write_all(input));
+        let read = child.stdout.take().map_or(Ok(0), |mut from| from.read_to_end(&mut out));
+        writer.join().unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into())).and(read)
+    });
+    // It could be happy with half of it.
+    let is_done = child.wait()?.success() && written? > 0;
+    if is_done { Ok(out) } else { Err(io::Error::other("gpg failed")) }
 }
 
 fn from_gpg(all: &[u8]) -> Result<(Folders, Lock), Problem> {
@@ -344,18 +348,19 @@ fn from_gpg(all: &[u8]) -> Result<(Folders, Lock), Problem> {
     read().ok_or(Problem::Broken)
 }
 
-/// What is in a file, what closes it, and whether it's in an old format. `salt` is only for passwords.
+/// What is in a file, what closes it, and whether it's in an old format
 pub fn open(file: &[u8], salt: &[u8], with: &Attempt) -> Result<(Folders, Lock, bool), Problem> {
     let mut from = Reader(file);
     if from.take(MAGIC.len()) != Some(MAGIC) {
         return Err(Problem::NotOurs);
     }
-    let Some(&[0, version @ (0 | 1), cipher, _]) = from.take(4) else { return Err(Problem::TooNew) };
+    let Some(&[0, version @ (0 | 1), cipher, hash]) = from.take(4) else { return Err(Problem::TooNew) };
     match cipher {
         // The key of the login is for other wallets, and there's no desktop yet that could ask for the right one.
+        GPG if hash != 0 => return Err(Problem::UnknownCipher),
         GPG if matches!(with, Attempt::Key(_)) => return Err(Problem::WrongPassword),
         GPG => return from_gpg(from.0).map(|(folders, lock)| (folders, lock, false)),
-        OLD_BLOWFISH | BLOWFISH => {}
+        OLD_BLOWFISH | BLOWFISH if HASHES.contains(&hash) => {}
         _ => return Err(Problem::UnknownCipher),
     }
     let mut names = || {
@@ -368,12 +373,17 @@ pub fn open(file: &[u8], salt: &[u8], with: &Attempt) -> Result<(Folders, Lock, 
         Some(())
     };
     names().ok_or(Problem::Broken)?;
+    let mut salt = salt;
     let mut key = match with {
         Attempt::Password(password) if version == 0 => old_key(password),
         // Without the salt, nobody can open it.
         Attempt::Password(_) if salt.is_empty() => return Err(Problem::Broken),
         Attempt::Password(password) => key(password, salt),
-        Attempt::Key(key) | Attempt::Lock(Lock::Key(key)) => key.clone(),
+        Attempt::Key(key) => key.clone(),
+        Attempt::Lock(Lock::Key(key, own)) => {
+            salt = own;
+            key.clone()
+        }
         Attempt::Lock(Lock::Gpg(_)) => return Err(Problem::WrongPassword),
     };
     let inside = decrypt(from.0, &key, cipher == OLD_BLOWFISH)?;
@@ -382,7 +392,7 @@ pub fn open(file: &[u8], salt: &[u8], with: &Attempt) -> Result<(Folders, Lock, 
     if version == 0 && let Attempt::Password(password) = with && !salt.is_empty() {
         key = self::key(password, salt);
     }
-    Ok((folders, Lock::Key(key), version == 0 || cipher == OLD_BLOWFISH))
+    Ok((folders, Lock::Key(key, salt.to_vec()), version == 0 || cipher == OLD_BLOWFISH))
 }
 
 /// The whole file
@@ -390,7 +400,7 @@ pub fn close(folders: &Folders, lock: &Lock) -> Result<Vec<u8>, Problem> {
     let (names, all) = pack(folders);
     let mut out = MAGIC.to_vec();
     match lock {
-        Lock::Key(key) => {
+        Lock::Key(key, _) => {
             // The last one says that the key was made with SHA-512.
             out.extend([0, 1, BLOWFISH, 2]);
             out.extend(names);
@@ -434,32 +444,39 @@ mod tests {
     #[test]
     fn there_and_back() {
         let key = key("pass", b"salt");
+        let lock = Lock::Key(key.clone(), b"salt".to_vec());
         for count in 0..20 {
             let mut folders = example();
             folders.insert("size".into(), [("x".into(), Entry::data(&vec![7; count]))].into());
-            let file = close(&folders, &Lock::Key(key.clone())).unwrap();
-            assert_eq!(open(&file, b"", &Attempt::Key(key.clone())).unwrap(), (folders, Lock::Key(key.clone()), false));
+            let file = close(&folders, &lock).unwrap();
+            assert_eq!(open(&file, b"salt", &Attempt::Key(key.clone())).unwrap(), (folders.clone(), lock.clone(), false));
+            assert_eq!(open(&file, b"another", &Attempt::Lock(lock.clone())).unwrap(), (folders, lock.clone(), false));
         }
-        let file = close(&example(), &Lock::Key(key.clone())).unwrap();
-        assert_eq!(open(&file, b"salt", &password("pass")).unwrap(), (example(), Lock::Key(key), false));
+        let file = close(&example(), &lock).unwrap();
+        assert_eq!(open(&file, b"salt", &password("pass")).unwrap(), (example(), lock, false));
         assert_eq!(open(&file, b"salt", &password("Pass")).unwrap_err(), Problem::WrongPassword);
         assert_eq!(open(&file, b"", &password("pass")).unwrap_err(), Problem::Broken);
         let entry = &example()["Passwords"]["web"];
         assert_eq!((entry.as_pairs().unwrap().len(), entry.as_password()), (2, None));
         assert_eq!(*Entry::password("ä🦀").as_password().unwrap(), "ä🦀");
+        assert_eq!((pairs(&[0, 0, 0, 1]), pairs(&[0, 0, 0, 0, 0]), pairs(&[0; 4])), (None, None, Some(BTreeMap::new())));
+        let mut other = file;
+        for hash in 0..=255 {
+            other[MAGIC.len() + 3] = hash;
+            assert_eq!(open(&other, b"salt", &password("pass")).is_ok(), HASHES.contains(&hash));
+        }
     }
 
     #[test]
     fn empty() {
-        let file = close(&Folders::new(), &Lock::Key(key("", b"salt"))).unwrap();
-        assert_eq!(file.len() as u64, SMALLEST);
+        let file = close(&Folders::new(), &Lock::Key(key("", b"salt"), Vec::new())).unwrap();
         assert!(open(&file, b"salt", &password("")).unwrap().0.is_empty());
     }
 
     /// No matter what is wrong with a file: nobody gets something else than what was in there.
     #[test]
     fn damaged() {
-        let lock = Lock::Key(key("pass", b"salt"));
+        let lock = Lock::Key(key("pass", b"salt"), b"salt".to_vec());
         let file = close(&example(), &lock).unwrap();
         let with = Attempt::Lock(lock);
         // How the key was made, and the hashes of names
