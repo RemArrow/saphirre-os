@@ -201,6 +201,10 @@ One program needs 1.6 MB instead of 16 MB for two, and a tenth of the time for w
 | `jobs.rs`, `index.rs`, `codec.rs`, `store.rs` | writes into the index |
 | `reader.rs` | drives KDE's `baloo_file_extractor`, which looks into files with a library for each format |
 | `desk.rs`, `bus.rs`, `main.rs` | what comes next, and what others can ask |
+| `query.rs`, `properties.rs`, `find.rs` | what somebody has typed, such as `type:Audio AND rating>=8`, and the files that fit |
+| `launcher.rs` | gives them to the start menu, in place of KDE's `baloorunner` |
+
+The start menu's part is a program of its own, `search launcher`. The index is written with the lowest priority, and nobody wants to wait for that while typing. It only reads the index, needs 6 MB instead of 13, answers in half a millisecond, and ends when nobody has searched for a minute. `same_finds` asks both the same 3000 random questions about a library of songs, pictures and texts; the answers are the same, with their order, icons and folders.
 
 `letters.rs` comes out of Qt's own table with `tools/letters.py`, because Qt's idea of words is a little different from Unicode's. When Qt gets a newer Unicode, the comparison finds what is different, and then the script has to run again.
 
@@ -217,6 +221,8 @@ Different on purpose:
 - Many changes are written together. KDE's writes each removed file by itself and waits for the disk every time.
 - When KDE adds names to its list of files that nobody wants, they count at once. KDE's adds them and then forgets them again.
 - It hears from the compositor when nobody is at the computer. KDE has a program of its own for that, which runs all the time.
+- Before a script or program runs from the start menu, both ask, and Enter alone means no. KDE's program needs a window of its own for that, ours shows the one for passwords with a third button.
+- With two brackets that nobody has closed, KDE's looks for something else. Ours closes them at the end.
 
 ## In front of xdg-desktop-portal-kde
 Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for a window, and ends five minutes after the last one. Ours needs 0.7 MB instead of 7 to 14, and is ready after 0.06 seconds instead of 0.5.

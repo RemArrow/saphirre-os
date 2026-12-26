@@ -48,7 +48,7 @@ Kirigami.AbstractApplicationWindow {
 
     Component.onCompleted: {
         const empty = ask.fields.findIndex(f => !f.text && !f.fixed)
-        current = fields.itemAt(empty < 0 ? fields.count - 1 : empty) ?? buttons.standardButton(QQC2.DialogButtonBox.Ok)
+        current = fields.itemAt(empty < 0 ? fields.count - 1 : empty) ?? buttons.standardButton(ask.careful ? QQC2.DialogButtonBox.Cancel : QQC2.DialogButtonBox.Ok)
         current.selectAll?.()
         show()
     }
@@ -250,7 +250,23 @@ Kirigami.AbstractApplicationWindow {
                 yes.enabled = Qt.binding(() => root.fits)
                 yes.text = root.ask.yes || yes.text
                 no.text = root.ask.no || no.text
+                if (root.ask.other) {
+                    addItem(third.createObject(this))
+                }
             }
+
+            Component {
+                id: third
+
+                QQC2.Button {
+                    text: root.ask.other
+                    QQC2.DialogButtonBox.buttonRole: QQC2.DialogButtonBox.ActionRole
+                    onClicked: Talk.other()
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                }
+            }
+
             onAccepted: root.accept()
             onRejected: Talk.cancel()
             Keys.onReturnPressed: standardButton(QQC2.DialogButtonBox.Cancel).activeFocus ? Talk.cancel() : root.accept()

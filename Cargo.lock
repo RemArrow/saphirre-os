@@ -1836,6 +1836,7 @@ dependencies = [
  "async-signal",
  "blocking",
  "futures-lite",
+ "jiff",
  "rustix",
  "saphirre-kde",
  "serde",

@@ -501,3 +501,200 @@ fn same_cost() -> Result<()> {
     ensure!(all.is_empty(), "{} differ\n{}", all.len(), all.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
     Ok(())
 }
+
+const LAUNCHER: [&str; 3] = ["org.kde.runners.baloo", "/runner", "org.kde.krunner1"];
+
+/// A song with a title and an artist, as far as anybody looks at it
+fn song(title: &str, artist: &str) -> Vec<u8> {
+    let frame = |name: &str, text: &str| [name.as_bytes(), &(text.len() as u32 + 1).to_be_bytes(), &[0, 0, 0], text.as_bytes()].concat();
+    let tags = [frame("TIT2", title), frame("TPE1", artist)].concat();
+    let sound = [&[0xff, 0xfb, 0x90, 0x00][..], &[0; 413]].concat().repeat(20);
+    [b"ID3\x03\0\0\0\0", &[(tags.len() >> 7) as u8, (tags.len() & 0x7f) as u8][..], &tags, &sound].concat()
+}
+
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let head = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", &head[..], &[0; 4]].concat()
+}
+
+/// Files whose names, texts, tags and descriptions have words in common. No two of them are from the same second.
+fn library(home: &Path, random: &mut Random) -> Result<()> {
+    let words = ["cat", "Cats", "dog", "holiday", "Größe", "one", "two", "three", "old", "café", "2024", "report", "x"];
+    let endings = ["txt", "txt", "md", "mp3", "png", "html", "tar.gz", "odt", "jpg", "conf", "mp4", "ods", "odp"];
+    let text = |random: &mut Random, most: u64| (0..=random.below(most)).map(|_| random.one(&words)).collect::<Vec<_>>().join(random.one(&[" ", " ", "-", "_"]));
+    let mut folders = vec![home.to_path_buf()];
+    let mut all = Vec::new();
+    for _ in 0..260 {
+        let place = random.one(&folders);
+        if folders.len() < 25 && random.below(8) == 0 {
+            let folder = place.join(text(random, 2));
+            fs::create_dir_all(&folder)?;
+            folders.push(folder.clone());
+            all.push(folder);
+            continue;
+        }
+        let ending = random.one(&endings);
+        let file = place.join(format!("{}.{ending}", text(random, 3)));
+        fs::write(&file, match ending {
+            "mp3" => song(&text(random, 3), &text(random, 2)),
+            "png" => picture(random.below(3000) as u32 + 1, random.below(3000) as u32 + 1),
+            _ => text(random, 12).into_bytes(),
+        })?;
+        let mut mark = |name: &str, value: String| if random.below(3) == 0 { rustix::fs::setxattr(&file, name, value.as_bytes(), rustix::fs::XattrFlags::empty()) } else { Ok(()) };
+        mark("user.xdg.tags", (*["pets", "pets,old things", "Work"].get(all.len() % 3).context("tag")?).into())?;
+        mark("user.xdg.comment", "a nice cat".into())?;
+        mark("user.baloo.rating", (all.len() % 11).to_string())?;
+        all.push(file);
+    }
+    all.sort();
+    all.dedup();
+    let start = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    let mut order: Vec<u64> = (0..all.len() as u64).collect();
+    order.sort_by_key(|n| n * 7919 % 263);
+    for (file, n) in all.iter().zip(order) {
+        fs::File::open(file)?.set_modified(start + Duration::from_secs(n * 40_000))?;
+    }
+    Ok(())
+}
+
+fn question(random: &mut Random, home: &str) -> String {
+    let words = ["cat", "ca", "CATS", "dog", "hol", "größe", "gro", "one", "two three", "one two", "\"one two\"", "\"two\"", "old", "cafe", "café", "2024", "rep", "x", "xx", "nothing", "one-two", "a.b", "*", "%", "AND", "OR", "(", ")", "\"", "\"\"", ".txt", "cat.txt", "txt"];
+    let names = ["type", "kind", "Type", "filename", "content", "mimetype", "modified", "mtime", "tag", "tags", "rating", "usercomment", "artist", "Title", "width", "height", "linecount", "wordcount", "metadata", "includefolder", "duration", "creationdate", "samplerate", "unknown", "http"];
+    let values = ["Audio", "image", "Text", "folder", "archive", "document", "cat", "ca", "\"old things\"", "pets", "PETS", "work", "4", "5", "0", "10", "-3", "44100", "1500", "text/plain", "audio", "plain", "image/png", "nice", "\"nice cat\"", "2026-11-05", "2027-02-01T12:00", "2026-13-05", "2027-01-15T08:00:00Z", "2027-01-15 08:00:00+02:00", "2026", "//kde.org", "HOME", "HOME/cat", "\"\"", "1.5", "two"];
+    let mut text = String::new();
+    for i in 0..=random.below(3) {
+        if i > 0 {
+            text += random.one(&[" ", " ", " ", " AND ", " OR ", " (", ") ", ""]);
+        }
+        text += &match random.below(5) {
+            0..=2 => random.one(&words).to_owned(),
+            _ => format!("{}{}{}", random.one(&names), random.one(&[":", ":", "=", "<", ">", "<=", ">=", " : ", "::"]), random.one(&values).replace("HOME", home)),
+        };
+    }
+    text
+}
+
+/// One of the two, and how it's asked
+fn answer(bus: &Connection, question: &str) -> Result<Vec<String>> {
+    match call(bus, LAUNCHER, "Match", &question) {
+        Ok(reply) => {
+            let all = reply.body().deserialize::<Vec<(String, String, String, i32, f64, BTreeMap<String, OwnedValue>)>>()?;
+            Ok(all.into_iter().map(|m| format!("{m:?}")).collect())
+        }
+        Err(zbus::Error::MethodError(name, ..)) => Ok(vec![name.to_string()]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// In place of a file manager
+struct Shows(Arc<Mutex<Vec<String>>>);
+
+#[zbus::interface(name = "org.freedesktop.FileManager1")]
+impl Shows {
+    fn show_items(&self, files: Vec<String>, token: &str) { self.0.lock().expect("list").push(format!("{files:?} {token}")) }
+}
+
+/// The launcher finds the same files.
+#[test]
+#[ignore = "needs KDE's program"]
+fn same_finds() -> Result<()> {
+    const OURS: &str = "/tmp/launcher";
+    fs::write(OURS, format!("#!/bin/sh\nexec {} launcher\n", PROGRAMS[1]))?;
+    fs::set_permissions(OURS, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let home = place("finds")?.join("home");
+    let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut random = Random(seed);
+    library(&home, &mut random)?;
+    let mut index = Side::new(&home, "")?;
+    index.start(0)?;
+    thread::sleep(Duration::from_secs(5));
+    index.rest(Duration::from_secs(1))?;
+    let programs = index.data.join("applications");
+    fs::create_dir_all(&programs)?;
+    fs::write(programs.join("reader.desktop"), "[Desktop Entry]\nType=Application\nName=Reader\nExec=/tmp/reader %f\nMimeType=text/plain;\n")?;
+    fs::write(programs.join("mimeapps.list"), "[Default Applications]\ntext/plain=reader.desktop;\n")?;
+    fs::write("/tmp/reader", "#!/bin/sh\necho \"$XDG_ACTIVATION_TOKEN $1\" > $XDG_CONFIG_HOME/new; mv $XDG_CONFIG_HOME/new $XDG_CONFIG_HOME/opened\n")?;
+    fs::set_permissions("/tmp/reader", std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    // Both only read it.
+    let mut sides = [Side::new(&home, "")?, Side::new(&home, "")?];
+    let run = |which: usize| ["/usr/lib/baloorunner", OURS][which];
+    both(&mut sides, |which, side| {
+        side.world.variables = [&index.world.variables[..], &[("QT_QPA_PLATFORM".into(), "offscreen".into())]].concat();
+        side.bus = Some(side.world.start(run(which), LAUNCHER[0])?);
+        Ok(())
+    })?;
+
+    let objects = both(&mut sides, |_, side| Ok((interface(side.bus(), LAUNCHER[0], LAUNCHER[1])?, call(side.bus(), LAUNCHER, "Actions", &())?.body().deserialize::<Vec<(String, String, String)>>()?, call(side.bus(), LAUNCHER, "Config", &())?.body().deserialize::<BTreeMap<String, OwnedValue>>()?)))?;
+    ensure!(objects[0] == objects[1], "{objects:#?}");
+
+    // The launcher asks from two letters on.
+    let fixed = [" ", "c", "cat", "Größe", "type:audio", "=1+1", "rating>=5", "rating=5", "modified>2026-11-05", "tag=pets", "tag:pets OR artist:dog", "cat (dog OR one) two", "a:b:c", "::", "filename:cat.txt"];
+    let mut questions: Vec<String> = fixed.map(Into::into).to_vec();
+    let mut folders = vec![home.clone()];
+    while let Some(folder) = folders.pop() {
+        questions.extend(["", " type:folder", " cat"].map(|more| format!("includefolder:\"{}\"{more}", folder.display())));
+        folders.extend(fs::read_dir(&folder)?.flatten().map(|f| f.path()).filter(|p| p.is_dir()));
+    }
+    questions.extend((0..3000).map(|_| question(&mut random, &home.to_string_lossy())));
+    // With two open brackets, KDE's takes the OR in the inner one for the outer one, too.
+    questions.retain(|q| q.matches('(').count() < q.matches(')').count() + 2);
+    let (mut wrong, mut found, mut some) = (Vec::new(), 0, 0);
+    let mut times = [Vec::new(), Vec::new()];
+    for text in &questions {
+        let answers = both(&mut sides, |_, side| {
+            let start = Instant::now();
+            Ok((answer(side.bus(), text)?, start.elapsed()))
+        })?;
+        found += answers[0].0.len();
+        some += usize::from(!answers[0].0.is_empty());
+        for (all, answer) in times.iter_mut().zip(&answers) {
+            all.push(answer.1);
+        }
+        let [(kde, _), (ours, _)] = answers;
+        if kde != ours {
+            wrong.push(format!("{text:?}: {} and {}\n  only KDE's: {:?}\n  only ours: {:?}", kde.len(), ours.len(), kde.iter().find(|m| !ours.contains(m)), ours.iter().find(|m| !kde.contains(m))));
+        }
+    }
+    let speed = times.map(|mut t| { t.sort(); (t[t.len() / 2], t[t.len() * 99 / 100]) });
+    eprintln!("{} questions, {some} with an answer, {found} files, {} differ; half of them and nearly all took {speed:?}", questions.len(), wrong.len());
+    for (side, name) in sides.iter().zip(["KDE's", "ours"]) {
+        eprintln!("{name}: (private kB, all kB, ms) {:?}", side.world.cost()?);
+    }
+    ensure!(wrong.is_empty(), "{}", wrong[..wrong.len().min(25)].join("\n"));
+
+    // Opens a file, and shows the folder that it's in.
+    let file = home.join("open me ü%.txt");
+    fs::write(&file, "text")?;
+    let done = both(&mut sides, |which, side| {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let _manager = zbus::blocking::connection::Builder::address(&*side.world.session.address)?.name("org.freedesktop.FileManager1")?.serve_at("/org/freedesktop/FileManager1", Shows(shown.clone()))?.build()?;
+        let address = format!("file://{}/open me ü%25.txt", home.display());
+        let mut all = Vec::new();
+        for (action, token) in [("openParentDir", "token-1"), ("", "token-2")] {
+            thread::sleep(Duration::from_millis(300));
+            if !side.world.running() {
+                // KDE's ends when it has done something, and the bus starts it again.
+                ensure!(which == 0, "it's gone");
+                side.bus = Some(side.world.start(run(which), LAUNCHER[0])?);
+            }
+            call(side.bus(), LAUNCHER, "SetActivationToken", &token)?;
+            call(side.bus(), LAUNCHER, "Run", &(&*address, action))?;
+            let start = Instant::now();
+            loop {
+                let opened = fs::read_to_string(side.world.folder.join("config/opened")).unwrap_or_default();
+                let shown = std::mem::take(&mut *shown.lock().expect("list"));
+                if !shown.is_empty() || !opened.is_empty() {
+                    all.push((shown, opened));
+                    break;
+                }
+                ensure!(start.elapsed() < Duration::from_secs(10), "{which}: nothing happens after {action:?}: {}", side.world.read("log").unwrap_or_default());
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        Ok(all)
+    })?;
+    // KDE's can only pass the token on when it has a screen.
+    ensure!(format!("{:?}", done[0]) == format!("{:?}", done[1]).replace("token-1", "").replace("token-2", ""), "{done:?}");
+    ensure!(done[1][0].0[0].ends_with("token-1") && done[1][1].1.starts_with("token-2 "), "{done:?}");
+    Ok(())
+}

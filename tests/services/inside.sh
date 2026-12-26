@@ -19,4 +19,4 @@ mkdir -p "$WORK/preview/$name"
   # An X server that nobody sees, for the programs that need one.
   cp -a /usr/bin/Xvfb $R/usr/bin/
   gcc -O2 -Wall -Wextra -shared -fPIC -o $R/tmp/clock.so /src/tests/services/clock.c
-  exec chroot $R env -i HOME=/root USER=root PATH=/usr/bin LANG=C.UTF-8 XDG_RUNTIME_DIR=/tmp QT_FORCE_STDERR_LOGGING=1 "$@"' inside "$name" "$@"
+  exec chroot $R env -i HOME=/root USER=root PATH=/usr/bin LANG=C.UTF-8 XDG_RUNTIME_DIR=/tmp QT_FORCE_STDERR_LOGGING=1 ${SEED:+SEED="$SEED"} "$@"' inside "$name" "$@"

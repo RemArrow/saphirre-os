@@ -50,6 +50,10 @@ pub struct Ask {
     /// What the buttons say, if that isn't the usual. A question without fields is one that they answer.
     pub yes: String,
     pub no: String,
+    /// A third button, if this isn't empty
+    pub other: String,
+    /// One time Enter too many shouldn't mean yes.
+    pub careful: bool,
 }
 
 #[derive(Deserialize, PartialEq, Serialize)]
@@ -60,6 +64,9 @@ pub struct Reply {
     pub kept: bool,
     #[serde(default)]
     pub without: bool,
+    /// It was the third button. Then there is nothing else.
+    #[serde(default)]
+    pub other: bool,
 }
 
 impl Reply {

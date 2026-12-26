@@ -13,6 +13,7 @@ async-io.workspace = true
 async-signal = "0.2"
 blocking.workspace = true
 futures-lite.workspace = true
+jiff.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process", "thread"] }
 saphirre-kde = { workspace = true, features = ["idle"] }
 serde_json.workspace = true

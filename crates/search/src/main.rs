@@ -10,10 +10,14 @@ mod codec;
 mod desk;
 mod disk;
 mod filters;
+mod find;
 mod folders;
 mod index;
 mod jobs;
+mod launcher;
 mod letters;
+mod properties;
+mod query;
 mod queue;
 mod reader;
 mod store;
@@ -325,6 +329,10 @@ async fn run(bus: &Connection, settings: Settings) -> Result<()> {
 }
 
 fn main() -> Result<ExitCode> {
+    if std::env::args().nth(1).is_some_and(|a| a == "launcher") {
+        service::run(launcher::run())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let settings = Settings::load();
     if !settings.is_on {
         println!("Searching for files is switched off.");

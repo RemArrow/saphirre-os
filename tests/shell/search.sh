@@ -1,4 +1,4 @@
-# Our index of files with KDE's programs that look into it: the ones for the terminal, the launcher and Dolphin.
+# Our index of files with KDE's programs that look into it, and our own part of the launcher. Run with LIMIT=240.
 ok() { if "${@:2}"; then echo "ok    $1"; else echo "FAIL  $1"; fi; }
 until_ok() { for _ in {1..150}; do "$@" 2>/dev/null && return; sleep 0.1; done; return 1; }
 finds() { baloosearch6 "$1" 2>/dev/null | grep -q "$2"; }
@@ -27,6 +27,19 @@ ok "KDE's tool talks to it" sh -c 'balooctl6 status | grep -qi "running"'
 ok "it only sleeps" sh -c "[ \$(busctl --user get-property org.kde.baloo /scheduler org.kde.baloo.scheduler state | cut -d' ' -f2) = 0 ]"
 # The launcher finds what is in files, too.
 input key meta; shot launcher 1.5; input type "Saphir"; shot found 3; input key esc -- key esc
+finder() { busctl --user status org.kde.runners.baloo 2>/dev/null | sed -n "s/^PID=//p"; }
+ok "ours finds it" test "$(readlink /proc/$(finder)/exe)" = /usr/lib/saphirre/search
+grep "^Private_Dirty" /proc/$(finder)/smaps_rollup
+# A program only runs when somebody says so, and not after one Enter too many.
+printf '#!/bin/sh\n# Zirkon\ntouch /tmp/ran\n' > ~/Documents/zirkon.sh; chmod +x ~/Documents/zirkon.sh
+until_ok finds zirkon zirkon.sh
+search() { sleep 1; input key meta; sleep 1; input type "$1"; sleep 2; input key enter; sleep 3; }
+question() { pgrep -f /usr/lib/saphirre/ask-window >/dev/null; }
+search zirkon; shot question; ok "it asks" question; input key enter; sleep 1
+ok "Enter means no" sh -c '! pgrep -f "^/usr/lib/saphirre/ask-window" && ! test -e /tmp/ran && ! pgrep -x kate'
+search zirkon; input key shift+tab; shot next 0.3; input key enter; sleep 3; shot answered
+echo "after Shift+Tab and Enter: $(ls /tmp/ran 2>/dev/null) $(pgrep -l "kate|kwrite|kioclient")"; pkill -x kate; pkill -x kwrite
+used=$SECONDS
 kcmshell6 kcm_baloofile >/dev/null 2>&1 & shot settings 6; pkill -x kcmshell6
 cp ~/Documents/mail/anna.txt ~/Documents/later.txt; kill $search; wait $search; echo "it ended with $?"
 # While it doesn't run, a file goes and another one comes.
@@ -34,4 +47,6 @@ rm ~/Documents/later.txt; echo "Ein Opal hat viele Farben, je nachdem, wie das L
 /usr/lib/saphirre/search >> /tmp/search.log 2>&1 &
 ok "what has come meanwhile" until_ok finds opal dora.txt
 ok "what has gone meanwhile" until_ok finds_not later later.txt
+sleep $((used + 65 - SECONDS > 0 ? used + 65 - SECONDS : 0))
+ok "nobody searches any more" test -z "$(finder)"
 cat /tmp/search.log

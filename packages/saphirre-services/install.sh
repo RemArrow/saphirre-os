@@ -48,6 +48,10 @@ install -Dm755 "$programs/saphirre-search" "$dest/usr/lib/saphirre/search"
 mkdir -p "$dest/usr/lib/systemd/user/kde-baloo.service.d"
 printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search\nNice=19\nCPUSchedulingPolicy=batch\nIOSchedulingClass=idle\nRestart=on-failure\n' > "$dest/usr/lib/systemd/user/kde-baloo.service.d/saphirre.conf"
 printf '[D-BUS Service]\nName=org.kde.baloo\nExec=/usr/lib/saphirre/search\nSystemdService=kde-baloo.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.baloo.service"
+# In place of baloorunner. Somebody waits for this one.
+mkdir -p "$dest/usr/lib/systemd/user/plasma-baloorunner.service.d"
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search launcher\nSlice=session.slice\n' > "$dest/usr/lib/systemd/user/plasma-baloorunner.service.d/saphirre.conf"
+printf '[D-BUS Service]\nName=org.kde.runners.baloo\nExec=/usr/lib/saphirre/search launcher\nSystemdService=plasma-baloorunner.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.runners.baloo.service"
 # In front of xdg-desktop-portal-kde, which starts when somebody needs one of its windows. The settings of KDE say that
 # programs ask "kde" for everything. Our file with this name comes first, so that means us.
 install -Dm755 "$programs/saphirre-portal" "$dest/usr/lib/saphirre/portal"

@@ -62,6 +62,8 @@ const NUMBERS: c_uint = 0x08;
 /// One number has many others.
 const MANY: c_uint = 0x04 | 0x10 | 0x20;
 const NEXT: c_uint = 8;
+/// The first key that isn't before this one
+const FROM: c_uint = 17;
 
 const NOT_FOUND: c_int = -30798;
 /// Pages are missing, broken, or of something else.
@@ -157,6 +159,13 @@ impl Store {
             // On btrfs, a file that is written all over the place would end up in thousands of pieces.
             let _ = open(folder, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).and_then(|f| ioctl_setflags(&f, ioctl_getflags(&f)? | IFlags::NOCOW));
         }
+        Self::with(&file, 0)
+    }
+
+    /// Only for looking. That works at once, whoever is writing. The file has to be there.
+    pub fn open_to_look(folder: &Path) -> Result<Self> { Self::with(&folder.join("index"), READ_ONLY) }
+
+    fn with(file: &Path, how: c_uint) -> Result<Self> {
         let mut env = null_mut();
         // SAFETY: It only writes the address of what it has made.
         check(unsafe { mdb_env_create(&mut env) })?;
@@ -167,16 +176,17 @@ impl Store {
         unsafe {
             check(mdb_env_set_maxdbs(env, TABLES.len() as c_uint))?;
             check(mdb_env_set_mapsize(env, LIMIT))?;
-            check(mdb_env_open(env, path.as_ptr(), ONE_FILE | NOT_CLEARED, 0o664))?;
+            check(mdb_env_open(env, path.as_ptr(), ONE_FILE | NOT_CLEARED | how, 0o664))?;
             check(mdb_reader_check(env, &mut dead))?;
         }
-        let change = store.begin(0)?;
+        let new = if how == READ_ONLY { 0 } else { CREATE };
+        let look = store.begin(how)?;
         let mut tables = [0; 12];
         for ((_, name, flags), table) in TABLES.iter().zip(&mut tables) {
             // SAFETY: The names end with 0, and nobody else is opening tables.
-            check(unsafe { mdb_dbi_open(change.txn.as_ptr(), name.as_ptr(), flags | CREATE, table) })?;
+            check(unsafe { mdb_dbi_open(look.txn.as_ptr(), name.as_ptr(), flags | new, table) })?;
         }
-        change.commit()?;
+        look.commit()?;
         store.tables = tables;
         Ok(store)
     }
@@ -255,15 +265,22 @@ impl Look<'_> {
     }
 
     /// Goes through a table from the start, until `each` has enough.
-    pub fn each(&self, table: Table, mut each: impl FnMut(&[u8], &[u8]) -> bool) -> Result<()> {
+    pub fn each(&self, table: Table, each: impl FnMut(&[u8], &[u8]) -> bool) -> Result<()> { self.walk(table, None, each) }
+
+    /// The same from a certain key on
+    pub fn from(&self, table: Table, key: &[u8], each: impl FnMut(&[u8], &[u8]) -> bool) -> Result<()> {
+        with(table, key, |key| self.walk(table, Some(*key), each))?
+    }
+
+    fn walk(&self, table: Table, mut start: Option<Bytes>, mut each: impl FnMut(&[u8], &[u8]) -> bool) -> Result<()> {
         let mut cursor = null_mut();
         // SAFETY: It's closed below, before the transaction ends.
         check(unsafe { mdb_cursor_open(self.txn.as_ptr(), self.table(table), &mut cursor) })?;
         let result = loop {
-            let nothing = Bytes { size: 0, data: null() };
-            let (mut key, mut value) = (nothing, nothing);
-            // SAFETY: The cursor is open.
-            match unsafe { mdb_cursor_get(cursor, &mut key, &mut value, NEXT) } {
+            let mut value = Bytes { size: 0, data: null() };
+            let (mut key, what) = start.take().map_or((value, NEXT), |key| (key, FROM));
+            // SAFETY: The cursor is open, and the key is what LMDB wants for this table.
+            match unsafe { mdb_cursor_get(cursor, &mut key, &mut value, what) } {
                 NOT_FOUND => break Ok(()),
                 // SAFETY: `each` can't change anything meanwhile, and gives them back.
                 0 if each(unsafe { key.bytes() }, unsafe { value.bytes() }) => {}

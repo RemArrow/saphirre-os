@@ -65,6 +65,7 @@ pub struct Types {
     others: Vec<u32>,
     magic: Vec<Magic>,
     aliases: HashMap<String, String>,
+    icons: HashMap<String, String>,
     parents: HashMap<String, Vec<String>>,
 }
 
@@ -238,6 +239,11 @@ impl Types {
                     types.aliases.entry(alias.into()).or_insert_with(|| name.into());
                 }
             }
+            for line in text("icons").lines() {
+                if let Some((kind, icon)) = line.split_once(':') {
+                    types.icons.entry(kind.into()).or_insert_with(|| icon.into());
+                }
+            }
             for line in text("subclasses").lines() {
                 if let Some((child, parent)) = line.split_once(' ') {
                     types.parents.entry(child.into()).or_default().push(parent.into());
@@ -255,6 +261,9 @@ impl Types {
     }
 
     pub fn name<'a>(&'a self, kind: &'a str) -> &'a str { self.aliases.get(kind).map_or(kind, |n| n) }
+
+    /// The name of its picture in a set of icons
+    pub fn icon(&self, kind: &str) -> String { self.icons.get(kind).cloned().unwrap_or_else(|| kind.replace('/', "-")) }
 
     /// More general types, closest first.
     pub fn parents(&self, kind: &str) -> Vec<String> {

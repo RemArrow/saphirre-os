@@ -30,6 +30,8 @@ pub mod qobject {
         #[qinvokable]
         fn reply(&self, texts: &QString, kept: bool, without: bool);
         #[qinvokable]
+        fn other(&self);
+        #[qinvokable]
         fn cancel(&self);
 
         /// Somebody wants the same again, and may not have seen this window.
@@ -83,17 +85,25 @@ impl cxx_qt::Initialize for qobject::Talk {
     }
 }
 
+fn say(reply: &Reply) {
+    if let Some(s) = SERVICE.get()
+        && let Ok(mut line) = serde_json::to_vec(reply)
+    {
+        line.push(b'\n');
+        let _ = (&s.stream).write_all(&line);
+    }
+    std::process::exit(0);
+}
+
 impl qobject::Talk {
     fn reply(&self, texts: &QString, kept: bool, without: bool) {
-        if let Some(s) = SERVICE.get()
-            && let Ok(texts) = serde_json::from_str(&texts.to_string())
-            && let Ok(mut line) = serde_json::to_vec(&Reply { texts, kept, without })
-        {
-            line.push(b'\n');
-            let _ = (&s.stream).write_all(&line);
+        match serde_json::from_str(&texts.to_string()) {
+            Ok(texts) => say(&Reply { texts, kept, without, other: false }),
+            Err(_) => self.cancel(),
         }
-        std::process::exit(0);
     }
+
+    fn other(&self) { say(&Reply { texts: Vec::new(), kept: false, without: false, other: true }) }
 
     fn cancel(&self) { std::process::exit(0) }
 }
