@@ -117,7 +117,8 @@ def main():
         before_ours = vm.run(ours)
 
         # While pacman works, the desktop knows that this isn't the time to shut down, and why.
-        blockers = "LC_ALL=C systemd-inhibit --list --no-pager"
+        # Without the width, it cuts off what it says.
+        blockers = "LC_ALL=C COLUMNS=250 systemd-inhibit --list --no-pager"
         vm.run("mkdir -p /etc/pacman.d/hooks; printf '[Trigger]\\nOperation=Upgrade\\nType=Package\\nTarget=nano\\n[Action]\\nWhen=PreTransaction\\nExec=/usr/bin/sleep 6\\n' > /etc/pacman.d/hooks/10-wait.hook")
         vm.run("(pacman -S --noconfirm nano; echo over) >/tmp/nano.log 2>&1 &", 60)
         vm.run("for i in $(seq 300); do pgrep -fx '/usr/bin/sleep 6' >/dev/null && break; sleep 0.1; done; pgrep -fx '/usr/bin/sleep 6'", 60)
