@@ -84,9 +84,16 @@ impl Unlock {
 
 async fn answer(bus: &Connection, asked: &Asked, object: &str, again: &Receiver<()>) -> Result<()> {
     let (service, id) = asked;
-    let system = service::system().await?;
-    let all = service::drive(&system, objects(&system)).await?;
-    let reply = ask(bus, &all, id, Some(again)).await;
+    let disks = async {
+        let system = service::system().await?;
+        service::drive(&system, objects(&system)).await
+    };
+    // The program waits for an answer in any case.
+    let all = disks.await.unwrap_or_else(|e| {
+        eprintln!("nobody knows this disk: {e:#}");
+        Objects::new()
+    });
+    let reply = if all.contains_key(id) { ask(bus, &all, id, Some(again)).await } else { None };
     let password = reply.as_ref().map_or("", Reply::text);
     bus.call_method(Some(&**service), object, None::<&str>, "passphraseReply", &password).await.context("the program doesn't take the password")?;
     if let Some(reply) = &reply {

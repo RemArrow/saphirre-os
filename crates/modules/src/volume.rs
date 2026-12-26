@@ -158,6 +158,10 @@ fn stepped(volume: u32, more: i32, most: i32) -> u32 {
     (wanted.round() as i64).clamp(0, i64::from(NORMAL) * i64::from(most) / 100) as u32
 }
 
+/// Whoever changes something about a device wants to hear it. When somebody plugs in headphones, the volume is another one,
+/// too, but nobody has changed it: that must not switch on a microphone.
+fn wants_to_hear(old: &Device, new: &Device) -> bool { old.port == new.port && (old.volumes != new.volumes || old.is_muted && !new.is_muted) }
+
 struct Volume {
     bus: Connection,
     texts: Texts,
@@ -346,8 +350,7 @@ impl Volume {
         let old = self.devices.insert((kind, device.number), device.clone());
         if let Some(old) = &old {
             let is_louder = old.volumes != device.volumes;
-            if (is_louder || old.is_muted && !device.is_muted) && Muting::new(kind).is_on() {
-                // Whoever changes something about one of them wants to hear it.
+            if wants_to_hear(old, &device) && Muting::new(kind).is_on() {
                 self.mute(kind, false).await;
             }
             if is_louder && kind == Kind::Sink && self.last == Some(device.number) {
@@ -535,6 +538,16 @@ mod tests {
         let percent = |from: i32, more, most| sound::percent(stepped((f64::from(from) * 655.36).round() as u32, more, most));
         assert_eq!([percent(50, 5, 100), percent(98, 5, 100), percent(3, -5, 100), percent(98, 5, 150), percent(130, -5, 100)], [55, 100, 0, 103, 100]);
         assert_eq!(stepped(NORMAL, 0, 100), NORMAL);
+    }
+
+    #[test]
+    fn who_wants_to_hear() {
+        let device = |volume, is_muted, port| Device { volumes: vec![volume], is_muted, port, ..Device::default() };
+        let old = device(5, true, Some(1));
+        assert!(wants_to_hear(&old, &device(6, true, Some(1))) && wants_to_hear(&old, &device(5, false, Some(1))));
+        assert!(!wants_to_hear(&old, &old) && !wants_to_hear(&device(5, false, None), &old));
+        // Headphones with a microphone
+        assert!(!wants_to_hear(&old, &device(6, false, Some(2))));
     }
 
     #[test]

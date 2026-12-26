@@ -113,7 +113,7 @@ Different on purpose:
 - A folder that isn't on a disk of this computer is watched as long as any window shows it. KDE's stops when the first one is closed. If there are too many, the others get their turn later. KDE's notices nothing any more after somebody has looked at a printer of another computer.
 - Asks about Thunderbolt devices that were there before the login, and only starts bolt on computers that need it. When a device goes, only the messages about it go, and nobody is asked about 0 devices. The device that is nearer to the computer is always authorized first.
 - Says that looking for a proxy is slow only when it is, and once. KDE's never finds its helper program, so it says that every time.
-- Files of GTK that are links stay links, nobody sees half of a file, and files that wouldn't change aren't written. Lines that somebody has commented out stay as they are.
+- Files of GTK that are links stay links, nobody sees half of a file, and files that wouldn't change aren't written. Lines that somebody has commented out stay as they are, and so does everything that isn't UTF-8.
 - Networks: a network that wants somebody to log in always gets its button for that. KDE's leaves it out if there was a message about limited internet before. Reasons that are newer than KDE's list get a text instead of an empty message.
 - Network passwords: whoever forgets a network also forgets its password, and NetworkManager hears that it's done. KDE's leaves some in the wallet and never answers. What isn't supposed to be saved isn't. What belongs in the wallet gets there also if other users may use the network, also for VPNs. A SIM's PIN and the password for its network don't replace each other. A wrong PIN asks again and says why; one may start with 0. OpenConnect's window is the one that comes with NetworkManager's own plugin.
 - Only NetworkManager gets passwords from it. It is asked for exactly what NetworkManager needs, for example the PIN and not the password. A question that must not disturb anybody doesn't open the wallet. Networks with MACsec or MD5 can be asked about, too, and passwords that aren't text stay what they are.
@@ -121,13 +121,14 @@ Different on purpose:
 - An OpenVPN server that wants to know two things gets both, KDE's asks for the last one only. For a connection over the modem of a Bluetooth phone, people type in what the provider says. KDE's has a list of countries and providers.
 - The button to log in to a network comes back when the panel or NetworkManager starts anew. A SIM card that takes longer than its modem is asked about as well.
 - Each program has one session with the wallet. KDE's opens one for each question, and the service for the wallet keeps all of them.
-- Bluetooth: a second file of the same name gets a number. KDE's loses it. A name from outside can't say where the file goes. When the other side gives up, the question closes.
-- Disks: the volume inside an encrypted disk is opened once, not twice. A password for a disk without a number of its own isn't saved, because nobody could find it again.
-- Volume: holding the key for mute doesn't switch it on and off all the time, and a new microphone's volume is its own, not the last speaker's.
+- Bluetooth: a second file of the same name gets a number. KDE's loses it. A name from outside can't say where the file goes. When the other side gives up, the question closes. A folder of a phone that somebody has put among the places stays there. The panel shows files that are on their way once, also if it starts anew in between.
+- Disks: the volume inside an encrypted disk is opened once, not twice, also if that didn't work. A password for a disk without a number of its own isn't saved, because nobody could find it again.
+- Volume: holding the key for mute doesn't switch it on and off all the time, and a new microphone's volume is its own, not the last speaker's. Somebody who has muted all microphones stays muted when they plug in a headset; KDE's switches all of them on again.
 - Printers: if it isn't allowed to go on with a paused printer, it opens the printer's settings instead of asking for a password.
 - The time zone by place: an answer that comes late doesn't count for the network that the computer is in now.
 - New programs are noticed in folders inside `applications`, too, and at any time. KDE's doesn't look for 1.5 seconds after the last time.
 - A module that was stopped gives back its names on the bus and closes its connections. It can start again at once.
+- A service that doesn't say what it has (UDisks, BlueZ and others) is asked again, after a second and then less and less often.
 - Settings are written by a thread of their own. KDE's stands still for as long as another program has the file.
 - Programs may still say which windows they have (`registerWindowId`). None of our modules needs that, and those of other packages don't hear of it.
 

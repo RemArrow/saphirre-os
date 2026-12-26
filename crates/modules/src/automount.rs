@@ -7,6 +7,7 @@
 //! Opens disks by itself when the session starts or somebody plugs one in, for those who have switched that on.
 use crate::disks::{drive, icon, is_hidden, is_open, is_volume, open};
 use anyhow::Result;
+use async_io::Timer;
 use futures_lite::future;
 use saphirre_kde::bus::Objects;
 use saphirre_kde::config::{Config, INSIDE, user_folder};
@@ -15,9 +16,12 @@ use saphirre_kde::service;
 use saphirre_kde::watch::Watch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use zbus::Connection;
 
 const FILE: &str = "kded_device_automounterrc";
+/// Until everybody has heard what is in an encrypted disk that is open now
+const LATE: Duration = Duration::from_secs(2);
 
 fn is_on(settings: &Config) -> bool { settings.get("General", "AutomountEnabled", false) }
 
@@ -83,6 +87,8 @@ impl Disks {
             self.system.executor().spawn(async move {
                 if let Err(e) = open(&bus, &system, &id).await {
                     eprintln!("{id}: {e:#}");
+                    // It can be open, and only what is inside doesn't work. That isn't new when it appears.
+                    Timer::after(LATE).await;
                 }
                 opening.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             }, "opening a disk").detach();

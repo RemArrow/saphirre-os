@@ -74,11 +74,22 @@ impl Host {
 
     fn find(&self, name: &str) -> Option<&'static Module> { self.modules.iter().find(|m| m.name == name) }
 
-    /// One that fails doesn't take the others with it. What comes back closes when the module can be called.
-    fn begin(&self, module: &'static Module) -> Receiver<()> {
+    /// What comes back closes when the module can be called.
+    async fn begin(&self, module: &'static Module) -> Receiver<()> {
+        loop {
+            match self.begin_now(module) {
+                Ok(ready) => return ready,
+                Err(over) => _ = over.recv().await,
+            }
+        }
+    }
+
+    /// One that fails doesn't take the others with it. If it's just about to end, that comes back, because two of them at the
+    /// same time would be in each other's way.
+    fn begin_now(&self, module: &'static Module) -> Result<Receiver<()>, Receiver<()>> {
         let mut running = self.running();
         if let Some(it) = running.get(module.name) {
-            return it.ready.clone();
+            return if it.stop.is_closed() { Err(it.over.clone()) } else { Ok(it.ready.clone()) };
         }
         let (ready, is_ready) = async_channel::bounded(1);
         let ((stop, stopped), (end, over)) = (async_channel::bounded::<()>(1), async_channel::bounded(1));
@@ -100,7 +111,7 @@ impl Host {
             open.set(module.name, false);
             drop::<Sender<()>>(end);
         }, module.name).detach();
-        is_ready
+        Ok(is_ready)
     }
 
     /// Whether others can call it, sooner or later.
@@ -137,7 +148,7 @@ impl Host {
         let path = header.path().context("no path")?;
         let name = gate::module(path).context("no module")?;
         let place = if let Some(module) = self.find(name) {
-            let is_there = (module.on_demand || self.running().contains_key(module.name)) && self.opens(module, &self.begin(module)).await;
+            let is_there = (module.on_demand || self.running().contains_key(module.name)) && self.opens(module, &self.begin(module).await).await;
             // This time it gets through.
             is_there.then(|| self.bus.unique_name().map(ToString::to_string)).flatten()
         } else if self.guests.has(name) {
@@ -152,9 +163,11 @@ impl Host {
     }
 
     async fn end(&self, name: &str) -> bool {
-        let Some(module) = self.running().remove(name) else { return false };
-        drop(module.stop);
-        let _ = module.over.recv().await;
+        let Some(over) = self.running().get(name).map(|module| {
+            module.stop.close();
+            module.over.clone()
+        }) else { return false };
+        let _ = over.recv().await;
         // What others can call goes a bit later.
         service::gone(&self.bus).await;
         true
@@ -178,7 +191,7 @@ impl Host {
         let mut all = Vec::new();
         for module in self.modules {
             if is_wanted(module) {
-                all.push((module, self.begin(module)));
+                all.push((module, self.begin(module).await));
             } else if !module.on_demand {
                 self.end(module.name).await;
             }
@@ -218,7 +231,7 @@ impl Host {
     #[zbus(name = "loadModule")]
     async fn load_module(&self, module: String) -> bool {
         match self.find(&module) {
-            Some(module) => self.opens(module, &self.begin(module)).await,
+            Some(module) => self.opens(module, &self.begin(module).await).await,
             None if self.guests.has(&module) => self.guests.load(&module, false).await.inspect_err(|e| eprintln!("{module}: {e:#}")).is_ok_and(|p| p.is_some()),
             None => false,
         }

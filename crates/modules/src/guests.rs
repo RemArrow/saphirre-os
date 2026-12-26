@@ -181,7 +181,8 @@ impl Guests {
                 let _ = say.try_send(line);
             }
             drop(say);
-            lines.for_each(drop);
+            // What it has started can keep this open for longer than it lives.
+            thread::spawn(move || lines.for_each(drop));
             let end_state = child.wait();
             // Nobody has wanted that.
             if !end.is_closed() && let Ok(state) = end_state && !state.success() {

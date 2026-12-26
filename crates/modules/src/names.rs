@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: (LGPL-2.1-only OR LGPL-3.0-only) AND GPL-3.0-or-later
 
-//! An open search for file names looks again when there are new files in the folder it is for.
+//! An open search for file names looks again when there are new files in the folder it is for. KDE's also passes on which
+//! files have changed or gone, but with addresses that no search has had for years.
 use crate::shown::{self, Shown};
 use anyhow::{Context, Result};
 use futures_lite::{StreamExt, future};

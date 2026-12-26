@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use saphirre_kde::config::replace;
 use saphirre_kde::text::html;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -16,15 +17,18 @@ const END: &str = "</xbel>";
 
 fn file() -> PathBuf { saphirre_kde::mime::data_folders().swap_remove(0).join("user-places.xbel") }
 
-/// Where a bookmark for an address that starts like this is in the file, with the space in front of it
-fn find(all: &str, address: &str) -> Option<(usize, usize)> {
-    let start = all.find(&format!("<bookmark href=\"{}", html(address)))?;
+/// This address and no other, as it stands in the file
+fn exactly(address: &str) -> String { format!("{}\"", html(address)) }
+
+/// Where a bookmark with an address that starts like this is in the file, with the space in front of it
+fn find(all: &str, start: &str) -> Option<(usize, usize)> {
+    let start = all.find(&format!("<bookmark href=\"{start}"))?;
     let end = start + all[start..].find("</bookmark>")? + "</bookmark>".len();
     Some((all[..start].trim_end().len(), end))
 }
 
 fn added(all: &str, name: &str, address: &str, icon: &str, id: &str) -> Option<String> {
-    if find(all, address).is_some() {
+    if find(all, &exactly(address)).is_some() {
         return None;
     }
     let end = all.rfind(END)?;
@@ -47,15 +51,24 @@ fn without(all: &str, start: &str) -> Option<String> {
 pub fn add(name: &str, address: &str, icon: &str) -> Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let id = format!("{}/{}", Timestamp::now().as_second(), NEXT.fetch_add(1, Ordering::Relaxed));
-    let all = fs::read_to_string(file()).unwrap_or_else(|_| EMPTY.into());
+    let all = match fs::read_to_string(file()) {
+        Err(e) if e.kind() == ErrorKind::NotFound => EMPTY.into(),
+        // What is there must not get lost only because nobody can read it.
+        all => all?,
+    };
     added(&all, name, address, icon, &id).map_or(Ok(()), |new| replace(&file(), new.as_bytes()))
 }
 
-/// All with addresses that start like this
-pub fn remove(start: &str) -> Result<()> {
+fn remove(start: &str) -> Result<()> {
     let Ok(all) = fs::read_to_string(file()) else { return Ok(()) };
     without(&all, start).map_or(Ok(()), |new| replace(&file(), new.as_bytes()))
 }
+
+/// Folders inside of it that the user has put there stay.
+pub fn remove_one(address: &str) -> Result<()> { remove(&exactly(address)) }
+
+/// All with addresses of this kind
+pub fn remove_all(kind: &str) -> Result<()> { remove(&format!("{kind}:")) }
 
 #[cfg(test)]
 mod tests {
@@ -71,5 +84,10 @@ mod tests {
         assert_eq!(without(&both, "obexftp:").unwrap(), EMPTY);
         assert_eq!(without(EMPTY, "obexftp:"), None);
         assert_eq!(added("broken", "", "", "", ""), None);
+        // A folder in there is another place.
+        let folder = added(EMPTY, "Pictures", "obexftp://aa-bb/DCIM", "folder", "1/2").unwrap();
+        let both = added(&folder, "A", "obexftp://aa-bb", "phone", "1/3").unwrap();
+        assert_eq!(without(&both, &exactly("obexftp://aa-bb")).unwrap(), folder);
+        assert_eq!(without(&folder, &exactly("obexftp://aa-bb")), None);
     }
 }

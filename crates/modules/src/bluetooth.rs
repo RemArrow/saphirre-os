@@ -242,7 +242,7 @@ impl Bluetooth {
         }
         let address = format!("obexftp://{}", bus::text(device, "Address").replace(':', "-").to_lowercase());
         if !bus::yes(device, "Connected") {
-            return places::remove(&address);
+            return places::remove_one(&address);
         }
         let icon = icon(device);
         places::add(&bus::text(device, "Alias"), &address, if icon == "phone" { "smartphone" } else { &icon })
@@ -299,7 +299,7 @@ impl Bluetooth {
     fn tidy(&self, was_on: &mut bool) -> Result<()> {
         let is_on = self.is_on();
         if std::mem::replace(was_on, is_on) && !is_on {
-            places::remove("obexftp:")?;
+            places::remove_all("obexftp")?;
         }
         Ok(())
     }

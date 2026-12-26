@@ -20,8 +20,9 @@ use saphirre_kde::config::{Config, replace, user_folder};
 use saphirre_kde::mime::data_folders;
 use saphirre_kde::service::{self, Offer};
 use std::collections::{BTreeMap, HashMap};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
 use std::{env, fs, thread};
@@ -308,24 +309,34 @@ fn colors(shared: &Config) -> String {
 }
 
 /// Every line with this setting gets the new value, or goes away. If there is none, a new one becomes the first.
-fn put(text: &str, start: &str, value: Option<&str>) -> String {
-    let line = value.map(|v| format!("{start}{v}\n")).unwrap_or_default();
-    let (mut out, mut is_there) = (String::new(), false);
-    for old in text.lines() {
-        if old.trim_start().starts_with(start) {
+fn put(text: &[u8], start: &str, value: Option<&str>) -> Vec<u8> {
+    let line = value.map(|v| format!("{start}{v}\n").into_bytes()).unwrap_or_default();
+    let (mut out, mut is_there) = (Vec::new(), false);
+    for old in text.split_inclusive(|b| *b == b'\n') {
+        if old.trim_ascii_start().starts_with(start.as_bytes()) {
             is_there = true;
-            out += &line;
+            out.extend(&line);
         } else {
-            out += old;
-            out.push('\n');
+            out.extend(old);
+            if !old.ends_with(b"\n") {
+                out.push(b'\n');
+            }
         }
     }
-    if is_there { out } else { line + &out }
+    if is_there { out } else { [line, out].concat() }
+}
+
+/// What is in a file that we are about to change. If nobody can read it, it must not get lost.
+fn before(file: &Path) -> Result<Vec<u8>> {
+    match fs::read(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        all => all.with_context(|| file.display().to_string()),
+    }
 }
 
 /// Both formats have a line for each setting.
-fn change_lines(file: &PathBuf, space: char, all: &[(&str, &Setting)]) -> Result<bool> {
-    let old = fs::read_to_string(file).unwrap_or_default();
+fn change_lines(file: &Path, space: char, all: &[(&str, &Setting)]) -> Result<bool> {
+    let old = before(file)?;
     let new = all.iter().fold(old.clone(), |text, (key, value)| {
         let value = match value {
             Text(t) => Some(format!("\"{t}\"")),
@@ -335,7 +346,7 @@ fn change_lines(file: &PathBuf, space: char, all: &[(&str, &Setting)]) -> Result
         };
         put(&text, &format!("{key}{space}"), value.as_deref())
     });
-    if old == new { Ok(false) } else { replace(file, new.as_bytes()).map(|()| true) }
+    if old == new { Ok(false) } else { replace(file, &new).map(|()| true) }
 }
 
 fn change_ini(version: u32, all: &[(&str, &Setting)]) -> Result<bool> {
@@ -444,10 +455,9 @@ fn change_colors(text: &str) -> Result<()> {
         if fs::read_to_string(&colors).ok().as_deref() != Some(text) {
             replace(&colors, text.as_bytes())?;
         }
-        let old = fs::read_to_string(&style).unwrap_or_default();
-        let import = "@import 'colors.css';";
-        if !old.contains(import) {
-            replace(&style, format!("{}\n{import}", old.trim()).as_bytes())?;
+        let (old, import) = (before(&style)?, b"@import 'colors.css';");
+        if !old.windows(import.len()).any(|w| w == import) {
+            replace(&style, &[old.trim_ascii(), import].join(&b'\n'))?;
         }
     }
     Ok(())
@@ -613,9 +623,25 @@ mod tests {
     #[test]
     fn lines() {
         let old = "# gtk-font-name=\"a\"\ngtk-font-name=\"b\"\n  gtk-font-name=\"c\"\nother=1";
-        assert_eq!(put(old, "gtk-font-name=", Some("\"d\"")), "# gtk-font-name=\"a\"\ngtk-font-name=\"d\"\ngtk-font-name=\"d\"\nother=1\n");
-        assert_eq!(put("a 1\n", "b ", Some("2")), "b 2\na 1\n");
-        assert_eq!([put("a 1\nXft/DPI 5\n", "Xft/DPI ", None), put("", "a ", None)], ["a 1\n", ""]);
+        assert_eq!(put(old.as_bytes(), "gtk-font-name=", Some("\"d\"")), b"# gtk-font-name=\"a\"\ngtk-font-name=\"d\"\ngtk-font-name=\"d\"\nother=1\n");
+        assert_eq!(put(b"a 1\n", "b ", Some("2")), b"b 2\na 1\n");
+        assert_eq!([put(b"a 1\nXft/DPI 5\n", "Xft/DPI ", None), put(b"", "a ", None)], [&b"a 1\n"[..], b""]);
+    }
+
+    /// Whatever people have written there stays, and nothing takes the place of what nobody can read.
+    #[test]
+    fn nothing_is_lost() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("gtkrc");
+        assert!(change_lines(&file, '=', &[("a", &Number(1))]).unwrap());
+        fs::write(&file, b"# f\xfcr mich\na=1\n").unwrap();
+        assert!(change_lines(&file, '=', &[("a", &Number(2))]).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"# f\xfcr mich\na=2\n");
+        assert!(!change_lines(&file, '=', &[("a", &Number(2))]).unwrap());
+        // Nobody can read a folder either.
+        let other = folder.path().join("other");
+        fs::create_dir(&other).unwrap();
+        assert!(change_lines(&other, '=', &[("a", &Number(2))]).is_err());
     }
 
     #[test]

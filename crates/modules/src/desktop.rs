@@ -53,10 +53,11 @@ fn address(folder: &Path, desktop: &Path) -> Option<String> {
 /// The files on the desktop that show the trash
 fn trash(desktop: &Path) -> Vec<String> {
     let files = fs::read_dir(desktop).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned());
-    let links = files.filter(|name| {
+    // Nobody reads anything else that lies there: it can be large.
+    let links = files.filter(|name| name.ends_with(".desktop")).filter(|name| {
         let file = Config::at(name, desktop.into(), Vec::new(), false);
         let is = |key, value| file.text("Desktop Entry", key).is_some_and(|v| v == value);
-        name.ends_with(".desktop") && is("Type", "Link") && is("URL", "trash:/")
+        is("Type", "Link") && is("URL", "trash:/")
     });
     links.map(|name| format!("desktop:/{}", shown::encoded(&name))).collect()
 }
@@ -116,6 +117,17 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever would read this one gets no further.
+    #[test]
+    fn only_links_are_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path("Trash.desktop"), "[Desktop Entry]\nType=Link\nURL=trash:/\n").unwrap();
+        fs::write(path("other.desktop"), "[Desktop Entry]\nType=Link\nURL=file:/\n").unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(path("large.iso")).status().unwrap().success());
+        assert_eq!(trash(folder.path()), ["desktop:/Trash.desktop"]);
+    }
 
     #[test]
     fn places() {
