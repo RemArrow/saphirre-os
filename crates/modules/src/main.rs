@@ -17,8 +17,10 @@ mod media;
 mod memory;
 mod menus;
 mod names;
+mod plugs;
 mod proxy;
 mod reader;
+mod screens;
 mod search;
 mod session;
 mod shares;
@@ -26,6 +28,7 @@ mod shown;
 mod space;
 mod thunderbolt;
 mod tray;
+mod usb;
 mod volume;
 mod zone;
 
@@ -52,6 +55,7 @@ const MODULES: &[Module] = &[
     module!("audioshortcutsservice", volume::run, ready),
     module!("baloosearchmodule", search::run).strict(),
     module!("desktopnotifier", desktop::run, ready).waiting(),
+    module!("devicenotifications", plugs::run),
     module!("donationmessage", donation::run),
     module!("filenamesearchmodule", names::run).waiting(),
     module!("freespacenotifier", space::run),

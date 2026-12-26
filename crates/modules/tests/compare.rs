@@ -18,6 +18,8 @@ mod looks;
 mod media;
 #[path = "compare/menus.rs"]
 mod menus;
+#[path = "compare/plugs.rs"]
+mod plugs;
 #[path = "compare/questions.rs"]
 mod questions;
 #[path = "compare/session.rs"]

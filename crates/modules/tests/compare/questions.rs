@@ -19,11 +19,11 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::{fdo, interface};
 
 const ONLY: [&str; 3] = ["statusnotifierwatcher", "wpad_detector", "kded_bolt"];
-const MESSAGES: &str = "/org/freedesktop/Notifications";
+pub const MESSAGES: &str = "/org/freedesktop/Notifications";
 
-struct Panel {
-    log: Log,
-    next: u32,
+pub struct Panel {
+    pub log: Log,
+    pub next: u32,
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
