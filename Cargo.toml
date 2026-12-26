@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ask-window", "crates/rice", "crates/rices-ui", "crates/session", "crates/system", "crates/installer", "crates/installer-ui", "crates/kde", "crates/gmenudbusmenuproxy", "crates/guests", "crates/kaccess", "crates/kactivitymanagerd", "crates/kiod", "crates/knighttimed", "crates/ksmserver", "crates/ksystemstats", "crates/menu-window", "crates/modules", "crates/polkit-agent", "crates/polkit-window", "crates/power", "crates/power-helper", "crates/shutdown", "crates/space-window", "crates/wallet", "crates/xembedsniproxy"]
+members = ["crates/ask-window", "crates/rice", "crates/rices-ui", "crates/search", "crates/session", "crates/system", "crates/installer", "crates/installer-ui", "crates/kde", "crates/gmenudbusmenuproxy", "crates/guests", "crates/kaccess", "crates/kactivitymanagerd", "crates/kiod", "crates/knighttimed", "crates/ksmserver", "crates/ksystemstats", "crates/menu-window", "crates/modules", "crates/polkit-agent", "crates/polkit-window", "crates/power", "crates/power-helper", "crates/shutdown", "crates/space-window", "crates/wallet", "crates/xembedsniproxy"]
 
 [workspace.package]
 version = "0.1.0"

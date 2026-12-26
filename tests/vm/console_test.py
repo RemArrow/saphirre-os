@@ -86,6 +86,7 @@ def main():
             ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "/usr/lib/saphirre/modules"),
             ("org.kde.kwalletd6", "/modules/kwalletd6", "/usr/lib/saphirre/wallet"),
             ("org.freedesktop.secrets", "/org/freedesktop/secrets", "/usr/lib/saphirre/wallet"),
+            ("org.kde.baloo", "/", "/usr/lib/saphirre/search"),
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")

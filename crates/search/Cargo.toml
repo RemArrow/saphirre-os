@@ -1,0 +1,25 @@
+[package]
+name = "saphirre-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Keeps an index of the user's files, so that searching is quick, in place of KDE's baloo_file"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+async-signal = "0.2"
+blocking.workspace = true
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "process", "thread"] }
+saphirre-kde = { workspace = true, features = ["idle"] }
+serde_json.workspace = true
+unicode-normalization = "0.1"
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+serde.workspace = true
+tempfile = "3"

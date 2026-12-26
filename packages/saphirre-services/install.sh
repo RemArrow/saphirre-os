@@ -32,6 +32,11 @@ install -Dm755 "$programs/saphirre-wallet" "$dest/usr/lib/saphirre/wallet"
 for name in org.freedesktop.secrets org.freedesktop.impl.portal.desktop.kwallet org.kde.{kwalletd5,kwalletd6,secretservicecompat}; do on_bus "$name" wallet; done
 for name in plasmalogin plasmalogin-autologin; do install -Dm644 "$here/pam/$name" "$dest/etc/pam.d/$name"; done
 printf '[D-BUS Service]\nName=org.kde.kded6\nExec=/usr/lib/saphirre/modules\nSystemdService=plasma-kded6.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.kded6.service"
+# In place of baloo_file. The disk and the processor are for whoever is in a hurry.
+install -Dm755 "$programs/saphirre-search" "$dest/usr/lib/saphirre/search"
+mkdir -p "$dest/usr/lib/systemd/user/kde-baloo.service.d"
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search\nNice=19\nCPUSchedulingPolicy=batch\nIOSchedulingClass=idle\nRestart=on-failure\n' > "$dest/usr/lib/systemd/user/kde-baloo.service.d/saphirre.conf"
+printf '[D-BUS Service]\nName=org.kde.baloo\nExec=/usr/lib/saphirre/search\nSystemdService=kde-baloo.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.baloo.service"
 # The system's bus starts these, as root. One program for all of KDE's power helpers.
 install -Dm755 "$programs/saphirre-power-helper" "$dest/usr/lib/saphirre/power-helper"
 install -Dm644 "$here/saphirre-power@.service" "$dest/usr/lib/systemd/system/saphirre-power@.service"

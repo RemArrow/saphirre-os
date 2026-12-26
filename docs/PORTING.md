@@ -188,3 +188,32 @@ Different on purpose:
 In `kwalletrc`, `Enabled` of `[KSecretD]` and `apiEnabled` of `[org.freedesktop.secrets]` work like with KDE's: somebody who wants another program for the passwords can have it. KDE's `kwalletd6` talks to that one then.
 
 One program needs 1.6 MB instead of 16 MB for two, and a tenth of the time for writing and reading.
+
+## In place of baloo_file
+`crates/search` keeps the index of files that the launcher, Dolphin and `baloosearch6` search in. They read the file by themselves, so it is KDE's format to the last byte: twelve tables of LMDB, in `~/.local/share/baloo/index`. With 10,000 files it needs 9 MB after the login instead of 27, and two thirds of the time on the processor for the first look at them.
+
+| File | What it does |
+|---|---|
+| `folders.rs`, `filters.rs` | which files belong into it, from `baloofilerc` |
+| `disk.rs` | what a look from outside says about a file: name, kind, times, tags |
+| `words.rs`, `letters.rs`, `thai.rs` | cuts texts into words the way that Qt and KDE do |
+| `watch.rs`, `queue.rs` | hears from the kernel what happens, and collects it |
+| `jobs.rs`, `index.rs`, `codec.rs`, `store.rs` | writes into the index |
+| `reader.rs` | drives KDE's `baloo_file_extractor`, which looks into files with a library for each format |
+| `desk.rs`, `bus.rs`, `main.rs` | what comes next, and what others can ask |
+
+`letters.rs` comes out of Qt's own table with `tools/letters.py`, because Qt's idea of words is a little different from Unicode's. When Qt gets a newer Unicode, the comparison finds what is different, and then the script has to run again.
+
+Different on purpose:
+- What isn't there any more also leaves the index if it went while nobody was watching. KDE's shows such files in searches forever. The same goes for filters and folders that are taken off the list.
+- When a folder moves, everything that happens in the folders inside of it afterwards is found. KDE's goes on with the old names there.
+- If more happens at once than the kernel can tell, we look at everything again. KDE's never hears of the rest.
+- What takes the place of another file replaces it in the index, too, and a file that becomes empty loses its words.
+- Names come first: new files are found at once, also while thousands of others are still being read.
+- An encrypted folder or a USB stick that is opened inside of a watched folder stays out of the index, unless the folder is on the list.
+- A file that crashes the reader is tried once more alone, and then never again until it changes. One that keeps it busy for five minutes counts as such. KDE's waits for it forever.
+- If the reader can't open the index, that isn't the fault of the files, and they are tried again later.
+- When somebody switches on that the contents are searched, those of old files are read as well.
+- Many changes are written together. KDE's writes each removed file by itself and waits for the disk every time.
+- When KDE adds names to its list of files that nobody wants, they count at once. KDE's adds them and then forgets them again.
+- It hears from the compositor when nobody is at the computer. KDE has a program of its own for that, which runs all the time.
