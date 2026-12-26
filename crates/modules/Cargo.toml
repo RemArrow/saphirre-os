@@ -20,6 +20,7 @@ rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
 saphirre-kde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile = "3"
 usvg = { version = "0.51", default-features = false, features = ["svgz"] }
 wayland-backend = "0.3"
 wayland-client = "0.31"

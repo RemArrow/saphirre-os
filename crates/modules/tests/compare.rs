@@ -24,6 +24,8 @@ mod media;
 mod menus;
 #[path = "compare/plugs.rs"]
 mod plugs;
+#[path = "compare/printers.rs"]
+mod printers;
 #[path = "compare/questions.rs"]
 mod questions;
 #[path = "compare/session.rs"]

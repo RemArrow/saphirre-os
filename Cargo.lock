@@ -1529,6 +1529,7 @@ dependencies = [
  "saphirre-kde",
  "serde",
  "serde_json",
+ "tempfile",
  "usvg",
  "wayland-backend",
  "wayland-client",

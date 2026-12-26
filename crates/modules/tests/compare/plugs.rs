@@ -74,7 +74,7 @@ struct Side {
     world: World,
     stage: Stage,
     log: Log,
-    _bus: Connection,
+    bus: Connection,
     _panel: Connection,
 }
 
@@ -89,7 +89,7 @@ fn side(program: &str, internal: bool) -> Result<Side> {
     let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.serve_at(MESSAGES, Panel { log: log.clone(), next: 0 })?.build()?;
     let bus = begin_with(&mut world, program, &ONLY)?;
     thread::sleep(Duration::from_millis(300));
-    Ok(Side { world, stage, log, _bus: bus, _panel: panel })
+    Ok(Side { world, stage, log, bus, _panel: panel })
 }
 
 #[test]
@@ -130,6 +130,13 @@ fn same_plugs() -> Result<()> {
                 }
                 if is_there { screens.retain(|s| *s != name) } else { screens.push(name) }
                 done.push(format!("{name} {}", !is_there));
+            }
+            if r.below(4) == 0 {
+                thread::sleep(Duration::from_millis(60));
+                for side in &sides {
+                    side.bus.call_method(Some("org.kde.kded6"), "/modules/devicenotifications", Some("org.kde.plasma.devicenotifications"), "dismissUsbDeviceAdded", &())?;
+                }
+                done.push("dismiss".into());
             }
             // Never close to when something runs out
             let pause = r.one(&[90, 700, 700, 1400]);

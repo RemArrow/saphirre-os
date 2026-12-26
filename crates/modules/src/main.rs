@@ -15,12 +15,14 @@ mod geo;
 mod gtk;
 mod host;
 mod idle;
+mod ipp;
 mod looks;
 mod media;
 mod memory;
 mod menus;
 mod names;
 mod plugs;
+mod printers;
 mod proxy;
 mod reader;
 mod screens;
@@ -60,7 +62,7 @@ const MODULES: &[Module] = &[
     module!("baloosearchmodule", search::run).strict(),
     module!("desktopnotifier", desktop::run, ready).waiting(),
     module!("device_automounter", automount::run).strict(),
-    module!("devicenotifications", plugs::run),
+    module!("devicenotifications", plugs::run, ready),
     module!("donationmessage", donation::run),
     module!("filenamesearchmodule", names::run).waiting(),
     module!("freespacenotifier", space::run),
@@ -73,6 +75,7 @@ const MODULES: &[Module] = &[
     module!("oom_notifier", memory::run),
     module!("plasma_accentcolor_service", accent::run, ready),
     module!("plasma_session_shortcuts", session::run).strict(),
+    module!("printmanager", printers::run),
     module!("remotenotifier", folders::network),
     module!("screenreader", reader::run, ready),
     module!("smbwatcher", shares::run),

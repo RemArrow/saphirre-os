@@ -50,25 +50,25 @@ impl Panel {
 }
 
 /// A desktop where programs only write down that they were started.
-fn desk(program: &str) -> Result<(World, Connection, Log)> {
+pub fn desk(program: &str, modules: &[&str]) -> Result<(World, Connection, Log)> {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // KDE's looks for it next to its module, where it isn't. So it always says that the network is slow.
         let helper = "echo proxy >> \"$HOME/started\"\nsleep $(cat \"$HOME/slow\")";
-        for (file, text) in [("/usr/lib/wpad-detector-helper", helper), ("/usr/lib/qt6/plugins/kf6/kded/wpad-detector-helper", helper), ("/usr/bin/systemsettings", "echo systemsettings \"$@\" >> \"$HOME/started\"")] {
+        for (file, text) in [("/usr/lib/wpad-detector-helper", helper), ("/usr/lib/qt6/plugins/kf6/kded/wpad-detector-helper", helper), ("/usr/bin/systemsettings", "printf '<%s>' systemsettings \"$@\" >> \"$HOME/started\"\necho >> \"$HOME/started\"")] {
             // The real one may be a link.
             let _ = fs::remove_file(file);
             fs::write(file, format!("#!/bin/sh\n{text}\n")).expect("script");
             fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("script");
         }
     });
-    let (world, log) = (world_with(program, &ONLY)?, Log::default());
+    let (world, log) = (world_with(program, modules)?, Log::default());
     let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.serve_at(MESSAGES, Panel { log: log.clone(), next: 0 })?.build()?;
     Ok((world, panel, log))
 }
 
 /// Somebody clicks on a button, or closes the message.
-fn answer(panel: &Connection, id: u32, button: Option<&str>) -> Result<()> {
+pub fn answer(panel: &Connection, id: u32, button: Option<&str>) -> Result<()> {
     let emitter = SignalEmitter::new(panel.inner(), MESSAGES)?;
     if let Some(button) = button {
         zbus::block_on(Panel::action_invoked(&emitter, id, button))?;
@@ -80,7 +80,7 @@ const NETWORK: [&str; 3] = ["org.freedesktop.NetworkManager", "/org/freedesktop/
 
 /// What happens with these settings, if looking for a proxy takes that long, and somebody clicks on a button.
 fn proxy(program: &str, settings: &str, slow: &str, button: Option<&str>) -> Result<Vec<String>> {
-    let (mut world, panel, log) = desk(program)?;
+    let (mut world, panel, log) = desk(program, &ONLY)?;
     let network = BTreeMap::from([(NETWORK[1].to_owned(), BTreeMap::from([(NETWORK[2].to_owned(), properties([("State", 70_u32.into()), ("Connectivity", 4_u32.into()), ("PrimaryConnectionType", "802-3-ethernet".into()), ("Metered", 0_u32.into())]))]))]);
     let manager = Pretend::new(&world.system, NETWORK[0], NETWORK[1], &[], network)?;
     world.write("config/kioslaverc", settings)?;
@@ -201,7 +201,7 @@ struct Port {
 impl Port {
     /// The service may already know a device.
     fn new(program: &str, first: Option<&str>) -> Result<Self> {
-        let (world, panel, log) = desk(program)?;
+        let (world, panel, log) = desk(program, &ONLY)?;
         let manager = Manager { log: log.clone(), devices: first.map(Into::into).into_iter().collect() };
         let bolt = connection::Builder::address(&*world.system.address)?.serve_at(BOLT, manager)?.build()?;
         let mut port = Self { world, panel, bolt, log };

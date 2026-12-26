@@ -5,14 +5,17 @@
 //! Says it when somebody plugs in a screen or something with USB, or pulls it out.
 use crate::screens::{self, Screens};
 use crate::usb::{self, Usb};
-use anyhow::Result;
+use crate::host::Ready;
+use anyhow::{Context, Result};
+use async_channel::Sender;
 use async_io::Timer;
 use futures_lite::future;
 use saphirre_kde::notify::{Event, Shown, Words};
+use saphirre_kde::service::Offer;
 use saphirre_kde::text::{Texts, fill};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use zbus::Connection;
+use zbus::{Connection, interface};
 
 /// A dock with several screens and other things is one thing.
 const PAUSE: Duration = Duration::from_millis(500);
@@ -75,14 +78,27 @@ impl Plugs {
     }
 }
 
+/// The panel shows new disks itself, and closes our message then.
+struct Dismiss(Sender<()>);
+
+#[interface(name = "org.kde.plasma.devicenotifications")]
+impl Dismiss {
+    #[zbus(name = "dismissUsbDeviceAdded")]
+    fn dismiss_usb_device_added(&self) { let _ = self.0.try_send(()); }
+}
+
 enum News {
     Screens(Vec<screens::News>),
     Usb(usb::News),
     /// This screen hasn't come back.
     Gone,
+    Dismiss,
 }
 
-pub async fn run(bus: Connection) -> Result<()> {
+pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
+    let (dismiss, dismissed) = async_channel::bounded(1);
+    let _offer = Offer::new(&bus, "/modules/devicenotifications", Dismiss(dismiss)).await?;
+    drop(ready);
     let mut plugs = Plugs { bus, texts: Texts::load("kded_devicenotifications"), shown: HashMap::new(), quiet: [None; 2] };
     let mut screens = Screens::new().await.inspect_err(|e| eprintln!("nobody says which screens there are: {e:#}")).ok();
     let mut count = screens.as_ref().map_or(0, Screens::count);
@@ -106,7 +122,8 @@ pub async fn run(bus: Connection) -> Result<()> {
             };
             Ok(News::Gone)
         };
-        let next = future::or(some, future::or(async { usb.next().await.map(News::Usb) }, gone)).await?;
+        let dismissed = async { dismissed.recv().await.map(|()| News::Dismiss).context("nobody can close it") };
+        let next = future::or(some, future::or(async { usb.next().await.map(News::Usb) }, future::or(dismissed, gone))).await?;
         let is_any = |count: usize| count > 0;
         match next {
             News::Screens(all) => {
@@ -138,6 +155,7 @@ pub async fn run(bus: Connection) -> Result<()> {
                     plugs.say(What::Screen, false, "").await;
                 }
             }
+            News::Dismiss => plugs.close(What::Usb, true).await,
             News::Usb(usb::News::Come(path, name)) => {
                 names.insert(path, name.clone());
                 if !plugs.is_quiet(true) {
