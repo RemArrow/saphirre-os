@@ -13,6 +13,7 @@ pub mod keys;
 pub mod menu;
 pub mod mime;
 pub mod notify;
+pub mod plural;
 pub mod qt;
 pub mod service;
 pub mod text;

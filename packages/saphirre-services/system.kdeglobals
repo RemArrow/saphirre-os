@@ -2,10 +2,16 @@
 [Module-appmenu]
 autoload=false
 
+[Module-baloosearchmodule]
+autoload=false
+
 [Module-donationmessage]
 autoload=false
 
 [Module-freespacenotifier]
+autoload=false
+
+[Module-kded_bolt]
 autoload=false
 
 [Module-ktimezoned]
@@ -29,8 +35,14 @@ autoload=false
 [Module-remotenotifier]
 autoload=false
 
+[Module-smbwatcher]
+autoload=false
+
 [Module-statusnotifierwatcher]
 autoload=false
 
 [Module-trashdirnotify]
+autoload=false
+
+[Module-wpad_detector]
 autoload=false

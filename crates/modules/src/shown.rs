@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Which folders file managers show right now. They say so for those who watch what isn't on a disk of this computer.
+use anyhow::{Context, Result};
+use futures_lite::{StreamExt, stream};
+use std::collections::HashSet;
+use zbus::message::Type;
+use zbus::{Connection, MatchRule, MessageStream, fdo};
+
+const INTERFACE: &str = "org.kde.KDirNotify";
+
+/// Tells file managers to look at a folder again.
+pub async fn look_again(bus: &Connection, folder: &str) -> zbus::Result<()> { bus.emit_signal(None::<&str>, "/", INTERFACE, "FilesAdded", &folder).await }
+
+pub async fn changed(bus: &Connection, files: &[&str]) -> zbus::Result<()> { bus.emit_signal(None::<&str>, "/", INTERFACE, "FilesChanged", &(files,)).await }
+
+enum News {
+    Opened(String, String),
+    Closed(String, String),
+    Ended(String),
+}
+
+fn news(message: &zbus::Message) -> Option<News> {
+    let (header, body) = (message.header(), message.body());
+    let kind = match header.member()?.as_str() {
+        "enteredDirectory" => News::Opened,
+        "leftDirectory" => News::Closed,
+        _ => return None,
+    };
+    Some(kind(header.sender()?.to_string(), body.deserialize().ok()?))
+}
+
+pub struct Shown {
+    news: stream::Boxed<News>,
+    wanted: fn(&str) -> bool,
+    /// With the programs that show them. The one that was opened last is at the end.
+    folders: Vec<(String, HashSet<String>)>,
+}
+
+impl Shown {
+    /// Only those that are `wanted`
+    pub async fn new(bus: &Connection, wanted: fn(&str) -> bool) -> Result<Self> {
+        let rule = MatchRule::builder().msg_type(Type::Signal).interface(INTERFACE)?.build();
+        let opened = MessageStream::for_match_rule(rule, bus, Some(1024)).await?.filter_map(|m| news(&m.ok()?));
+        let ended = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(2, "")]).await?;
+        let ended = ended.filter_map(|s| Some(News::Ended(s.args().ok()?.name().to_string())));
+        Ok(Self { news: stream::or(opened, ended).boxed(), wanted, folders: Vec::new() })
+    }
+
+    /// Waits until a folder comes or goes. Gives the one that somebody has opened.
+    pub async fn next(&mut self) -> Result<Option<String>> {
+        loop {
+            let before = self.folders.len();
+            match self.news.next().await.context("the bus is gone")? {
+                News::Opened(program, folder) if (self.wanted)(&folder) => {
+                    let old = self.folders.iter().position(|(f, _)| *f == folder).map(|i| self.folders.remove(i).1);
+                    let mut programs = old.unwrap_or_default();
+                    programs.insert(program);
+                    self.folders.push((folder.clone(), programs));
+                    return Ok(Some(folder));
+                }
+                News::Closed(program, folder) => self.close(&program, |f| f == folder),
+                News::Ended(program) => self.close(&program, |_| true),
+                News::Opened(..) => {}
+            }
+            if self.folders.len() != before {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn close(&mut self, program: &str, which: impl Fn(&str) -> bool) {
+        // Another program may still show it.
+        self.folders.retain_mut(|(folder, programs)| !(which(folder) && programs.remove(program) && programs.is_empty()));
+    }
+
+    pub fn folders(&self) -> impl DoubleEndedIterator<Item = &str> { self.folders.iter().map(|(f, _)| &**f) }
+}

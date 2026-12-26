@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Translations, from the files that KDE's programs bring along.
+use crate::plural;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, c_int};
 use std::path::PathBuf;
@@ -55,11 +56,23 @@ impl Texts {
     pub fn load(domain: &str) -> Self { Self(files(&format!("{domain}.mo"))) }
 
     pub fn get(&self, context: &str, text: &str) -> String {
-        let key = if context.is_empty() { text.into() } else { format!("{context}\x04{text}") };
+        let key = key(context, text);
         let found = self.0.iter().filter_map(|f| find(f, key.as_bytes())).find(|t| !t.is_empty());
         found.map_or_else(|| text.into(), |t| String::from_utf8_lossy(t).into())
     }
+
+    /// The form for `n` things. %1 is still in it.
+    pub fn count(&self, context: &str, one: &str, many: &str, n: u64) -> String {
+        let key = key(context, &format!("{one}\0{many}"));
+        let found = self.0.iter().find_map(|f| {
+            let header = String::from_utf8_lossy(find(f, b"").unwrap_or_default());
+            find(f, key.as_bytes())?.split(|b| *b == 0).nth(plural::form(&header, n)).filter(|t| !t.is_empty())
+        });
+        found.map_or_else(|| if n == 1 { one } else { many }.into(), |t| String::from_utf8_lossy(t).into())
+    }
 }
+
+fn key(context: &str, text: &str) -> String { if context.is_empty() { text.into() } else { format!("{context}\x04{text}") } }
 
 /// The keys are sorted.
 fn find<'a>(file: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
@@ -221,6 +234,12 @@ mod tests {
         let texts = Texts(vec![file]);
         assert_eq!([texts.get("", "a"), texts.get("c", "b"), texts.get("", "b"), texts.get("c", "a")], ["x", "y", "b", "a"]);
         assert_eq!(Texts(vec![b"short".into()]).get("", "a"), "a");
+        // Without the header, and with "a" for one and "b" for several
+        let mut file: Vec<u8> = [0x9504_12de_u32, 0, 1, 28, 36, 0, 0, 3, 44, 4, 48].iter().flat_map(|n| n.to_le_bytes()).collect();
+        file.extend(b"a\0b\0x\0yz\0");
+        let texts = Texts(vec![file]);
+        assert_eq!([1, 2].map(|n| texts.count("", "a", "b", n)), ["x", "yz"]);
+        assert_eq!([1, 2].map(|n| texts.count("c", "a", "b", n)), ["a", "b"]);
     }
 
     #[test]

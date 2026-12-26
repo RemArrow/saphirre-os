@@ -13,8 +13,13 @@ mod looks;
 mod media;
 mod memory;
 mod menus;
+mod proxy;
+mod search;
 mod session;
+mod shares;
+mod shown;
 mod space;
+mod thunderbolt;
 mod tray;
 mod zone;
 
@@ -67,6 +72,10 @@ fn main() -> Result<()> {
             "plasma_session_shortcuts" session,
             "freespacenotifier" space,
             "gtkconfig" gtk,
+            "baloosearchmodule" search,
+            "smbwatcher" shares,
+            "wpad_detector" proxy,
+            "kded_bolt" thunderbolt,
         }
         let tray = async {
             if is_ours(&settings, "statusnotifierwatcher") { tray::run(&bus).await } else { future::pending().await }

@@ -16,8 +16,12 @@ mod looks;
 mod media;
 #[path = "compare/menus.rs"]
 mod menus;
+#[path = "compare/questions.rs"]
+mod questions;
 #[path = "compare/session.rs"]
 mod session;
+#[path = "compare/shown.rs"]
+mod shown;
 #[path = "compare/space.rs"]
 mod space;
 // The compositor from the comparison of the power service
