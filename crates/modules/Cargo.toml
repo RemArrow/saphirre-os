@@ -16,9 +16,14 @@ futures-lite.workspace = true
 jiff.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 saphirre-kde.workspace = true
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
 x11rb.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+bitflags = "2"
 saphirre-kde = { workspace = true, features = ["testing"] }
 serde.workspace = true
+wayland-server = "0.31"

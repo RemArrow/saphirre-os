@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A compositor without pictures. The user comes and goes, screens appear and vanish, all when a test says so.
-use crate::edid;
 use anyhow::Result;
+use saphirre_kde::base64;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -80,7 +80,7 @@ impl Screen {
         data[59..59 + model.len()].copy_from_slice(model.as_bytes());
         data[59 + model.len()] = b'\n';
         data[127] = data.iter().fold(0u8, |s, b| s.wrapping_sub(*b));
-        edid::encode(&data)
+        base64::encode(&data)
     }
 }
 

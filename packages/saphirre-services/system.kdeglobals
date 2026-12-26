@@ -11,6 +11,9 @@ autoload=false
 [Module-ktimezoned]
 autoload=false
 
+[Module-lookandfeelautoswitcher]
+autoload=false
+
 [Module-mprisservice]
 autoload=false
 

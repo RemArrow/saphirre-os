@@ -11,6 +11,7 @@ anyhow.workspace = true
 async-channel = "2"
 async-io.workspace = true
 futures-lite.workspace = true
+jiff.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "system", "time"] }
 serde.workspace = true
 sha1 = "0.10"

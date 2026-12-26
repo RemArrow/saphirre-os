@@ -8,6 +8,7 @@
 use crate::edid;
 use anyhow::{Context, Result};
 use async_io::Async;
+use saphirre_kde::base64;
 use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::mem::take;
@@ -276,7 +277,7 @@ impl Compositor {
                 if before.is_none() {
                     device.set_internal(lamp.built_in.into());
                     if let Some(data) = &lamp.edid {
-                        device.set_edid(edid::encode(data));
+                        device.set_edid(base64::encode(data));
                     }
                 }
                 device.set_max_brightness(lamp.max.max(0) as u32);
@@ -351,7 +352,7 @@ impl Dispatch<KdeOutputDeviceV2, ()> for State {
         let Some((_, next, now)) = state.screens.get_mut(&device.id()) else { return };
         match event {
             E::Name { name } => next.name = name,
-            E::Edid { raw } => [next.maker, next.model] = edid::read(&edid::decode(&raw)),
+            E::Edid { raw } => [next.maker, next.model] = edid::read(&base64::decode(&raw)),
             E::Enabled { enabled } => next.enabled = enabled != 0,
             E::Capabilities { flags } => next.adjustable = u32::from(flags) & CAN_ADJUST != 0,
             E::Brightness { brightness } => next.brightness = brightness,

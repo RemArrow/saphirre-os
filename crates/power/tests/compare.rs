@@ -5,9 +5,6 @@
 //! show and answer has to be the same. Run with tests/services/compare.sh power.
 #[path = "compare/around.rs"]
 mod around;
-#[path = "../src/edid.rs"]
-#[allow(dead_code)]
-mod edid;
 #[path = "compare/stage.rs"]
 mod stage;
 

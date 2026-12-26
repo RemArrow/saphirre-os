@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the user chose in System Settings, and what this program remembers.
-use crate::schedule::Times;
 use crate::sun::Place;
 use anyhow::Result;
 use jiff::civil::Time;
 use saphirre_kde::config::Config;
+use saphirre_kde::daylight::Times;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {

@@ -8,6 +8,8 @@ mod accent;
 mod donation;
 #[path = "compare/folders.rs"]
 mod folders;
+#[path = "compare/looks.rs"]
+mod looks;
 #[path = "compare/media.rs"]
 mod media;
 #[path = "compare/menus.rs"]
@@ -16,6 +18,10 @@ mod menus;
 mod session;
 #[path = "compare/space.rs"]
 mod space;
+// The compositor from the comparison of the power service
+#[path = "../../power/tests/compare/stage.rs"]
+#[allow(dead_code)]
+mod stage;
 
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
@@ -34,7 +40,7 @@ use zbus::{MatchRule, fdo, interface};
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
-const MODULES: [&str; 11] = ["appmenu", "donationmessage", "freespacenotifier", "plasma_accentcolor_service", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
+const MODULES: [&str; 12] = ["appmenu", "donationmessage", "freespacenotifier", "lookandfeelautoswitcher", "plasma_accentcolor_service", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
 /// KDE's program with only the modules that we have too.
 fn world(program: &str) -> Result<World> {

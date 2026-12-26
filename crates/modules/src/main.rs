@@ -6,6 +6,8 @@
 mod accent;
 mod donation;
 mod folders;
+mod idle;
+mod looks;
 mod media;
 mod memory;
 mod menus;
@@ -46,6 +48,7 @@ fn main() -> Result<()> {
         begin(&bus, "accent", accent::run(bus.clone()));
         begin(&bus, "donation", donation::run(bus.clone()));
         begin(&bus, "folders", folders::run(bus.clone()));
+        begin(&bus, "looks", looks::run(bus.clone()));
         begin(&bus, "session", session::run(bus.clone()));
         begin(&bus, "space", space::run(bus.clone()));
         // Others wait for its name.

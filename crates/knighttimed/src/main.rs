@@ -14,8 +14,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use saphirre_kde::clock::Clock;
 use saphirre_kde::config::Config;
+use saphirre_kde::daylight::{Schedule, Times};
 use saphirre_kde::service;
-use schedule::{Schedule, Times};
 use settings::{Known, Settings, Source};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -30,12 +30,6 @@ use zbus::{Connection, MatchRule, MessageStream, Task, fdo, interface};
 
 const PATH: &str = "/org/kde/NightTime/Manager";
 type Data = HashMap<&'static str, Value<'static>>;
-
-/// "dynamic" is the only kind of schedule so far.
-fn data(schedule: &Schedule) -> Value<'static> {
-    let cycles: Vec<_> = schedule.iter().map(|c| (c.noon, c.morning.0, c.morning.1, c.evening.0, c.evening.1)).collect();
-    Value::from(("dynamic", Value::from(cycles)))
-}
 
 struct Subscriber {
     cookies: Vec<u32>,
@@ -78,7 +72,7 @@ impl Manager {
         if let Some(s) = shared.subscribers.get_mut(&sender) {
             s.cookies.push(cookie);
         }
-        Ok(HashMap::from([("Cookie", Value::from(cookie)), ("Schedule", data(&shared.schedule))]))
+        Ok(HashMap::from([("Cookie", Value::from(cookie)), ("Schedule", shared.schedule.value())]))
     }
 
     fn unsubscribe(&self, cookie: u32, #[zbus(header)] header: Header<'_>) {
@@ -147,7 +141,7 @@ impl Daemon {
             if shared.schedule == schedule {
                 return Ok(());
             }
-            let data = HashMap::from([("Schedule", data(&schedule))]);
+            let data = HashMap::from([("Schedule", schedule.value())]);
             shared.schedule = schedule;
             (data, shared.subscribers.keys().cloned().collect::<Vec<_>>())
         };
