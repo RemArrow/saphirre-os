@@ -16,7 +16,6 @@ mod geo;
 mod gtk;
 mod guests;
 mod host;
-mod idle;
 mod ipp;
 mod looks;
 mod media;

@@ -12,11 +12,10 @@ use futures_lite::future;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::Access;
 use saphirre_kde::mime::data_folders;
+use saphirre_kde::mounts::{self, Mount};
 use saphirre_kde::watch;
-use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{DirBuilder, File};
 use std::io;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -38,28 +37,8 @@ enum What {
 }
 
 /// Where local disks are in the folder tree.
-fn local_disks(mounts: &[u8]) -> Vec<PathBuf> {
-    let one = |line: &[u8]| {
-        let mut parts = line.split(|b| *b == b' ');
-        let place = parts.nth(4)?;
-        let mut after = parts.skip_while(|p| *p != b"-").skip(1);
-        let (kind, device) = (after.next()?, after.next()?);
-        let local = device.starts_with(b"/dev/") || kind == b"zfs" || ENCRYPTED.iter().any(|e| e.as_bytes() == kind);
-        local.then(|| PathBuf::from(OsString::from_vec(unescape(place))))
-    };
-    mounts.split(|b| *b == b'\n').filter_map(one).collect()
-}
-
-/// Spaces and a few others are written as three octal digits.
-fn unescape(text: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let [first, after @ ..] = rest {
-        let code = after.get(..3).filter(|_| *first == b'\\').and_then(|c| u8::from_str_radix(str::from_utf8(c).ok()?, 8).ok());
-        out.push(code.unwrap_or(*first));
-        rest = if code.is_some() { &after[3..] } else { after };
-    }
-    out
+fn local_disks(mounts: Vec<Mount>) -> Vec<PathBuf> {
+    mounts.into_iter().filter(|m| m.device.starts_with("/dev/") || m.kind == "zfs" || ENCRYPTED.contains(&&*m.kind)).map(|m| m.place).collect()
 }
 
 /// Whether this is a folder, and not a link to one, in which people may delete.
@@ -101,7 +80,7 @@ impl Folders {
     fn look(&mut self) -> bool {
         let mut folders = vec![self.data.join(if self.what == What::Trash { "Trash/files" } else { "remoteview" })];
         if self.what == What::Trash {
-            for disk in local_disks(&fs::read(MOUNTS).unwrap_or_default()) {
+            for disk in local_disks(mounts::read()) {
                 folders.extend(trash_of(&disk, self.person, self.home).filter(|t| !folders.contains(t)));
             }
         }
@@ -164,6 +143,7 @@ pub fn network(bus: Connection) -> impl Future<Output = Result<()>> { report(bus
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
@@ -174,8 +154,7 @@ mod tests {
             32 30 0:50 / /mnt/work rw - nfs4 server:/work rw\n\
             33 30 0:51 / /home/sam/Vault rw - fuse.gocryptfs /home/sam/.vault rw\n\
             34 30 0:52 / /tmp rw - tmpfs tmpfs rw\n";
-        assert_eq!(local_disks(mounts), ["/", "/run/media/sam/My Stick\\", "/home/sam/Vault"].map(PathBuf::from));
-        assert!(local_disks(b"30 1 0:26\n\n - x").is_empty());
+        assert_eq!(local_disks(mounts::parse(mounts)), ["/", "/run/media/sam/My Stick\\", "/home/sam/Vault"].map(PathBuf::from));
     }
 
     #[test]

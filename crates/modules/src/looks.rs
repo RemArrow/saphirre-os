@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One look by day and another one by night, if the user wants that in System Settings.
-use crate::idle;
 use anyhow::{Context, Result};
 use futures_lite::{StreamExt, future};
 use jiff::Timestamp;
@@ -11,6 +10,7 @@ use jiff::tz::TimeZone;
 use saphirre_kde::clock::Clock;
 use saphirre_kde::config::Config;
 use saphirre_kde::daylight::{Kind, Schedule, Subscription, Times};
+use saphirre_kde::idle;
 use saphirre_kde::service;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};

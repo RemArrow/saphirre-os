@@ -11,15 +11,21 @@ anyhow.workspace = true
 async-channel = "2"
 async-lock = "3"
 async-io.workspace = true
+blocking = { workspace = true, optional = true }
 futures-lite.workspace = true
 jiff.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "system", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.10"
+wayland-client = { version = "0.31", optional = true }
+wayland-scanner = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", optional = true }
 zbus.workspace = true
 
 [features]
+# Hearing from the compositor when nobody touches anything
+idle = ["dep:blocking", "dep:wayland-backend", "dep:wayland-client", "dep:wayland-scanner"]
 # Private buses and a pretend clock, to compare a service with the original.
 testing = []
 

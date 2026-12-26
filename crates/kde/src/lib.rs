@@ -10,9 +10,12 @@ pub mod colors;
 pub mod config;
 pub mod daylight;
 pub mod disks;
+#[cfg(feature = "idle")]
+pub mod idle;
 pub mod keys;
 pub mod menu;
 pub mod mime;
+pub mod mounts;
 pub mod notify;
 pub mod plain;
 pub mod plural;

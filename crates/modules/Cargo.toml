@@ -20,7 +20,7 @@ futures-lite.workspace = true
 gio = "0.22"
 jiff.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
-saphirre-kde.workspace = true
+saphirre-kde = { workspace = true, features = ["idle"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

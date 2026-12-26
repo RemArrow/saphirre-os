@@ -5,6 +5,7 @@
 //! Disks as UDisks knows them, with the names that KDE's Solid gives them.
 use crate::bus::{self, Changes, Objects, Properties, bytes, list, number, path, text, yes};
 use crate::config::Config;
+use crate::mounts;
 use crate::text::{QtTexts, separators};
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -60,12 +61,7 @@ impl<'a> Object<'a> {
 
 /// Of a file system that is mounted at several places, the one that shows all of it.
 fn main_place(device: &str, mounts: &str) -> Option<String> {
-    let decode = |t: &str| ["\\040 ", "\\011\t", "\\012\n", "\\134\\"].iter().fold(t.to_owned(), |t, code| t.replace(&code[..4], &code[4..]));
-    mounts.lines().rev().find_map(|l| {
-        let (first, second) = l.split_once(" - ")?;
-        let mut first = first.split(' ').skip(3);
-        (first.next()? == "/" && second.split(' ').nth(1)? == device).then(|| decode(first.next().unwrap_or_default()))
-    })
+    mounts::parse(mounts.as_bytes()).into_iter().rev().find(|m| m.part == "/" && m.device == device).map(|m| m.place.to_string_lossy().into_owned())
 }
 
 /// What disks are called, and how sizes are written
