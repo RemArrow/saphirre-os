@@ -7,6 +7,7 @@ use async_io::Timer;
 use futures_lite::{StreamExt, future, stream};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
+use zbus::fdo::DBusProxy;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, MatchRule, MessageStream, message};
 
@@ -64,7 +65,9 @@ impl Changes {
         for i in interfaces {
             rules.push(rule()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.arg(0, *i)?.build());
         }
-        let mut all = stream::pending().boxed();
+        // After a new start, everything can be different.
+        let owners = DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, service)]).await?;
+        let mut all = owners.filter_map(|c| c.args().is_ok_and(|a| a.new_owner().is_some()).then_some(())).boxed();
         for rule in rules {
             all = stream::or(all, MessageStream::for_match_rule(rule, bus, None).await?.map(|_| ())).boxed();
         }

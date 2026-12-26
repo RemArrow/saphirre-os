@@ -51,7 +51,8 @@ impl KWin {
     fn about_to_save_session(&self, name: String) {
         let count = || self.0.0.lock().unwrap().iter().filter(|(who, _)| who.starts_with("program")).map(|(_, all)| all.len()).sum::<usize>();
         let before = count();
-        thread::sleep(Duration::from_millis(40));
+        let is_slow = self.0.0.lock().unwrap().contains_key("slow");
+        thread::sleep(Duration::from_millis(if is_slow { 1300 } else { 40 }));
         self.0.add("kwin", format!("about to save {name}, {} messages too early", count() - before));
     }
 
@@ -249,6 +250,9 @@ impl Side {
         }
         (log_out, saving)
     }
+
+    /// Whether everything is ready for the end. Whoever asks KDE's again gets no answer.
+    fn has_ended(&self) -> bool { self.log.0.lock().unwrap().get("logout").is_some_and(|l| l.iter().any(|l| l == "Ok(true)")) }
 
     /// The answer can take long.
     fn ask_to_end(&self) {
@@ -464,9 +468,9 @@ impl Act {
             Self::Request(n, what) => side.send(n, |m| m.bytes(&what), (1, xsmp::SAVE_YOURSELF_REQUEST, [0; 2])),
             Self::Close(n) => side.send(n, |m| m.arrays(&[b"I have to go".to_vec()]), (1, xsmp::CLOSE_CONNECTION, [0; 2])),
             Self::Vanish(n) => _ = side.programs[n].stream.shutdown(std::net::Shutdown::Both),
-            // These two are different on purpose.
-            Self::LogOut if side.busy().1 => {}
-            Self::Restore if side.busy() != (false, false) => {}
+            // These are different on purpose.
+            Self::LogOut if side.busy().1 || side.has_ended() => {}
+            Self::Restore | Self::Reset if side.busy() != (false, false) => {}
             Self::LogOut => side.ask_to_end(),
             Self::Save => side.call::<()>("saveCurrentSession", &())?,
             Self::SaveAs(name) => side.call::<()>("saveCurrentSessionAs", &name)?,
@@ -650,6 +654,63 @@ fn log_out_while_saving() -> Result<()> {
     wait_for(&side, "program 1", "1 9 ", 1)?;
     (0..2).try_for_each(|n| Act::Vanish(n).act(&mut side))?;
     wait_for(&side, "logout", "Ok(true)", 1)
+}
+
+/// A window that stays open ends the logout, and everything can begin again. Only ours.
+#[test]
+#[ignore = "needs the finished system"]
+fn reset_in_the_middle() -> Result<()> {
+    let mut side = Side::start(PROGRAMS[1], "[General]\nclientShutdownTimeoutSecs=1000\n")?;
+    let count = |side: &Side, who: &str, what: &str| side.log.0.lock().unwrap().get(who).map_or(0, |l| l.iter().filter(|l| *l == what).count());
+    let wait_for = |side: &Side, who: &str, what: &str, times: usize| wait(what, || Ok((count(side, who, what) == times).then_some(())));
+    join(&mut side, 0)?;
+    side.ask_to_end();
+    wait_for(&side, "kwin", "state 1", 1)?;
+    side.call::<()>("resetLogout", &())?;
+    wait_for(&side, "logout", "Ok(false)", 1)?;
+    wait_for(&side, "kwin", "state 0", 1)?;
+    ensure!(!side.call::<bool>("isShuttingDown", &())?, "it still wants to end");
+    side.ask_to_end();
+    wait_for(&side, "kwin", "state 1", 2)?;
+    saved(0).act(&mut side)?;
+    wait_for(&side, "kwin", "state 2", 1)?;
+    Act::Vanish(0).act(&mut side)?;
+    wait_for(&side, "logout", "Ok(true)", 1)?;
+    // Somebody asks again, because the first one has crashed.
+    side.ask_to_end();
+    wait_for(&side, "logout", "Ok(true)", 2)?;
+    // Another one leaves everything alone.
+    let files = |side: &Side| -> Result<Vec<_>> {
+        let mut all: Vec<_> = fs::read_dir(side.world.folder.join("run"))?.flatten().map(|f| (f.file_name(), fs::read(f.path()).ok())).collect();
+        all.sort();
+        Ok(all)
+    };
+    let before = files(&side)?;
+    ensure!(!side.world.command(PROGRAMS[1]).status()?.success() && files(&side)? == before, "a second one changed something");
+    Ok(())
+}
+
+/// The old state is safe until the new one is, and the time for saving begins once everybody knows that they have to.
+#[test]
+#[ignore = "needs the finished system"]
+fn careful_saving() -> Result<()> {
+    let old = "[General]\nclientShutdownTimeoutSecs=1\n\n[Session: saved at previous logout]\ncount=1\nclientId1=x\nrestartCommand1=kate\ndiscardCommand1[$e]=sh,-c,echo gone >> \"$HOME/discarded\"\n";
+    let mut side = Side::start(PROGRAMS[1], old)?;
+    join(&mut side, 0)?;
+    // The file that would take the place of the settings can't be written.
+    fs::create_dir(side.world.folder.join(format!("config/ksmserverrc.{}", side.doors[0].rsplit('/').next().unwrap_or_default())))?;
+    side.log.add("slow", "the compositor".into());
+    side.ask_to_end();
+    let has = |side: &Side, who: &str, what: &str| side.log.0.lock().unwrap().get(who).is_some_and(|l| l.iter().any(|l| l.starts_with(what)));
+    wait("a question", || Ok(has(&side, "program 0", "1 3 [2, 1").then_some(())))?;
+    thread::sleep(Duration::from_millis(500));
+    ensure!(!has(&side, "kwin", "state 2"), "the compositor took all of the time");
+    saved(0).act(&mut side)?;
+    wait("the end", || Ok(has(&side, "kwin", "state 2").then_some(())))?;
+    Act::Vanish(0).act(&mut side)?;
+    wait("the answer", || Ok(has(&side, "logout", "Ok(true)").then_some(())))?;
+    ensure!(side.world.read("home/discarded").is_none() && side.world.read("config/ksmserverrc").as_deref() == Some(old), "the old session is broken");
+    Ok(())
 }
 
 /// Whatever comes from a program, the server goes on. Only ours.

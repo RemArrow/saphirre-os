@@ -97,6 +97,75 @@ fn locks() {
 }
 
 #[test]
+fn a_full_disk_loses_nothing() {
+    let f = Folder::new("full");
+    f.write("user/testrc", "[A]\nold=1\n");
+    let mut c = f.open(false);
+    c.set("A", "new", &2);
+    // The file that takes its place can't be written.
+    let next = f.0.join(format!("user/testrc.{}", std::process::id()));
+    fs::create_dir(&next).unwrap();
+    assert!(c.save().is_err() && c.save().is_err());
+    assert_eq!(f.read("user/testrc"), "[A]\nold=1\n");
+    fs::remove_dir(&next).unwrap();
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "[A]\nnew=2\nold=1\n");
+    assert!(!f.0.join("user/testrc.lock").exists());
+    // Something is there, and nobody knows what.
+    fs::remove_file(f.0.join("user/testrc")).unwrap();
+    fs::create_dir(f.0.join("user/testrc")).unwrap();
+    c.set("A", "new", &3);
+    assert!(format!("{:#}", c.save().unwrap_err()).contains("can't read"));
+}
+
+#[test]
+fn one_at_a_time() {
+    let f = Folder::new("one");
+    let (file, lock) = (f.0.join("user/testrc"), f.0.join("user/testrc.lock"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let get = |ms| Lock::new(&file, Duration::from_millis(ms));
+    let hour = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let mine = get(0).unwrap();
+    assert_eq!(fs::read_to_string(&lock).unwrap().lines().next(), Some(&*std::process::id().to_string()));
+    // Somebody who takes long still has it, whatever the clock says.
+    mine.1.set_modified(hour).unwrap();
+    assert!(get(100).is_err() && lock.exists());
+    drop(mine);
+    assert!(!lock.exists());
+    // Left by a program that isn't there any more, by one from before a restart, and by nobody knows whom.
+    let [machine, boot] = this_start();
+    for (text, old, free) in [
+        (format!("4194999\nkate\nhere\n{machine}\n{boot}\n"), false, true),
+        (format!("{}\nkate\nhere\n{machine}\nother\n", std::process::id()), false, true),
+        (format!("{}\nkate\nhere\n{machine}\n{boot}\n", std::process::id()), false, false),
+        (format!("4194999\nkate\nthere\nother\n{boot}\n"), false, false),
+        (String::new(), false, false),
+        (String::new(), true, true),
+    ] {
+        fs::write(&lock, &text).unwrap();
+        if old {
+            File::options().write(true).open(&lock).unwrap().set_modified(hour).unwrap();
+        }
+        assert_eq!(get(100).is_ok(), free, "{text}");
+        let _ = fs::remove_file(&lock);
+    }
+}
+
+#[test]
+fn many_at_once() {
+    let f = Folder::new("many");
+    thread::scope(|scope| for n in 0..4 {
+        let f = &f;
+        scope.spawn(move || for i in 0..25 {
+            let mut c = f.open(false);
+            c.set("A", &format!("{n}-{i}"), &i);
+            c.save().unwrap();
+        });
+    });
+    assert_eq!(f.open(false).keys("A").len(), 100);
+}
+
+#[test]
 fn text_survives() {
     for text in [" both ends ", "", "a\tb\nc\\d", "[x]=y", "Grüße \u{1f43e}", "$HOME", "\u{7f}", " "] {
         for kind in [Kind::Key, Kind::Value] {

@@ -98,19 +98,22 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> { what.lock().unwrap_or_else(Po
 
 impl Menus {
     /// Tells the window what to do. False if there is none.
-    fn order(&self, what: &str) -> bool { lock(&self.window).as_mut().is_some_and(|w| writeln!(w.orders, "{what}").is_ok()) }
+    fn order(&self, what: &str) -> bool { lock(&self.window).as_mut().is_some_and(|w| w.orders.write_all(format!("{what}\n").as_bytes()).is_ok()) }
 
     fn open_window(&self, bus: &Connection) -> Result<()> {
         let program = env::current_exe()?.with_file_name("menu-window");
         let mut child = Command::new(&program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().with_context(|| format!("can't run {}", program.display()))?;
         let (orders, news) = (child.stdin.take().context("no way in")?, child.stdout.take().context("no way out")?);
+        // If it hangs, we go on without it.
+        rustix::io::ioctl_fionbio(&orders, true)?;
         let number = self.count.fetch_add(1, Ordering::Relaxed);
         *lock(&self.window) = Some(Window { number, orders, shows: false });
         let (menus, emitter) = (self.clone(), SignalEmitter::new(bus, PATH)?.into_owned());
         crate::begin(bus, "menu window", async move {
-            menus.follow(number, news, &emitter).await?;
+            let done = menus.follow(number, news, &emitter).await;
+            lock(&menus.window).take_if(|w| w.number == number);
             blocking::unblock(move || child.wait()).await?;
-            Ok(())
+            done
         });
         Ok(())
     }

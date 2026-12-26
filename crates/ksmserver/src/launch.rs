@@ -63,7 +63,7 @@ pub async fn start(bus: &Connection, command: &[String], variables: &[(String, S
     let number: String = number.iter().map(|b| format!("{b:02x}")).collect();
     let service = format!("app-{}@{number}.service", escaped(entry.as_ref().map_or(name, |e| &e.id)));
     let good = |k: &str| !k.is_empty() && !k.starts_with(|c: char| c.is_ascii_digit()) && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
-    let mut environment: Vec<String> = env::vars().filter(|(k, _)| good(k) && variables.iter().all(|(v, _)| v != k)).map(|(k, v)| format!("{k}={v}")).collect();
+    let mut environment: Vec<String> = env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).filter(|(k, _)| good(k) && variables.iter().all(|(v, _)| v != k)).map(|(k, v)| format!("{k}={v}")).collect();
     environment.extend(variables.iter().map(|(k, v)| format!("{k}={v}")));
     // systemd would put variables in the place of $ and a name.
     let words: Vec<String> = std::iter::once(&file).chain(&command[1..]).map(|w| w.replace('$', "$$")).collect();

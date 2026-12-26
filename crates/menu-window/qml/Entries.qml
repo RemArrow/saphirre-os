@@ -38,18 +38,11 @@ QQC.Menu {
     function goAround(event: var): void {
         const step = event.key === Qt.Key_Down ? 1 : event.key === Qt.Key_Up ? -1 : 0;
         const can = i => itemAt(i) instanceof QQC.MenuItem && itemAt(i).enabled && itemAt(i).visible;
-        let next = currentIndex + step;
-        while (next >= 0 && next < count && !can(next)) {
-            next += step;
-        }
-        if (step === 0 || (next >= 0 && next < count)) {
+        const all = Array.from({ length: count }, (_, i) => i).filter(can);
+        if (step === 0 || all.length === 0 || all.some(i => (i - currentIndex) * step > 0)) {
             return;
         }
-        next = step > 0 ? 0 : count - 1;
-        while (next !== currentIndex && !can(next)) {
-            next += step;
-        }
-        currentIndex = next;
+        currentIndex = step > 0 ? all[0] : all[all.length - 1];
         event.accepted = true;
     }
 

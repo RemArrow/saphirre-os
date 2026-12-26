@@ -316,3 +316,33 @@ fn full_at_the_start() -> Result<()> {
     ensure!(ours.iter().filter(|n| n.starts_with("shows")).count() == 1 && ours[0].contains("Daten"), "{ours:#?}");
     Ok(())
 }
+
+/// For a while nobody shows messages. Then UDisks2 starts again, and finds a disk while nobody listens. Only ours.
+#[test]
+#[ignore = "needs the finished system"]
+fn others_start_again() -> Result<()> {
+    let mut side = Side::new(PROGRAMS[1])?;
+    let [first, second] = [side.mount("first")?, side.mount("second")?];
+    side.start(PROGRAMS[1])?;
+    side.add("sdb1", "Eins", false, &[&first])?;
+    side.wait(MINUTE / 2)?;
+    side.panel.release_name("org.freedesktop.Notifications")?;
+    side.leave("first", 5)?;
+    side.wait(3 * MINUTE)?;
+    ensure!(side.news().is_empty());
+    side.panel.request_name("org.freedesktop.Notifications")?;
+    side.wait(2 * MINUTE)?;
+    let news = side.news();
+    ensure!(news.len() == 1 && news[0].contains("Eins"), "{news:#?}\n{:?}", side.world.read("log"));
+
+    side.disks.bus.release_name("org.freedesktop.UDisks2")?;
+    side.add("sdb2", "Zwei", false, &[&second])?;
+    side.wait(MINUTE / 2)?;
+    side.disks.bus.request_name("org.freedesktop.UDisks2")?;
+    side.wait(MINUTE / 2)?;
+    side.leave("second", 5)?;
+    side.wait(2 * MINUTE)?;
+    let news = side.news();
+    ensure!(news.len() == 1 && news[0].contains("Zwei"), "{news:#?}\n{:?}", side.world.read("log"));
+    Ok(())
+}

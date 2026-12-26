@@ -9,6 +9,7 @@ mod window;
 
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
+use async_io::Timer;
 use futures_lite::{StreamExt, future};
 use helper::{Helper, Said};
 use saphirre_kde::service;
@@ -17,7 +18,7 @@ use saphirre_polkit_agent::{Ask, FromWindow, KDE, ToWindow, protect};
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use window::Window;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, DBusError, interface};
@@ -27,6 +28,10 @@ const POLKIT: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY: &str = "/org/freedesktop/PolicyKit1/Authority";
 const PATH: &str = "/org/kde/PolicyKit1/AuthenticationAgent";
 const TRIES: u32 = 3;
+/// How long it may take to find somebody's name.
+const LOOK_UP: Duration = Duration::from_secs(10);
+/// Seconds until we ask polkit again to take us.
+const AGAIN: [u64; 5] = [1, 2, 5, 10, 20];
 
 pub enum Event {
     /// From the conversation with this number.
@@ -108,8 +113,17 @@ impl Agent {
             Busy(self.state.clone())
         };
         // polkit can name somebody twice. KDE's shows people in another order after every login.
+        let mut ids: Vec<u32> = Vec::new();
+        for id in identities.iter().filter(|(kind, _)| kind == "unix-user").filter_map(|(_, details)| u32::try_from(details.get("uid")?).ok()) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let me = rustix::process::getuid().as_raw();
+        let mut known = people(ids.iter().copied().chain([me]).collect()).await;
+        let me = known.pop().flatten().map(|p| p.0);
         let mut users: Vec<User> = Vec::new();
-        for user in identities.iter().filter_map(|i| self.user(i)) {
+        for user in known.into_iter().flatten().map(|p| self.user(p)) {
             if users.iter().all(|u| u.login != user.login) {
                 users.push(user);
             }
@@ -117,7 +131,6 @@ impl Agent {
         if users.is_empty() {
             return Err(Error::Failed(self.words.get("Error response when polkit calls us with an empty list of identities", "No user to authenticate as. Please check your system configuration.")));
         }
-        let me = person(rustix::process::getuid().as_raw()).map(|p| p.0);
         let mut ask = Ask {
             current: users.iter().position(|u| Some(&u.login) == me.as_ref()).unwrap_or(0),
             users: users.iter().map(|u| u.shown.clone()).collect(),
@@ -143,13 +156,11 @@ impl Agent {
 }
 
 impl Agent {
-    fn user(&self, (kind, details): &Identity) -> Option<User> {
-        let id = details.get("uid").filter(|_| kind == "unix-user").and_then(|v| u32::try_from(v).ok())?;
-        let (login, full) = person(id)?;
+    fn user(&self, (login, full): (String, String)) -> User {
         let shown = if full.is_empty() { login.clone() } else {
             self.words.get("%1 is the full user name, %2 is the user login name", "%1 (%2)").replace("%2", &login).replace("%1", &full)
         };
-        Some(User { login, shown })
+        User { login, shown }
     }
 
     /// What polkit knows about the action, for the details.
@@ -183,10 +194,25 @@ impl Agent {
                     None
                 }
             };
+            let answer = async |p: Secret| if let Some(h) = &helper {
+                // If it has ended, `listen` says so.
+                let _ = h.answer(&p.0).await;
+            };
+            // Whoever types fast answers before the question. But every question gets only one answer.
+            let (mut early, mut waits, mut is_first) = (None, false, true);
             loop {
                 match events.recv().await? {
                     Event::Helper(from, _) if from != round => {}
-                    Event::Helper(_, Said::Question) => window.tell(&ToWindow::Question).await,
+                    Event::Helper(_, Said::Question) => {
+                        is_first = false;
+                        match early.take() {
+                            Some(p) => answer(p).await,
+                            None => {
+                                waits = true;
+                                window.tell(&ToWindow::Question).await;
+                            }
+                        }
+                    }
                     Event::Helper(_, Said::Problem(text)) => window.tell(&ToWindow::Problem(text)).await,
                     Event::Helper(_, Said::Info(text)) => window.tell(&ToWindow::Info(text)).await,
                     Event::Helper(_, Said::Done(true)) => return Ok(()),
@@ -199,13 +225,12 @@ impl Agent {
                         break;
                     }
                     Event::Window(Some(FromWindow::Password(p))) => {
-                        if let Some(h) = &helper {
-                            // If it has ended, `listen` says so.
-                            let _ = h.answer(&p).await;
+                        let p = Secret(p);
+                        if std::mem::take(&mut waits) {
+                            answer(p).await;
+                        } else if is_first {
+                            early.get_or_insert(p);
                         }
-                        let mut p = p.into_bytes();
-                        p.fill(0);
-                        std::hint::black_box(&p);
                     }
                     Event::Window(Some(FromWindow::User(n))) => {
                         user = n.min(users.len() - 1);
@@ -216,6 +241,17 @@ impl Agent {
                 }
             }
         }
+    }
+}
+
+/// Nothing of it stays in memory.
+struct Secret(String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
     }
 }
 
@@ -244,6 +280,17 @@ impl Hints {
 fn person(id: u32) -> Option<(String, String)> {
     let found = Command::new("getent").args(["passwd", &id.to_string()]).output().ok()?;
     parts(&String::from_utf8_lossy(&found.stdout))
+}
+
+/// All at the same time, because a server in the network may know them, or may not answer.
+async fn people(ids: Vec<u32>) -> Vec<Option<(String, String)>> {
+    let all: Vec<_> = ids.into_iter().map(|id| blocking::unblock(move || person(id))).collect();
+    let end = Instant::now() + LOOK_UP;
+    let mut found = Vec::new();
+    for one in all {
+        found.push(future::or(one, async { Timer::at(end).await; None }).await);
+    }
+    found
 }
 
 fn parts(line: &str) -> Option<(String, String)> {
@@ -279,18 +326,26 @@ async fn work(session: &Connection, system: &Connection) -> Result<()> {
             if n == 80 {
                 bail!("another agent is running and doesn't end");
             }
-            async_io::Timer::after(Duration::from_millis(100)).await;
+            Timer::after(Duration::from_millis(100)).await;
         }
     }
-    system.object_server().at(PATH, Agent { state, bus: system.clone(), words: Texts::load(KDE) }).await?;
+    system.object_server().at(PATH, Agent { state: state.clone(), bus: system.clone(), words: Texts::load(KDE) }).await?;
     let mut polkit = zbus::fdo::DBusProxy::new(system).await?.receive_name_owner_changed_with_args(&[(0, POLKIT)]).await?;
     enroll(system).await.context("polkit doesn't want us")?;
     // It forgets us when it starts again.
     while let Some(change) = polkit.next().await {
-        if change.args().is_ok_and(|a| a.new_owner().is_some())
-            && let Err(e) = enroll(system).await
-        {
-            eprintln!("polkit doesn't want us any more: {e:#}");
+        // Nobody waits for this answer now.
+        if let Some(c) = &state.lock().current {
+            let _ = c.events.try_send(Event::Cancel);
+        }
+        if change.args().is_ok_and(|a| a.new_owner().is_some()) {
+            let mut left = AGAIN.iter();
+            while let Err(e) = enroll(system).await {
+                eprintln!("polkit doesn't want us any more: {e:#}");
+                // systemd starts us once more.
+                let Some(wait) = left.next() else { bail!("nobody would ask for passwords") };
+                Timer::after(Duration::from_secs(*wait)).await;
+            }
         }
     }
     future::pending().await

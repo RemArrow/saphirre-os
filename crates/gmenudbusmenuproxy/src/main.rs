@@ -46,6 +46,8 @@ struct State {
     /// Groups that the panel waits for, and those that the program doesn't want to tell.
     wanted: BTreeSet<u32>,
     refused: BTreeSet<u32>,
+    /// Nobody follows it any more.
+    lost: bool,
 }
 
 struct Shown {
@@ -288,11 +290,16 @@ impl Follower {
         }
         let reply = shown.call(path, MENUS, "Start", &(vec![group],)).await;
         let sections = reply.and_then(|r| Ok((r.recv_position(), r.body().deserialize::<Vec<Section>>()?)));
+        let mut late = BTreeSet::new();
         let first = match sections {
             // LibreOffice isn't ready when it starts. It tells when something is there, and then we ask again.
             Ok((at, sections)) if sections.is_empty() => {
                 self.since.insert((menu, group), at);
-                return Ok(());
+                let mut s = shown.state();
+                if s.current == Some(menu) {
+                    s.refused.insert(group);
+                }
+                false
             }
             Ok((at, sections)) => {
                 self.since.insert((menu, group), at);
@@ -302,6 +309,8 @@ impl Follower {
                 let first = s.current.is_none() || (menu == BAR && s.current != Some(BAR));
                 if first {
                     s.current = Some(menu);
+                } else if s.current == Some(menu) && s.refused.remove(&group) {
+                    late = s.menus[menu].openers((group, 0));
                 }
                 first
             }
@@ -315,6 +324,8 @@ impl Follower {
             shown.desktop.announce(shown.window, Some((NAME, &shown.path)))?;
             shown.menus_changed([0].into()).await?;
         }
+        // The panel has shown them without anything in them.
+        shown.menus_changed(late).await?;
         shown.answered.notify(usize::MAX);
         Ok(())
     }
@@ -328,7 +339,8 @@ async fn follow(bus: &Connection, desktop: &Arc<Desktop>, all: &Windows, count: 
     let lock = || all.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         let now = desktop.windows()?;
-        let gone: Vec<_> = lock().extract_if(.., |w, _| !now.contains(w)).collect();
+        let is_lost = |s: &Option<(Arc<Shown>, Task<()>)>| s.as_ref().is_some_and(|(shown, _)| shown.state().lost);
+        let gone: Vec<_> = lock().extract_if(.., |w, s| !now.contains(w) || is_lost(s)).collect();
         for (shown, task) in gone.into_iter().filter_map(|(_, s)| s) {
             drop(task);
             shown.hide().await?;
@@ -343,9 +355,14 @@ async fn follow(bus: &Connection, desktop: &Arc<Desktop>, all: &Windows, count: 
                 let path = format!("/MenuBar/{}", count.get());
                 let shown = Arc::new(Shown { bus: bus.clone(), desktop: desktop.clone(), window, path, program, state: Mutex::default(), asked: Notice::new(), answered: Notice::new() });
                 let follower = Follower { shown: shown.clone(), since: BTreeMap::new() };
+                let lost = shown.clone();
                 let task = async move {
                     if let Err(e) = follower.run().await {
                         eprintln!("Lost a window's menus: {e:#}");
+                        // The next time something happens to a window, it gets another try.
+                        let mut s = lost.state();
+                        (s.current, s.lost) = (None, true);
+                        lost.answered.notify(usize::MAX);
                     }
                 };
                 (shown, bus.executor().spawn(task, "window"))

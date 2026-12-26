@@ -172,8 +172,9 @@ async fn dock(state: &Arc<State>, window: Window) -> Result<()> {
 
 /// Tell the panel, and again whenever it was started anew.
 async fn register(bus: &Connection) {
+    let owners = async { DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, WATCHER)]).await }.await;
     announce(bus).await;
-    if let Ok(names) = DBusProxy::new(bus).await && let Ok(mut owners) = names.receive_name_owner_changed_with_args(&[(0, WATCHER)]).await {
+    if let Ok(mut owners) = owners {
         while let Some(change) = owners.next().await {
             if change.args().is_ok_and(|a| a.new_owner().is_some()) {
                 announce(bus).await;

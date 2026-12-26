@@ -48,6 +48,9 @@ start() { echo $(($(cat "/sys/class/block/$name/start") * 512)); }
 size() { blockdev --getsize64 "$part"; }
 fs_size() { show | cut -d' ' -f2; }
 from=$(start) old=$(size)
+# Without a restart the kernel sometimes keeps the old size. Then "all of the partition" would mean more than there is.
+in_table() { sfdisk --dump "$disk" | awk -v part="$part" -v sector="$sector" -F'[:=,]' '$1 ~ "^" part " *$" {printf "%.0f\n", $5 * sector}'; }
+[[ "$(in_table)" == "$old" ]] || die "the partition table says $(in_table) bytes for $part, and Linux still uses $old. Restart the computer first."
 # Where the next partition or the end of the disk is.
 end=$(sfdisk --json "$disk" | python3 -Ic '
 import json, sys
@@ -66,7 +69,7 @@ swap=$(awk 'NR > 1 && $2 == "file"' /proc/swaps)
 set_partition() { # NEW SIZE IN BYTES
   sync -f /
   echo ",$(($1 / sector))" | sfdisk --quiet --no-reread --no-tell-kernel --force -N "$number" "$disk"
-  partx --update --nr "$number" "$disk"
+  partx --update --nr "$number" "$disk" || die "Linux doesn't take the new size. Nothing is lost; restart the computer, then look again."
   [[ "$(size)" == "$1" ]] || die "the partition is $(size) bytes instead of $1. Restart the computer, then look again."
   [[ "$(identity)" == "$before" ]] || die "the partition table changed in a way it should not. The old one is in $saved"
 }
@@ -77,6 +80,12 @@ save_table() {
 }
 
 if [[ $mode == undo ]]; then
+  if ((unused < MIB && $(fs_size) + MIB <= old)); then
+    # It was interrupted before the partition's turn came.
+    btrfs filesystem resize "$devid:max" / > /dev/null
+    say "The file system fills $part again"
+    exit
+  fi
   ((unused >= MIB)) || die "there is no unused space behind $part"
   save_table
   set_partition $(((from + old + unused) / MIB * MIB - from))
@@ -108,11 +117,11 @@ btrfs device stats -c / > /dev/null || die "the disk has errors. Nothing was cha
 say "Making the file system smaller"
 btrfs balance start -dusage=20 / > /dev/null
 # A little smaller than the partition will be. The end is filled up again afterwards.
-goal=$((new - 64 * MIB)) now=$(fs_size)
+goal=$((new - 64 * MIB)) now=$(fs_size) whole=$(fs_size)
 while ((now > goal)); do
   now=$((now - 8 * GIB > goal ? now - 8 * GIB : goal))
   if ! btrfs filesystem resize "$devid:$now" / > /dev/null; then
-    btrfs filesystem resize "$devid:max" / > /dev/null
+    btrfs filesystem resize "$devid:$whole" / > /dev/null
     die "btrfs could not move everything out of the way. The size is as it was; free more space and try again."
   fi
   echo "   $(human "$now")"

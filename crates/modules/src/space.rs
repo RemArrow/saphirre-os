@@ -164,6 +164,13 @@ enum News {
     Gone,
 }
 
+/// The panel may be gone for a while. This goes on without it.
+fn lost(told: Result<()>) {
+    if let Err(e) = told {
+        eprintln!("nobody hears about a disk: {e:#}");
+    }
+}
+
 async fn watch(teller: Teller, there: Receiver<()>) -> Result<()> {
     let event = Event::new(NAME, "freespacenotif");
     let (mut space, mut shown, mut next) = (Space::default(), None::<Shown>, Instant::now());
@@ -184,18 +191,23 @@ async fn watch(teller: Teller, there: Receiver<()>) -> Result<()> {
             (Step::Show, _, Some(room)) => {
                 let words = teller.words(room);
                 said.clone_from(&words.text);
-                shown = Shown::new(&teller.bus, &event, words).await?;
+                shown = Shown::new(&teller.bus, &event, words).await.unwrap_or_else(|e| {
+                    eprintln!("nobody shows that {} is full: {e:#}", teller.place);
+                    // So it still has to be said.
+                    space.closed(Instant::now(), true);
+                    None
+                });
             }
             (Step::Change, Some(shown), Some(room)) => {
                 let words = teller.words(room);
                 if words.text != said {
                     said.clone_from(&words.text);
-                    shown.change(&event, words).await?;
+                    lost(shown.change(&event, words).await);
                 }
             }
             (Step::Close, Some(_), _) => {
                 if let Some(shown) = shown.take() {
-                    shown.close().await?;
+                    lost(shown.close().await);
                 }
             }
             _ => {}
@@ -229,7 +241,7 @@ async fn watch(teller: Teller, there: Receiver<()>) -> Result<()> {
                 }
                 News::Gone => {
                     if let Some(shown) = shown.take() {
-                        shown.close().await?;
+                        lost(shown.close().await);
                     }
                     return Ok(());
                 }
@@ -246,6 +258,7 @@ pub async fn run(bus: Connection) -> Result<()> {
         // What is dropped here stops the one who watches.
         let mut watched: BTreeMap<String, Sender<()>> = BTreeMap::new();
         loop {
+            let mut again = None;
             match disks::objects(&system).await {
                 Ok(all) => {
                     let places = places(&all, &names, &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
@@ -261,9 +274,13 @@ pub async fn run(bus: Connection) -> Result<()> {
                         crate::begin(&bus, "space", async move { watch(teller, there).await.with_context(|| place) });
                     }
                 }
-                Err(e) => eprintln!("nobody knows the disks: {e:#}"),
+                Err(e) => {
+                    eprintln!("nobody knows the disks: {e:#}");
+                    again = Some(OFTEN);
+                }
             }
-            changes.next().await;
+            let again = async { match again { Some(time) => _ = Timer::after(time).await, None => future::pending().await } };
+            future::or(changes.next(), again).await;
         }
     }).await
 }

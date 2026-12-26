@@ -13,6 +13,7 @@ mkdir -p "$WORK/preview/$name"
   mount -t proc proc $R/proc; mount --rbind /sys $R/sys; mount --rbind /dev $R/dev
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   mkdir -p $R/src $R/work; mount --rbind /src $R/src; mount --rbind /work $R/work
+  [[ -z "${TARGET:-}" ]] || mount --bind /work/$TARGET $R/work/target
   # An X server that nobody sees, for the programs that need one.
   cp -a /usr/bin/Xvfb $R/usr/bin/
   gcc -O2 -Wall -Wextra -shared -fPIC -o $R/tmp/clock.so /src/tests/services/clock.c

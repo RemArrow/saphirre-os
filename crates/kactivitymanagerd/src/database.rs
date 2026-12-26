@@ -6,13 +6,18 @@
 //! contents have to stay as KDE's are.
 use anyhow::{Context, Result, ensure};
 use jiff::Zoned;
-use rusqlite::{Connection, OptionalExtension, Params, named_params, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, params};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const VERSION: &str = "2015.02.09";
 const FILES: [&str; 3] = ["database", "database-wal", "database-shm"];
+/// Errors that say nothing about what is in the file.
+const PASSING: [ErrorCode; 9] = [
+    ErrorCode::DatabaseBusy, ErrorCode::DatabaseLocked, ErrorCode::FileLockingProtocolFailed, ErrorCode::PermissionDenied, ErrorCode::ReadOnly, ErrorCode::DiskFull,
+    ErrorCode::SystemIoFailure, ErrorCode::CannotOpen, ErrorCode::OutOfMemory,
+];
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS SchemaInfo (key text PRIMARY KEY, value text);
     INSERT OR IGNORE INTO schemaInfo VALUES ('version', '2015.02.09');
@@ -77,6 +82,8 @@ impl Database {
         }
         let sql = match Self::connect(&folders) {
             Ok(sql) => sql,
+            // Another program has it, the disk is full, … An old copy is no help then.
+            Err(e) if e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code).is_some_and(|c| PASSING.contains(&c)) => return Err(e),
             Err(e) => {
                 clear(&folders.last);
                 ensure!(complete(&folders.good), "it is damaged, and there is no backup: {e:#}");
@@ -117,8 +124,10 @@ impl Database {
     /// Do several things at once. What fails is noted down, and the copy of this start doesn't count as good any more.
     pub fn change<T: Default>(&self, work: impl FnOnce(&Self) -> Result<T>) -> T {
         let done = self.sql.execute_batch("BEGIN").map_err(Into::into).and_then(|()| {
-            let done = work(self);
-            self.sql.execute_batch("COMMIT")?;
+            let done = work(self).and_then(|done| Ok(self.sql.execute_batch("COMMIT").map(|()| done)?));
+            if done.is_err() {
+                let _ = self.sql.execute_batch("ROLLBACK");
+            }
             done
         });
         done.unwrap_or_else(|e| {
@@ -224,5 +233,77 @@ impl Database {
 
     pub fn is_linked(&self, activity: &str, agent: &str, resource: &str) -> Result<bool> {
         Ok(self.sql.prepare_cached("SELECT 1 FROM ResourceLink WHERE usedActivity = ?1 AND initiatingAgent = ?2 AND targettedResource = ?3")?.exists([activity, agent, resource])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Data(PathBuf);
+
+    impl Data {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            Self(folder)
+        }
+
+        fn open(&self) -> Result<Database> { Database::open(self.0.clone()) }
+
+        fn file(&self) -> PathBuf { self.0.join("kactivitymanagerd/resources/database") }
+    }
+
+    impl Drop for Data {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn links(d: &Database) -> i64 { d.sql.query_row("SELECT COUNT(*) FROM ResourceLink", [], |r| r.get(0)).unwrap() }
+
+    #[test]
+    fn all_or_nothing() {
+        let data = Data::new("transactions");
+        let d = data.open().unwrap();
+        d.change(|d| d.link("a", "kate", "/1"));
+        d.change(|d| {
+            d.unlink(None, "kate", "/1")?;
+            d.link("a", "kate", "/2")?;
+            ensure!(false, "for this test");
+            Ok(())
+        });
+        assert!(links(&d) == 1 && d.is_linked("a", "kate", "/1").unwrap());
+        // It still works.
+        d.change(|d| d.link("a", "kate", "/3"));
+        assert_eq!(links(&d), 2);
+    }
+
+    #[test]
+    fn old_copies_only_for_what_is_damaged() {
+        let data = Data::new("copies");
+        // The second and third start keep copies.
+        for n in 0..3 {
+            let d = data.open().unwrap();
+            d.change(|d| d.link("a", "kate", &n.to_string()));
+            // As after a crash: closing it would put everything into one file.
+            let (now, aside) = (d.folders.now.clone(), data.0.clone());
+            copy(&now, &aside).unwrap();
+            drop(d);
+            copy(&aside, &now).unwrap();
+        }
+        // Somebody else is at work, for longer than we wait.
+        let other = Connection::open(data.file()).unwrap();
+        other.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO ResourceLink VALUES ('a', 'kate', 'new')").unwrap();
+        assert!(data.open().is_err());
+        other.execute_batch("COMMIT").unwrap();
+        drop(other);
+        let d = data.open().unwrap();
+        assert_eq!(links(&d), 4);
+        drop(d);
+        fs::write(data.file(), "this is no database, and it is long enough to notice").unwrap();
+        for more in ["-wal", "-shm"] {
+            fs::write(data.file().with_file_name(format!("database{more}")), "").unwrap();
+        }
+        // What there was before somebody else came.
+        assert_eq!(links(&data.open().unwrap()), 3);
     }
 }

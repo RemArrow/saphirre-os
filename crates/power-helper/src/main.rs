@@ -88,7 +88,8 @@ impl Helper {
         let Some(arguments) = qt::read(arguments) else {
             return answer(&qt::Map::new(), -1, HELPER, Some("Arguments that nobody can read"));
         };
-        match files::perform(Path::new("/sys"), &self.name, what, &arguments) {
+        let (name, what) = (self.name.clone(), what.to_owned());
+        match blocking::unblock(move || files::perform(Path::new("/sys"), &name, &what, &arguments)).await {
             Ok(map) => answer(&map, 0, SUCCESS, None),
             Err(Failure::Unknown) => refusal(NO_SUCH_ACTION),
             Err(Failure::Because(why)) => answer(&qt::Map::new(), -1, HELPER, why),

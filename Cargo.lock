@@ -1198,6 +1198,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-io",
+ "blocking",
  "futures-lite",
  "rustix",
  "saphirre-kde",
@@ -1247,6 +1248,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-io",
+ "blocking",
  "event-listener",
  "futures-lite",
  "saphirre-kde",

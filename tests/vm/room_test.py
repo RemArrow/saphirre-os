@@ -110,6 +110,21 @@ def main():
         full = table(vm)
         assert full[3][0] == start[3][0] and full[3][1] * 512 > (SIZE - 4) << 30, full
         refuses(vm, "--undo", "no unused space")
+        # As if it had been interrupted before the partition's turn.
+        size = "btrfs filesystem show --raw / | awk '$1 == \"devid\" {print $4}'"
+        whole = vm.run(size)
+        vm.run("btrfs filesystem resize 1:-2G /")
+        assert vm.run(size) != whole and "fills /dev/vda3 again" in vm.run(f"{TOOL} --undo", 60) and vm.run(size) == whole
+        # Linux hasn't heard of a change. Newer versions of udev notice it, and tell it.
+        udev = "systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd-varlink.socket"
+        vm.run(f"udevadm settle; systemctl stop {udev}")
+        change = "| sfdisk -q --no-reread --no-tell-kernel --force -N 3 /dev/vda"
+        vm.run(f"echo ,{full[3][1] - 2 ** 21} {change}")
+        refuses(vm, "--undo", "Restart the computer first")
+        refuses(vm, f"{ROOM} --do", "Restart the computer first")
+        vm.run(f"echo ,{full[3][1]} {change}")
+        vm.run(f"systemctl start {udev}; udevadm settle")
+        assert table(vm) == full
         refuses(vm, "20", "at least 30 GiB")
         refuses(vm, "70 --do", "should keep 15 GiB free")
         refuses(vm, "9000 --do", "is only")

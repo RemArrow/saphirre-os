@@ -11,7 +11,12 @@ use saphirre_kde::qt::{Map, Value};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
+/// How long Linux may think about it.
+const PATIENCE: Duration = Duration::from_secs(5);
 const SCREENS: &str = "class/backlight";
 const LAMPS: &str = "class/leds";
 const POWER: &str = "class/power_supply";
@@ -139,6 +144,10 @@ fn set_limits(sys: &Path, arguments: &Map) -> Answer {
             return because("Failed to write stop charge threshold");
         }
     }
+    // KDE's says that it has worked.
+    if batteries.is_empty() {
+        return because("Charge thresholds are not supported by the kernel for this hardware");
+    }
     let full = |p: Option<i32>| matches!(p, Some(0 | 100));
     let word = kind.unwrap_or(if full(start) && full(stop) { "Standard" } else { "Custom" });
     // Not every laptop has a choice of these.
@@ -171,8 +180,11 @@ fn count_wakeups(sys: &Path) -> Answer {
         return Ok(Map::new());
     }
     let file = sys.join("power/wakeup_count");
-    // Linux only answers once nothing is waking it up.
-    let Some(count) = first_line(&file) else { return because("Failed to open wakeup_count, suspend maybe already in progress") };
+    // Linux only answers once nothing is waking it up. When nobody waits any more, the number must not get written.
+    let (sender, count) = mpsc::channel();
+    let from = file.clone();
+    thread::spawn(move || sender.send(first_line(&from)));
+    let Some(count) = count.recv_timeout(PATIENCE).ok().flatten() else { return because("Failed to open wakeup_count, suspend maybe already in progress") };
     if put(&file, &count) { Ok(Map::new()) } else { because("Failed to write wakeup_count, wakeup_count may have changed in between") }
 }
 
@@ -210,6 +222,21 @@ mod tests {
             fine
         });
         ([start, stop], left)
+    }
+
+    #[test]
+    fn what_cannot_work_says_so() {
+        let sys = std::env::temp_dir().join(format!("sys-{}", std::process::id()));
+        fs::create_dir_all(sys.join(POWER)).unwrap();
+        fs::create_dir_all(sys.join("power")).unwrap();
+        let wanted = Map::from([("chargeStopThreshold".into(), Value::Number(80))]);
+        assert!(set_limits(&sys, &wanted).is_err(), "there is no battery");
+        // Nobody ever writes into this, so it never can be read.
+        fs::write(sys.join("power/mem_sleep"), "[s2idle] deep\n").unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(sys.join("power/wakeup_count")).status().unwrap().success());
+        let start = std::time::Instant::now();
+        assert!(count_wakeups(&sys).is_err() && start.elapsed() < 2 * PATIENCE);
+        fs::remove_dir_all(sys).unwrap();
     }
 
     #[test]

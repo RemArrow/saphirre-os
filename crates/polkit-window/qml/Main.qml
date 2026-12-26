@@ -66,6 +66,10 @@ Kirigami.AbstractApplicationWindow {
     }
 
     onAccept: {
+        // One answer for each question
+        if (waitingForAuthentication) {
+            return;
+        }
         waitingForAuthentication = true;
         // disable password field while password is being checked
         if (passwordField.text !== "") {
@@ -97,6 +101,7 @@ Kirigami.AbstractApplicationWindow {
         if (passwordField.text !== "" && waitingForAuthentication) {
             rejectPassword()
         }
+        waitingForAuthentication = false
     }
 
     readonly property real intendedWindowWidth: Kirigami.Units.gridUnit * 35

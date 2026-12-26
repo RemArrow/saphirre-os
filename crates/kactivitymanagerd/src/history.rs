@@ -27,6 +27,8 @@ pub enum Kind {
 }
 
 pub struct Event {
+    /// The current one when it happened.
+    activity: String,
     agent: String,
     resource: String,
     kind: Kind,
@@ -162,7 +164,7 @@ impl History {
     pub fn has_scores(&self) -> bool { !self.scores.is_empty() }
 
     /// A program did something with a file.
-    pub fn happened(&mut self, agent: &str, resource: &str, kind: u32) {
+    pub fn happened(&mut self, activity: &str, agent: &str, resource: &str, kind: u32) {
         let kind = match kind {
             0 => Kind::Accessed,
             1 => Kind::Opened,
@@ -170,15 +172,15 @@ impl History {
             3 => Kind::Closed,
             _ => return,
         };
-        if agent.is_empty() || resource.is_empty() {
+        if activity.is_empty() || agent.is_empty() || resource.is_empty() || self.is_private(activity) {
             return;
         }
         let resource = plain(resource);
         if kind != Kind::Accessed {
             // What came before within a second doesn't matter.
-            self.events.retain(|e| e.agent != agent || e.resource != resource);
+            self.events.retain(|e| e.activity != activity || e.agent != agent || e.resource != resource);
         }
-        self.events.push(Event { agent: agent.into(), resource: resource.into(), kind, time: Timestamp::now().as_second() });
+        self.events.push(Event { activity: activity.into(), agent: agent.into(), resource: resource.into(), kind, time: Timestamp::now().as_second() });
     }
 
     fn work<T: Default>(&self, work: impl FnOnce(&Database) -> anyhow::Result<T>) -> T { self.database.as_ref().map(|d| d.change(work)).unwrap_or_default() }
@@ -204,27 +206,27 @@ impl History {
     }
 
     /// Write down what happened within the last second.
-    pub fn write(&mut self, activity: &str) {
+    pub fn write(&mut self) {
         let events = std::mem::take(&mut self.events);
-        if self.database.is_none() || self.rules.remember == Remember::Nothing || activity.is_empty() || self.rules.private.iter().any(|a| a == activity) {
+        if self.database.is_none() || self.rules.remember == Remember::Nothing {
             return;
         }
-        let events: Vec<(String, Event)> = events.into_iter().filter_map(|e| Some((self.accept(&e)?, e))).collect();
+        let events: Vec<(String, Event)> = events.into_iter().filter(|e| !self.is_private(&e.activity)).filter_map(|e| Some((self.accept(&e)?, e))).collect();
         self.work(|d| {
             for (resource, e) in &events {
                 match e.kind {
                     Kind::Accessed | Kind::Opened => {
                         self.describe(d, resource)?;
-                        d.open_event(activity, &e.agent, resource, e.time, (e.kind == Kind::Accessed).then_some(e.time))?;
+                        d.open_event(&e.activity, &e.agent, resource, e.time, (e.kind == Kind::Accessed).then_some(e.time))?;
                     }
-                    Kind::Closed => d.close_event(activity, &e.agent, resource, e.time)?,
+                    Kind::Closed => d.close_event(&e.activity, &e.agent, resource, e.time)?,
                     Kind::Modified => {}
                 }
             }
             Ok(())
         });
         for (resource, e) in events.into_iter().filter(|(_, e)| matches!(e.kind, Kind::Accessed | Kind::Closed)) {
-            let new = (activity.to_owned(), e.agent, resource);
+            let new = (e.activity, e.agent, resource);
             if !self.scores.contains(&new) {
                 self.scores.push(new);
             }
@@ -265,8 +267,15 @@ impl History {
         self.news.push(News::ForgotEarlier(activity.into(), months));
     }
 
+    /// Nothing that waits may bring back what is forgotten now.
+    fn settle(&mut self) {
+        self.write();
+        self.count("");
+    }
+
     /// `what` is "everything", or a unit: hours, days or months.
     pub fn forget_recent(&mut self, activity: &str, count: i32, what: &str) {
+        self.settle();
         let now = Zoned::now();
         let span = match what.chars().next() {
             Some('h') => Span::new().try_hours(count),
@@ -280,6 +289,7 @@ impl History {
     }
 
     pub fn forget_resource(&mut self, current: &str, activity: &str, agent: &str, resource: &str) {
+        self.settle();
         let used = if activity == CURRENT { current } else { activity };
         self.work(|d| d.forget_resource(Some(used).filter(|a| *a != ANY), Some(agent).filter(|a| *a != ANY), &for_sql(resource)));
         self.news.push(News::ForgotResource(activity.into(), agent.into(), resource.into()));
@@ -372,6 +382,50 @@ mod tests {
         }
         assert!(!fits("*", "a\nb") && fits("*", "") && !fits("aba*ba", "aba") && !fits("a\\*", "ab"));
         assert_eq!(for_sql("/a_b/*%\\"), "/a\\_b/%\\%\\\\");
+    }
+
+    /// Its folder, and everything that it has written down: activity, program and file.
+    fn history(name: &str) -> (std::path::PathBuf, History) {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let mut h = History::load(Some(Database::open(folder.clone()).unwrap()));
+        h.rules = Rules { private: vec!["secret".into()], ..Rules::default() };
+        (folder, h)
+    }
+
+    fn rows(folder: &Path, table: &str) -> Vec<String> {
+        let sql = rusqlite::Connection::open(folder.join("kactivitymanagerd/resources/database")).unwrap();
+        let mut all = sql.prepare(&format!("SELECT usedActivity || ' ' || initiatingAgent || ' ' || targettedResource FROM {table} ORDER BY 1")).unwrap();
+        all.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn everything_belongs_to_its_activity() {
+        let (folder, mut h) = history("belongs");
+        // All within a second
+        for (activity, address) in [("one", "http://a"), ("secret", "http://b"), ("two", "http://c"), ("", "http://d")] {
+            h.happened(activity, "kate", address, 0);
+        }
+        h.write();
+        h.count("two");
+        let all = ["one kate http://a", "two kate http://c"];
+        assert_eq!([rows(&folder, "ResourceEvent"), rows(&folder, "ResourceScoreCache")], [all, all]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_is_forgotten_stays_away() {
+        let (folder, mut h) = history("forgotten");
+        for forget in [|h: &mut History| h.forget_recent("", 1, "everything"), |h: &mut History| h.forget_recent("one", 1, "hours"), |h: &mut History| h.forget_resource("one", ":current", "kate", "http://*")] {
+            h.happened("one", "kate", "http://a", 0);
+            h.write();
+            h.happened("one", "kate", "http://b", 0);
+            forget(&mut h);
+            h.write();
+            h.count("one");
+            assert_eq!([rows(&folder, "ResourceEvent"), rows(&folder, "ResourceScoreCache")], [[""; 0], [""; 0]]);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

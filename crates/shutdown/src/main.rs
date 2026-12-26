@@ -27,6 +27,8 @@ const COMPUTER: Place = ["org.freedesktop.login1", "/org/freedesktop/login1", "o
 const SAVE_WINDOWS: &str = "/usr/lib/plasma-fallback-session-save";
 /// While we have our name, the logout screen doesn't open. So somebody who only looks must not keep us here.
 const IDLE: Duration = Duration::from_secs(10);
+/// As long as systemd waits for a service that has to end. KDE's waited for good.
+const FAREWELL: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Wish {
@@ -70,7 +72,7 @@ impl Shutdown {
         }
         if at_login() == "restoreSavedSession" {
             let _ = tell(bus, PROGRAMS, "saveCurrentSession", &()).await;
-            execute(Path::new(SAVE_WINDOWS));
+            execute(Path::new(SAVE_WINDOWS)).await;
         } else {
             eprintln!("The settings say that sessions aren't saved by hand.");
         }
@@ -81,12 +83,14 @@ impl Shutdown {
 /// Which programs start again at the next login.
 fn at_login() -> String { Config::open("ksmserverrc").get("General", "loginMode", "restorePreviousLogout".to_owned()) }
 
-/// Nothing goes on until it has ended. Whatever happens to it, the session ends.
-fn execute(program: &Path) {
-    match Command::new(program).stdin(Stdio::null()).status() {
+/// Nothing goes on until it has ended, or has had its time. Whatever happens to it, the session ends.
+async fn execute(program: &Path) {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    match service::wait(command, FAREWELL).await {
         Ok(status) if status.success() => {}
         Ok(status) => eprintln!("{}: {status}", program.display()),
-        Err(e) => eprintln!("Can't start {}: {e}", program.display()),
+        Err(e) => eprintln!("Going on without {}: {e}", program.display()),
     }
 }
 
@@ -128,7 +132,7 @@ async fn end_session(bus: &Connection, wish: Wish) -> Result<()> {
         Err(e) => eprintln!("Going on without the session server: {e}"),
     }
     if at_login() == "restorePreviousLogout" {
-        execute(Path::new(SAVE_WINDOWS));
+        execute(Path::new(SAVE_WINDOWS)).await;
     }
     let closed = close(bus, WINDOWS, "closeWaylandWindows").await;
     if !matches!(closed, Ok(true)) {
@@ -138,7 +142,9 @@ async fn end_session(bus: &Connection, wish: Wish) -> Result<()> {
         tell(bus, PROGRAMS, "resetLogout", &()).await?;
         return Ok(());
     }
-    farewells().iter().for_each(|f| execute(f));
+    for program in farewells() {
+        execute(&program).await;
+    }
     if started_by_systemd(bus).await.unwrap_or(false) {
         if let Err(e) = ask(bus, SYSTEMD, "StopUnit", &("graphical-session.target", "fail")).await {
             eprintln!("systemd doesn't end the session: {e}");

@@ -3,4 +3,5 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 mkdir -p "$WORK/cargo-home" "$WORK/${TARGET:-target}"
-exec "$ROOT/tools/ns.sh" bash -euc 'cd /src; export CARGO_HOME=/work/cargo-home CARGO_TARGET_DIR=/work/'"${TARGET:-target}"' CARGO_TERM_COLOR=never; exec cargo "$@"' cargo "$@"
+quick=; [[ "${TARGET:-}" != target-quick ]] || quick="CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64 CARGO_PROFILE_RELEASE_INCREMENTAL=true"
+exec "$ROOT/tools/ns.sh" bash -euc 'cd /src; export '"$quick"'; export CARGO_HOME=/work/cargo-home CARGO_TARGET_DIR=/work/'"${TARGET:-target}"' CARGO_TERM_COLOR=never; exec cargo "$@"' cargo "$@"

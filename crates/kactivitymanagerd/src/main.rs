@@ -17,17 +17,18 @@ use async_io::Timer;
 use database::{Database, Score};
 use desktop::Shortcuts;
 use event_listener::Event;
-use futures_lite::{StreamExt, future};
+use futures_lite::{StreamExt, future, stream};
 use history::History;
 use jiff::Timestamp;
 use saphirre_kde::config::{Config, INSIDE};
 use saphirre_kde::mime::{self, Types};
-use saphirre_kde::service;
+use saphirre_kde::{keys, service};
 use saphirre_kde::text::Texts;
 use saphirre_kde::watch::Watch;
 use spies::Opened;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs, process};
@@ -92,7 +93,7 @@ impl Daemon {
             self.save();
         }
         if due(&mut self.write) {
-            self.history.write(self.activities.current());
+            self.history.write();
             // Again a second after the last one.
             self.count = self.history.has_scores().then_some(now + 2 * SECOND);
         }
@@ -196,7 +197,7 @@ impl State {
 
     async fn opened(&self, file: Opened) {
         self.change(|d| {
-            d.history.happened(&file.agent, &file.resource, 0);
+            d.history.happened(d.activities.current(), &file.agent, &file.resource, 0);
             d.history.set_type(&file.resource, &file.kind);
             d.history.set_title(&file.resource, &file.title);
         }).await;
@@ -289,7 +290,7 @@ struct ResourcesObject(State);
 
 #[interface(name = "org.kde.ActivityManager.Resources")]
 impl ResourcesObject {
-    async fn register_resource_event(&self, application: &str, _window: u32, uri: &str, event: u32) { self.0.change(|d| d.history.happened(application, uri, event)).await }
+    async fn register_resource_event(&self, application: &str, _window: u32, uri: &str, event: u32) { self.0.change(|d| d.history.happened(d.activities.current(), application, uri, event)).await }
 
     fn register_resource_mimetype(&self, uri: &str, mimetype: &str) { self.0.lock().history.set_type(uri, mimetype); }
 
@@ -496,11 +497,22 @@ async fn settings(state: &State) -> Result<()> {
 async fn pressed(state: &State, known: Vec<(String, String)>) -> Result<()> {
     let bus = &state.shortcuts.bus;
     let rule = MatchRule::builder().msg_type(Type::Signal).path("/component/ActivityManager")?.interface("org.kde.kglobalaccel.Component")?.member("globalShortcutPressed")?.build();
-    let mut keys = MessageStream::for_match_rule(rule, bus, None).await?;
+    let keys = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut both = pin!(stream::or(keys::forgotten(bus).await?.map(|()| None), keys.map(Some)));
     for (id, name) in known {
         state.shortcuts.add(&id, &name).await;
     }
-    while let Some(message) = keys.next().await {
+    while let Some(message) = both.next().await {
+        let Some(message) = message else {
+            let all: Vec<_> = {
+                let activities = &state.lock().activities;
+                activities.list().iter().map(|id| (id.clone(), activities.get(What::Name, id))).collect()
+            };
+            for (id, name) in all {
+                state.shortcuts.add(&id, &name).await;
+            }
+            continue;
+        };
         if let Ok((_, action, _)) = message?.body().deserialize::<(String, String, i64)>() && let Some(id) = desktop::activity_of(&action) {
             state.change(|d| d.activities.set_current(id)).await;
         }

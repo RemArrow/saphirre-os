@@ -193,7 +193,7 @@ impl Menu {
     }
 
     /// The items that open a menu with this section in it.
-    fn openers(&self, place: Place) -> BTreeSet<i32> {
+    pub fn openers(&self, place: Place) -> BTreeSet<i32> {
         let mut places = BTreeSet::from([place]);
         // Sections can be in sections.
         for _ in 0..DEPTH {

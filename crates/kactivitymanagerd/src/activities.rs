@@ -65,9 +65,10 @@ impl Activities {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.changed = false;
         self.config.save()?;
-        self.state.save()
+        self.state.save()?;
+        self.changed = false;
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool { self.all.is_empty() }

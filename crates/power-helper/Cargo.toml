@@ -9,6 +9,7 @@ description = "Sets the brightness and the charge limit of the battery for KDE's
 [dependencies]
 anyhow.workspace = true
 async-io.workspace = true
+blocking.workspace = true
 event-listener.workspace = true
 futures-lite.workspace = true
 saphirre-kde.workspace = true

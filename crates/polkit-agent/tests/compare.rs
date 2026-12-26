@@ -39,6 +39,8 @@ type Action = (String, String, String, String, String, String, u32, u32, u32, Ha
 struct Authority {
     log: Log,
     agent: Arc<Mutex<Option<String>>>,
+    /// How often it doesn't want one.
+    refuse: Arc<AtomicUsize>,
 }
 
 fn actions() -> Vec<Action> {
@@ -52,9 +54,13 @@ fn actions() -> Vec<Action> {
 
 #[interface(name = "org.freedesktop.PolicyKit1.Authority")]
 impl Authority {
-    fn register_authentication_agent(&self, #[zbus(header)] header: Header<'_>, subject: (String, HashMap<String, OwnedValue>), locale: String, path: String) {
+    fn register_authentication_agent(&self, #[zbus(header)] header: Header<'_>, subject: (String, HashMap<String, OwnedValue>), locale: String, path: String) -> zbus::fdo::Result<()> {
+        if self.refuse.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+            return Err(zbus::fdo::Error::Failed("not yet".into()));
+        }
         self.log.lock().unwrap().push(format!("registered {} {:?} {locale} {path}", subject.0, subject.1));
         *self.agent.lock().unwrap() = header.sender().map(ToString::to_string);
+        Ok(())
     }
 
     fn unregister_authentication_agent(&self, _subject: (String, HashMap<String, OwnedValue>), _path: String) {}
@@ -195,6 +201,7 @@ struct Side {
     session: Connection,
     system: Connection,
     agent: Arc<Mutex<Option<String>>>,
+    refuse: Arc<AtomicUsize>,
     log: Log,
     /// Checks that have not ended.
     open: Arc<AtomicUsize>,
@@ -253,9 +260,9 @@ impl Side {
         let map = x.get_keyboard_mapping(first, last - first + 1)?.reply()?;
         let keys = map.keysyms.chunks(map.keysyms_per_keycode.into()).zip(first..).map(|(k, code)| (k[0], code)).collect();
         world.variables = [("DISPLAY", &*display), ("QT_QPA_PLATFORM", "xcb"), ("QT_QUICK_BACKEND", "software"), ("LANG", "en_US.UTF-8"), ("LANGUAGE", language), ("QT_HASH_SEED", "0"), ("LD_PRELOAD", preload)].map(|(k, v)| (k.into(), v.into())).into();
-        let (log, agent) = (Log::default(), Arc::default());
+        let (log, agent, refuse) = (Log::default(), Arc::default(), Arc::default());
         let system = connection::Builder::address(&*world.system.address)?
-            .serve_at("/org/freedesktop/PolicyKit1/Authority", Authority { log: log.clone(), agent: Arc::clone(&agent) })?
+            .serve_at("/org/freedesktop/PolicyKit1/Authority", Authority { log: log.clone(), agent: Arc::clone(&agent), refuse: Arc::clone(&refuse) })?
             .serve_at("/org/freedesktop/login1", Login)?
             .serve_at("/org/freedesktop/login1/session/_37", Session)?
             .name("org.freedesktop.PolicyKit1")?
@@ -263,7 +270,7 @@ impl Side {
             .build()?;
         let session = world.start(program, NAME)?;
         wait("the agent", || Ok(agent.lock().unwrap().clone()))?;
-        Ok(Self { world, session, system, agent, log, open: Arc::default(), thinking: Arc::default(), waiting: Arc::default(), server, x, root, keys })
+        Ok(Self { world, session, system, agent, refuse, log, open: Arc::default(), thinking: Arc::default(), waiting: Arc::default(), server, x, root, keys })
     }
 
     /// Ask for the password. The answer lands in the log.
@@ -613,6 +620,50 @@ fn same_windows() -> Result<()> {
     });
     println!("{} things done on {count} computers: {} differ", done.into_inner(), bad.load(Ordering::Relaxed));
     ensure!(bad.into_inner() == 0, "not the same");
+    Ok(())
+}
+
+/// polkit goes away while somebody types, and has trouble when it comes back. Only ours.
+#[test]
+#[ignore = "needs the finished system"]
+fn polkit_comes_and_goes() -> Result<()> {
+    let side = Side::start(PROGRAMS[1], "", "")?;
+    let is_there = |yes: bool| wait("the window", || Ok((side.windows()?.is_empty() != yes && side.waiting.load(Ordering::Relaxed) == usize::from(yes)).then_some(())));
+    let ask = |cookie: &str| {
+        side.ask_for_password(cookie);
+        side.request("org.example.time", "", cookie, &[("unix-user", 0), ("unix-user", 1000), ("unix-user", 0)]);
+        is_there(true)
+    };
+    ask("goes-1")?;
+    side.system.release_name("org.freedesktop.PolicyKit1")?;
+    is_there(false)?;
+    side.refuse.store(2, Ordering::Relaxed);
+    side.system.request_name("org.freedesktop.PolicyKit1")?;
+    wait("another registration", || Ok((side.log.lock().unwrap().iter().filter(|l| l.starts_with("registered")).count() == 2).then_some(())))?;
+    ask("goes-2")?;
+    // Whoever is fast answers before the question, and only one of the answers counts.
+    side.plan("goes-3", vec![vec![Step::Think, Step::Ask("PAM_PROMPT_ECHO_OFF Password: "), Step::Ask("PAM_PROMPT_ECHO_OFF Another: "), Step::Judge]]);
+    Act::Withdraw.act(&side, "goes-2", "")?;
+    is_there(false)?;
+    side.request("org.example.time", "", "goes-3", &[("unix-user", 0)]);
+    is_there(true)?;
+    side.focus()?;
+    thread::sleep(Duration::from_millis(500));
+    Act::Right.act(&side, "", "")?;
+    (0..3).try_for_each(|_| Act::Empty.act(&side, "", ""))?;
+    thread::sleep(Duration::from_millis(300));
+    side.thinking.store(false, Ordering::Relaxed);
+    let answers = |n: usize| {
+        wait("the answer", || Ok((side.log.lock().unwrap().iter().filter(|l| l.starts_with("answer \"right\"")).count() == n).then_some(())))
+            .with_context(|| format!("{n}: {:#?}\n{}", side.log.lock().unwrap(), side.world.read("log").unwrap_or_default()))
+    };
+    answers(1)?;
+    // The window shakes for 600 ms, and takes no letters in the meantime.
+    thread::sleep(Duration::from_secs(1));
+    Act::Right.act(&side, "", "")?;
+    answers(2)?;
+    is_there(false)?;
+    ensure!(!side.log.lock().unwrap().iter().any(|l| l.starts_with("answer \"\"")), "an answer that nobody gave");
     Ok(())
 }
 

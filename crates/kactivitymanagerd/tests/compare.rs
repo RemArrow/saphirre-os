@@ -322,6 +322,17 @@ fn step(r: &mut Random, count: usize) -> Step {
     }
 }
 
+/// What KDE's notes down after a second belongs to the activity of that moment, and comes back if it was forgotten meanwhile.
+/// So whatever makes a difference there comes before all events.
+fn in_order(mut steps: Vec<Step>) -> Vec<Step> {
+    steps.sort_by_key(|step| !match step {
+        Step::Call(_, _, what, _) => ["AddActivity", "RemoveActivity", "SetCurrentActivity", "NextActivity", "PreviousActivity", "DeleteStatsForResource", "DeleteRecentStats"].contains(what),
+        Step::Runner(what, _) => *what == "Run",
+        Step::Feature(..) => true,
+    });
+    steps
+}
+
 fn feature(r: &mut Random, count: usize) -> String {
     let module = r.one(&["org.kde.ActivityManager.Resources.Scoring", "org.kde.ActivityManager.Resources.Scoring", "org.kde.ActivityManager.Resources.Scoring", "", "activities", "org.kde.ActivityManager.ActivityTemplates", "none"]);
     let id = r.below(count as u64);
@@ -476,7 +487,7 @@ fn same_answers() -> Result<()> {
                 (1, _) => steps.push(Step::Call("/Resources/Scoring", "ResourcesScoring", "DeleteEarlierStats", vec![text(""), Arg::Signed(1)])),
                 _ => steps.push(Step::Call("/Resources/Scoring", "ResourcesScoring", "DeleteRecentStats", vec![text(""), Arg::Signed(r.one(&[1, 5, 30])), text(r.one(&["h", "d", "m"]))])),
             }
-            for step in steps {
+            for step in in_order(steps) {
                 let [a, b] = sides.each_mut().map(|s| step.run(s));
                 log.push(step.describe());
                 if matches!(step, Step::Feature(..)) && a.ends_with("NoReply") {
@@ -488,6 +499,8 @@ fn same_answers() -> Result<()> {
                 }
             }
             if r.below(4) == 0 {
+                // Everything from before has to be noted down, or it's a matter of milliseconds which rules count for it.
+                thread::sleep(Duration::from_millis(1500));
                 let rules = rules(&mut r);
                 for side in &sides {
                     side.world.write("config/kactivitymanagerd-pluginsrc", &rules)?;
@@ -611,8 +624,7 @@ fn always_one_current() -> Result<()> {
 fn takes_over() -> Result<()> {
     many(6, 6, |i| {
         let (mut sides, mut r) = start(99 + u64::from(i), |_| Ok(()))?;
-        for _ in 0..12 {
-            let step = step(&mut r, sides[0].ids.len().max(1));
+        for step in in_order((0..12).map(|_| step(&mut r, sides[0].ids.len().max(1))).collect()) {
             sides.iter_mut().for_each(|s| _ = step.run(s));
         }
         thread::sleep(Duration::from_millis(3600));
@@ -623,8 +635,7 @@ fn takes_over() -> Result<()> {
             side.bus = side.world.start(program, NAME)?;
         }
         let mut log = Vec::new();
-        for _ in 0..12 {
-            let step = step(&mut r, sides[0].ids.len().max(1));
+        for step in in_order((0..12).map(|_| step(&mut r, sides[0].ids.len().max(1))).collect()) {
             let [a, b] = sides.each_mut().map(|s| step.run(s));
             log.push(step.describe());
             if matches!(step, Step::Feature(..)) && b.ends_with("NoReply") {

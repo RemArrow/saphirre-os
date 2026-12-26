@@ -232,18 +232,16 @@ impl Server {
         let Some((name, words)) = command.split_first() else { return };
         let mut command = Command::new(name);
         command.args(words).envs(self.variables.iter().map(|(k, v)| (k, v)));
-        let (sender, over) = async_channel::bounded(1);
-        std::thread::spawn(move || sender.try_send(command.status()));
-        let late = async {
-            Timer::after(TIDY).await;
-            Ok(Err(std::io::ErrorKind::TimedOut.into()))
-        };
-        if let Ok(Err(e)) = future::or(over.recv(), late).await {
+        if let Err(e) = service::wait(command, TIDY).await {
             eprintln!("can't run {name}: {e}");
         }
     }
 
     async fn log_out(&mut self) {
+        if self.state == State::Killing && self.ended && !self.sound {
+            self.logged_out(true);
+            return;
+        }
         if self.state >= State::LogOut {
             // First they finish. KDE's took their next answer as one about the logout, and they could lose something.
             self.log_out_next = self.state == State::Checkpoint;
@@ -252,7 +250,7 @@ impl Server {
         self.log_out_next = false;
         self.tell_kwin(Phase::Saving).await;
         self.state = State::LogOut;
-        self.wait_for_programs();
+        self.config.reload();
         self.keep = self.config.get("General", "loginMode", "restorePreviousLogout".to_owned()) == "restorePreviousLogout";
         if self.keep {
             self.group = format!("{SESSION}{LAST}");
@@ -260,6 +258,7 @@ impl Server {
             self.kwin("aboutToSaveSession").await;
         }
         self.programs.iter_mut().for_each(|p| p.save(if self.keep { save::BOTH } else { save::GLOBAL }, true));
+        self.wait_for_programs();
         self.go_on().await;
     }
 
@@ -274,9 +273,9 @@ impl Server {
             self.group = format!("{SESSION}{BY_PERSON}");
         }
         (self.state, self.keep) = (State::Checkpoint, true);
-        self.wait_for_programs();
         self.kwin("aboutToSaveSession").await;
         self.programs.iter_mut().for_each(|p| p.save(save::LOCAL, false));
+        self.wait_for_programs();
         self.go_on().await;
     }
 
@@ -492,8 +491,14 @@ impl Server {
                 self.log_outs.push(to);
                 self.log_out().await;
             }
+            Call::Reset(to) if self.state == State::Idle => _ = to.try_send(()),
+            // A window stays open, for example. KDE's forgot to tell the compositor, and those who wait.
             Call::Reset(to) => {
                 self.state = State::Idle;
+                (self.talking, self.killing, self.quiet, self.sound, self.ended) = (None, None, None, false, false);
+                self.programs.iter_mut().for_each(Program::reset);
+                self.logged_out(false);
+                self.tell_kwin(Phase::Normal).await;
                 let _ = to.try_send(());
             }
         }
@@ -530,11 +535,8 @@ impl Server {
         let left_out = self.config.get("General", "excludeApps", String::new()).to_lowercase();
         let left_out: Vec<&str> = left_out.split([',', ':']).filter(|n| !n.is_empty()).collect();
         let group = self.group.clone();
-        for command in self.discards(&group) {
-            if !command.is_empty() && self.programs.iter().all(|p| p.command("DiscardCommand") != command) {
-                self.run(command).await;
-            }
-        }
+        let mut old = self.discards(&group);
+        old.retain(|command| !command.is_empty() && self.programs.iter().all(|p| p.command("DiscardCommand") != *command));
         self.config.keys(&group).iter().for_each(|k| self.config.delete(&group, k));
         self.kwin("finishSaveSession").await;
         let mut count = 0u32;
@@ -555,7 +557,12 @@ impl Server {
         }
         self.config.set(&group, "count", &count);
         if let Err(e) = self.config.save() {
+            // Then the one before comes back, and needs what belongs to it.
             eprintln!("the session is not saved: {e:#}");
+            return;
+        }
+        for command in old {
+            self.run(command).await;
         }
     }
 
@@ -732,6 +739,10 @@ async fn publish(bus: &zbus::Connection, variables: &[(String, String)]) {
 }
 
 async fn work(bus: &zbus::Connection) -> Result<()> {
+    // Before anything of its own gets replaced.
+    if fdo::DBusProxy::new(bus).await?.name_has_owner(NAME.try_into()?).await? {
+        bail!("another one is running");
+    }
     let doors = Doors::open()?;
     publish(bus, &doors.variables).await;
     let (sender, events) = async_channel::unbounded();

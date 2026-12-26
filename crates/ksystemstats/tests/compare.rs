@@ -795,6 +795,8 @@ fn clients() -> Result<()> {
         // News about sensors is for everybody. KDE's finds some of them late.
         told.push(format!("others hear {:?}", other.take().iter().filter(|(member, _)| !matches!(&**member, "sensorAdded" | "sensorRemoved")).collect::<Vec<_>>()));
         unsubscribe(&first, &["cpu/all/usage"])?;
+        // What was on its way still arrives.
+        thread::sleep(Duration::from_millis(100));
         ear.take();
         thread::sleep(Duration::from_millis(1100));
         told.push(format!("unsubscribed: {:?}", ear.values().keys().collect::<Vec<_>>()));

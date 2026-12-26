@@ -6,8 +6,9 @@ use super::{Log, PROGRAMS, begin, listen, settled, world};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -325,5 +326,29 @@ fn same_popups() -> Result<()> {
         seen.push((parts, said));
     }
     ensure!(seen[0].0 == seen[1].0, "{seen:#?}");
+    Ok(())
+}
+
+/// The menu's window hangs and reads nothing. Everybody else can go on, and once it's gone, nothing is left of it. Only ours.
+#[test]
+#[ignore = "needs the finished system"]
+fn window_that_hangs() -> Result<()> {
+    let folder = std::env::temp_dir().join("window-that-hangs");
+    fs::create_dir_all(&folder)?;
+    let (program, window) = (folder.join("modules"), folder.join("menu-window"));
+    fs::copy(PROGRAMS[1], &program)?;
+    fs::write(&window, "#!/bin/sh\necho $$ >> \"$0.log\"\nexec sleep 1000\n")?;
+    fs::set_permissions(&window, fs::Permissions::from_mode(0o755))?;
+    let mut side = Side::new(program.to_str().context("a strange folder")?)?;
+    side.view(true)?;
+    // That's more than its pipe can hold.
+    (0..3000).try_for_each(|_| side.show(50, 50, 0, PATHS[0], 1))?;
+    let log = || fs::read_to_string(folder.join("menu-window.log")).unwrap_or_default();
+    ensure!(settled(|| Ok(log().lines().count()), Some(&2))? == 2, "{:?}", log());
+    for number in log().lines() {
+        ensure!(Command::new("kill").arg(number).status()?.success());
+        ensure!(!settled(|| Ok(std::path::Path::new("/proc").join(number).exists()), Some(&false))?, "nobody waits for its end");
+    }
+    fs::remove_dir_all(folder)?;
     Ok(())
 }

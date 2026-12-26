@@ -8,6 +8,7 @@
 //! Saving reads the user's file again and changes only what was set here, so nobody's changes get lost.
 use crate::text::languages;
 use anyhow::{Context, Result, bail};
+use rustix::fs::FlockOperation;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -261,23 +262,30 @@ impl Config {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
-        let _lock = Lock::new(&file)?;
+        let _lock = Lock::new(&file, Duration::from_secs(45))?;
         let mut map = Map::default();
-        map.read(&file);
+        match fs::read(&file) {
+            Ok(bytes) => map.parse(&bytes),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            // It would lose everything that is in there.
+            Err(e) => return Err(e).with_context(|| format!("can't read {}", file.display())),
+        }
         if map.immutable {
             bail!("{} may not be changed", file.display());
         }
-        for ((group, key), entry) in std::mem::take(&mut self.changes) {
-            let known = |m: &Map| m.groups.get(&group).is_some_and(|g| g.entries.contains_key(&key));
+        for ((group, key), entry) in &self.changes {
+            let known = |m: &Map| m.groups.get(group).is_some_and(|g| g.entries.contains_key(key));
             let hide = known(&self.defaults) || known(&self.global);
-            let entries = &mut map.groups.entry(group).or_default().entries;
+            let entries = &mut map.groups.entry(group.clone()).or_default().entries;
             if entry.value.is_some() || hide {
-                entries.insert(key, entry);
+                entries.insert(key.clone(), entry.clone());
             } else {
-                entries.remove(&key);
+                entries.remove(key);
             }
         }
-        replace(&file, &map.write()).with_context(|| format!("can't write {}", file.display()))
+        replace(&file, &map.write()).with_context(|| format!("can't write {}", file.display()))?;
+        self.changes.clear();
+        Ok(())
     }
 
     /// Where D-Bus says that somebody changed these settings: a signal `ConfigChanged` of `org.kde.kconfig.notify`.
@@ -313,38 +321,71 @@ fn replace(file: &Path, text: &[u8]) -> Result<()> {
     Ok(written?)
 }
 
-/// KDE's programs wait for the same file, and look into it to see who has it.
-struct Lock(PathBuf);
+/// KDE's programs wait for the same file. Whoever has it keeps it open and locked, which ends with the program.
+struct Lock(PathBuf, File);
 
 impl Lock {
-    fn new(file: &Path) -> Result<Self> {
+    fn new(file: &Path, patience: Duration) -> Result<Self> {
         let mut name = file.as_os_str().to_owned();
         name.push(".lock");
         let lock = PathBuf::from(name);
         let start = Instant::now();
         loop {
             match File::options().write(true).create_new(true).mode(0o644).open(&lock) {
-                Ok(mut f) => {
-                    let read = |p| fs::read_to_string(p).unwrap_or_default();
-                    let program = env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-                    let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
-                    let (machine, boot) = (read("/etc/machine-id"), read("/proc/sys/kernel/random/boot_id"));
-                    write!(f, "{}\n{program}\n{host}\n{}\n{}\n", std::process::id(), machine.trim(), boot.trim())?;
-                    return Ok(Self(lock));
+                Ok(f) => {
+                    let mine = Self(lock.clone(), f);
+                    // Somebody may have thought it was an old one, and taken it away.
+                    if is_free(&mine.1) {
+                        mine.sign().with_context(|| format!("can't lock {}", file.display()))?;
+                        if is_at(&mine.1, &lock) {
+                            return Ok(mine);
+                        }
+                    }
+                    std::mem::forget(mine);
                 }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => remove_if_left(&lock),
                 Err(e) => return Err(e).with_context(|| format!("can't lock {}", file.display())),
             }
-            // Nobody holds it for long. Whoever does has crashed.
-            let age = fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-            if age.is_some_and(|a| a > Duration::from_secs(30)) {
-                let _ = fs::remove_file(&lock);
-            } else if start.elapsed() > Duration::from_secs(45) {
+            if start.elapsed() > patience {
                 bail!("{} stays locked", file.display());
-            } else {
-                thread::sleep(Duration::from_millis(20));
             }
+            thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn sign(&self) -> std::io::Result<()> {
+        let program = env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+        let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
+        let [machine, boot] = this_start();
+        (&self.1).write_all(format!("{}\n{program}\n{host}\n{machine}\n{boot}\n", std::process::id()).as_bytes())
+    }
+}
+
+/// The computer, and since when it runs.
+fn this_start() -> [String; 2] { ["/etc/machine-id", "/proc/sys/kernel/random/boot_id"].map(|f| fs::read_to_string(f).unwrap_or_default().trim().to_owned()) }
+
+/// Whether nobody else has it, from now on. Some file systems can't say.
+fn is_free(lock: &File) -> bool { rustix::fs::flock(lock, FlockOperation::NonBlockingLockExclusive) != Err(rustix::io::Errno::WOULDBLOCK) }
+
+fn is_at(open: &File, path: &Path) -> bool {
+    let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
+    open.metadata().and_then(|a| Ok(same(a, fs::metadata(path)?))).unwrap_or(false)
+}
+
+/// Nobody needs it for long. Who does has crashed, or the computer has.
+fn remove_if_left(lock: &Path) {
+    let Ok(open) = File::open(lock) else { return };
+    let age = open.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_else(|e| e.duration()));
+    let text = fs::read_to_string(lock).unwrap_or_default();
+    let is_gone = match text.lines().collect::<Vec<_>>()[..] {
+        [owner, _, _, machine, boot, ..] => {
+            let now = this_start();
+            machine == now[0] && (boot != now[1] || !Path::new("/proc").join(owner).exists())
+        }
+        _ => false,
+    };
+    if (is_gone || age.is_ok_and(|a| a > Duration::from_secs(30))) && is_free(&open) && is_at(&open, lock) {
+        let _ = fs::remove_file(lock);
     }
 }
 

@@ -17,8 +17,13 @@ grub=/boot/grub
 [[ -f $grub/grub.cfg ]] || grub=/boot/grub2
 [[ -f $grub/grub.cfg ]] || die "this system doesn't start with GRUB"
 own="$grub/custom.cfg"
+# A file can only be replaced safely where the file system keeps a journal or copies.
+[[ "$(findmnt -no FSTYPE -T "$grub")" != *fat ]] || die "$grub is on a FAT partition; this tool doesn't write there"
 # What somebody else has written there stays.
-others() { [[ ! -f $own ]] || sed "/^$begin\$/,/^$end\$/d" "$own"; }
+marks="$([[ ! -f $own ]] || grep -xF -e "$begin" -e "$end" "$own" || true)"
+[[ -z $marks || $marks == "$begin"$'\n'"$end" ]] || die "somebody has changed the lines of this tool in $own; please remove them by hand"
+# The last line may lack its end; awk adds it.
+others() { [[ ! -f $own ]] || awk -v begin="$begin" -v end="$end" '$0 == begin {skip = 1} !skip {print} $0 == end {skip = 0}' "$own"; }
 write() {
   if [[ -s $1 ]]; then
     chmod 600 "$1"; sync "$1"; mv -f "$1" "$own"

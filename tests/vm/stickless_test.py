@@ -91,6 +91,12 @@ def main():
         assert vm.run("cat /boot/grub/custom.cfg") == first and first.startswith("# mine\n") and first.count("menuentry") == 2, first
         vm.run(f"{TOOL} --undo")
         assert vm.run("cat /boot/grub/custom.cfg") == "# mine"
+        vm.run(f"printf '# mine' > /boot/grub/custom.cfg; {TOOL} {image}", 60)
+        assert vm.run("cat /boot/grub/custom.cfg") == first
+        vm.run("sed -i '/^# Saphirre.*end$/d' /boot/grub/custom.cfg; echo '# theirs' >> /boot/grub/custom.cfg")
+        refuses(vm, image, "somebody has changed")
+        refuses(vm, "--undo", "somebody has changed")
+        assert vm.run("tail -1 /boot/grub/custom.cfg") == "# theirs"
         vm.run(f"rm /boot/grub/custom.cfg; {TOOL} {image}; {TOOL} --undo; test ! -e /boot/grub/custom.cfg; {TOOL} {image}; sha256sum --quiet -c /root/sums", 90)
         assert vm.run("ls /boot/grub | grep custom") == "custom.cfg"
         # For this test: messages, and a root shell on the serial port.

@@ -315,6 +315,11 @@ fn same_computers() -> Result<()> {
                     reply[11] = 1;
                     signals[1].2[11] = 1;
                 }
+                // Without a battery there is nothing to limit. KDE's says that it has worked.
+                if action.ends_with(".setthreshold") && !files.iter().any(|(path, (text, _))| path.starts_with("class/power_supply/") && path.ends_with("/type") && text == "Battery" && !path.contains("hidpp")) {
+                    reply.clear();
+                    signals.clear();
+                }
                 let mut now = look(&files)?;
                 // If the limits only work for some of the batteries, KDE's has one of the two limits everywhere, ours both here
                 // and there.

@@ -531,6 +531,41 @@ fn same_menus() -> Result<()> {
     Ok(())
 }
 
+/// A submenu that isn't ready when the panel asks, and a program that says something strange. Only ours.
+#[test]
+#[ignore = "needs the finished system"]
+fn late_and_lost() -> Result<()> {
+    let mut side = Side::new()?;
+    side.start(PROGRAMS[1])?;
+    let item = |name: &str, submenu| Plan { texts: vec![("label", name.into())], submenu, ..Plan::default() };
+    let mut model = Model::default();
+    model.menus[1].insert((0, 0), vec![item("More", Some((1, 0)))]);
+    let shared = Arc::new(Mutex::new(model));
+    let program = program(&side, &shared)?;
+    let window = side.window(&program, &[true; 5], &["_NET_WM_WINDOW_TYPE_NORMAL"])?;
+    let path = wait("the menu", || side.menu(window))?;
+    let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(MENU)?.build();
+    let mut news = MessageIterator::for_match_rule(rule, &side.bus, Some(1000))?;
+    let mut tree = side.tree(&path).context("nobody answers")?;
+    let more = tree[&0].1[0];
+    ensure!(tree[&more].1.is_empty(), "{tree:?}");
+    let new = vec![item("Late", None), item("Later", None)];
+    shared.lock().unwrap().menus[1].insert((1, 0), new.clone());
+    program.emit_signal(None::<&str>, PATHS[4], "org.gtk.Menus", "Changed", &(vec![(1u32, 0u32, 0u32, 0u32, new.iter().map(Plan::item).collect::<Vec<_>>())],))?;
+    wait("the rest of the menu", || {
+        follow(&side, &path, &mut news, &mut tree)?;
+        Ok((tree[&more].1.len() == 2).then_some(()))
+    })?;
+    // Nobody can read this. The next window brings the menu back.
+    program.emit_signal(None::<&str>, PATHS[4], "org.gtk.Menus", "Changed", &"nonsense")?;
+    wait("the end of the menu", || Ok(side.layout(&path, 0)?.2.is_empty().then_some(())))?;
+    side.window(&program, &[false; 5], &[])?;
+    let again = wait("a new menu", || Ok(side.menu(window)?.filter(|p| *p != path)))?;
+    ensure!(side.tree(&again)?.len() == 4, "it isn't whole");
+    ensure!(side.layout(&path, 0).is_err(), "the old one is still there");
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs KDE's helper"]
 fn windows_and_settings() -> Result<()> {

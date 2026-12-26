@@ -7,7 +7,8 @@ use async_io::Timer;
 use futures_lite::future;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::process;
+use std::io;
+use std::process::{self, Command, ExitStatus};
 use std::time::Duration;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::message::Flags;
@@ -88,6 +89,17 @@ pub async fn tell(bus: &Connection, [service, path, interface]: Place<'_>, metho
     bus.send(&message).await
 }
 
+/// Start a program and wait for its end, but not for good. Everything else goes on meanwhile.
+pub async fn wait(mut command: Command, limit: Duration) -> io::Result<ExitStatus> {
+    let (sender, over) = async_channel::bounded(1);
+    std::thread::spawn(move || sender.try_send(command.status()));
+    let late = async {
+        Timer::after(limit).await;
+        Err(io::Error::new(io::ErrorKind::TimedOut, format!("still running after {} seconds", limit.as_secs())))
+    };
+    future::or(async { over.recv().await.unwrap_or_else(|e| Err(io::Error::other(e))) }, late).await
+}
+
 /// Take the name, once everything can be called. False if the program is running already.
 pub async fn register(bus: &Connection, name: &str) -> Result<bool> {
     let objects = bus.object_server();
@@ -100,5 +112,23 @@ pub async fn register(bus: &Connection, name: &str) -> Result<bool> {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(true),
         Ok(_) | Err(zbus::Error::NameTaken) => Ok(false),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_waits_for_good() {
+        let start = std::time::Instant::now();
+        let ends = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            async_io::block_on(wait(command, Duration::from_millis(500)))
+        };
+        assert_eq!(ends("exit 3").unwrap().code(), Some(3));
+        assert_eq!(ends("exec sleep 3").unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(async_io::block_on(wait(Command::new("/no/program"), SOON)).is_err() && start.elapsed() < Duration::from_secs(3));
     }
 }
