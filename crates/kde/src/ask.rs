@@ -26,6 +26,12 @@ pub struct Field {
     pub pattern: String,
     /// It has to be the same as the one before.
     pub again: bool,
+    /// People can only read it.
+    pub fixed: bool,
+    /// What people can pick here, and what belongs in the last field then
+    pub choices: Vec<(String, String)>,
+    /// Shown when the mouse is there
+    pub hint: String,
 }
 
 /// All texts are in the user's language.
@@ -38,13 +44,22 @@ pub struct Ask {
     /// The text of the box for having it remembered, and whether it's ticked. Without a text there is none.
     pub keep: String,
     pub kept: bool,
+    /// The same for going on without all of the fields
+    pub without: String,
+    pub is_without: bool,
+    /// What the buttons say, if that isn't the usual. A question without fields is one that they answer.
+    pub yes: String,
+    pub no: String,
 }
 
 #[derive(Deserialize, PartialEq, Serialize)]
 pub struct Reply {
     /// For each field
     pub texts: Vec<String>,
+    #[serde(default)]
     pub kept: bool,
+    #[serde(default)]
+    pub without: bool,
 }
 
 impl Reply {

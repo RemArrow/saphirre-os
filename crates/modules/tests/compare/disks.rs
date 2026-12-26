@@ -83,10 +83,13 @@ pub fn asked(world: &World, seen: &mut usize) -> Result<Vec<Json>> {
     fresh(world, "home/asked", seen).iter().map(|l| {
         let mut all: Json = serde_json::from_str(l)?;
         // Only ours has these from the program.
-        all.as_object_mut().context("no question")?.remove("icon");
+        let question = all.as_object_mut().context("no question")?;
+        question.remove("icon");
+        // Other programs need these.
+        question.retain(|k, v| !["yes", "no", "without"].contains(&&**k) || v != "");
         for field in all["fields"].as_array_mut().context("no fields")? {
             let field = field.as_object_mut().context("no field")?;
-            field.retain(|k, _| !["pattern", "again"].contains(&&**k));
+            field.retain(|k, v| !["pattern", "again"].contains(&&**k) && (k != "hint" || v != "") && (k != "choices" || *v != json!([])));
         }
         Ok(all)
     }).collect()

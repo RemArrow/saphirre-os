@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Loaded into KDE's daemon in a test: writes down what a dialog asks, and answers it with what the file says.
+#include <KMessageDialog>
 #include <KPasswordDialog>
 #include <QApplication>
 #include <QCheckBox>
@@ -14,6 +15,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTimer>
 #include <algorithm>
 
@@ -23,7 +25,8 @@ static QPoint place(const QWidget *w, const QDialog *dialog) { return w->mapTo(d
 static QList<QLineEdit *> fields(const QDialog *dialog)
 {
     auto all = dialog->findChildren<QLineEdit *>();
-    all.removeIf([](QLineEdit *e) { return !e->isVisible() || e->isReadOnly() || !e->isEnabled(); });
+    const bool isPassword = qobject_cast<const KPasswordDialog *>(dialog);
+    all.removeIf([isPassword](QLineEdit *e) { return !e->isVisible() || (!isPassword && (e->isReadOnly() || !e->isEnabled())); });
     std::ranges::sort(all, {}, [dialog](QLineEdit *e) { return place(e, dialog).y(); });
     return all;
 }
@@ -58,10 +61,13 @@ static void ask(const QDialog *dialog, const QString &home)
 {
     QJsonArray all;
     for (const QLineEdit *f : fields(dialog))
-        all.append(QJsonObject{{"label", label(f, dialog)}, {"text", f->text()}, {"open", f->echoMode() == QLineEdit::Normal}});
-    const auto keep = dialog->findChild<QCheckBox *>(QStringLiteral("keepCheckBox"));
+        all.append(QJsonObject{{"label", label(f, dialog)}, {"text", f->text()}, {"open", f->echoMode() == QLineEdit::Normal}, {"fixed", f->isReadOnly()}});
+    auto keep = dialog->findChild<QCheckBox *>(QStringLiteral("keepCheckBox"));
+    if (keep && !keep->isVisible())
+        keep = nullptr;
+    const auto without = dialog->findChild<QRadioButton *>(QStringLiteral("anonymousRadioButton"));
     const QJsonObject asked{{"title", dialog->windowTitle()}, {"text", text(dialog)}, {"fields", all},
-                            {"keep", keep ? keep->text().remove(u'&') : QString()}, {"kept", keep && keep->isChecked()}};
+                            {"keep", keep ? keep->text().remove(u'&') : QString()}, {"kept", keep && keep->isChecked()}, {"is_without", without && without->isVisible() && without->isChecked()}};
     QFile file(home + "/asked");
     if (file.open(QIODevice::Append))
         file.write(QJsonDocument(asked).toJson(QJsonDocument::Compact) + '\n');
@@ -69,7 +75,8 @@ static void ask(const QDialog *dialog, const QString &home)
 
 static void reply(QDialog *dialog, const QJsonObject &says)
 {
-    const auto all = fields(dialog);
+    auto all = fields(dialog);
+    all.removeIf([](QLineEdit *e) { return e->isReadOnly(); });
     const auto texts = says["texts"].toArray();
     // As if somebody types it, so that a field can refuse some of it.
     for (qsizetype i = 0; i < all.size() && i < texts.size(); i++) {
@@ -77,10 +84,17 @@ static void reply(QDialog *dialog, const QJsonObject &says)
         all[i]->insert(texts[i].toString());
     }
     const auto password = qobject_cast<KPasswordDialog *>(dialog);
-    if (password && !says.isEmpty())
-        password->setKeepPassword(says["kept"].toBool());
+    if (password && !says.isEmpty()) {
+        const auto keep = dialog->findChild<QCheckBox *>(QStringLiteral("keepCheckBox"));
+        if (keep && keep->isVisible())
+            password->setKeepPassword(says["kept"].toBool());
+        const auto without = dialog->findChild<QRadioButton *>(QStringLiteral("anonymousRadioButton"));
+        if (without && without->isVisible())
+            dialog->findChild<QRadioButton *>(says["without"].toBool() ? QStringLiteral("anonymousRadioButton") : QStringLiteral("usePasswordButton"))->setChecked(true);
+    }
     const auto buttons = dialog->findChild<QDialogButtonBox *>();
-    const auto button = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+    const auto yes = buttons ? buttons->button(QDialogButtonBox::Yes) : nullptr;
+    const auto button = yes || !buttons ? yes : buttons->button(QDialogButtonBox::Ok);
     const bool can = !says.isEmpty() && button && button->isEnabled();
     if (can)
         button->click();
@@ -99,8 +113,11 @@ static void look()
         if (!dialog->property("seen").toBool()) {
             dialog->setProperty("seen", true);
             ask(dialog, home);
-            // Something that people can only read
-            if (fields(dialog).isEmpty())
+            // KDE's asks whether it should ask again, or it's something that people can only read. Uploads are a question.
+            const auto buttons = dialog->findChild<QDialogButtonBox *>();
+            if (auto message = qobject_cast<KMessageDialog *>(dialog))
+                message->done(KMessageDialog::PrimaryAction);
+            else if (fields(dialog).isEmpty() && !(buttons && buttons->button(QDialogButtonBox::Yes)))
                 dialog->accept();
             continue;
         }

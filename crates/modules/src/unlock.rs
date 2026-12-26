@@ -39,6 +39,7 @@ pub async fn ask(bus: &Connection, all: &Objects, id: &str, again: Option<&Recei
         kept: saved.is_some(),
         fields: vec![Field { label: words.get("@label:textbox", "Password:"), text: saved.unwrap_or_default(), ..Field::default() }],
         keep: words.get("@option:check", "Remember password"),
+        ..Ask::default()
     };
     let window = Window::open(&ask, None).await.inspect_err(|e| eprintln!("nobody can enter a password: {e:#}")).ok()?;
     let forward = async {

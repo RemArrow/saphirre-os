@@ -33,7 +33,14 @@ async fn opened(bus: &Connection, wallet: &str, program: &'static str) -> Result
     Ok(is_open.then_some(handle))
 }
 
-async fn name(bus: &Connection, which: &str) -> Result<String> { Ok(ask(bus, PLACE, which, &()).await?.body().deserialize()?) }
+async fn name(bus: &Connection, which: &str) -> Result<String> {
+    let name = match ask(bus, PLACE, which, &()).await {
+        // There is no wallet yet. Whoever opens this one gets a new one.
+        Err(zbus::Error::MethodError(..)) if which == NETWORKS => ask(bus, PLACE, "localWallet", &()).await,
+        name => name,
+    };
+    Ok(name?.body().deserialize()?)
+}
 
 async fn begin(bus: &Connection, which: &str, program: &'static str) -> Result<i32> {
     let _turn = OPENING.lock().await;
@@ -47,7 +54,13 @@ async fn begin(bus: &Connection, which: &str, program: &'static str) -> Result<i
     Ok(handle)
 }
 
-fn is_on() -> bool { Config::open("kwalletrc").get("Wallet", "Enabled", true) }
+/// The user can switch wallets off.
+pub fn is_on() -> bool { Config::open("kwalletrc").get("Wallet", "Enabled", true) }
+
+/// Whether this surely isn't in the wallet for networks. Nobody has to unlock it for that.
+pub async fn is_missing(bus: &Connection, folder: &str, key: &str) -> Result<bool> {
+    Ok(!is_on() || ask(bus, PLACE, "keyDoesNotExist", &(name(bus, NETWORKS).await?, folder, key)).await?.body().deserialize()?)
+}
 
 /// Whether the wallet for networks opens without a question to the user
 pub async fn is_ready_for_networks(bus: &Connection, program: &'static str) -> Result<bool> {
@@ -109,10 +122,13 @@ impl Wallet {
         self.call("readPassword", &(self.handle, folder, key, self.program)).await.map(Some)
     }
 
+    async fn ensure(&self, folder: &str) -> Result<()> {
+        ensure!(self.has(folder).await? || self.call::<bool>("createFolder", &(self.handle, folder, self.program)).await?, "no new folder in the wallet");
+        Ok(())
+    }
+
     pub async fn write(&self, folder: &str, key: &str, password: &str) -> Result<()> {
-        if !self.has(folder).await? {
-            ensure!(self.call::<bool>("createFolder", &(self.handle, folder, self.program)).await?, "no new folder in the wallet");
-        }
+        self.ensure(folder).await?;
         ensure!(self.call::<i32>("writePassword", &(self.handle, folder, key, password, self.program)).await? == 0, "the wallet doesn't take the password");
         Ok(())
     }
@@ -127,6 +143,13 @@ impl Wallet {
             PAIRS => pairs(&self.call::<Vec<u8>>("readMap", what).await?).context("not the way Qt writes pairs")?,
             _ => BTreeMap::new(),
         })
+    }
+
+    /// The way that KDE's programs do it
+    pub async fn write_pairs(&self, folder: &str, key: &str, all: &BTreeMap<String, String>) -> Result<()> {
+        self.ensure(folder).await?;
+        ensure!(self.call::<i32>("writeMap", &(self.handle, folder, key, from_pairs(all), self.program)).await? == 0, "the wallet doesn't take the passwords");
+        Ok(())
     }
 
     /// It may not be there.
@@ -162,9 +185,25 @@ fn pairs(mut data: &[u8]) -> Option<BTreeMap<String, String>> {
     (0..count).map(|_| Some((text(&mut data)?, text(&mut data)?))).collect()
 }
 
+fn from_pairs(all: &BTreeMap<String, String>) -> Vec<u8> {
+    let size = |n: usize| u32::try_from(n).unwrap_or(0).to_be_bytes();
+    let text = |t: &String| {
+        let units: Vec<u8> = t.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        [&size(units.len())[..], &units].concat()
+    };
+    size(all.len()).into_iter().chain(all.iter().flat_map(|(k, v)| [text(k), text(v)].concat())).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairs_for_qt() {
+        let all = BTreeMap::from([("login", "ä€"), ("password", ""), ("x", "🦀")].map(|(k, v)| (k.into(), v.into())));
+        assert_eq!(pairs(&from_pairs(&all)), Some(all));
+        assert_eq!(from_pairs(&BTreeMap::new()), [0; 4]);
+    }
 
     #[test]
     fn pairs_from_qt() {

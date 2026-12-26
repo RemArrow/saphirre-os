@@ -14,14 +14,20 @@ Kirigami.AbstractApplicationWindow {
     readonly property int fitting: column.implicitHeight + 2 * column.anchors.margins
 
     readonly property var texts: Array.from({length: fields.count}, (_, i) => fields.itemAt(i)?.text ?? "")
-    readonly property bool fits: ask.fields.every((f, i) => (!f.pattern || (texts[i] && fields.itemAt(i).acceptableInput)) && (!f.again || texts[i] === texts[i - 1]))
+    readonly property bool fits: without.checked || ask.fields.every((f, i) => (!f.pattern || (texts[i] && fields.itemAt(i).acceptableInput)) && (!f.again || texts[i] === texts[i - 1]))
 
-    // The one that somebody types in, at first the first one without a text
+    // The one that somebody types in, at first the first one without a text, or the last one
     property Item current: null
+
+    // The next field that people can change
+    function after(index: int): Item {
+        const next = ask.fields.findIndex((f, i) => i > index && !f.fixed)
+        return next < 0 ? null : fields.itemAt(next)
+    }
 
     function accept() {
         if (fits) {
-            Talk.reply(JSON.stringify(texts), keep.visible && keep.checked)
+            Talk.reply(JSON.stringify(texts), keep.visible && keep.checked, without.checked)
         }
     }
 
@@ -35,12 +41,14 @@ Kirigami.AbstractApplicationWindow {
     onFittingChanged: height = fitting
 
     Component.onCompleted: {
-        current = fields.itemAt(Math.max(0, ask.fields.findIndex(f => !f.text)))
+        const empty = ask.fields.findIndex(f => !f.text && !f.fixed)
+        current = fields.itemAt(empty < 0 ? fields.count - 1 : empty) ?? buttons.standardButton(QQC2.DialogButtonBox.Ok)
+        current.selectAll?.()
         show()
     }
     onClosing: Talk.cancel()
     onActiveChanged: if (active) {
-        current.forceActiveFocus()
+        current?.forceActiveFocus(ask.fields.length > 0 ? Qt.OtherFocusReason : Qt.TabFocusReason)
     }
 
     Connections {
@@ -96,7 +104,18 @@ Kirigami.AbstractApplicationWindow {
                     wrapMode: Text.Wrap
                 }
 
+                QQC2.CheckBox {
+                    id: without
+
+                    Layout.fillWidth: true
+                    text: root.ask.without
+                    checked: text.length > 0 && root.ask.is_without
+                    visible: text.length > 0
+                }
+
                 GridLayout {
+                    visible: root.ask.fields.length > 0
+                    enabled: !without.checked
                     columnSpacing: Kirigami.Units.smallSpacing
                     rowSpacing: Kirigami.Units.smallSpacing
 
@@ -120,8 +139,15 @@ Kirigami.AbstractApplicationWindow {
                         model: root.ask.fields
 
                         Kirigami.PasswordField {
+                            id: field
+
                             required property var modelData
                             required property int index
+                            readonly property Kirigami.Action pick: Kirigami.Action {
+                                icon.name: "arrow-down"
+                                text: field.modelData.label
+                                onTriggered: names.popup(field, 0, field.height)
+                            }
 
                             Layout.row: index
                             Layout.column: 1
@@ -129,6 +155,15 @@ Kirigami.AbstractApplicationWindow {
                             Accessible.name: modelData.label
                             text: modelData.text
                             showPassword: modelData.open
+                            readOnly: modelData.fixed
+                            placeholderText: ""
+                            // Only passwords can be shown and hidden.
+                            Component.onCompleted: if (modelData.open) {
+                                rightActions = modelData.choices.length > 0 ? [pick] : []
+                            }
+                            QQC2.ToolTip.text: modelData.hint
+                            QQC2.ToolTip.visible: modelData.hint.length > 0 && hovered
+                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             validator: RegularExpressionValidator {
                                 regularExpression: new RegExp(modelData.pattern || "[\\s\\S]*")
                             }
@@ -136,12 +171,30 @@ Kirigami.AbstractApplicationWindow {
                                 root.current = this
                             }
                             // On to the next one, if something is missing
-                            onAccepted: root.fits ? root.accept() : (fields.itemAt(index + 1) ?? fields.itemAt(0)).forceActiveFocus(Qt.TabFocusReason)
+                            onAccepted: root.fits ? root.accept() : (root.after(index) ?? root.after(-1)).forceActiveFocus(Qt.TabFocusReason)
                             // Not to the button that shows the password. Shift and Tab goes there.
                             Keys.onTabPressed: event => {
-                                const next = fields.itemAt(index + 1);
+                                const next = root.after(index);
                                 event.accepted = next !== null;
                                 next?.forceActiveFocus(Qt.TabFocusReason);
+                            }
+
+                            QQC2.Menu {
+                                id: names
+
+                                Repeater {
+                                    model: field.modelData.choices
+
+                                    QQC2.MenuItem {
+                                        required property var modelData
+
+                                        text: modelData[0]
+                                        onTriggered: {
+                                            field.text = modelData[0]
+                                            fields.itemAt(fields.count - 1).text = modelData[1]
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -163,9 +216,16 @@ Kirigami.AbstractApplicationWindow {
             Layout.fillWidth: true
             padding: 0
             standardButtons: QQC2.DialogButtonBox.Ok | QQC2.DialogButtonBox.Cancel
-            Component.onCompleted: standardButton(QQC2.DialogButtonBox.Ok).enabled = Qt.binding(() => root.fits)
+            Component.onCompleted: {
+                const [yes, no] = [QQC2.DialogButtonBox.Ok, QQC2.DialogButtonBox.Cancel].map(b => standardButton(b))
+                yes.enabled = Qt.binding(() => root.fits)
+                yes.text = root.ask.yes || yes.text
+                no.text = root.ask.no || no.text
+            }
             onAccepted: root.accept()
             onRejected: Talk.cancel()
+            Keys.onReturnPressed: standardButton(QQC2.DialogButtonBox.Cancel).activeFocus ? Talk.cancel() : root.accept()
+            Keys.onEnterPressed: event => Keys.returnPressed(event)
         }
     }
 }

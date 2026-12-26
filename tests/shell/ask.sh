@@ -9,6 +9,15 @@ if sys.argv[1] == "smartphone":
     ask["text"] = "The mobile broadband device 'Modem' requires a SIM PUK code before it can be used."
     ask["fields"] = [{"label": label, "text": "", "open": False, "pattern": pattern, "again": again} for label, pattern, again in
                      [("SIM PUK code:", "[0-9]{8}", False), ("New PIN code:", "[0-9]{4,8}", False), ("Re-enter new PIN code:", "", True)]]
+usual = {"open": False, "pattern": "", "again": False, "fixed": False, "choices": [], "hint": ""}
+if sys.argv[1] == "dialog-password":
+    ask["text"] = "Please enter your username and password.\n\nServer = NAS\nShare = music"
+    ask["fields"] = [{"label": "Username:", "text": "anna", "open": True, "choices": [["anna", "one"], ["ben", "two"]], "hint": "Your name on the server"},
+                     {"label": "Domain:", "text": "WORKGROUP", "open": True, "fixed": True}, {"label": "Password:", "text": "one"}]
+    ask |= {"without": "No password, use anonymous (or guest) login", "is_without": False}
+if sys.argv[1] == "document-save":
+    ask |= {"text": "The file smb://nas/music/list.txt\nhas been modified. Do you want to upload the changes?", "fields": [], "yes": "Upload", "no": "Do Not Upload"}
+ask = {"without": "", "is_without": False, "yes": "", "no": ""} | ask | {"fields": [usual | f for f in ask["fields"]]}
 window = subprocess.Popen(["/usr/lib/saphirre/ask-window"], stdin=theirs, stderr=open(os.environ["LOG"], "a"))
 theirs.close()
 ours.sendall(json.dumps(ask).encode() + b"\n")
@@ -26,15 +35,21 @@ sleep 4
 ask drive-removable-media-usb "" "Remember password"; shot open 0.3
 input type "ab c" -- wait 0.3; shot typed 0.3
 input key enter
-ok "the password" [ "$(reply)" = '{"texts":["ab c"],"kept":false}' ]
+ok "the password" [ "$(reply)" = '{"texts":["ab c"],"kept":false,"without":false}' ]
 ask no-such-icon "old one" "Remember password" yes; shot saved 0.3
 input key enter
-ok "a saved one" [ "$(reply)" = '{"texts":["old one"],"kept":true}' ]
+ok "a saved one" [ "$(reply)" = '{"texts":["old one"],"kept":true,"without":false}' ]
 ask smartphone "" ""
 input type "1234x5678" -- wait 0.2 -- key tab -- wait 0.2 -- type "4711" -- key enter -- wait 0.2 -- type "471" -- wait 0.2; shot fields 0.3
 ok "not yet" [ ! -s /tmp/reply ]
 input type "1" -- wait 0.2; shot complete 0.3; input key enter
-ok "three fields" [ "$(reply)" = '{"texts":["12345678","4711","4711"],"kept":false}' ]
+ok "three fields" [ "$(reply)" = '{"texts":["12345678","4711","4711"],"kept":false,"without":false}' ]
+ask dialog-password "" "Remember password"; shot login 0.3
+input type "x" -- wait 0.2; shot login-typed 0.3; input key enter
+echo "      $(reply)"
+ok "a login" [ "$(reply)" = '{"texts":["anna","WORKGROUP","x"],"kept":false,"without":false}' ]
+ask document-save "" ""; shot question 0.3; input key enter
+ok "a question" [ "$(reply)" = '{"texts":[],"kept":false,"without":false}' ]
 ask drive-harddisk "" ""; shot plain 0.3
 input key esc
 ok "Escape" [ "$(reply)" = nothing ]
