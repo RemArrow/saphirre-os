@@ -230,11 +230,26 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
         /^inline int VirtualDesktopGrid::/,/^}/p' "$from"/virtualdesktops.{h,cpp} > "$out/desktops-$side.inc"
     done ;;
   displays)
-    git -C "$ROOT" show "$original:facet/src/outputconfigurationstore.cpp" > "$out/original/outputconfigurationstore.cpp"
-    functions='/^static double mirrorScale(/,/^}/p; /^static QPoint calculateRenderOffset(/,/^}/p
-      /^std::shared_ptr<OutputMode> OutputConfigurationStore::chooseMode(/,/^}/p; /^double OutputConfigurationStore::chooseScale(/,/^}/p'
-    sed -n "$functions" "$out/original/outputconfigurationstore.cpp" > "$out/displays-old.inc"
-    sed -n "$functions" "$ours/outputconfigurationstore.cpp" > "$out/displays-new.inc" ;;
+    new=core/rect.cpp
+    for file in outputconfigurationstore.{cpp,h}; do git -C "$ROOT" show "$original:facet/src/$file" > "$out/original/$file"; done
+    # Everything in the namespace, without the lines that open and close it
+    inside() { sed '1,/^{$/d' "$1" | tac | sed '0,/^}$/d' | tac; }
+    for side in old new; do
+      from="$ours"; [[ $side == old ]] && from="$out/original"
+      { inside "$from/outputconfigurationstore.h"; inside "$from/outputconfigurationstore.cpp"; } |
+        sed '/^enum class AccelerometerOrientation;$/d; /^class OutputConfiguration;$/d' > "$out/displays-$side.inc"
+    done
+    # See displays.cpp for what is wrong with this.
+    sed -i 's/return closestSetup->globalOutputIndices.contains(output);/return closestSetup->globalOutputIndices.contains(output) \&\& std::ranges::contains(closestSetup->setup->outputs, closestSetup->globalOutputIndices.at(output), \&SetupState::outputIndex);/' "$out/displays-old.inc"
+    curve() { sed -n '/^class KWIN_EXPORT AutoBrightnessCurve/,/^};/p' "$1.h"; sed -n '/^AutoBrightnessCurve::AutoBrightnessCurve()/,/^BackendOutput::BackendOutput(/{/^BackendOutput::/!p}' "$1.cpp"; }
+    curve "$out/original/core/backendoutput" > "$out/displays-old-curve.inc"
+    { sed -n '/^enum class AccelerometerOrientation/,/^};/p' "$ours/utils/orientationsensor.h"
+    curve "$ours/core/backendoutput"
+    sed '1,/^{$/d; /^LogicalOutput::LogicalOutput(/,$d; /^QDebug operator/,/^}$/d' "$ours/core/output.cpp"; } > "$out/displays-curve.inc"
+    sed -n '/^uint32_t CvtModeline::refreshRate()/,/^}/p' "$out/original/core/output.cpp" > "$out/displays-old-refresh.inc"
+    sed -n '/^class KWIN_EXPORT BackendOutput/,/^    explicit BackendOutput/{/^    enum class/,/^    };/p; /Q_DECLARE_FLAGS/p}' "$ours/core/backendoutput.h" > "$out/displays-enums.inc"
+    sed -n '/^class KWIN_EXPORT OutputChangeSet/,/^};/p; /^class KWIN_EXPORT OutputConfiguration$/,/^};/p' "$ours/core/outputconfiguration.h" > "$out/displays-changes.inc"
+    sed -nE '/^class KWIN_EXPORT OutputChangeSet/,/^};/s/^    std::optional<.*> ([a-zA-Z]+);$/FIELD(\1)/p' "$ours/core/outputconfiguration.h" > "$out/displays-fields.inc" ;;
   screens)
     new=core/rect.cpp
     for file in workspace placementtracker; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
@@ -382,5 +397,5 @@ esac
   for file in $here; do start "$file"; done
   start "/src/tests/facet/$name.cpp"
   for job in "${jobs[@]}"; do wait "$job"; done
-  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml) -o compare
+  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml libxcvt) -o compare
   QT_FORCE_STDERR_LOGGING=1 exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"

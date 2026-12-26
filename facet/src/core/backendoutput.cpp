@@ -9,6 +9,7 @@
 
 #include "backendoutput.h"
 #include "brightnessdevice.h"
+#include "facet/displaystore.h"
 #include "iccprofile.h"
 #include "outputconfiguration.h"
 
@@ -42,29 +43,16 @@ double AutoBrightnessCurve::sample(double lux) const
 
 void AutoBrightnessCurve::adjust(double brightness, double lux)
 {
-    // find control point to replace (or insertion point if none match)
-    auto range = m_luxToBrightness.equal_range(lux);
-    // keep the curve non-decreasing by erasing brighter control points at lower light levels...
-    while (range.first != m_luxToBrightness.begin() && std::prev(range.first)->second >= brightness) {
-        --range.first;
+    std::vector<Facet::CurvePoint> points;
+    points.reserve(m_luxToBrightness.size());
+    for (const auto &[light, brightness] : m_luxToBrightness) {
+        points.push_back({light, brightness});
     }
-    // ...and dimmer control points at higher light levels
-    while (range.second != m_luxToBrightness.end() && range.second->second <= brightness) {
-        ++range.second;
-    }
-    // avoid proliferation of control points by retaining only the minimum
-    // and maximum lightness values that share the specified brightness value
-    if (range.first != range.second && range.first->second == brightness && range.first->first < lux) {
-        ++range.first;
-    }
-    if (range.second != range.first) {
-        if (const auto last = std::prev(range.second); last->second == brightness && last->first > lux) {
-            --range.second;
-        }
-    }
-    const auto pos = m_luxToBrightness.erase(range.first, range.second);
-    // insert new point only if it would not fall between two points with the same brightness
-    if (pos == m_luxToBrightness.begin() || pos == m_luxToBrightness.end() || std::prev(pos)->second != pos->second) {
+    size_t first, last;
+    const bool added = Facet::facet_curve_adjust(points.data(), points.size(), {lux, brightness}, first, last);
+    const auto begin = m_luxToBrightness.begin();
+    const auto pos = m_luxToBrightness.erase(std::next(begin, first), std::next(begin, last));
+    if (added) {
         m_luxToBrightness.emplace_hint(pos, lux, brightness);
     }
 }

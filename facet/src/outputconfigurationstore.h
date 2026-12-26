@@ -15,8 +15,6 @@
 #include <QSize>
 #include <memory>
 #include <optional>
-#include <tuple>
-#include <unordered_map>
 
 namespace KWin
 {
@@ -24,15 +22,10 @@ namespace KWin
 enum class AccelerometerOrientation;
 class OutputConfiguration;
 
-struct LegacyOutputModeline
+namespace Facet
 {
-    std::shared_ptr<OutputMode> match(const QList<std::shared_ptr<OutputMode>> &modes) const;
-    std::optional<OutputModeline> match(const QList<OutputModeline> &modelines) const;
-
-    QSize size;
-    uint32_t refreshRate;
-    OutputModeline::Flags flags;
-};
+struct DisplayStore;
+}
 
 class KWIN_EXPORT OutputConfigurationStore
 {
@@ -54,84 +47,11 @@ public:
     bool isAutoBrightnessActive(const QList<BackendOutput *> &outputs) const;
 
 private:
-    OutputConfiguration generateConfig(const QList<BackendOutput *> &outputs, bool isLidClosed);
-    void registerOutputs(const QList<BackendOutput *> &outputs);
     void applyOrientationReading(OutputConfiguration &config, const QList<BackendOutput *> &outputs, AccelerometerOrientation orientation, bool isTabletMode);
-    std::optional<OutputConfiguration> generateLidClosedConfig(const QList<BackendOutput *> &outputs);
-    std::shared_ptr<OutputMode> chooseMode(BackendOutput *output) const;
-    double chooseScale(BackendOutput *output, const QSize &modeSize) const;
     void load();
     void save();
 
-    struct OutputState
-    {
-        // identification data. Empty if invalid
-        QString edidIdentifier;
-        QString connectorName;
-        QString edidHash;
-        QString mstPath;
-        // actual state
-        std::optional<LegacyOutputModeline> legacyMode;
-        std::optional<OutputModeline> mode;
-        std::optional<double> scaleSetting;
-        std::optional<OutputTransform> transform;
-        std::optional<OutputTransform> manualTransform;
-        std::optional<uint32_t> overscan;
-        std::optional<BackendOutput::RgbRange> rgbRange;
-        std::optional<VrrPolicy> vrrPolicy;
-        std::optional<bool> highDynamicRange;
-        std::optional<uint32_t> referenceLuminance;
-        std::optional<bool> wideColorGamut;
-        std::optional<BackendOutput::AutoRotationPolicy> autoRotation;
-        std::optional<QString> iccProfilePath;
-        std::optional<QString> hdrIccProfilePath;
-        std::optional<BackendOutput::ColorProfileSource> colorProfileSource;
-        std::optional<BackendOutput::ColorProfileSource> hdrColorProfileSource;
-        std::optional<double> maxPeakBrightnessOverride;
-        std::optional<double> maxAverageBrightnessOverride;
-        std::optional<double> minBrightnessOverride;
-        std::optional<double> sdrGamutWideness;
-        std::optional<double> brightness;
-        std::optional<bool> allowSdrSoftwareBrightness;
-        std::optional<BackendOutput::ColorPowerTradeoff> colorPowerTradeoff;
-        std::optional<QString> uuid;
-        std::optional<bool> detectedDdcCi;
-        std::optional<bool> allowDdcCi;
-        std::optional<uint32_t> maxBitsPerColor;
-        std::optional<BackendOutput::EdrPolicy> edrPolicy;
-        std::optional<double> sharpness;
-        std::optional<QList<OutputModeline>> customModes;
-        std::optional<bool> automaticBrightness;
-        std::optional<AutoBrightnessCurve> autoBrightnessCurve;
-        std::optional<uint32_t> abmLevel;
-    };
-    struct SetupState
-    {
-        size_t outputIndex;
-        QPoint position;
-        bool enabled;
-        int priority;
-        QString replicationSource;
-    };
-    struct Setup
-    {
-        bool lidClosed = false;
-        QList<SetupState> outputs;
-    };
-
-    OutputConfiguration setupToConfig(Setup *setup, const std::unordered_map<BackendOutput *, size_t> &outputMap) const;
-    struct SetupWithOutputs
-    {
-        Setup *setup;
-        // this maps to indices in the global m_outputs, not to Setup::outputs
-        std::unordered_map<BackendOutput *, size_t> globalOutputIndices;
-    };
-    std::optional<SetupWithOutputs> findSetup(const QList<BackendOutput *> &outputs, bool lidClosed);
-    std::optional<SetupWithOutputs> findPartialSetup(const QList<BackendOutput *> &outputs, bool lidClosed);
-    std::optional<size_t> findOutputIndex(BackendOutput *output, const QList<BackendOutput *> &allOutputs) const;
-
-    QList<OutputState> m_outputs;
-    QList<Setup> m_setups;
+    const std::unique_ptr<Facet::DisplayStore, void (*)(Facet::DisplayStore *)> m_store;
 };
 
 }

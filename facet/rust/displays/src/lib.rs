@@ -2,17 +2,22 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Picks sensible settings for a display that nobody has set up yet. A port of parts of KWin's `outputconfigurationstore.cpp`.
-//! Also which screen is next to which, and what becomes of windows when one of them comes or goes.
+//! Picks sensible settings for a display that nobody has set up yet, and `store` keeps those of all others. A port of
+//! KWin's `outputconfigurationstore.cpp`. Also which screen is next to which, and what becomes of windows when one of them
+//! comes or goes.
 #![forbid(unsafe_code)]
 pub mod comeback;
+pub mod curve;
+pub mod file;
+pub mod json;
+pub mod modes;
 pub mod neighbors;
+pub mod store;
 #[cfg(test)]
 mod tests;
 
 use std::cmp::Ordering;
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scan {
     /// Not known, because there are no exact timings.
@@ -21,7 +26,6 @@ pub enum Scan {
     Interlaced,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mode {
     pub width: i32,
@@ -95,7 +99,6 @@ pub fn choose_mode(modes: &[Mode], native: Option<(i32, i32)>, is_vga: bool) -> 
     best(usable, Mode::by_size_and_speed).or_else(|| best(candidates.iter(), Mode::by_size_and_speed)).map(|mode| mode.0)
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// Built into a computer with a lid.

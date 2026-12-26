@@ -13,6 +13,7 @@ mod area;
 mod color;
 mod cursor;
 mod displays;
+mod displaystore;
 mod drag;
 mod edges;
 mod effects;

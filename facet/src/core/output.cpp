@@ -13,6 +13,7 @@
 #include "outputconfiguration.h"
 #include "regionbridge.h"
 
+#include "facet/displaystore.h"
 #include "facet/transform.h"
 
 #include <KConfigGroup>
@@ -21,7 +22,6 @@
 
 #include <QJSEngine>
 
-#include <libdrm/drm_mode.h>
 #include <libxcvt/libxcvt.h>
 
 namespace KWin
@@ -79,21 +79,7 @@ QSize CvtModeline::size() const
 
 uint32_t CvtModeline::refreshRate() const
 {
-    uint64_t refreshRate = (clock * 1000000LL / htotal + vtotal / 2) / vtotal;
-
-    if (flags & DRM_MODE_FLAG_INTERLACE) {
-        refreshRate *= 2;
-    }
-
-    if (flags & DRM_MODE_FLAG_DBLSCAN) {
-        refreshRate /= 2;
-    }
-
-    if (vscan > 1) {
-        refreshRate /= vscan;
-    }
-
-    return refreshRate;
+    return Facet::facet_timings_refresh(*this);
 }
 
 OutputModeline::OutputModeline()
