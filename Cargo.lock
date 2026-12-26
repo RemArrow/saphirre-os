@@ -1638,6 +1638,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-login"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "async-signal",
+ "futures-lite",
+ "libc",
+ "rustix",
+ "saphirre-kde",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "saphirre-login-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "saphirre-kde",
+ "saphirre-login",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-logout-window"
 version = "0.1.0"
 dependencies = [
@@ -2743,6 +2777,9 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "zlib-rs"

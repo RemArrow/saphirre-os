@@ -61,7 +61,7 @@ systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower
         has_lid = "busctl get-property org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower LidIsPresent"
         assert vm.run(has_lid) == "b true", "nobody sees the lid"
 
-        until("the login screen", "pgrep -f [p]lasma-login-greeter >/dev/null && echo yes", 60)
+        until("the login screen", "pgrep -f saphirre/[l]ogin-window >/dev/null && echo yes", 60)
         time.sleep(8)
         vm.type(PASSWORD + "\n")
         until("the desktop", "pgrep -x plasmashell >/dev/null && echo yes", 60)

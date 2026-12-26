@@ -287,6 +287,37 @@ Different on purpose:
 
 The comparison (`tests/services/compare.sh session`) has a made-up systemd. It compares the calls, what was given to systemd and to the bus, what programs find that the bus starts, and every file in the settings: for each theme that we have, for random ones, by day and by night, with scripts, languages and old folders. The keeper runs with a made-up compositor, which writes down what it gets and then ends in all kinds of ways.
 
+## In place of plasmalogin
+`crates/login` shows the login screen and opens sessions. It runs as root on every computer, in place of `plasmalogin` and `plasmalogin-helper`. A drop-in for `plasmalogin.service` in `saphirre-shell` switches it on; KDE's settings, its PAM files and its protocol stay. It takes 0.6 MB instead of 5.7, and 4.6 instead of 7.3 for each session; from the password to the session it's 0.21 s instead of 0.28.
+
+- **One program for each session.** PAM puts the program that calls it into the session, so there has to be another one for each. It's the same program again, called with `open`. It gets an order in JSON on its input, says what happens in the same way, and stays until the session has ended. It gives up root's rights only right before it starts the session's script.
+- `pam.rs` has all calls to PAM, `terminal.rs` those for terminals. `words.rs` has what the login window and we say to each other: the format of Qt's data streams, at most 64 KiB, and gone from the memory once it's read.
+- **Whoever has a session** goes back to it with their password, to where they left it.
+- **`saphirre-session login`** (`crates/session/src/login.rs`) starts the login screen's compositor, window and wallpaper, in place of `startplasma-login-wayland`.
+
+Different on purpose:
+- The login screen comes back after every session. KDE's daemon takes an exit code of 1 for a wrong password, and then the screen stays black. The same happens there if the login screen itself fails, or its compositor crashes.
+- An expired password is refused, with the reason. KDE's waits for the answer to a question that nobody sees.
+- The reason why somebody can't log in stays on the screen: too many attempts, for example. KDE's writes "Login Failed" over it a moment later.
+- A session that doesn't start says so on the next login screen.
+- If the login screen crashes again and again, we wait a little longer each time. After five times, there is a text on the first terminal that says how to get to a console.
+- After a restart of the service, nobody is logged in automatically who has logged out before. After a session of a few seconds, neither.
+- When the service ends, it closes the sessions properly. KDE's kills its helper after five seconds, and PAM never hears about the end.
+- Only the login screen's user can talk to us. KDE's sockets are in `/tmp`.
+- Names of sessions with a path in them are refused, and names of seats with odd characters work.
+
+**The window** (`crates/login-window`) is in place of `plasma-login-greeter` and `plasma-login-wallpaper`: one program for the password and the picture behind it. It looks like the lock screen, and both have the same card, people, tiles and button from `qml/Saphirre/Desktop`. It takes 65 MB of its own; KDE's two programs take 134 together. `facts.rs` finds the users, the sessions, and who was here last; KDE's settings for the login screen stay valid, with every wallpaper plugin. What is new:
+- The card is there from the beginning, on the first screen. After a minute without a key, only the clock stays.
+- Whoever types wakes it up, and the first letter counts.
+- If a program doesn't let the computer shut down, it says which one and why.
+- With the keyboard on the screen, the card moves up.
+- The wallpaper can be any of KDE's plugins, but they run in the same program as the password. Only root chooses them.
+- KDE reads `/etc/plasmalogin.conf.d` before its own defaults, which then win. Ours reads it after them.
+
+`tests/shell/login.sh` presses keys in both windows, with a made-up service behind them. `tests/shell/lock.sh` shows the lock screen; look at it, too, after a change to the parts they share.
+
+The comparison (`tests/services/compare.sh login`) has real users and passwords and a made-up logind. A script that says what it got takes the place of the login screen and of the sessions. Terminals and everything else are tested in the virtual machines, where every test begins with a login.
+
 ## Which screens to use
 `crates/screens-window` is the panel that comes with the key for screens (or Meta+P), in place of KScreen's `kscreen_osd_service`. The bus starts it. `displays.rs` knows the screens, plans the change and sends it to the compositor with KDE's own protocol. `tests/shell/displays.sh` compares every choice with KDE's.
 

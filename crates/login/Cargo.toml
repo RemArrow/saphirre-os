@@ -1,0 +1,26 @@
+[package]
+name = "saphirre-login"
+description = "Shows the login screen and opens sessions, in place of plasma-login-manager's plasmalogin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+async-signal = "0.2"
+futures-lite.workspace = true
+libc = "0.2"
+rustix = { workspace = true, features = ["fs", "net", "process", "stdio", "thread"] }
+saphirre-kde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+zbus.workspace = true
+zeroize = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+async-io.workspace = true
+saphirre-kde = { workspace = true, features = ["testing"] }

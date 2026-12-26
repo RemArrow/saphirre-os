@@ -15,6 +15,15 @@ install -Dm644 -t "$share/libalpm/hooks" "$here/session/50-saphirre-session.hook
 mkdir -p "$dest/usr/lib/systemd/user/plasma-"{kwin_wayland,startupsound}.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/saphirre-session sound\n' > "$dest/usr/lib/systemd/user/plasma-startupsound.service.d/saphirre.conf"
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/saphirre-session compositor --xwayland\n' > "$dest/usr/lib/systemd/user/plasma-kwin_wayland.service.d/saphirre.conf"
+# Shows the login screen and opens sessions, in place of plasmalogin and its helper.
+install -Dm755 "$programs/saphirre-login" "$dest/usr/lib/saphirre/login"
+mkdir -p "$dest/usr/lib/systemd/system/plasmalogin.service.d"
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/login\n' > "$dest/usr/lib/systemd/system/plasmalogin.service.d/saphirre.conf"
+# The window of the login screen draws the wallpaper itself, so KDE's program for that has nothing to do.
+install -Dm755 "$programs/saphirre-login-window" "$dest/usr/lib/saphirre/login-window"
+mkdir -p "$dest/usr/lib/systemd/user/plasma-"{login,wallpaper}.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/login-window\n' > "$dest/usr/lib/systemd/user/plasma-login.service.d/saphirre.conf"
+printf '[Unit]\nConditionPathExists=!/usr/lib/saphirre/login-window\n' > "$dest/usr/lib/systemd/user/plasma-wallpaper.service.d/saphirre.conf"
 # Messages for these wait until they are there. The bus looks in /usr/local/share before /usr/share, where KDE's files are.
 mkdir -p "$dest/usr/local/share/dbus-1/services"
 for name in org.kde.KSplash org.freedesktop.Notifications; do

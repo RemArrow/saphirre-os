@@ -173,6 +173,13 @@ impl Config {
         config
     }
 
+    /// What these files say together. The last one wins.
+    pub fn of(files: &[PathBuf]) -> Self {
+        let mut config = Self::at("", PathBuf::new(), Vec::new(), false);
+        files.iter().for_each(|f| config.now.read(f));
+        config
+    }
+
     /// Read everything again. Forgets what has not been saved.
     pub fn reload(&mut self) {
         self.changes.clear();

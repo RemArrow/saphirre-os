@@ -203,7 +203,7 @@ def snapshot_round_trip(vm_args, vm, scenario):
     out = vm.run(f"saphirre-snapshot restore {number}", 120)
     say(vm.name, out.splitlines()[-1])
     # The desktop side has to work in a snapshot too, on its throwaway overlay.
-    vm.run("systemctl is-active plasmalogin && timeout 40 sh -c 'until pgrep -f [p]lasma-login-greeter; do sleep 1; done'", 45)
+    vm.run("systemctl is-active plasmalogin && timeout 40 sh -c 'until pgrep -f saphirre/[l]ogin-window; do sleep 1; done'", 45)
     time.sleep(6)
     vm.shot(SHOTS / f"{vm.name}-3-snapshot.png")
     vm.close()

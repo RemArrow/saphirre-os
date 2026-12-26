@@ -57,7 +57,7 @@ def main():
         vm.run(f"install -d /etc/gamescope/scripts; printf '{off}\\n' > /etc/gamescope/scripts/50-virtual-machine.lua")
 
         # The desktop first, from the login screen.
-        until("the login screen", "pgrep -f [p]lasma-login-greeter >/dev/null && echo yes")
+        until("the login screen", "pgrep -f saphirre/[l]ogin-window >/dev/null && echo yes")
         time.sleep(8)
         shot("1-login")
         vm.type(PASSWORD + "\n")
@@ -216,7 +216,7 @@ def main():
         shot("6-gave-up")
         say(NAME, "broken console mode ends on the desktop")
         user("busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout")
-        until("the login screen after logging out", "pgrep -f [p]lasma-login-greeter >/dev/null && echo yes")
+        until("the login screen after logging out", "pgrep -f saphirre/[l]ogin-window >/dev/null && echo yes")
         failed = vm.run("systemctl --failed --no-legend --plain | awk '{print $1}'; coredumpctl --no-legend 2>/dev/null | tail -5", check=False)
         say(NAME, f"left over: {failed or 'nothing failed'}")
         vm.run("sync")
