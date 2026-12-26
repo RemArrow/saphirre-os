@@ -9,6 +9,15 @@ for name in gmenudbusmenuproxy kaccess kactivitymanagerd knighttimed ksmserver k
   mkdir -p "$dest/usr/lib/systemd/user/plasma-$name.service.d"
   printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/%s\n' "$name" > "$dest/usr/lib/systemd/user/plasma-$name.service.d/saphirre.conf"
 done
+# Icons, menus, beeps and settings of X11 programs. Each of these would start Xwayland at every login.
+install -Dm644 "$here/x11/saphirre-x11.service" "$dest/usr/lib/systemd/user/saphirre-x11.service"
+install -Dm755 "$here/x11/start.sh" "$dest/etc/xdg/Xwayland-session.d/50-saphirre"
+for name in plasma-gmenudbusmenuproxy plasma-kaccess plasma-xembedsniproxy xsettingsd; do
+  mkdir -p "$dest/usr/lib/systemd/user/$name.service.d"
+  printf '[Unit]\nConditionPathExists=%%t/saphirre-x11\n' > "$dest/usr/lib/systemd/user/$name.service.d/only-with-x11.conf"
+done
+# It ends if there are no settings yet.
+printf '\n[Service]\nRestart=on-failure\nRestartSec=1\n' >> "$dest/usr/lib/systemd/user/xsettingsd.service.d/only-with-x11.conf"
 # Only runs while somebody is asked for a password.
 install -Dm755 "$programs/saphirre-polkit-window" "$dest/usr/lib/saphirre/polkit-window"
 # In place of kded6, with the windows that it opens and the program for modules of other packages.

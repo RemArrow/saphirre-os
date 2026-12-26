@@ -1,0 +1,13 @@
+# Started by our script in /etc/xdg/Xwayland-session.d. Without a program for X11, there is no Xwayland, and nobody needs these.
+[Unit]
+Description=Helpers for X11 programs
+PartOf=graphical-session.target
+Wants=plasma-gmenudbusmenuproxy.service plasma-kaccess.service plasma-xembedsniproxy.service xsettingsd.service
+Before=plasma-gmenudbusmenuproxy.service plasma-kaccess.service plasma-xembedsniproxy.service xsettingsd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The others only start if this folder is there. It goes with the session.
+RuntimeDirectory=saphirre-x11
+ExecStart=/usr/bin/true

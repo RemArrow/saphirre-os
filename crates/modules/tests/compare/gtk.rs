@@ -365,7 +365,7 @@ impl Drop for Running {
     }
 }
 
-/// Programs on X11 hear about changes from the real xsettingsd, which we start.
+/// Programs on X11 hear about changes from the real xsettingsd. In a session, systemd starts it together with Xwayland.
 fn x11_programs_hear_it() -> Result<()> {
     let _server = Running(Command::new("Xvfb").args([":78", "-screen", "0", "640x480x24"]).stderr(Stdio::null()).spawn()?);
     let start = Instant::now();
@@ -377,6 +377,13 @@ fn x11_programs_hear_it() -> Result<()> {
     world.variables.extend([("DISPLAY", ":78"), ("GSETTINGS_BACKEND", "memory")].map(|(k, v)| (k.to_owned(), v.to_owned())));
     world.write("config/kcminputrc", "[Mouse]\ncursorSize=31\n")?;
     let bus = begin_with(&mut world, PROGRAMS[1], &ONLY)?;
+    let settings = world.folder.join("config/xsettingsd/xsettingsd.conf");
+    let start = Instant::now();
+    while !settings.exists() {
+        ensure!(start.elapsed() < Duration::from_secs(5), "no settings for X11 programs");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _daemon = Running(Command::new("xsettingsd").arg("-c").arg(&settings).env("DISPLAY", ":78").stderr(Stdio::null()).spawn()?);
     let size = || -> Result<String> {
         let all = String::from_utf8(Command::new("dump_xsettings").env("DISPLAY", ":78").output()?.stdout)?;
         Ok(all.lines().find_map(|l| l.strip_prefix("Gtk/CursorThemeSize ")).unwrap_or_default().to_owned())
@@ -396,7 +403,6 @@ fn x11_programs_hear_it() -> Result<()> {
         bus.emit_signal(None::<&str>, "/kcminputrc", "org.kde.kconfig.notify", "ConfigChanged", &news)?;
         wait(new)?;
     }
-    Command::new("pkill").args(["-x", "xsettingsd"]).status()?;
     Ok(())
 }
 

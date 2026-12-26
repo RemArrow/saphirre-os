@@ -65,8 +65,16 @@ def main():
         time.sleep(12)
         shot("2-desktop")
         assert vm.run(f"pgrep -u {USER} -fxc '/usr/bin/saphirre-session desktop'") == "1"
-        # KDE's background services that we have written anew answer in its place.
         session = f"runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) busctl --user"
+        # What each program of the session needs: its share of everything, and what only it has. In MB
+        each = 'for p in $(pgrep -u %s); do echo "$(awk \'/^Pss:/{a=$2} /^Private_Dirty/{b=$2} END{printf "%%6.1f %%6.1f", a/1024, b/1024}\' /proc/$p/smaps_rollup) $(cat /proc/$p/comm)"; done 2>/dev/null | sort -rn' % USER
+        (SHOTS / f"{NAME}-memory.txt").write_text(vm.run(each, 60, check=False) + "\n")
+        # Nothing of ours needs X11. With the first program that does, its helpers come.
+        helpers = "/usr/lib/saphirre/(xembedsniproxy|gmenudbusmenuproxy|kaccess)|/usr/bin/xsettingsd"
+        assert vm.run(f"pgrep -x Xwayland || pgrep -f '^({helpers})' || true") == "", "Xwayland or its helpers run for nothing"
+        user("systemd-run --user --quiet --wait --collect xprop -root")
+        until("the helpers for X11", f"[ $(pgrep -u {USER} -cf '^({helpers})') = 4 ] && echo yes")
+        # KDE's background services that we have written anew answer in its place.
         for name, path, program in (
             ("org.kde.NightTime", "/org/kde/NightTime/Manager", "/usr/lib/saphirre/knighttimed"),
             ("org.kde.ksystemstats1", "/org/kde/ksystemstats1", "/usr/lib/saphirre/ksystemstats"),
@@ -124,9 +132,6 @@ def main():
         assert "--pam-login" in vm.run("tr '\\0' ' ' < /proc/$(pgrep -f ^/usr/lib/saphirre/wallet)/cmdline"), "the login hasn't started the wallet"
         assert vm.run("pgrep -x 'ksecretd|kwalletd6' || true") == "", "KDE's wallet runs, too"
         assert vm.run("pgrep 'startplasma|kwin_wayland_wr' || true") == "", "KDE's programs start the desktop, too"
-        # What each program of the session needs: its share of everything, and what only it has. In MB
-        each = 'for p in $(pgrep -u %s); do echo "$(awk \'/^Pss:/{a=$2} /^Private_Dirty/{b=$2} END{printf "%%6.1f %%6.1f", a/1024, b/1024}\' /proc/$p/smaps_rollup) $(cat /proc/$p/comm)"; done 2>/dev/null | sort -rn' % USER
-        (SHOTS / f"{NAME}-memory.txt").write_text(vm.run(each, 60, check=False) + "\n")
         # Programs stay when the compositor crashes, and find the next one. The panel doesn't want to, and systemd starts it again.
         user("systemd-run --user --quiet --collect --unit=stays konsole")
         until("a window", "pgrep -x konsole >/dev/null && echo yes")

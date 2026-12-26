@@ -401,13 +401,14 @@ fn is_prepared(process: i32) -> Option<bool> {
     Some(u64::from_str_radix(caught.trim(), 16).ok()? >> (Signal::HUP.as_raw() - 1) & 1 == 1)
 }
 
+/// It starts together with Xwayland, and reads the file then.
 fn tell_x11() -> Result<()> {
-    let Some(process) = xsettingsd() else { return crate::start("xsettingsd", &[], None) };
+    let Some(process) = xsettingsd() else { return Ok(()) };
     for _ in 0..60 {
         match is_prepared(process) {
             Some(true) => return Ok(kill_process(Pid::from_raw(process).context("odd process")?, Signal::HUP)?),
             Some(false) => thread::sleep(Duration::from_millis(50)),
-            None => return crate::start("xsettingsd", &[], None),
+            None => return Ok(()),
         }
     }
     Ok(())
@@ -475,7 +476,7 @@ fn change(last: &Wanted, new: &Wanted) -> [bool; 2] {
     let [three, four] = [(3, Place::Three), (4, Place::Four)].map(|(version, place)| tried("GTK's settings", change_ini(version, &of(place))));
     let x = user_folder().join("xsettingsd");
     let is_new = tried("programs on X11", fs::create_dir_all(&x).map_err(Into::into).and_then(|()| change_lines(&x.join("xsettingsd.conf"), ' ', &of(Place::X))));
-    if is_new || xsettingsd().is_none() {
+    if is_new {
         tried("programs on X11", tell_x11());
     }
     change_gnome(&new.gnome.iter().filter(|g| !last.gnome.contains(g)).cloned().collect::<Vec<_>>());
