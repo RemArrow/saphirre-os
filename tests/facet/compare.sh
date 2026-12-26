@@ -250,6 +250,18 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -n '/^class KWIN_EXPORT BackendOutput/,/^    explicit BackendOutput/{/^    enum class/,/^    };/p; /Q_DECLARE_FLAGS/p}' "$ours/core/backendoutput.h" > "$out/displays-enums.inc"
     sed -n '/^class KWIN_EXPORT OutputChangeSet/,/^};/p; /^class KWIN_EXPORT OutputConfiguration$/,/^};/p' "$ours/core/outputconfiguration.h" > "$out/displays-changes.inc"
     sed -nE '/^class KWIN_EXPORT OutputChangeSet/,/^};/s/^    std::optional<.*> ([a-zA-Z]+);$/FIELD(\1)/p' "$ours/core/outputconfiguration.h" > "$out/displays-fields.inc" ;;
+  keyboard)
+    for file in xkb.{cpp,h}; do git -C "$ROOT" show "$original:facet/src/$file" > "$out/original/$file"; done
+    for side in old new; do
+      from="$ours"; [[ $side == old ]] && from="$out/original"
+      # The class with everything public and two counters, then all functions that only need xkb and Qt
+      { sed -n '/^struct KeyMapDeleter/,/^};/p; /^using XkbKeymapPtr/p; /^struct StateDeleter/,/^};/p; /^using XkbStatePtr/p; /^struct Compose/,/^};/p; /^using XkbCompose/p' "$from/xkb.h"
+      sed -n '/^class KWIN_EXPORT Xkb/,/^};/p' "$from/xkb.h" | sed 's/^class KWIN_EXPORT Xkb.*/class Xkb/; /Q_OBJECT/d; /Q_ENUM/d; s/^private:\|^Q_SIGNALS:\|^public Q_SLOTS:/public:/; s/ override;/;/; s/KWin::Xkb::Modifier/Modifier/
+        s/^};/    int lights = 0, changes = 0;\n    void use(xkb_context *context, xkb_keymap *keymap, xkb_compose_table *table);\n    Qt::KeyboardModifiers consumed() const { return m_consumedModifiers; }\n};/'
+      sed -n '/^struct TransKey/,/^};/p; /^static const TransKey/,/^};/p; /^static constexpr std::array s_/p; /^static Qt::KeyboardModifiers toQt/,/^}/p; /^template<typename F>$/p
+        /^[A-Za-z0-9_:]* Xkb::\(setNumLockConfig\|updateKeymap\|updateModifiers\|updateKey\|updateConsumedModifiers\|indexOf\|modifiersThat\|activeModifiers\|effectiveModifiers\|modifiersRelevantForGlobalShortcuts\|toKeysym\|toQtKey\|switchTo[A-Za-z]*\|setModifier[A-Za-z]*\|[a-z]*Modifiers\|modifiers\|numberOfLayouts\)(/,/^}/p
+        /^QList<xkb_keysym_t> Xkb::keysymsFromQtKey(/,/^}/p; /^inline Qt::KeyboardModifiers Xkb::modifiers()/,/^}/p' "$from"/xkb.{cpp,h} | sed 's/KWin::Xkb::Modifier/Modifier/; /^void Xkb::forwardModifiers/,/^}/d'; } > "$out/keyboard-$side.inc"
+    done ;;
   screens)
     new=core/rect.cpp
     for file in workspace placementtracker; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
@@ -381,7 +393,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
 "$ROOT/tools/ns.sh" bash -euc 'name="$1" old="$2" new="$3" here="$4"; shift 4; cd "/work/compare/$name"
-  flags="-O2 -fPIC -I. -I/src/tests/facet -I/src/facet/src -I/src/facet/src/core -I/src/facet/rust/ffi/include $(pkg-config --cflags Qt6Gui Qt6Qml libdrm)"
+  flags="-O2 -fPIC -I. -I/src/tests/facet -I/src/facet/src -I/src/facet/src/core -I/src/facet/rust/ffi/include $(pkg-config --cflags Qt6Gui Qt6Qml libdrm xkbcommon) $(printf -- "-I%s " /usr/include/qt6/Qt{Core,Gui}/6* /usr/include/qt6/QtGui/6*/QtGui)"
   jobs=() count=0
   start() {
     local compiler="g++ -std=c++23"; [[ ${*: -1} == *.c ]] && compiler=gcc
@@ -397,5 +409,5 @@ esac
   for file in $here; do start "$file"; done
   start "/src/tests/facet/$name.cpp"
   for job in "${jobs[@]}"; do wait "$job"; done
-  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml libxcvt) -o compare
+  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml libxcvt xkbcommon) -o compare
   QT_FORCE_STDERR_LOGGING=1 exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"

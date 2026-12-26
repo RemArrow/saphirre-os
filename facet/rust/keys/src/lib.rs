@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod mouse;
+pub mod symbols;
 #[cfg(test)]
 mod tests;
 

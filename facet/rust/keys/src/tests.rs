@@ -117,3 +117,17 @@ fn the_number_pad_clicks() {
     keys.configure(false, 10, 0, 20);
     assert_eq!(keys.key(77, Pressed), Action::Pass);
 }
+
+#[test]
+fn symbols_of_keys() {
+    let all = |key, on_keypad, with_shift| crate::symbols::symbols(key, on_keypad, with_shift).collect::<Vec<_>>();
+    // Letters have both cases.
+    assert_eq!([all(0x41, false, false), all(0x41, false, true), all(0xe9, false, true), all(0xff, false, true)], [[0x61], [0x41], [0xc9], [0x13be]]);
+    assert_eq!([all(0x39, false, true), all(0x39, true, false), all(0x100_0031, true, false)], [[0x39], [0xffb9], [0xffbf]]);
+    // Return is there once, Enter only on the number block, and Shift on both sides.
+    assert_eq!([all(0x100_0004, false, false), all(0x100_0005, true, false)], [[0xff0d], [0xff8d]]);
+    assert_eq!(all(0x100_0020, false, false), [0xffe1, 0xffe2, 0xffe6]);
+    // Everything else is a letter.
+    assert_eq!([all(0x20ac, false, false), all(0xd800, false, false), all(0, true, true)], [[0x100_20ac], [0x100_fffd], [0x100_0000]]);
+    assert!((0x100_0000..=0x100_1300).all(|key| all(key, false, false).len() <= crate::symbols::MOST));
+}

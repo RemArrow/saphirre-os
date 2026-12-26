@@ -18,6 +18,7 @@
 #include <QLoggingCategory>
 
 #include <optional>
+#include <span>
 
 Q_DECLARE_LOGGING_CATEGORY(KWIN_XKB)
 
@@ -226,6 +227,12 @@ private:
     void createKeymapFile();
     void updateModifiers();
     void updateConsumedModifiers(uint32_t key);
+    xkb_mod_index_t indexOf(Modifier modifier) const;
+    template<typename F>
+    Modifiers modifiersThat(std::span<const Modifier> candidates, F &&isTrue) const;
+    Modifiers activeModifiers(int component, std::span<const Modifier> candidates) const;
+    Qt::KeyboardModifiers effectiveModifiers() const;
+    void setModifier(Modifier modifier, bool on, uint32_t &mask, int component);
     xkb_context *m_context;
     XkbKeymapPtr m_keymap;
     QStringList m_layoutList;

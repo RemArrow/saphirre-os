@@ -2,13 +2,14 @@
     SPDX-FileCopyrightText: 2026 The Saphirre OS authors
     SPDX-License-Identifier: GPL-3.0-or-later
 
-    Keyboard help for people who need it, as rust/ffi/src/keys.rs offers it. Both files must say the same.
+    Keys, and help for people who need it with the keyboard, as rust/ffi/src/keys.rs offers it. Both files must say the same.
     Modifiers are the bits of Xkb::Modifier.
 */
 #pragma once
 
 #include <QPointF>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace KWin
@@ -74,7 +75,13 @@ enum class MouseAction {
     Click,
 };
 
+// No key has more.
+constexpr size_t mostSymbols = 4;
+
 extern "C" {
+// Writes the symbols of X11 for a key of Qt's, and returns how many there are.
+size_t facet_key_symbols(uint32_t key, bool onKeypad, bool withShift, uint32_t *symbols);
+
 BounceKeys *facet_bounce_new();
 void facet_bounce_free(BounceKeys *keys);
 void facet_bounce_clear(BounceKeys *keys);

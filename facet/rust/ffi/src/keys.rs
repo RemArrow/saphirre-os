@@ -4,6 +4,7 @@
 use facet_keys::State;
 use facet_keys::access::{Bells, BounceKeys, Changes, Filtered, SlowKeys, StickyConfig, StickyKeys};
 use facet_keys::mouse::{Action, Motion, MouseKeys};
+use facet_keys::symbols;
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_bounce_new() -> Box<BounceKeys> { Box::default() }
@@ -50,3 +51,9 @@ extern "C" fn facet_mouse_key(keys: &mut MouseKeys, scan: u32, state: State) -> 
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_mouse_motion(keys: &mut MouseKeys, repeat: bool) -> Motion { keys.motion(repeat) }
+
+/// Returns how many symbols there are for this key of Qt's.
+#[unsafe(no_mangle)]
+extern "C" fn facet_key_symbols(key: u32, on_keypad: bool, with_shift: bool, all: &mut [u32; symbols::MOST]) -> usize {
+    all.iter_mut().zip(symbols::symbols(key, on_keypad, with_shift)).map(|(place, symbol)| *place = symbol).count()
+}
