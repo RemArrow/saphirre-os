@@ -8,6 +8,8 @@ mod accent;
 mod donation;
 #[path = "compare/folders.rs"]
 mod folders;
+#[path = "compare/gtk.rs"]
+mod gtk;
 #[path = "compare/looks.rs"]
 mod looks;
 #[path = "compare/media.rs"]
@@ -42,8 +44,10 @@ const PATH: &str = "/StatusNotifierWatcher";
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
 const MODULES: [&str; 12] = ["appmenu", "donationmessage", "freespacenotifier", "lookandfeelautoswitcher", "plasma_accentcolor_service", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
-/// KDE's program with only the modules that we have too.
-fn world(program: &str) -> Result<World> {
+fn world(program: &str) -> Result<World> { world_with(program, &MODULES) }
+
+/// Both programs with only these modules. KDE's runs what ours doesn't, and the other way round.
+fn world_with(program: &str, modules: &[&str]) -> Result<World> {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| drop(std::process::Command::new("localedef").args(["-i", "de_DE", "-f", "UTF-8", "de_DE.UTF-8"]).output()));
     let mut world = World::new("")?;
@@ -51,7 +55,7 @@ fn world(program: &str) -> Result<World> {
     let mut off = String::new();
     for file in fs::read_dir("/usr/lib/qt6/plugins/kf6/kded")? {
         let name = file?.file_name().to_string_lossy().replace(".so", "");
-        if !MODULES.contains(&&*name) {
+        if modules.contains(&&*name) != (program == PROGRAMS[0]) {
             off += &format!("[Module-{name}]\nautoload=false\n");
         }
     }
@@ -64,7 +68,9 @@ fn world(program: &str) -> Result<World> {
     Ok(world)
 }
 
-fn begin(world: &mut World, program: &str) -> Result<Connection> {
+fn begin(world: &mut World, program: &str) -> Result<Connection> { begin_with(world, program, &MODULES) }
+
+fn begin_with(world: &mut World, program: &str, modules: &[&str]) -> Result<Connection> {
     let bus = world.start(program, NAME)?;
     let start = Instant::now();
     // Ours has everything as soon as it has its name.
@@ -72,7 +78,7 @@ fn begin(world: &mut World, program: &str) -> Result<Connection> {
         loop {
             let reply = bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), "loadedModules", &());
             let loaded: Vec<String> = reply.map_or_else(|_| Ok(Vec::new()), |r| r.body().deserialize())?;
-            if MODULES.iter().all(|m| loaded.iter().any(|l| l == m)) {
+            if modules.iter().all(|m| loaded.iter().any(|l| l == m)) {
                 break;
             }
             ensure!(start.elapsed() < Duration::from_secs(10), "only {loaded:?}");

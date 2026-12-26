@@ -96,7 +96,33 @@ impl Color {
         c.into()
     }
 
-    fn mix(self, other: Self, part: f64) -> Self {
+    /// Half as bright
+    pub fn darker(self) -> Self { Self::real(self.parts().map(|p| p / 2.), self.alpha()) }
+
+    /// Half as bright again. What doesn't fit makes it paler.
+    pub fn lighter(self) -> Self {
+        let parts = self.parts();
+        let (high, low) = (parts.iter().fold(0., |a: f64, b| a.max(*b)), parts.iter().fold(1., |a: f64, b| a.min(*b)));
+        if high == low {
+            return Self::real([(high * 1.5).min(1.); 3], self.alpha());
+        }
+        let (light, strong) = (high * 1.5, (high - low) / high);
+        let strong = (strong - (light - 1.).max(0.)).max(0.);
+        Self::real(parts.map(|p| light.min(1.) * (1. - strong * (high - p) / (high - low))), self.alpha())
+    }
+
+    /// `#rrggbb`
+    pub fn hex(self) -> String {
+        let [r, g, b, _] = self.bytes();
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
+    pub fn is_dark(self) -> bool {
+        let [r, g, b, _] = self.bytes().map(u32::from);
+        (r * 11 + g * 16 + b * 5) / 32 < 192
+    }
+
+    pub fn mix(self, other: Self, part: f64) -> Self {
         if part <= 0. {
             return self;
         } else if part >= 1. {
@@ -284,6 +310,139 @@ const COLORS: [&str; 12] = [
 const ACCENTED: [&str; 4] = ["ForegroundActive", "ForegroundLink", "DecorationFocus", "DecorationHover"];
 const EFFECTS: [&str; 9] = ["Enable", "ChangeSelectionColor", "IntensityEffect", "IntensityAmount", "ColorEffect", "ColorAmount", "Color", "ContrastEffect", "ContrastAmount"];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Active,
+    Inactive,
+    Disabled,
+}
+
+/// What programs use of one set of colours
+#[derive(Clone, Copy, Debug)]
+pub struct Shades {
+    pub back: Color,
+    pub text: Color,
+    pub link: Color,
+    pub visited: Color,
+    pub negative: Color,
+    pub neutral: Color,
+    pub positive: Color,
+    pub focus: Color,
+    pub hover: Color,
+}
+
+/// Breeze Light, for what a scheme leaves out: background, text, link, visited, negative, neutral, positive
+fn built_in(set: &str) -> [Color; 7] {
+    let c = Color::rgb;
+    let (dark, light) = (c(35, 38, 41), c(252, 252, 252));
+    let usual = |back, text, link| [back, text, link, c(155, 89, 182), c(218, 68, 83), c(246, 116, 0), c(39, 174, 96)];
+    let link = c(41, 128, 185);
+    match set {
+        "Window" => usual(c(239, 240, 241), dark, link),
+        "Button" => usual(light, dark, link),
+        "Selection" => [c(61, 174, 233), WHITE, c(253, 188, 75), c(155, 89, 182), c(176, 55, 69), c(198, 92, 0), c(23, 104, 57)],
+        "Tooltip" => usual(c(247, 247, 247), dark, link),
+        "Complementary" => usual(c(42, 46, 50), light, c(29, 153, 243)),
+        "Header" => usual(c(222, 224, 226), dark, link),
+        _ => usual(WHITE, dark, link),
+    }
+}
+
+/// The colours of `set`, for example "View", as programs show them in this state.
+pub fn shades(settings: &Config, set: &str, state: State) -> Shades {
+    let (mut set, mut tint) = (set, None);
+    let effects = "ColorEffects:Inactive";
+    if set == "Selection" && state == State::Disabled {
+        set = "Window";
+    } else if set == "Selection" && state == State::Inactive && settings.get(effects, "ChangeSelectionColor", settings.get(effects, "Enable", true)) {
+        // Only a hint of the usual colour is left.
+        tint = Some(settings.get("Colors:Selection", "BackgroundNormal", built_in("Selection")[0]));
+        set = "Window";
+    }
+    let read = |group: &str, [back, text, link, visited, negative, neutral, positive]: [Color; 7], [focus, hover]: [Color; 2]| {
+        let color = |key, other| settings.get(group, key, other);
+        Shades {
+            back: color("BackgroundNormal", back),
+            text: color("ForegroundNormal", text),
+            link: color("ForegroundLink", link),
+            visited: color("ForegroundVisited", visited),
+            negative: color("ForegroundNegative", negative),
+            neutral: color("ForegroundNeutral", neutral),
+            positive: color("ForegroundPositive", positive),
+            focus: color("DecorationFocus", focus),
+            hover: color("DecorationHover", hover),
+        }
+    };
+    let (mut other, mut marks) = (built_in(set), [Color::rgb(61, 174, 233), Color::rgb(147, 206, 233)]);
+    if set == "Header" {
+        let s = read("Colors:Window", other, marks);
+        (other, marks) = ([s.back, s.text, s.link, s.visited, s.negative, s.neutral, s.positive], [s.focus, s.hover]);
+    }
+    let group = format!("Colors:{set}");
+    let inactive = format!("{group}{INSIDE}Inactive");
+    let has_own = state == State::Inactive && !settings.keys(&inactive).is_empty();
+    let mut all = read(if has_own { &inactive } else { &group }, other, marks);
+    if let Some(tint) = tint {
+        all.back = all.back.tint(tint, 0.4);
+    }
+    if state != State::Active {
+        let effects = Effects::read(settings, state);
+        let back = all.back;
+        for c in [&mut all.text, &mut all.link, &mut all.visited, &mut all.negative, &mut all.neutral, &mut all.positive, &mut all.focus, &mut all.hover] {
+            *c = effects.text(*c, back);
+        }
+        all.back = effects.all(back);
+    }
+    all
+}
+
+/// How colours change where nothing can be done at the moment. Each has a kind and a strength.
+#[derive(Default)]
+struct Effects {
+    light: (i32, f64),
+    color: (i32, f64, Option<Color>),
+    contrast: (i32, f64),
+}
+
+impl Effects {
+    fn read(settings: &Config, state: State) -> Self {
+        let is_disabled = state == State::Disabled;
+        let group = if is_disabled { "ColorEffects:Disabled" } else { "ColorEffects:Inactive" };
+        if !settings.get(group, "Enable", is_disabled) {
+            return Self::default();
+        }
+        let effect = |name: &str, (kind, amount): (i32, f64)| (settings.get(group, &format!("{name}Effect"), kind), settings.get(group, &format!("{name}Amount"), amount));
+        let usual = if is_disabled { [(2, 0.1), (0, 0.), (1, 0.65)] } else { [(0, 0.), (1, -0.9), (2, 0.25)] };
+        let (kind, amount) = effect("Color", usual[1]);
+        let color = settings.get(group, "Color", if is_disabled { Color::rgb(56, 56, 56) } else { Color::rgb(112, 111, 110) });
+        Self { light: effect("Intensity", usual[0]), color: (kind, amount, Some(color)), contrast: effect("Contrast", usual[2]) }
+    }
+
+    fn all(&self, c: Color) -> Color {
+        let (kind, light) = self.light;
+        let c = match kind {
+            1 => c.shade(light),
+            2 => c.darken(light, 1.),
+            3 => c.lighten(light, 1.),
+            _ => c,
+        };
+        match self.color {
+            (1, part, _) => c.darken(0., 1. - part),
+            (2, part, Some(other)) => c.mix(other, part),
+            (3, part, Some(other)) => c.tint(other, part),
+            _ => c,
+        }
+    }
+
+    fn text(&self, c: Color, back: Color) -> Color {
+        self.all(match self.contrast {
+            (1, part) => c.mix(back, part),
+            (2, part) => c.tint(back, part),
+            _ => c,
+        })
+    }
+}
+
 /// A colour scheme's file, without the settings of anybody.
 struct Scheme(Config);
 
@@ -291,42 +450,9 @@ impl Scheme {
     fn color(&self, group: &str, key: &str, other: Color) -> Color { self.0.get(group, key, other) }
 
     /// The title bar's colours, for schemes without any of their own
-    fn title(&self, active: bool) -> [Color; 2] {
-        let (header, window) = ("Colors:Header", "Colors:Window");
-        let inactive = format!("{header}{INSIDE}Inactive");
-        let group = if !active && !self.0.keys(&inactive).is_empty() { &*inactive } else { header };
-        let [back, text] = [("BackgroundNormal", Color::rgb(222, 224, 226)), ("ForegroundNormal", Color::rgb(35, 38, 41))]
-            .map(|(key, other)| self.color(group, key, self.color(window, key, other)));
-        let effects = "ColorEffects:Inactive";
-        if active || !self.0.get(effects, "Enable", false) {
-            return [back, text];
-        }
-        let number = |key: &str, other: i32| self.0.get(effects, key, other);
-        let amount = |key: &str, other: f64| self.0.get(effects, key, other);
-        let color = self.color(effects, "Color", Color::rgb(112, 111, 110));
-        let all = |c: Color| {
-            let light = amount("IntensityAmount", 0.);
-            let c = match number("IntensityEffect", 0) {
-                1 => c.shade(light),
-                2 => c.darken(light, 1.),
-                3 => c.lighten(light, 1.),
-                _ => c,
-            };
-            let part = amount("ColorAmount", -0.9);
-            match number("ColorEffect", 1) {
-                1 => c.darken(0., 1. - part),
-                2 => c.mix(color, part),
-                3 => c.tint(color, part),
-                _ => c,
-            }
-        };
-        let part = amount("ContrastAmount", 0.25);
-        let text = match number("ContrastEffect", 2) {
-            1 => text.mix(back, part),
-            2 => text.tint(back, part),
-            _ => text,
-        };
-        [all(back), all(text)]
+    fn title(&self, state: State) -> [Color; 2] {
+        let shades = shades(&self.0, "Header", state);
+        [shades.back, shades.text]
     }
 }
 
@@ -397,7 +523,7 @@ pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Resul
         }
     }
 
-    let ([back, text], [dim_back, dim_text]) = (from.title(true), from.title(false));
+    let ([back, text], [dim_back, dim_text]) = (from.title(State::Active), from.title(State::Inactive));
     let title = [("active", back, text), ("inactive", dim_back, dim_text)];
     for (state, back, text) in title {
         for (what, color) in [("Background", back), ("Foreground", text), ("Blend", back)] {

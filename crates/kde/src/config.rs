@@ -301,7 +301,8 @@ impl Config {
     pub fn bus_path(&self) -> String { format!("/{}", self.name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '/', "_")) }
 }
 
-fn replace(file: &Path, text: &[u8]) -> Result<()> {
+/// Nobody ever sees half of the new text. An empty file is removed.
+pub fn replace(file: &Path, text: &[u8]) -> Result<()> {
     let old = fs::metadata(file).ok();
     let mine = old.as_ref().is_none_or(|m| m.uid() == rustix::process::getuid().as_raw());
     if !mine {
