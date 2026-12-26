@@ -2,6 +2,7 @@
 //!
 //! It only translates. Everything that decides something lives in the other crates, which have no unsafe code.
 #![deny(unsafe_op_in_unsafe_fn)]
+mod wheel;
 mod animate;
 mod screen;
 mod night;

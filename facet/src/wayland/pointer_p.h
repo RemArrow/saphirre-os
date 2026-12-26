@@ -8,6 +8,7 @@
 #pragma once
 
 #include "pointer.h"
+#include "facet/wheel.h"
 
 #include <QList>
 #include <QPointF>
@@ -26,34 +27,6 @@ class RelativePointerV1Interface;
 
 class PointerInterfacePrivate : public QtWaylandServer::wl_pointer
 {
-    struct AxisAccumulator
-    {
-        struct Axis
-        {
-            bool shouldReset(int newDirection, std::chrono::milliseconds newTimestamp) const;
-
-            void reset()
-            {
-                axis120 = 0;
-                axis = 0;
-            }
-
-            qint32 axis120 = 0;
-            qreal axis = 0;
-            int direction = 0;
-            std::chrono::milliseconds timestamp = std::chrono::milliseconds::zero();
-        };
-
-        Axis &axis(Qt::Orientation orientation)
-        {
-            const int index = orientation == Qt::Orientation::Horizontal ? 0 : 1;
-            return m_axis[index];
-        }
-
-    private:
-        Axis m_axis[2];
-    };
-
 public:
     static PointerInterfacePrivate *get(PointerInterface *pointer);
 
@@ -73,7 +46,7 @@ public:
     std::unique_ptr<PointerPinchGestureV1Interface> pinchGesturesV1;
     std::unique_ptr<PointerHoldGestureV1Interface> holdGesturesV1;
     QPointF lastPosition;
-    AxisAccumulator axisAccumulator;
+    Facet::Wheel wheels[2]{};
 
     void sendLeave(quint32 serial);
     void sendEnter(const QPointF &parentSurfacePosition, quint32 serial);

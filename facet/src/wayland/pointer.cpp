@@ -137,16 +137,6 @@ void PointerInterfacePrivate::sendFrame()
     }
 }
 
-bool PointerInterfacePrivate::AxisAccumulator::Axis::shouldReset(int newDirection, std::chrono::milliseconds newTimestamp) const
-{
-    if (newTimestamp.count() - timestamp.count() >= 1000) {
-        return true;
-    }
-
-    // Reset the accumulator if the delta has opposite sign.
-    return direction && ((direction < 0) != (newDirection < 0));
-}
-
 PointerInterface::PointerInterface(SeatInterface *seat)
     : d(new PointerInterfacePrivate(this, seat))
 {
@@ -248,35 +238,10 @@ void PointerInterface::sendButton(quint32 button, PointerButtonState state, Clie
 
 static void updateAccumulators(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerInterfacePrivate *d, qint32 &valueAxisLowRes, qint32 &valueDiscrete)
 {
-    const int newDirection = deltaV120 > 0 ? 1 : -1;
-    auto &accum = d->axisAccumulator.axis(orientation);
-
-    if (accum.shouldReset(newDirection, d->seat->timestamp())) {
-        accum.reset();
-    }
-
-    accum.timestamp = d->seat->timestamp();
-    accum.direction = newDirection;
-
-    accum.axis += delta;
-    accum.axis120 += deltaV120;
-
-    // ±120 is a "wheel click"
-    if (std::abs(accum.axis120) >= 60) {
-        const int steps = accum.axis120 / 120;
-        valueDiscrete += steps;
-        if (steps == 0) {
-            valueDiscrete += accum.direction;
-        }
-
-        accum.axis120 -= valueDiscrete * 120;
-    }
-
-    if (valueDiscrete) {
-        // Accumulate the axis values to send to low-res clients
-        valueAxisLowRes = accum.axis;
-        accum.axis = 0;
-    }
+    auto &wheel = d->wheels[orientation == Qt::Horizontal ? 0 : 1];
+    const auto scroll = Facet::facet_wheel_turn(wheel, delta, deltaV120, d->seat->timestamp().count());
+    valueAxisLowRes = scroll.distance;
+    valueDiscrete = scroll.clicks;
 }
 
 void PointerInterface::sendAxis(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerAxisSource source, bool inverted)

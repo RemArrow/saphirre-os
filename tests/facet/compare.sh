@@ -76,6 +76,12 @@ case $name in
       /^RectF Placement::cascadeIfCovering/,/^}/p; /^qreal Workspace::packPosition/,/^}/p'
     sed -n "$functions" "$out/original/placement.cpp" > "$out/placement-old.inc"
     sed -n "$functions" "$ours/placement.cpp" > "$out/placement-new.inc" ;;
+  wheel)
+    git -C "$ROOT" archive "$original:facet/src" wayland/pointer.cpp wayland/pointer_p.h | tar -x -C "$out/original"
+    sed -n '/^    struct AxisAccumulator/,/^    };/p' "$out/original/wayland/pointer_p.h" > "$out/axis.inc"
+    functions='/^bool PointerInterfacePrivate::AxisAccumulator/,/^}/p; /^static void updateAccumulators/,/^}/p'
+    sed -n "$functions" "$out/original/wayland/pointer.cpp" > "$out/wheel-old.inc"
+    sed -n "$functions" "$ours/wayland/pointer.cpp" > "$out/wheel-new.inc" ;;
   animate)
     new="core/rect.cpp core/region.cpp"
     mkdir -p "$out/effect"
