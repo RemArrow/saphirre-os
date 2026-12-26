@@ -33,6 +33,9 @@ pub struct Module {
 impl Module {
     /// Only runs if the settings say so.
     pub const fn strict(self) -> Self { Self { on_demand: false, ..self } }
+
+    /// Only runs once a program needs it.
+    pub const fn waiting(self) -> Self { Self { autoload: false, ..self } }
 }
 
 struct Running {

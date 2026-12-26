@@ -5,6 +5,7 @@
 //! packages/saphirre-services/system.kdeglobals says which.
 mod accent;
 mod buttons;
+mod desktop;
 mod donation;
 mod folders;
 mod fresh;
@@ -15,7 +16,9 @@ mod looks;
 mod media;
 mod memory;
 mod menus;
+mod names;
 mod proxy;
+mod reader;
 mod search;
 mod session;
 mod shares;
@@ -46,7 +49,9 @@ macro_rules! module {
 const MODULES: &[Module] = &[
     module!("appmenu", menus::run, ready).strict(),
     module!("baloosearchmodule", search::run).strict(),
+    module!("desktopnotifier", desktop::run, ready).waiting(),
     module!("donationmessage", donation::run),
+    module!("filenamesearchmodule", names::run).waiting(),
     module!("freespacenotifier", space::run),
     module!("gtkconfig", gtk::run, ready).strict(),
     module!("kded_bolt", thunderbolt::run).strict(),
@@ -57,6 +62,7 @@ const MODULES: &[Module] = &[
     module!("plasma_accentcolor_service", accent::run, ready),
     module!("plasma_session_shortcuts", session::run).strict(),
     module!("remotenotifier", folders::network),
+    module!("screenreader", reader::run, ready),
     module!("smbwatcher", shares::run),
     module!("trashdirnotify", folders::trash),
     module!("wpad_detector", proxy::run),

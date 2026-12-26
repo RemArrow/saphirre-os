@@ -24,6 +24,8 @@ mod questions;
 mod session;
 #[path = "compare/shown.rs"]
 mod shown;
+#[path = "compare/small.rs"]
+mod small;
 #[path = "compare/space.rs"]
 mod space;
 // The compositor from the comparison of the power service

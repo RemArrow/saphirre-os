@@ -11,19 +11,6 @@ use zbus::{Connection, MatchRule, MessageStream};
 
 fn is_search(folder: &str) -> bool { ["baloosearch:", "timeline:", "tags:"].iter().any(|kind| folder.starts_with(kind)) }
 
-/// The address of a file on this computer, written like Qt does it: file managers compare it with their own.
-fn address(path: &str) -> String {
-    let mut out = "file://".to_owned();
-    for c in path.chars() {
-        if c.is_ascii_control() || "\"#%<>?[\\]^`{|}".contains(c) {
-            out += &format!("%{:02X}", c as u32);
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 pub async fn run(bus: Connection) -> Result<()> {
     let mut shown = Shown::new(&bus, is_search).await?;
     let watch = async |interface: &'static str, member: &'static str| -> Result<_> {
@@ -36,9 +23,9 @@ pub async fn run(bus: Connection) -> Result<()> {
         let files = async { changes.next().await.context("the bus is gone").map(Some) };
         let Some(change) = future::or(folders, files).await? else { continue };
         let paths: Vec<String> = change?.body().deserialize().unwrap_or_default();
-        let files: Vec<_> = paths.iter().map(|p| address(p)).collect();
+        let files: Vec<_> = paths.iter().map(|p| format!("file://{}", shown::encoded(p))).collect();
         if !files.is_empty() {
-            shown::changed(&bus, &files.iter().map(|f| &**f).collect::<Vec<_>>()).await?;
+            shown::changed(&bus, &files).await?;
         }
         for folder in shown.folders() {
             shown::look_again(&bus, folder).await?;
@@ -49,12 +36,6 @@ pub async fn run(bus: Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn addresses() {
-        assert_eq!(address("/home/sam/grün & 100%/a b#1?.txt"), "file:///home/sam/grün & 100%25/a b%231%3F.txt");
-        assert_eq!(address("/a\nb[1]"), "file:///a%0Ab%5B1%5D");
-    }
 
     #[test]
     fn searches() {

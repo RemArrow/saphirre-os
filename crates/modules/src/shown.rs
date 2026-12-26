@@ -8,12 +8,25 @@ use std::collections::HashSet;
 use zbus::message::Type;
 use zbus::{Connection, MatchRule, MessageStream, fdo};
 
-const INTERFACE: &str = "org.kde.KDirNotify";
+pub const INTERFACE: &str = "org.kde.KDirNotify";
 
 /// Tells file managers to look at a folder again.
 pub async fn look_again(bus: &Connection, folder: &str) -> zbus::Result<()> { bus.emit_signal(None::<&str>, "/", INTERFACE, "FilesAdded", &folder).await }
 
-pub async fn changed(bus: &Connection, files: &[&str]) -> zbus::Result<()> { bus.emit_signal(None::<&str>, "/", INTERFACE, "FilesChanged", &(files,)).await }
+/// A path inside an address, written like Qt does it: file managers compare it with their own.
+pub fn encoded(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_ascii_control() || "\"#%<>?[\\]^`{|}".contains(c) {
+            out += &format!("%{:02X}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub async fn changed(bus: &Connection, files: &[impl AsRef<str>]) -> zbus::Result<()> { bus.emit_signal(None::<&str>, "/", INTERFACE, "FilesChanged", &(files.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),)).await }
 
 enum News {
     Opened(String, String),
@@ -76,4 +89,15 @@ impl Shown {
     }
 
     pub fn folders(&self) -> impl DoubleEndedIterator<Item = &str> { self.folders.iter().map(|(f, _)| &**f) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(encoded("/home/sam/grün & 100%/a b#1?.txt"), "/home/sam/grün & 100%25/a b%231%3F.txt");
+        assert_eq!(encoded("/a\nb[1]"), "/a%0Ab%5B1%5D");
+    }
 }
