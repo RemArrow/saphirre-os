@@ -18,6 +18,6 @@ mkdir -p "$tree/.build" "$tree/out"
 echo "$WORK" > "$tree/.build/main"
 # Start from what is already compiled. The files keep their dates, so that only changes are compiled again.
 rm -rf "${tree:?}/facet"; cp -a --reflink=auto "$ROOT/facet" "$tree/facet"
-for d in facet facet-root target-facet; do [[ ! -d "$WORK/$d" ]] || cp -a --reflink=auto "$WORK/$d" "$tree/.build/$d"; done
+for d in facet facet-root target-facet target; do [[ ! -d "$WORK/$d" ]] || cp -a --reflink=auto "$WORK/$d" "$tree/.build/$d"; done
 git -C "$tree" checkout -q -- facet; git -C "$tree" status --short
 echo "$tree"

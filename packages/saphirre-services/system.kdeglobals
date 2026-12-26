@@ -17,6 +17,9 @@ autoload=false
 [Module-oom_notifier]
 autoload=false
 
+[Module-plasma_accentcolor_service]
+autoload=false
+
 [Module-plasma_session_shortcuts]
 autoload=false
 

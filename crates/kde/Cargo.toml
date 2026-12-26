@@ -13,6 +13,7 @@ async-io.workspace = true
 futures-lite.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "system", "time"] }
 serde.workspace = true
+sha1 = "0.10"
 zbus.workspace = true
 
 [features]

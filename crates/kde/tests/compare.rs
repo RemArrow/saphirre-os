@@ -43,9 +43,9 @@ fn file(r: &mut Random) -> Vec<u8> {
     out
 }
 
-fn kde(program: &str, folder: &Path, group: &str, key: &str, more: &[&str]) -> Result<Vec<u8>> {
+fn kde(program: &str, name: &str, folder: &Path, group: &str, key: &str, more: &[&str]) -> Result<Vec<u8>> {
     let mut c = Command::new(program);
-    c.env("XDG_CONFIG_HOME", folder.join("user")).env("XDG_CONFIG_DIRS", folder.join("system")).env("HOME", "/root").args(["--file", "testrc"]);
+    c.env("XDG_CONFIG_HOME", folder.join("user")).env("XDG_CONFIG_DIRS", folder.join("system")).env("HOME", "/root").args(["--file", name]);
     for g in group.split("][") {
         c.args(["--group", g]);
     }
@@ -64,15 +64,19 @@ fn files() -> Result<()> {
                 fs::create_dir_all(folder.join(side))?;
             }
             let (text, system) = (file(&mut r), if r.below(2) == 0 { file(&mut r) } else { Vec::new() });
+            // The file that all programs share has a second one from the system.
+            let (name, more) = if round % 3 == 0 { ("kdeglobals", file(&mut r)) } else { ("testrc", Vec::new()) };
             for (side, text) in [("user", &text), ("ours", &text), ("system", &system)] {
-                fs::write(folder.join(side).join("testrc"), text)?;
+                fs::write(folder.join(side).join(name), text)?;
             }
-            let ours = || Config::at("testrc", folder.join("ours"), vec![folder.join("system")], false);
+            fs::write(folder.join("system/system.kdeglobals"), &more)?;
+            let system = [&*system, b"--- more\n", &*more].concat();
+            let ours = || Config::at(name, folder.join("ours"), vec![folder.join("system")], false);
             let show = |bytes: &[u8]| bytes.escape_ascii().to_string().replace("\\n", "\n");
             let mut config = ours();
             for _ in 0..4 {
                 let (group, key) = (r.one(&GROUPS), r.one(&KEYS));
-                let theirs = kde("kreadconfig6", &folder, group, key, &["--default", "nothing"])?;
+                let theirs = kde("kreadconfig6", name, &folder, group, key, &["--default", "nothing"])?;
                 let theirs = String::from_utf8_lossy(theirs.strip_suffix(b"\n").unwrap_or(&theirs)).into_owned();
                 let mine = config.get(&group.replace("][", &INSIDE.to_string()), key, String::from("nothing"));
                 read.fetch_add(1, Ordering::Relaxed);
@@ -85,19 +89,19 @@ fn files() -> Result<()> {
                 let value = r.one(&["new", " with spaces ", "", "tab\tline\nback\\slash", "Grüße=[x]", "\u{7f}\u{80}", "true"]);
                 let inside = group.replace("][", &INSIDE.to_string());
                 if r.below(3) == 0 {
-                    kde("kwriteconfig6", &folder, group, key, &["--delete", ""])?;
+                    kde("kwriteconfig6", name, &folder, group, key, &["--delete", ""])?;
                     config.delete(&inside, key);
                 } else if r.below(4) == 0 {
                     let path = r.one(&["/root", "/root/$x y", "/rooted", "-c", "/etc/\u{fc}", "$HOME"]);
-                    kde("kwriteconfig6", &folder, group, key, &["--type", "path", "--", path])?;
+                    kde("kwriteconfig6", name, &folder, group, key, &["--type", "path", "--", path])?;
                     config.set_paths(&inside, key, &[path.into()]);
                 } else {
-                    kde("kwriteconfig6", &folder, group, key, &[value])?;
+                    kde("kwriteconfig6", name, &folder, group, key, &[value])?;
                     config.set(&inside, key, &String::from(value));
                 }
                 config.save().ok();
                 config = ours();
-                let [theirs, mine] = ["user", "ours"].map(|side| fs::read(folder.join(side).join("testrc")).unwrap_or_default());
+                let [theirs, mine] = ["user", "ours"].map(|side| fs::read(folder.join(side).join(name)).unwrap_or_default());
                 wrote.fetch_add(1, Ordering::Relaxed);
                 let unlocked = |text: &[u8]| String::from_utf8_lossy(text).replace("[$i]", "").replace("[$ie]", "[$e]").replace("[$di]", "[$d]");
                 let same = if system.windows(5).any(|w| w == b"][$i]") { unlocked(&theirs) == unlocked(&mine) } else { theirs == mine };

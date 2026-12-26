@@ -20,6 +20,8 @@ use std::{env, thread};
 /// Separates the names of groups inside groups.
 pub const INSIDE: char = '\x1d';
 const NO_GROUP: &str = "<default>";
+/// What all programs share. The system has two files for that, the second wins.
+const SHARED: [&str; 2] = ["system.kdeglobals", "kdeglobals"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Entry {
@@ -156,7 +158,7 @@ impl Config {
             name: name.into(),
             file: user.join(name),
             system,
-            globals,
+            globals: globals && name != SHARED[1],
             defaults: Map::default(),
             global: Map::default(),
             now: Map::default(),
@@ -172,18 +174,20 @@ impl Config {
         self.defaults = Map::default();
         let mut map = Map::default();
         if self.globals {
-            for name in ["kdeglobals", "system.kdeglobals"] {
+            for name in SHARED {
                 self.system.iter().rev().for_each(|d| map.read(&d.join(name)));
             }
             self.defaults = map.clone();
-            map.read(&self.file.with_file_name("kdeglobals"));
+            map.read(&self.file.with_file_name(SHARED[1]));
             self.global = map.clone();
             (map.immutable, self.defaults.immutable) = (false, false);
         }
-        for d in self.system.iter().rev() {
-            let file = d.join(&self.name);
-            self.defaults.read(&file);
-            map.read(&file);
+        let names = if self.name == SHARED[1] { SHARED.to_vec() } else { vec![&*self.name] };
+        for name in names {
+            for file in self.system.iter().rev().map(|d| d.join(name)) {
+                self.defaults.read(&file);
+                map.read(&file);
+            }
         }
         map.read(&self.file);
         self.now = map;
@@ -252,6 +256,11 @@ impl Config {
         let entry = Entry { value, expand, ..Entry::default() };
         map.groups.entry(group.into()).or_default().entries.insert(key.clone(), entry.clone());
         self.changes.insert((group.into(), key), entry);
+    }
+
+    /// Groups and keys that have got another value here, or none, and were not saved yet.
+    pub fn changed(&self) -> Vec<(String, String)> {
+        self.changes.keys().map(|(group, name)| (group.clone(), String::from_utf8_lossy(&name.key).into_owned())).collect()
     }
 
     pub fn save(&mut self) -> Result<()> {

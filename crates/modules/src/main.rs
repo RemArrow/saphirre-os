@@ -3,6 +3,7 @@
 
 //! Small things that the desktop needs in the background. Each file is one module of KDE's kded6, which leaves it to us:
 //! packages/saphirre-services/system.kdeglobals says which.
+mod accent;
 mod donation;
 mod folders;
 mod media;
@@ -42,6 +43,7 @@ fn main() -> Result<()> {
         begin(&bus, "memory", memory::run(bus.clone()));
         begin(&bus, "media", media::run(bus.clone()));
         begin(&bus, "menus", menus::run(bus.clone()));
+        begin(&bus, "accent", accent::run(bus.clone()));
         begin(&bus, "donation", donation::run(bus.clone()));
         begin(&bus, "folders", folders::run(bus.clone()));
         begin(&bus, "session", session::run(bus.clone()));
