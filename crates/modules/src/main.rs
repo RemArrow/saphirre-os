@@ -9,6 +9,7 @@ mod desktop;
 mod donation;
 mod folders;
 mod fresh;
+mod geo;
 mod gtk;
 mod host;
 mod idle;
@@ -59,6 +60,7 @@ const MODULES: &[Module] = &[
     module!("donationmessage", donation::run),
     module!("filenamesearchmodule", names::run).waiting(),
     module!("freespacenotifier", space::run),
+    module!("geotimezoned", geo::run, ready).waiting(),
     module!("gtkconfig", gtk::run, ready).strict(),
     module!("kded_bolt", thunderbolt::run).strict(),
     module!("ktimezoned", zone::run),

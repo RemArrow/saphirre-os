@@ -106,6 +106,7 @@ mod raw {
     unsafe extern "C" {
         pub fn setlocale(category: c_int, name: *const c_char) -> *const c_char;
         pub fn localeconv() -> *const Numbers;
+        pub fn nl_langinfo(item: c_int) -> *const c_char;
     }
 }
 
@@ -121,6 +122,26 @@ pub fn separators() -> (String, String) {
         raw::setlocale(NUMERIC, c"C".as_ptr());
         (if point.is_empty() { ".".into() } else { point }, group)
     }
+}
+
+/// Hours and minutes the way the user's country writes them
+pub fn time(time: jiff::civil::Time) -> String {
+    const TIME: c_int = 2;
+    const MORNING: c_int = 0x2_0026;
+    const EVENING: c_int = 0x2_0027;
+    const FORMAT: c_int = 0x2_002a;
+    // SAFETY: as above
+    let [morning, evening, format] = unsafe {
+        raw::setlocale(TIME, c"".as_ptr());
+        let all = [MORNING, EVENING, FORMAT].map(|item| CStr::from_ptr(raw::nl_langinfo(item)).to_string_lossy().into_owned());
+        raw::setlocale(TIME, c"C".as_ptr());
+        all
+    };
+    let is_half = ["%r", "%I", "%l", "%p"].iter().any(|part| format.contains(part));
+    if !is_half || morning.is_empty() {
+        return format!("{:02}:{:02}", time.hour(), time.minute());
+    }
+    format!("{}:{:02} {}", (time.hour() + 11) % 12 + 1, time.minute(), if time.hour() < 12 { morning } else { evening })
 }
 
 /// A whole number the way the user's country writes it

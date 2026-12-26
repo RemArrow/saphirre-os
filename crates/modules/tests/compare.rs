@@ -8,6 +8,8 @@ mod accent;
 mod donation;
 #[path = "compare/folders.rs"]
 mod folders;
+#[path = "compare/geo.rs"]
+mod geo;
 #[path = "compare/gtk.rs"]
 mod gtk;
 #[path = "compare/host.rs"]
@@ -70,9 +72,8 @@ fn world_with(program: &str, modules: &[&str]) -> Result<World> {
     let mut off = String::new();
     for file in fs::read_dir("/usr/lib/qt6/plugins/kf6/kded")? {
         let name = file?.file_name().to_string_lossy().replace(".so", "");
-        if modules.contains(&&*name) != (program != PROGRAMS[1]) {
-            off += &format!("[Module-{name}]\nautoload=false\n");
-        }
+        let is_on = modules.contains(&&*name) == (program != PROGRAMS[1]);
+        off += &format!("[Module-{name}]\nautoload={is_on}\n");
     }
     // That is what kded6 calls its file.
     world.write("system/kded5rc", &off)?;

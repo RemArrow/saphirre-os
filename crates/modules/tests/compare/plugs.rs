@@ -43,12 +43,11 @@ const ALL: [Device; 7] = [
 fn hash(text: &str) -> u32 {
     const M: u32 = 0x5bd1_e995;
     let mut h = text.len() as u32;
-    let mut words = text.as_bytes().chunks_exact(4);
-    for word in &mut words {
-        let k = u32::from_le_bytes(word.try_into().expect("four")).wrapping_mul(M);
+    let (words, rest) = text.as_bytes().as_chunks::<4>();
+    for word in words {
+        let k = u32::from_le_bytes(*word).wrapping_mul(M);
         h = h.wrapping_mul(M) ^ (k ^ k >> 24).wrapping_mul(M);
     }
-    let rest = words.remainder();
     if !rest.is_empty() {
         h = (h ^ rest.iter().rev().fold(0, |all, b| all << 8 | u32::from(*b))).wrapping_mul(M);
     }
