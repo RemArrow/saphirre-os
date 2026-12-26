@@ -26,6 +26,7 @@ mod shown;
 mod space;
 mod thunderbolt;
 mod tray;
+mod volume;
 mod zone;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -48,6 +49,7 @@ macro_rules! module {
 
 const MODULES: &[Module] = &[
     module!("appmenu", menus::run, ready).strict(),
+    module!("audioshortcutsservice", volume::run, ready),
     module!("baloosearchmodule", search::run).strict(),
     module!("desktopnotifier", desktop::run, ready).waiting(),
     module!("donationmessage", donation::run),

@@ -17,6 +17,7 @@ gio = "0.22"
 jiff.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 saphirre-kde.workspace = true
+serde.workspace = true
 usvg = { version = "0.51", default-features = false, features = ["svgz"] }
 wayland-backend = "0.3"
 wayland-client = "0.31"
@@ -28,5 +29,4 @@ zbus.workspace = true
 bitflags = "2"
 resvg = { version = "0.51", default-features = false }
 saphirre-kde = { workspace = true, features = ["testing"] }
-serde.workspace = true
 wayland-server = "0.31"

@@ -47,6 +47,15 @@ pub async fn pressed(bus: &Connection, program: &str) -> Result<impl Stream<Item
     }))
 }
 
+/// Actions of a program whose keys nobody presses any more.
+pub async fn released(bus: &Connection, program: &str) -> Result<impl Stream<Item = String> + use<>> {
+    let rule = MatchRule::builder().msg_type(Type::Signal).path(format!("/component/{program}"))?.interface("org.kde.kglobalaccel.Component")?.member("globalShortcutReleased")?.build();
+    Ok(MessageStream::for_match_rule(rule, bus, None).await?.filter_map(|message| {
+        let (_, action, _): (String, String, i64) = message.ok()?.body().deserialize().ok()?;
+        Some(action)
+    }))
+}
+
 /// Every time the window manager starts again and knows nothing any more.
 pub async fn forgotten(bus: &Connection) -> Result<impl Stream<Item = ()> + use<>> {
     let changes = DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, PLACE[0])]).await?;

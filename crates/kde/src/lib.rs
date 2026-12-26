@@ -16,6 +16,7 @@ pub mod notify;
 pub mod plural;
 pub mod qt;
 pub mod service;
+pub mod sound;
 pub mod text;
 #[cfg(feature = "testing")]
 pub mod testing;

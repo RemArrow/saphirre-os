@@ -26,6 +26,8 @@ mod session;
 mod shown;
 #[path = "compare/small.rs"]
 mod small;
+#[path = "compare/sound.rs"]
+mod sound;
 #[path = "compare/space.rs"]
 mod space;
 // The compositor from the comparison of the power service
