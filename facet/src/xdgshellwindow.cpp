@@ -17,6 +17,7 @@
 #endif
 #include "core/pixelgrid.h"
 #include "decorations/decorationbridge.h"
+#include "facet/maximize.h"
 #include "input.h"
 #include "killprompt.h"
 #include "placement.h"
@@ -1779,16 +1780,7 @@ void XdgToplevelWindow::maximize(MaximizeMode mode, const RectF &restore)
         setGeometryRestore(restore);
     } else {
         if (requestedQuickTileMode() == QuickTileMode(QuickTileFlag::None)) {
-            RectF savedGeometry = geometryRestore();
-            if (!(oldMode & MaximizeVertical)) {
-                savedGeometry.setTop(oldGeometry.top());
-                savedGeometry.setBottom(oldGeometry.bottom());
-            }
-            if (!(oldMode & MaximizeHorizontal)) {
-                savedGeometry.setLeft(oldGeometry.left());
-                savedGeometry.setRight(oldGeometry.right());
-            }
-            setGeometryRestore(savedGeometry);
+            setGeometryRestore(Facet::facet_maximize_mix(geometryRestore(), oldGeometry, ~oldMode));
         }
     }
 
@@ -1796,45 +1788,9 @@ void XdgToplevelWindow::maximize(MaximizeMode mode, const RectF &restore)
         exitQuickTileMode();
     }
 
-    RectF geometry = oldGeometry;
-
-    if (m_requestedMaximizeMode & MaximizeHorizontal) {
-        // Stretch the window vertically to fit the size of the maximize area.
-        geometry.setLeft(clientArea.left());
-        geometry.setRight(clientArea.right());
-    } else if (oldMode & MaximizeHorizontal) {
-        if (geometryRestore().isValid()) {
-            // The window is no longer maximized horizontally and the saved geometry is valid.
-            geometry.setWidth(std::max(geometryRestore().width(), minSize().width()));
-            geometry.moveHorizontalCenter(geometryRestore().horizontalCenter());
-        } else {
-            // The window is no longer maximized horizontally and the saved geometry is
-            // invalid. This would happen if the window had been mapped in the maximized state.
-            // We ask the client to resize the window horizontally to its preferred size.
-            geometry.setX(clientArea.x());
-            geometry.setWidth(0);
-        }
-    }
-
-    if (m_requestedMaximizeMode & MaximizeVertical) {
-        // Stretch the window horizontally to fit the size of the maximize area.
-        geometry.setTop(clientArea.top());
-        geometry.setBottom(clientArea.bottom());
-    } else if (oldMode & MaximizeVertical) {
-        if (geometryRestore().isValid()) {
-            // The window is no longer maximized vertically and the saved geometry is valid.
-            geometry.setHeight(std::max(geometryRestore().height(), minSize().height()));
-            geometry.moveVerticalCenter(geometryRestore().verticalCenter());
-        } else {
-            // The window is no longer maximized vertically and the saved geometry is
-            // invalid. This would happen if the window had been mapped in the maximized state.
-            // We ask the client to resize the window vertically to its preferred size.
-            geometry.setY(clientArea.y());
-            geometry.setHeight(0);
-        }
-    }
-
-    moveResize(geometry);
+    // If nobody knows where the window was, because it was mapped in the maximized state, we ask the client to resize it
+    // to its preferred size.
+    moveResize(Facet::facet_maximize_wayland(oldGeometry, clientArea, geometryRestore(), minSize(), oldMode, m_requestedMaximizeMode));
     markAsPlaced();
 
     doSetMaximized();

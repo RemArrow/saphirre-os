@@ -33,6 +33,9 @@ fn write(from: Option<Point>, place: &mut Point) -> bool {
 extern "C" fn facet_drag_pull(window: &Rect<f64>, offset: &Point, pointer: &Point, gravity: Gravity) -> Rect<f64> { drag::pull(window, *offset, *pointer, gravity) }
 
 #[unsafe(no_mangle)]
+extern "C" fn facet_drag_hang(window: &Rect<f64>, offset: &Point, pointer: &Point) -> Rect<f64> { drag::hang(window, *offset, *pointer) }
+
+#[unsafe(no_mangle)]
 extern "C" fn facet_drag_set_size(window: &Rect<f64>, size: &Size, gravity: Gravity) -> Rect<f64> { drag::set_size(window, *size, gravity) }
 
 #[unsafe(no_mangle)]

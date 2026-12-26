@@ -82,6 +82,18 @@ extern "C" fn facet_tile_fill(gap: &Rect, direction: i32, before: bool, both: bo
 extern "C" fn facet_quick_for_mode(mode: i32) -> i32 { quick::for_mode(mode) }
 
 #[unsafe(no_mangle)]
+extern "C" fn facet_quick_sane(mode: i32) -> i32 { quick::sane(mode) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_quick_combined(pressed: i32, old: i32) -> i32 { quick::combined(pressed, old) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_quick_mirrored(mode: i32, sideways: bool, vertical: bool) -> i32 { quick::mirrored(mode, sideways, vertical) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_quick_edge(mode: i32) -> i32 { quick::edge(mode) }
+
+#[unsafe(no_mangle)]
 extern "C" fn facet_quick_for_border(border: i32) -> i32 { quick::for_border(border) }
 
 #[unsafe(no_mangle)]

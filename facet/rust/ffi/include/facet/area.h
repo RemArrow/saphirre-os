@@ -25,6 +25,7 @@ RectF facet_area_keep_inside(const RectF &window, const RectF &area);
 RectF facet_area_partly_visible(const RectF &area, double width, double height);
 RectF facet_area_keep_reachable(const RectF &window, const RectF &screen);
 RectF facet_area_carry_over(const RectF &window, const RectF &oldArea, const RectF &newArea);
+RectF facet_area_above_keyboard(const RectF &window, const RectF &keyboard, const RectF &area);
 void facet_pointer_confine(double &x, double &y, const RectF &screen);
 bool facet_pointer_near_corner(double x, double y, const RectF &screen, double distance);
 void facet_barrier_release(Barrier &barrier);

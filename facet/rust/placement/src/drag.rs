@@ -18,14 +18,14 @@ pub struct Size {
 }
 
 /// Like `std::min` and `std::max`, which don't mind if a window has no sensible size for a moment.
-fn min(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
-fn max(a: f64, b: f64) -> f64 { if a < b { b } else { a } }
-fn between(value: f64, low: f64, high: f64) -> f64 { if value < low { low } else if high < value { high } else { value } }
+pub(crate) fn min(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+pub(crate) fn max(a: f64, b: f64) -> f64 { if a < b { b } else { a } }
+pub(crate) fn between(value: f64, low: f64, high: f64) -> f64 { if value < low { low } else if high < value { high } else { value } }
 
 /// As exact as Qt's comparison of numbers.
 fn about_equal(a: f64, b: f64) -> bool { (a - b).abs() * 1e12 <= min(a.abs(), b.abs()) }
 
-fn size(rect: &Rect<f64>) -> Size { Size { width: rect.right - rect.left, height: rect.bottom - rect.top } }
+pub(crate) fn size(rect: &Rect<f64>) -> Size { Size { width: rect.right - rect.left, height: rect.bottom - rect.top } }
 
 /// Moves the edges that someone pulls. `offset` is where in the window the pointer was at the start, from 0 to 1.
 pub fn pull(window: &Rect<f64>, offset: Point, pointer: Point, gravity: Gravity) -> Rect<f64> {
@@ -43,6 +43,14 @@ pub fn pull(window: &Rect<f64>, offset: Point, pointer: Point, gravity: Gravity)
         None => {}
     }
     pulled
+}
+
+/// Moves a window so that the pointer is at `offset` in it, from 0 to 1.
+pub fn hang(window: &Rect<f64>, offset: Point, pointer: Point) -> Rect<f64> {
+    let Size { width, height } = size(window);
+    let to = Point { x: pointer.x - offset.x * width, y: pointer.y - offset.y * height };
+    // One corner exactly there, and the other one goes along.
+    Rect { left: to.x, top: to.y, right: window.right + (to.x - window.left), bottom: window.bottom + (to.y - window.top) }
 }
 
 /// Gives a window this size by moving the edges that someone pulls.
@@ -232,8 +240,8 @@ pub fn grip(at: Point, window: Size) -> Gravity {
 }
 
 /// The directions in which a window is maximized, as in `KWin::MaximizeMode`.
-const VERTICAL: u8 = 1;
-const HORIZONTAL: u8 = 2;
+pub(crate) const VERTICAL: u8 = 1;
+pub(crate) const HORIZONTAL: u8 = 2;
 
 /// What happens to a window that someone pulls while something else holds it in place.
 #[repr(u8)]

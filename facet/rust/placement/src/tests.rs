@@ -165,7 +165,7 @@ fn constraints_that_go_round_in_circles() {
 
 mod drag {
     use crate::Gravity;
-    use crate::drag::{Edges, Field, Hold, Size, Target, grip, move_corner, move_step, pull, resize_step, set_size, target};
+    use crate::drag::{Edges, Field, Hold, Size, Target, grip, hang, move_corner, move_step, pull, resize_step, set_size, target};
     use facet_geometry::{Point, Rect};
 
     const SCREEN: Rect<f64> = Rect { left: 0.0, top: 0.0, right: 1000.0, bottom: 800.0 };
@@ -175,6 +175,12 @@ mod drag {
     fn at(x: f64, y: f64) -> Point { Point { x, y } }
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Rect<f64> { Rect::new(left, top, right, bottom) }
     fn field<'a>(screens: &'a [Rect<f64>], struts: &'a [Rect<f64>]) -> Field<'a> { Field { area: SCREEN, screens, struts, visible: Size { width: 100.0, height: 30.0 } } }
+
+    #[test]
+    fn hanging_on_the_pointer() {
+        let hung = hang(&Rect::new(0.0, 0.0, 400.0, 300.0), Point { x: 0.25, y: 0.1 }, Point { x: 500.0, y: 20.0 });
+        assert_eq!(hung, Rect::new(400.0, -10.0, 800.0, 290.0));
+    }
 
     #[test]
     fn only_the_pulled_edges_move() {

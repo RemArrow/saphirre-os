@@ -7,10 +7,12 @@
 
 //! Decides where windows go: new ones, those that are sent to the next edge from the keyboard, those that come close to
 //! something while they are moved or resized, or leave the screen, those that end up off the screen, and which one is above the other. Also how
-//! hard it is to get the pointer from one screen to the next.
+//! hard it is to get the pointer from one screen to the next, how big a window may be, and what maximizing makes of it.
 #![forbid(unsafe_code)]
 pub mod area;
 pub mod drag;
+pub mod limits;
+pub mod maximize;
 mod snap;
 mod stack;
 #[cfg(test)]

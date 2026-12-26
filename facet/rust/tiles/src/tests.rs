@@ -109,3 +109,26 @@ fn a_smallest_size_above_one_half_is_survived() {
     assert_eq!(quick::limit(0.5, Size { width: 0.6, height: 0.1 }, true), 0.4);
     assert_eq!(quick::limit(0.05, SMALLEST, true), 0.15);
 }
+
+#[test]
+fn shortcuts_combine_with_the_tile_from_before() {
+    let [left, right, top, bottom] = [1, 2, 4, 8];
+    assert_eq!(quick::combined(left, right), left);
+    assert_eq!(quick::combined(left, top), left | top);
+    assert_eq!(quick::combined(left, left), left);
+    assert_eq!(quick::combined(right, left | top), top);
+    assert_eq!(quick::combined(top, right | top), right | top);
+    assert_eq!(quick::combined(right | bottom, left), right | bottom);
+    // Out of a maximized window, or a tile of the user's own.
+    assert_eq!([quick::combined(top, 0), quick::combined(top, 16)], [top, 16 | top]);
+    assert_eq!([quick::sane(left | right | top), quick::sane(15), quick::sane(16)], [top, 0, 16]);
+}
+
+#[test]
+fn the_next_screen_starts_at_its_other_side() {
+    assert_eq!(quick::mirrored(1, true, false), 2);
+    assert_eq!(quick::mirrored(2 | 4, true, false), 1 | 4);
+    assert_eq!(quick::mirrored(2 | 4, true, true), 1 | 8);
+    assert_eq!(quick::mirrored(2 | 4, false, false), 2 | 4);
+    assert_eq!([1, 2, 4, 8, 6, 9, 16].map(quick::edge), [2, 4, 1, 8, 1, 8, 0]);
+}

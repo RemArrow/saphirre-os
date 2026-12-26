@@ -75,6 +75,13 @@ bool facet_tile_fill(const RectF &gap, int direction, bool before, bool both, Re
 
 // The eight quick tiles by number, in the order they are made. The mode is a QuickTileMode.
 int facet_quick_for_mode(int mode);
+// Without sides that contradict each other, and what a shortcut makes of the mode before.
+int facet_quick_sane(int mode);
+int facet_quick_combined(int pressed, int old);
+// On the next screen in one direction or in both.
+int facet_quick_mirrored(int mode, bool sideways, bool vertical);
+// The edge at the side of a mode, or 0.
+int facet_quick_edge(int mode);
 int facet_quick_for_border(int border);
 int facet_quick_initial(int index, RectF &rect);
 double facet_quick_limit(double split, const QSizeF &minimum, bool horizontal);

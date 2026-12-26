@@ -21,6 +21,8 @@ mod gestures;
 mod gpu;
 mod keys;
 mod lamp;
+mod limits;
+mod maximize;
 mod motion;
 mod placement;
 mod pipeline;

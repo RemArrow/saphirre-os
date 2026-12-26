@@ -55,6 +55,8 @@ struct ResizeStep
 
 extern "C" {
 RectF facet_drag_pull(const RectF &window, const QPointF &offset, const QPointF &pointer, Gravity::Kind gravity);
+// Moves a window so that the pointer is at this place in it, from 0 to 1.
+RectF facet_drag_hang(const RectF &window, const QPointF &offset, const QPointF &pointer);
 RectF facet_drag_set_size(const RectF &window, const QSizeF &size, Gravity::Kind gravity);
 RectF facet_drag_move_corner(const RectF &window, const QPointF &to, Gravity::Kind gravity);
 // Both say whether there is a place, and write it.

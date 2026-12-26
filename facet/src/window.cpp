@@ -23,6 +23,9 @@
 #include "decorations/decorationpalette.h"
 #include "facet/area.h"
 #include "facet/drag.h"
+#include "facet/limits.h"
+#include "facet/maximize.h"
+#include "facet/tiles.h"
 #include "focuschain.h"
 #include "input.h"
 #include "outline.h"
@@ -1294,9 +1297,7 @@ RectF Window::nextInteractiveMoveGeometry(const RectF &rect) const
         return rect;
     }
 
-    RectF nextMoveResizeGeom = rect;
-    nextMoveResizeGeom.moveTopLeft(QPointF(interactiveMoveResizeAnchor().x() - interactiveMoveOffset().x() * rect.width(),
-                                           interactiveMoveResizeAnchor().y() - interactiveMoveOffset().y() * rect.height()));
+    RectF nextMoveResizeGeom = Facet::facet_drag_hang(rect, interactiveMoveOffset(), interactiveMoveResizeAnchor());
     nextMoveResizeGeom.moveTopLeft(workspace()->adjustWindowPosition(this, nextMoveResizeGeom.topLeft(), isUnrestrictedInteractiveMoveResize()));
 
     if (!isUnrestrictedInteractiveMoveResize()) {
@@ -2574,11 +2575,8 @@ void Window::setVirtualKeyboardGeometry(const RectF &geo)
     }
 
     const RectF availableArea = workspace()->clientArea(MaximizeArea, this);
-    RectF newWindowGeometry = (requestedMaximizeMode() & MaximizeHorizontal) ? availableArea : m_keyboardGeometryRestore;
-    newWindowGeometry.setHeight(std::min(newWindowGeometry.height(), geo.top() - availableArea.top()));
-    newWindowGeometry.moveTop(std::max(geo.top() - newWindowGeometry.height(), availableArea.top()));
-    newWindowGeometry = newWindowGeometry.intersected(availableArea);
-    moveResize(newWindowGeometry);
+    const RectF newWindowGeometry = (requestedMaximizeMode() & MaximizeHorizontal) ? availableArea : m_keyboardGeometryRestore;
+    moveResize(Facet::facet_area_above_keyboard(newWindowGeometry, geo, availableArea));
 }
 
 RectF Window::keyboardGeometryRestore() const
@@ -3132,14 +3130,7 @@ void Window::updateElectricGeometryRestore()
 {
     m_electricGeometryRestore = geometryRestore();
     if (m_interactiveMoveResize.initialQuickTileMode == QuickTileMode(QuickTileFlag::None)) {
-        if (!(requestedMaximizeMode() & MaximizeHorizontal)) {
-            m_electricGeometryRestore.setLeft(m_frameGeometry.left());
-            m_electricGeometryRestore.setRight(m_frameGeometry.right());
-        }
-        if (!(requestedMaximizeMode() & MaximizeVertical)) {
-            m_electricGeometryRestore.setTop(m_frameGeometry.top());
-            m_electricGeometryRestore.setBottom(m_frameGeometry.bottom());
-        }
+        m_electricGeometryRestore = Facet::facet_maximize_mix(geometryRestore(), m_frameGeometry, ~requestedMaximizeMode());
     }
 }
 
@@ -3157,56 +3148,6 @@ RectF Window::quickTileGeometryRestore() const
     }
 }
 
-static QuickTileMode combineQuickTileMode(QuickTileMode mode, QuickTileMode other)
-{
-    const bool isHorizontal = (other & (QuickTileFlag::Left | QuickTileFlag::Right)) == QuickTileFlag::None;
-    const bool isVertical = (other & (QuickTileFlag::Top | QuickTileFlag::Bottom)) == QuickTileFlag::None;
-    if (isHorizontal != isVertical) {
-        if (mode == QuickTileFlag::Left) {
-            return (other & ~QuickTileFlag::Right) | QuickTileFlag::Left;
-        } else if (mode == QuickTileFlag::Right) {
-            return (other & ~QuickTileFlag::Left) | QuickTileFlag::Right;
-        } else if (mode == QuickTileFlag::Top) {
-            return (other & ~QuickTileFlag::Bottom) | QuickTileFlag::Top;
-        } else if (mode == QuickTileFlag::Bottom) {
-            return (other & ~QuickTileFlag::Top) | QuickTileFlag::Bottom;
-        }
-    }
-
-    QuickTileMode combined = other;
-
-    if (mode & QuickTileFlag::Left) {
-        if (other & QuickTileFlag::Right) {
-            combined &= ~QuickTileFlag::Right;
-        } else {
-            combined |= QuickTileFlag::Left;
-        }
-    }
-    if (mode & QuickTileFlag::Right) {
-        if (other & QuickTileFlag::Left) {
-            combined &= ~QuickTileFlag::Left;
-        } else {
-            combined |= QuickTileFlag::Right;
-        }
-    }
-    if (mode & QuickTileFlag::Top) {
-        if (other & QuickTileFlag::Bottom) {
-            combined &= ~QuickTileFlag::Bottom;
-        } else {
-            combined |= QuickTileFlag::Top;
-        }
-    }
-    if (mode & QuickTileFlag::Bottom) {
-        if (other & QuickTileFlag::Top) {
-            combined &= ~QuickTileFlag::Top;
-        } else {
-            combined |= QuickTileFlag::Bottom;
-        }
-    }
-
-    return combined;
-}
-
 void Window::handleQuickTileShortcut(QuickTileMode mode)
 {
     QPointF tileAtPoint = moveResizeGeometry().center();
@@ -3217,51 +3158,20 @@ void Window::handleQuickTileShortcut(QuickTileMode mode)
             // Store geometry first, so we can go out of this tile later.
             setGeometryRestore(quickTileGeometryRestore());
         } else {
-            // If the window is asked to be tiled in a screen corner, don't combine the new mode with the old one.
-            QuickTileMode combined;
-            switch (mode) {
-            case QuickTileMode(QuickTileFlag::Left):
-            case QuickTileMode(QuickTileFlag::Top):
-            case QuickTileMode(QuickTileFlag::Right):
-            case QuickTileMode(QuickTileFlag::Bottom):
-                combined = combineQuickTileMode(mode, oldMode);
-                break;
-            default:
-                combined = mode;
-            }
+            QuickTileMode combined = QuickTileMode::fromInt(Facet::facet_quick_combined(mode, oldMode));
 
             // If trying to tile to the side that the window is already tiled to, move the window to the next
             // screen in that direction if it exists and swap the tile side.
             if (combined == oldMode) {
-                LogicalOutput *currentOutput = moveResizeOutput();
-                LogicalOutput *nextOutput = currentOutput;
-                LogicalOutput *candidateOutput = currentOutput;
-                if ((mode & QuickTileFlag::Horizontal) == QuickTileMode(QuickTileFlag::Left)) {
-                    candidateOutput = workspace()->findOutput(nextOutput, Workspace::DirectionWest);
-                } else if ((mode & QuickTileFlag::Horizontal) == QuickTileMode(QuickTileFlag::Right)) {
-                    candidateOutput = workspace()->findOutput(nextOutput, Workspace::DirectionEast);
-                }
-                bool shiftHorizontal = candidateOutput != nextOutput;
-                nextOutput = candidateOutput;
-                if ((mode & QuickTileFlag::Vertical) == QuickTileMode(QuickTileFlag::Top)) {
-                    candidateOutput = workspace()->findOutput(nextOutput, Workspace::DirectionNorth);
-                } else if ((mode & QuickTileFlag::Vertical) == QuickTileMode(QuickTileFlag::Bottom)) {
-                    candidateOutput = workspace()->findOutput(nextOutput, Workspace::DirectionSouth);
-                }
-                bool shiftVertical = candidateOutput != nextOutput;
-                nextOutput = candidateOutput;
-
-                if (nextOutput != currentOutput) {
-                    // Move to other screen
-                    tileAtPoint = nextOutput->geometry().center();
-
-                    // Swap sides
-                    if (shiftHorizontal) {
-                        combined = (~combined & QuickTileFlag::Horizontal) | (combined & QuickTileFlag::Vertical);
-                    }
-                    if (shiftVertical) {
-                        combined = (~combined & QuickTileFlag::Vertical) | (combined & QuickTileFlag::Horizontal);
-                    }
+                const auto step = [way = QuickTileMode::fromInt(Facet::facet_quick_sane(mode))](LogicalOutput *from, QuickTileFlag side, Workspace::Direction direction) {
+                    return way & side ? workspace()->findOutput(from, direction) : from;
+                };
+                LogicalOutput *const current = moveResizeOutput();
+                LogicalOutput *const beside = step(step(current, QuickTileFlag::Left, Workspace::DirectionWest), QuickTileFlag::Right, Workspace::DirectionEast);
+                LogicalOutput *const next = step(step(beside, QuickTileFlag::Top, Workspace::DirectionNorth), QuickTileFlag::Bottom, Workspace::DirectionSouth);
+                if (next != current) {
+                    tileAtPoint = next->geometry().center();
+                    combined = QuickTileMode::fromInt(Facet::facet_quick_mirrored(combined, beside != current, next != beside));
                 }
             }
 
@@ -3290,18 +3200,9 @@ void Window::handleCustomQuickTileShortcut(QuickTileMode mode)
         return;
     }
     // Get the next tile that is not a layout tile from the edge
-    Qt::Edge edge;
-    if (mode & QuickTileFlag::Left) {
-        edge = Qt::LeftEdge;
-    }
-    if (mode & QuickTileFlag::Right) {
-        edge = Qt::RightEdge;
-    }
-    if (mode & QuickTileFlag::Top) {
-        edge = Qt::TopEdge;
-    }
-    if (mode & QuickTileFlag::Bottom) {
-        edge = Qt::BottomEdge;
+    const auto edge = Qt::Edge(Facet::facet_quick_edge(mode));
+    if (!edge) {
+        return;
     }
     CustomTile *next = customTile->nextNonLayoutTileAt(edge);
     if (next) {
@@ -3318,13 +3219,7 @@ void Window::setQuickTileMode(QuickTileMode mode, const QPointF &tileAtPoint)
 {
     workspace()->updateFocusMousePosition(Cursors::self()->mouse()->pos()); // may cause leave event
 
-    // sanitize the mode, ie. simplify "invalid" combinations
-    if ((mode & QuickTileFlag::Horizontal) == QuickTileMode(QuickTileFlag::Horizontal)) {
-        mode &= ~QuickTileMode(QuickTileFlag::Horizontal);
-    }
-    if ((mode & QuickTileFlag::Vertical) == QuickTileMode(QuickTileFlag::Vertical)) {
-        mode &= ~QuickTileMode(QuickTileFlag::Vertical);
-    }
+    mode = QuickTileMode::fromInt(Facet::facet_quick_sane(mode));
 
     Tile *tile = nullptr;
     if (mode == QuickTileMode(QuickTileFlag::Custom)) {
@@ -3418,10 +3313,7 @@ void Window::requestTile(Tile *tile)
             geometry = geometryRestore();
         }
         if (isInteractiveMove()) {
-            const QPointF anchor = interactiveMoveResizeAnchor();
-            const QPointF offset = interactiveMoveOffset();
-            geometry.moveTopLeft(QPointF(anchor.x() - geometry.width() * offset.x(),
-                                         anchor.y() - geometry.height() * offset.y()));
+            geometry = Facet::facet_drag_hang(geometry, interactiveMoveOffset(), interactiveMoveResizeAnchor());
         }
         moveResize(geometry);
     }
@@ -3483,16 +3375,7 @@ RectF Window::ensureSpecialStateGeometry(const RectF &geometry)
         return workspace()->clientArea(FullScreenArea, this, geometry.center());
     } else if (requestedMaximizeMode() != MaximizeRestore) {
         const RectF maximizeArea = workspace()->clientArea(MaximizeArea, this, geometry.center());
-        RectF ret = geometry;
-        if (requestedMaximizeMode() & MaximizeHorizontal) {
-            ret.setLeft(maximizeArea.left());
-            ret.setRight(maximizeArea.right());
-        }
-        if (requestedMaximizeMode() & MaximizeVertical) {
-            ret.setTop(maximizeArea.top());
-            ret.setBottom(maximizeArea.bottom());
-        }
-        return keepInArea(ret, maximizeArea, false);
+        return keepInArea(Facet::facet_maximize_mix(geometry, maximizeArea, requestedMaximizeMode()), maximizeArea, false);
     } else if (requestedTile()) {
         return requestedTile()->windowGeometry();
     } else {
@@ -3611,25 +3494,7 @@ void Window::checkOffscreenPosition(RectF *geom, const RectF &screenArea)
  */
 QSizeF Window::constrainClientSize(const QSizeF &size) const
 {
-    qreal width = size.width();
-    qreal height = size.height();
-
-    // When user is resizing the window, the move resize geometry may have negative width or
-    // height. In which case, we need to set negative dimensions to reasonable values.
-    if (width < 1) {
-        width = 1;
-    }
-    if (height < 1) {
-        height = 1;
-    }
-
-    const QSizeF minimumSize = minSize();
-    const QSizeF maximumSize = maxSize();
-
-    width = std::clamp(width, minimumSize.width(), maximumSize.width());
-    height = std::clamp(height, minimumSize.height(), maximumSize.height());
-
-    return QSizeF(width, height);
+    return Facet::facet_limits_allowed(size, minSize(), maxSize());
 }
 
 /**

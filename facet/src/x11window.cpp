@@ -19,6 +19,9 @@
 #include "cursor.h"
 #include "decorations/decoratedwindow.h"
 #include "decorations/decorationbridge.h"
+#include "facet/drag.h"
+#include "facet/limits.h"
+#include "facet/maximize.h"
 #include "facet/policy.h"
 #include "focuschain.h"
 #include "group.h"
@@ -592,14 +595,7 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
             // directions necessary
             const QSizeF ss = workspace()->clientArea(ScreenArea, this, area.center()).size();
             const RectF fsa = workspace()->clientArea(FullArea, this, geom.center());
-            const QSizeF cs = clientSize();
-            int pseudo_max = ((info->state() & NET::MaxVert) ? MaximizeVertical : 0) | ((info->state() & NET::MaxHoriz) ? MaximizeHorizontal : 0);
-            if (width() >= area.width()) {
-                pseudo_max |= MaximizeHorizontal;
-            }
-            if (height() >= area.height()) {
-                pseudo_max |= MaximizeVertical;
-            }
+            const int asked = ((info->state() & NET::MaxVert) ? MaximizeVertical : 0) | ((info->state() & NET::MaxHoriz) ? MaximizeHorizontal : 0);
 
             // heuristics:
             // if decorated client is smaller than the entire screen, the user might want to move it around (multiscreen)
@@ -609,30 +605,14 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
             // i intended a second check on cs < area.size() ("the managed client ("minus border") is smaller
             // than the workspace") but gtk / gimp seems to store it's size including the decoration,
             // thus a former maximized window will become non-maximized
-            bool keepInFsArea = false;
-            if (width() < fsa.width() && (cs.width() > ss.width() + 1)) {
-                pseudo_max &= ~MaximizeHorizontal;
-                keepInFsArea = true;
-            }
-            if (height() < fsa.height() && (cs.height() > ss.height() + 1)) {
-                pseudo_max &= ~MaximizeVertical;
-                keepInFsArea = true;
-            }
+            const auto [pseudo_max, keepInFsArea] = Facet::facet_maximize_oversize(size(), clientSize(), area.size(), ss, fsa.size(), asked);
 
             if (pseudo_max != MaximizeRestore) {
                 maximize((MaximizeMode)pseudo_max);
                 // from now on, care about maxmode, since the maximization call will override mode for fix aspects
                 dontKeepInArea |= (max_mode == MaximizeFull);
-                RectF savedGeometry; // Use placement when unmaximizing ...
-                if (!(max_mode & MaximizeVertical)) {
-                    savedGeometry.setY(y()); // ...but only for horizontal direction
-                    savedGeometry.setHeight(height());
-                }
-                if (!(max_mode & MaximizeHorizontal)) {
-                    savedGeometry.setX(x()); // ...but only for vertical direction
-                    savedGeometry.setWidth(width());
-                }
-                setGeometryRestore(savedGeometry);
+                // Use placement when unmaximizing, but only in the directions in which it is maximized
+                setGeometryRestore(Facet::facet_maximize_mix(RectF(), RectF(pos(), size()), ~max_mode));
             }
             if (keepInFsArea) {
                 moveResize(keepInArea(moveResizeGeometry(), fsa, partial_keep_in_area));
@@ -944,62 +924,11 @@ DecorationMode X11Window::preferredDecorationMode() const
     Q_UNREACHABLE();
 }
 
+// How the client window moves to make space for the frame
 static QPointF gravityReferencePoint(const QMarginsF &margins, xcb_gravity_t gravity)
 {
-    qreal dx = 0;
-    qreal dy = 0;
-
-    // dx, dy specify how the client window moves to make space for the frame.
-    // In general we have to compute the reference point and from that figure
-    // out how much we need to shift the client, however given that we ignore
-    // the border width attribute and the extents of the server-side decoration
-    // are known in advance, we can simplify the math quite a bit and express
-    // the required window gravity adjustment in terms of border sizes.
-    switch (gravity) {
-    case XCB_GRAVITY_NORTH_WEST: // move down right
-    default:
-        dx = Xcb::nativeRound(margins.left());
-        dy = Xcb::nativeRound(margins.top());
-        break;
-    case XCB_GRAVITY_NORTH: // move right
-        dx = 0;
-        dy = Xcb::nativeRound(margins.top());
-        break;
-    case XCB_GRAVITY_NORTH_EAST: // move down left
-        dx = -Xcb::nativeRound(margins.right());
-        dy = Xcb::nativeRound(margins.top());
-        break;
-    case XCB_GRAVITY_WEST: // move right
-        dx = Xcb::nativeRound(margins.left());
-        dy = 0;
-        break;
-    case XCB_GRAVITY_CENTER:
-        dx = Xcb::fromXNative((int(Xcb::toXNative(margins.left())) - int(Xcb::toXNative(margins.right()))) / 2);
-        dy = Xcb::fromXNative((int(Xcb::toXNative(margins.top())) - int(Xcb::toXNative(margins.bottom()))) / 2);
-        break;
-    case XCB_GRAVITY_STATIC: // don't move
-        dx = 0;
-        dy = 0;
-        break;
-    case XCB_GRAVITY_EAST: // move left
-        dx = -Xcb::nativeRound(margins.right());
-        dy = 0;
-        break;
-    case XCB_GRAVITY_SOUTH_WEST: // move up right
-        dx = Xcb::nativeRound(margins.left());
-        dy = -Xcb::nativeRound(margins.bottom());
-        break;
-    case XCB_GRAVITY_SOUTH: // move up
-        dx = 0;
-        dy = -Xcb::nativeRound(margins.bottom());
-        break;
-    case XCB_GRAVITY_SOUTH_EAST: // move up left
-        dx = -Xcb::nativeRound(margins.right());
-        dy = -Xcb::nativeRound(margins.bottom());
-        break;
-    }
-
-    return QPointF(dx, dy);
+    const QMargins native(Xcb::toXNative(margins.left()), Xcb::toXNative(margins.top()), Xcb::toXNative(margins.right()), Xcb::toXNative(margins.bottom()));
+    return Facet::facet_limits_shift(native, gravity, kwinApp()->xwaylandScale());
 }
 
 void X11Window::updateDecoration(bool check_workspace_pos, bool force)
@@ -2890,42 +2819,8 @@ void X11Window::checkActiveModal()
 
 QSizeF X11Window::constrainClientSize(const QSizeF &size) const
 {
-    qreal w = size.width();
-    qreal h = size.height();
-
-    if (w < 1) {
-        w = 1;
-    }
-    if (h < 1) {
-        h = 1;
-    }
-
-    // basesize, minsize, maxsize, paspect and resizeinc have all values defined,
-    // even if they're not set in flags - see getWmNormalHints()
-    QSizeF min_size = minSize();
-    QSizeF max_size = maxSize();
-    if (isDecorated()) {
-        QSizeF decominsize(0, 0);
-        QSizeF border_size(borderLeft() + borderRight(), borderTop() + borderBottom());
-        if (border_size.width() > decominsize.width()) { // just in case
-            decominsize.setWidth(border_size.width());
-        }
-        if (border_size.height() > decominsize.height()) {
-            decominsize.setHeight(border_size.height());
-        }
-        if (decominsize.width() > min_size.width()) {
-            min_size.setWidth(decominsize.width());
-        }
-        if (decominsize.height() > min_size.height()) {
-            min_size.setHeight(decominsize.height());
-        }
-    }
-    w = std::min(max_size.width(), w);
-    h = std::min(max_size.height(), h);
-    w = std::max(min_size.width(), w);
-    h = std::max(min_size.height(), h);
-
-    return QSizeF(w, h);
+    const QSizeF borders(borderLeft() + borderRight(), borderTop() + borderBottom());
+    return Facet::facet_limits_allowed_x11(size, minSize(), maxSize(), isDecorated() ? &borders : nullptr);
 }
 
 xcb_res_query_client_ids_cookie_t X11Window::fetchPid() const
@@ -3108,66 +3003,27 @@ void X11Window::configureRequest(int value_mask, qreal rx, qreal ry, qreal rw, q
     // away from this & against the users explicit wish
     qCDebug(KWIN_CORE) << this << bool(value_mask & configureGeometryMask) << bool(requestedMaximizeMode() & MaximizeVertical) << bool(requestedMaximizeMode() & MaximizeHorizontal);
 
-    // we want to (partially) ignore the request when the window is somehow maximized or quicktiled
-    bool ignore = !m_wantsNoDecoration && (requestedQuickTileMode() != QuickTileMode(QuickTileFlag::None) || requestedMaximizeMode() != MaximizeRestore);
-    // however, the user shall be able to force obedience despite and also disobedience in general
-    ignore = rules()->checkIgnoreGeometry(ignore);
-    if (!ignore) { // either we're not max'd / q'tiled or the user allowed the client to break that - so break it.
+    // The user can force both obedience and disobedience with a rule.
+    const Facet::X11Reasons reasons{m_wantsNoDecoration, requestedQuickTileMode() != QuickTileMode(QuickTileFlag::None), uint8_t(requestedMaximizeMode()),
+                                    rules()->checkIgnoreGeometry(false), rules()->checkIgnoreGeometry(true)};
+    const auto [about, untile] = Facet::facet_wish_permit(reasons, value_mask);
+    if (untile) {
         exitQuickTileMode();
-    } else if (!m_wantsNoDecoration && requestedQuickTileMode() == QuickTileMode(QuickTileFlag::None) && (requestedMaximizeMode() == MaximizeVertical || requestedMaximizeMode() == MaximizeHorizontal)) {
-        // ignoring can be, because either we do, or the user does explicitly not want it.
-        // for partially maximized windows we want to allow configures in the other dimension.
-        // so we've to ask the user again - to know whether we just ignored for the partial maximization.
-        // the problem here is, that the user can explicitly permit configure requests - even for maximized windows!
-        // we cannot distinguish that from passing "false" for partially maximized windows.
-        ignore = rules()->checkIgnoreGeometry(false);
-        if (!ignore) { // the user is not interested, so we fix up dimensions
-            if (requestedMaximizeMode() == MaximizeVertical) {
-                value_mask &= ~(XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_HEIGHT);
-            }
-            if (requestedMaximizeMode() == MaximizeHorizontal) {
-                value_mask &= ~(XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_WIDTH);
-            }
-            if (!(value_mask & configureGeometryMask)) {
-                ignore = true; // the modification turned the request void
-            }
-        }
     }
-
-    if (ignore) {
-        qCDebug(KWIN_CORE) << "DENIED";
-        return; // nothing to (left) to do for use - bugs #158974, #252314, #321491
-    }
-
-    qCDebug(KWIN_CORE) << "PERMITTED" << this << bool(value_mask & configureGeometryMask);
+    qCDebug(KWIN_CORE) << (about & configureGeometryMask ? "PERMITTED" : "DENIED") << this;
 
     if (gravity == 0) { // default (nonsense) value for the argument
         gravity = m_geometryHints.windowGravity();
     }
-    if (value_mask & configurePositionMask) {
-        QPointF new_pos = framePosToClientPos(pos());
-        new_pos -= gravityReferencePoint(frameMargins(), xcb_gravity_t(gravity));
-        if (value_mask & XCB_CONFIG_WINDOW_X) {
-            new_pos.setX(rx);
-        }
-        if (value_mask & XCB_CONFIG_WINDOW_Y) {
-            new_pos.setY(ry);
-        }
-        new_pos += gravityReferencePoint(frameMargins(), xcb_gravity_t(gravity));
-        new_pos = clientPosToFramePos(new_pos);
-
-        qreal nw = clientSize().width();
-        qreal nh = clientSize().height();
-        if (value_mask & XCB_CONFIG_WINDOW_WIDTH) {
-            nw = rw;
-        }
-        if (value_mask & XCB_CONFIG_WINDOW_HEIGHT) {
-            nh = rh;
-        }
-        const QSizeF requestedClientSize = constrainClientSize(QSizeF(nw, nh));
-        QSizeF requestedFrameSize = clientSizeToFrameSize(requestedClientSize);
-        requestedFrameSize = rules()->checkSize(requestedFrameSize);
-        new_pos = rules()->checkPosition(new_pos);
+    if (!(about & configureGeometryMask)) {
+        return; // bugs #158974, #252314, #321491
+    }
+    const Facet::X11Wish wish{about, QPointF(rx, ry), QSizeF(rw, rh)};
+    const QSizeF requestedClientSize = constrainClientSize(Facet::facet_wish_size(wish, clientSize()));
+    const QSizeF requestedFrameSize = rules()->checkSize(clientSizeToFrameSize(requestedClientSize));
+    if (about & configurePositionMask) {
+        const QPointF shift = gravityReferencePoint(frameMargins(), xcb_gravity_t(gravity));
+        const QPointF new_pos = rules()->checkPosition(clientPosToFramePos(Facet::facet_wish_place(wish, framePosToClientPos(pos()), shift)));
 
         LogicalOutput *newOutput = workspace()->outputAt(RectF(new_pos, requestedFrameSize).center());
         if (newOutput != rules()->checkOutput(newOutput)) {
@@ -3181,37 +3037,21 @@ void X11Window::configureRequest(int value_mask, qreal rx, qreal ry, qreal rw, q
         }
 
         moveResize(geometry);
-    }
-
-    if (value_mask & configureSizeMask && !(value_mask & configurePositionMask)) { // pure resize
-        qreal nw = clientSize().width();
-        qreal nh = clientSize().height();
-        if (value_mask & XCB_CONFIG_WINDOW_WIDTH) {
-            nw = rw;
-        }
-        if (value_mask & XCB_CONFIG_WINDOW_HEIGHT) {
-            nh = rh;
-        }
-
-        const QSizeF requestedClientSize = constrainClientSize(QSizeF(nw, nh));
-        const QSizeF requestedFrameSize = rules()->checkSize(clientSizeToFrameSize(requestedClientSize));
-
-        if (requestedFrameSize != size()) { // don't restore if some app sets its own size again
-            RectF geometry = resizeWithChecks(moveResizeGeometry(), requestedFrameSize, xcb_gravity_t(gravity));
-            if (!from_tool && (!isSpecialWindow() || isToolbar()) && !isFullScreen()) {
-                // try to keep the window in its xinerama screen if possible,
-                // if that fails at least keep it visible somewhere
-                RectF area = workspace()->clientArea(MovementArea, this, geometry.center());
-                if (area.contains(clientGeometry())) {
-                    geometry = keepInArea(geometry, area);
-                }
-                area = workspace()->clientArea(WorkArea, this, geometry.center());
-                if (area.contains(clientGeometry())) {
-                    geometry = keepInArea(geometry, area);
-                }
+    } else if (requestedFrameSize != size()) { // pure resize, don't restore if some app sets its own size again
+        RectF geometry = resizeWithChecks(moveResizeGeometry(), requestedFrameSize, xcb_gravity_t(gravity));
+        if (!from_tool && (!isSpecialWindow() || isToolbar()) && !isFullScreen()) {
+            // try to keep the window in its xinerama screen if possible,
+            // if that fails at least keep it visible somewhere
+            RectF area = workspace()->clientArea(MovementArea, this, geometry.center());
+            if (area.contains(clientGeometry())) {
+                geometry = keepInArea(geometry, area);
             }
-            moveResize(geometry);
+            area = workspace()->clientArea(WorkArea, this, geometry.center());
+            if (area.contains(clientGeometry())) {
+                geometry = keepInArea(geometry, area);
+            }
         }
+        moveResize(geometry);
     }
     // No need to send synthetic configure notify event here, either it's sent together
     // with geometry change, or there's no need to send it.
@@ -3220,59 +3060,9 @@ void X11Window::configureRequest(int value_mask, qreal rx, qreal ry, qreal rw, q
 
 RectF X11Window::resizeWithChecks(const RectF &geometry, qreal w, qreal h, xcb_gravity_t gravity) const
 {
-    qreal newx = geometry.x();
-    qreal newy = geometry.y();
-    RectF area = workspace()->clientArea(WorkArea, this, geometry.center());
     // don't allow growing larger than workarea
-    if (w > area.width()) {
-        w = area.width();
-    }
-    if (h > area.height()) {
-        h = area.height();
-    }
-    QSizeF tmp = constrainFrameSize(QSizeF(w, h)); // checks size constraints, including min/max size
-    w = tmp.width();
-    h = tmp.height();
-    if (gravity == 0) {
-        gravity = m_geometryHints.windowGravity();
-    }
-    switch (gravity) {
-    case XCB_GRAVITY_NORTH_WEST: // top left corner doesn't move
-    default:
-        break;
-    case XCB_GRAVITY_NORTH: // middle of top border doesn't move
-        newx = (newx + geometry.width() / 2) - (w / 2);
-        break;
-    case XCB_GRAVITY_NORTH_EAST: // top right corner doesn't move
-        newx = newx + geometry.width() - w;
-        break;
-    case XCB_GRAVITY_WEST: // middle of left border doesn't move
-        newy = (newy + geometry.height() / 2) - (h / 2);
-        break;
-    case XCB_GRAVITY_CENTER: // middle point doesn't move
-        newx = (newx + geometry.width() / 2) - (w / 2);
-        newy = (newy + geometry.height() / 2) - (h / 2);
-        break;
-    case XCB_GRAVITY_STATIC: // top left corner of _client_ window doesn't move
-        // since decoration doesn't change, equal to NorthWestGravity
-        break;
-    case XCB_GRAVITY_EAST: // // middle of right border doesn't move
-        newx = newx + geometry.width() - w;
-        newy = (newy + geometry.height() / 2) - (h / 2);
-        break;
-    case XCB_GRAVITY_SOUTH_WEST: // bottom left corner doesn't move
-        newy = newy + geometry.height() - h;
-        break;
-    case XCB_GRAVITY_SOUTH: // middle of bottom border doesn't move
-        newx = (newx + geometry.width() / 2) - (w / 2);
-        newy = newy + geometry.height() - h;
-        break;
-    case XCB_GRAVITY_SOUTH_EAST: // bottom right corner doesn't move
-        newx = newx + geometry.width() - w;
-        newy = newy + geometry.height() - h;
-        break;
-    }
-    return RectF{newx, newy, w, h};
+    const QSizeF size = Facet::facet_limits_fitting(QSizeF(w, h), workspace()->clientArea(WorkArea, this, geometry.center()));
+    return Facet::facet_limits_resized(geometry, constrainFrameSize(size), gravity ? gravity : m_geometryHints.windowGravity());
 }
 
 // _NET_MOVERESIZE_WINDOW
@@ -3530,9 +3320,11 @@ void X11Window::maximize(MaximizeMode mode, const RectF &restore)
     blockGeometryUpdates(true);
 
     // maximing one way and unmaximizing the other way shouldn't happen,
-    // so restore first and then maximize the other way
-    if ((old_mode == MaximizeVertical && mode == MaximizeHorizontal)
-        || (old_mode == MaximizeHorizontal && mode == MaximizeVertical)) {
+    // so restore first and then maximize the other way. If a rule makes this mode out of restoring as well,
+    // it would call itself for ever, so go there directly.
+    if (((old_mode == MaximizeVertical && mode == MaximizeHorizontal)
+         || (old_mode == MaximizeHorizontal && mode == MaximizeVertical))
+        && rules()->checkMaximize(MaximizeRestore) != mode) {
         maximize(MaximizeRestore); // restore
     }
 
@@ -3540,22 +3332,11 @@ void X11Window::maximize(MaximizeMode mode, const RectF &restore)
     max_mode = mode;
 
     // save sizes for restoring, if maximalizing
-    QSizeF sz = size();
-
     if (!restore.isNull()) {
         setGeometryRestore(restore);
     } else {
         if (requestedQuickTileMode() == QuickTileMode(QuickTileFlag::None)) {
-            RectF savedGeometry = geometryRestore();
-            if (!(old_mode & MaximizeVertical)) {
-                savedGeometry.setTop(y());
-                savedGeometry.setHeight(sz.height());
-            }
-            if (!(old_mode & MaximizeHorizontal)) {
-                savedGeometry.setLeft(x());
-                savedGeometry.setWidth(sz.width());
-            }
-            setGeometryRestore(savedGeometry);
+            setGeometryRestore(Facet::facet_maximize_mix(geometryRestore(), RectF(pos(), size()), ~old_mode));
         }
     }
 
@@ -3583,111 +3364,52 @@ void X11Window::maximize(MaximizeMode mode, const RectF &restore)
         changeMaximizeRecursion = false;
     }
 
-    switch (max_mode) {
-    case MaximizeVertical: {
-        if (old_mode & MaximizeHorizontal) { // actually restoring from MaximizeFull
-            if (geometryRestore().width() == 0) {
-                // needs placement
-                const QSizeF constraintedSize = constrainFrameSize(QSizeF(width() * 2 / 3, clientArea.height()));
-                resize(QSizeF(constraintedSize.width(), clientArea.height()));
-                if (const auto placement = workspace()->placement()->placeSmart(this, clientArea)) {
-                    place(*placement);
-                }
-            } else {
-                moveResize(RectF(QPointF(geometryRestore().x(), clientArea.top()),
-                                 QSize(geometryRestore().width(), clientArea.height())));
-            }
-        } else {
-            moveResize(RectF(x(), clientArea.top(), width(), clientArea.height()));
+    auto [geometry, search] = Facet::facet_maximize_x11(frameGeometry(), moveResizeGeometry(), clientArea, geometryRestore(), old_mode, max_mode);
+    if (search) {
+        QSizeF size = constrainFrameSize(geometry.size());
+        if (max_mode & MaximizeHorizontal) {
+            size.setWidth(geometry.width());
         }
-        exitQuickTileMode();
-        info->setState(NET::MaxVert, NET::Max);
-        break;
+        if (max_mode & MaximizeVertical) {
+            size.setHeight(geometry.height());
+        }
+        resize(size);
+        if (const auto placement = workspace()->placement()->placeSmart(this, clientArea)) {
+            place(*placement);
+        }
     }
-
-    case MaximizeHorizontal: {
-        if (old_mode & MaximizeVertical) { // actually restoring from MaximizeFull
-            if (geometryRestore().height() == 0) {
-                // needs placement
-                const QSizeF constraintedSize = constrainFrameSize(QSizeF(clientArea.width(), height() * 2 / 3));
-                resize(QSizeF(clientArea.width(), constraintedSize.height()));
-                if (const auto placement = workspace()->placement()->placeSmart(this, clientArea)) {
-                    place(*placement);
-                }
-            } else {
-                moveResize(RectF(QPoint(clientArea.left(), geometryRestore().y()),
-                                 QSize(clientArea.width(), geometryRestore().height())));
-            }
-        } else {
-            moveResize(RectF(clientArea.left(), y(), clientArea.width(), height()));
-        }
-        exitQuickTileMode();
-        info->setState(NET::MaxHoriz, NET::Max);
-        break;
-    }
-
-    case MaximizeRestore: {
-        RectF restore = moveResizeGeometry();
-        // when only partially maximized, geom_restore may not have the other dimension remembered
-        if (old_mode & MaximizeVertical) {
-            restore.setTop(geometryRestore().top());
-            restore.setBottom(geometryRestore().bottom());
-        }
-        if (old_mode & MaximizeHorizontal) {
-            restore.setLeft(geometryRestore().left());
-            restore.setRight(geometryRestore().right());
-        }
-        if (!restore.isValid()) {
-            QSize s = QSize(clientArea.width() * 2 / 3, clientArea.height() * 2 / 3);
+    if (max_mode == MaximizeRestore) {
+        if (search) {
+            geometry = moveResizeGeometry();
             if (geometryRestore().width() > 0) {
-                s.setWidth(geometryRestore().width());
+                geometry.moveLeft(geometryRestore().x());
             }
             if (geometryRestore().height() > 0) {
-                s.setHeight(geometryRestore().height());
+                geometry.moveTop(geometryRestore().y());
             }
-            resize(constrainFrameSize(s));
-            if (const auto placement = workspace()->placement()->placeSmart(this, clientArea)) {
-                place(*placement);
-            }
-            restore = moveResizeGeometry();
-            if (geometryRestore().width() > 0) {
-                restore.moveLeft(geometryRestore().x());
-            }
-            if (geometryRestore().height() > 0) {
-                restore.moveTop(geometryRestore().y());
-            }
-            setGeometryRestore(restore); // relevant for mouse pos calculation, bug #298646
+            setGeometryRestore(geometry); // relevant for mouse pos calculation, bug #298646
         }
 
-        restore.setSize(constrainFrameSize(restore.size()));
+        geometry.setSize(constrainFrameSize(geometry.size()));
 
         if (isFullScreen()) {
             if (info->fullscreenMonitors().isSet()) {
-                restore = fullscreenMonitorsArea(info->fullscreenMonitors());
+                geometry = fullscreenMonitorsArea(info->fullscreenMonitors());
             } else {
-                restore = workspace()->clientArea(FullScreenArea, this, moveResizeOutput());
+                geometry = workspace()->clientArea(FullScreenArea, this, moveResizeOutput());
             }
         } else if (isInteractiveMove()) {
-            const QPointF anchor = interactiveMoveResizeAnchor();
-            const QPointF offset = interactiveMoveOffset();
-            restore.moveTopLeft(QPointF(anchor.x() - offset.x() * restore.width(),
-                                        anchor.y() - offset.y() * restore.height()));
+            geometry = Facet::facet_drag_hang(geometry, interactiveMoveOffset(), interactiveMoveResizeAnchor());
         }
-
-        moveResize(restore);
-        info->setState(NET::States(), NET::Max);
-        break;
     }
-
-    case MaximizeFull: {
-        moveResize(clientArea);
+    if (!search || max_mode == MaximizeRestore) {
+        moveResize(geometry);
+    }
+    if (max_mode != MaximizeRestore) {
         exitQuickTileMode();
-        info->setState(NET::Max, NET::Max);
-        break;
     }
-    default:
-        break;
-    }
+    static const NET::States states[]{NET::States(), NET::MaxVert, NET::MaxHoriz, NET::Max}; // by MaximizeMode
+    info->setState(states[max_mode], NET::Max);
 
     markAsPlaced();
 
@@ -3778,20 +3500,11 @@ void X11Window::updateFullscreenMonitors(NETFullscreenMonitors topology)
 Rect X11Window::fullscreenMonitorsArea(NETFullscreenMonitors requestedTopology) const
 {
     Rect total;
-
-    if (auto output = workspace()->xineramaIndexToOutput(requestedTopology.top)) {
-        total = total.united(output->geometry());
+    for (const int index : {requestedTopology.top, requestedTopology.bottom, requestedTopology.left, requestedTopology.right}) {
+        if (auto output = workspace()->xineramaIndexToOutput(index)) {
+            total = total.united(output->geometry());
+        }
     }
-    if (auto output = workspace()->xineramaIndexToOutput(requestedTopology.bottom)) {
-        total = total.united(output->geometry());
-    }
-    if (auto output = workspace()->xineramaIndexToOutput(requestedTopology.left)) {
-        total = total.united(output->geometry());
-    }
-    if (auto output = workspace()->xineramaIndexToOutput(requestedTopology.right)) {
-        total = total.united(output->geometry());
-    }
-
     return total;
 }
 

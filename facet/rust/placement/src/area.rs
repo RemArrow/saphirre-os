@@ -2,20 +2,21 @@
 // SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::drag::{max, min};
 use facet_geometry::{Point, Rect};
 
 /// One dimension of a rectangle. Moving it puts one end exactly where it should be, and the other one goes along.
 /// Moving both by the same distance instead would leave gaps that are too small to see but not 0.
 #[derive(Clone, Copy)]
-struct Span {
-    from: f64,
-    to: f64,
+pub(crate) struct Span {
+    pub(crate) from: f64,
+    pub(crate) to: f64,
 }
 
 impl Span {
-    fn length(self) -> f64 { self.to - self.from }
-    fn center(self) -> f64 { self.from + self.length() / 2.0 }
-    fn starting_at(self, from: f64) -> Span { Span { from, to: self.to + (from - self.from) } }
+    pub(crate) fn length(self) -> f64 { self.to - self.from }
+    pub(crate) fn center(self) -> f64 { self.from + self.length() / 2.0 }
+    pub(crate) fn starting_at(self, from: f64) -> Span { Span { from, to: self.to + (from - self.from) } }
     fn ending_at(self, to: f64) -> Span { Span { from: self.from + (to - self.to), to } }
 
     fn kept_inside(self, area: Span) -> Span {
@@ -40,8 +41,8 @@ impl Span {
     }
 }
 
-fn spans(rect: &Rect<f64>) -> [Span; 2] { [Span { from: rect.left, to: rect.right }, Span { from: rect.top, to: rect.bottom }] }
-fn rect([across, down]: [Span; 2]) -> Rect<f64> { Rect::new(across.from, down.from, across.to, down.to) }
+pub(crate) fn spans(rect: &Rect<f64>) -> [Span; 2] { [Span { from: rect.left, to: rect.right }, Span { from: rect.top, to: rect.bottom }] }
+pub(crate) fn rect([across, down]: [Span; 2]) -> Rect<f64> { Rect::new(across.from, down.from, across.to, down.to) }
 
 /// Moves a window into an area. If it is too large, the top left is what stays visible.
 pub fn keep_inside(window: &Rect<f64>, area: &Rect<f64>) -> Rect<f64> {
@@ -51,8 +52,13 @@ pub fn keep_inside(window: &Rect<f64>, area: &Rect<f64>) -> Rect<f64> {
 
 /// The area that a window of this size may use if it is enough to see 100 pixels of it.
 pub fn partly_visible(area: &Rect<f64>, width: f64, height: f64) -> Rect<f64> {
-    let (x, y) = ((width - 100.0).max(0.0), (height - 100.0).max(0.0));
-    Rect::new(area.left - x, area.top - y, area.right + x, area.bottom + y)
+    // Added up from left to right, as KWin does, so that not even the last digit differs
+    Rect::new(
+        min(area.left - width + 100.0, area.left),
+        min(area.top - height + 100.0, area.top),
+        max(area.right + width - 100.0, area.right),
+        max(area.bottom + height - 100.0, area.bottom),
+    )
 }
 
 /// Brings back a window that is entirely off the screen, by as much as a quarter of the screen. Others stay where they are.
@@ -66,6 +72,13 @@ pub fn keep_reachable(window: &Rect<f64>, screen: &Rect<f64>) -> Rect<f64> {
 pub fn carry_over(window: &Rect<f64>, old: &Rect<f64>, new: &Rect<f64>) -> Rect<f64> {
     let ([x, y], old, new) = (spans(window), spans(old), spans(new));
     rect([x.carried_over(old[0], new[0]), y.carried_over(old[1], new[1])])
+}
+
+/// Where a window goes while the on-screen keyboard is there: right above it, and only as high as there is room.
+pub fn above_keyboard(window: &Rect<f64>, keyboard: &Rect<f64>, area: &Rect<f64>) -> Rect<f64> {
+    let [x, y] = spans(window);
+    let low = Span { from: y.from, to: y.from + min(y.length(), keyboard.top - area.top) };
+    rect([x, low.starting_at(max(keyboard.top - low.length(), area.top))]).intersected(area)
 }
 
 /// The closest place on a screen. The last pixel of a screen starts one before its edge.
@@ -144,6 +157,15 @@ mod tests {
         assert_eq!(center(&there), point(2800.0, 800.0));
         assert_eq!((there.right - there.left, there.bottom - there.top), (200.0, 200.0));
         assert_eq!(center(&carry_over(&SCREEN, &Rect::default(), &SCREEN)), point(500.0, 400.0));
+    }
+
+    #[test]
+    fn making_room_for_the_keyboard() {
+        let keyboard = rect(0.0, 500.0, 1000.0, 300.0);
+        assert_eq!(above_keyboard(&rect(100.0, 550.0, 300.0, 200.0), &keyboard, &SCREEN), rect(100.0, 300.0, 300.0, 200.0));
+        assert_eq!(above_keyboard(&rect(100.0, 100.0, 300.0, 700.0), &keyboard, &SCREEN), rect(100.0, 0.0, 300.0, 500.0));
+        // A keyboard at the top leaves no room at all.
+        assert!(above_keyboard(&rect(100.0, 100.0, 300.0, 700.0), &rect(0.0, 0.0, 1000.0, 300.0), &SCREEN).is_empty());
     }
 
     #[test]

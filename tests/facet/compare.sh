@@ -346,6 +346,24 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       /^void InputPanelV1Window::resetPosition/,/^}/p'
     sed -n "$functions" "$out"/original/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-old.inc"
     sed -n "$functions" "$ours"/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-new.inc" ;;
+  sizes)
+    new=core/rect.cpp
+    for file in window waylandwindow x11window xdgshellwindow; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    sed -n '/^uint32_t toXNative(qreal/,/^QString atomName/{/^QString/!p}' "$ours/utils/xcbutils.cpp" > "$out/sizes-units.inc"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^static QuickTileMode combineQuickTileMode(/,/^}/p
+          /^[A-Za-z]* Window::\(constrain[A-Za-z]*Size\|keepInArea\|moveToArea\|ensureSpecialStateGeometry\|check[A-Za-z]*Position\|setVirtualKeyboardGeometry\|updateElectricGeometryRestore\|quickTileGeometryRestore\)(/,/^}/p
+          /^[A-Za-z]* Window::\(nextInteractiveMoveGeometry\|handle[A-Za-z]*TileShortcut\|setQuickTileMode\|requestTile\|sendToOutput\)(/,/^}/p' "$from/window.cpp"
+        sed -n '/^static QPointF gravityReferencePoint(/,/^}/p; /^static bool changeMaximizeRecursion/p
+          /^\(const \)\?[A-Za-z]* X11Window::\(\(next[FC]\|f\|c\)[a-z]*\(Pos\|Size\)To[A-Za-z]*\|constrainClientSize\|minSize\|maxSize\|getWmNormalHints\|calculateGravitation\)(/,/^}/p
+          /^[A-Za-z]* X11Window::\(configureRequest\|resizeWithChecks\|maximize\|setFullScreen\|updateFullscreenMonitors\|fullscreenMonitorsArea\)(/,/^}/p' "$from/x11window.cpp"
+        # What happens to the size of a new window, out of a long function
+        echo 'void X11Window::firstSize(const RectF &geom, RectF area, bool session, bool partial_keep_in_area, bool dontKeepInArea) {'
+        sed -n '/^    if (!session) { .* has a better handling/,/^    .. Initial desktop placement/p' "$from/x11window.cpp"; echo '}'
+        sed -n '/^RectF WaylandWindow::resizeWithChecks(/,/^}/p; /^static bool changeMaximizeRecursion/p; /^[A-Za-z]* XdgToplevelWindow::\(minSize\|maxSize\|maximize\|setFullScreen\)(/,/^}/p' "$from"/{wayland,xdgshell}window.cpp |
+          sed 's/WaylandWindow::/XdgToplevelWindow::/; s/changeMaximizeRecursion/changeRecursion/'; } > "$out/sizes-$side.inc"
+    done ;;
   areas)
     git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
     sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"

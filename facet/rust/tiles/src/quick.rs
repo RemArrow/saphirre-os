@@ -9,7 +9,45 @@ const LEFT: i32 = 1;
 const RIGHT: i32 = 2;
 const TOP: i32 = 4;
 const BOTTOM: i32 = 8;
+const SIDEWAYS: i32 = LEFT | RIGHT;
+const VERTICAL: i32 = TOP | BOTTOM;
 const MODES: [i32; 8] = [LEFT, RIGHT, TOP, BOTTOM, LEFT | TOP, RIGHT | TOP, LEFT | BOTTOM, RIGHT | BOTTOM];
+
+/// Without the pairs of sides that contradict each other.
+pub fn sane(mode: i32) -> i32 {
+    let mode = if mode & SIDEWAYS == SIDEWAYS { mode & !SIDEWAYS } else { mode };
+    if mode & VERTICAL == VERTICAL { mode & !VERTICAL } else { mode }
+}
+
+/// The tile for a window in the tile `old` after the shortcut for `pressed`. The one for a corner always means that corner.
+pub fn combined(pressed: i32, old: i32) -> i32 {
+    let opposite = match pressed {
+        LEFT | RIGHT => pressed ^ SIDEWAYS,
+        TOP | BOTTOM => pressed ^ VERTICAL,
+        _ => return pressed,
+    };
+    if (old & SIDEWAYS == 0) != (old & VERTICAL == 0) {
+        // From one half of the screen to the other one, or to a quarter.
+        old & !opposite | pressed
+    } else if old & opposite != 0 {
+        old & !opposite
+    } else {
+        old | pressed
+    }
+}
+
+/// The tile on the next screen, when a window goes on in the same direction: it arrives at the side it comes from.
+pub fn mirrored(mode: i32, sideways: bool, vertical: bool) -> i32 {
+    let swap = |mode: i32, along: i32, across: i32| !mode & along | mode & across;
+    let mode = if sideways { swap(mode, SIDEWAYS, VERTICAL) } else { mode };
+    if vertical { swap(mode, VERTICAL, SIDEWAYS) } else { mode }
+}
+
+/// The edge a window crosses to get to the next tile, with the numbers of Qt::Edge. 0 if the mode has no side.
+pub fn edge(mode: i32) -> i32 {
+    // Of several sides, the last one counts.
+    [(BOTTOM, 8), (TOP, 1), (RIGHT, 4), (LEFT, 2)].iter().find(|(side, _)| mode & side != 0).map_or(0, |(_, edge)| *edge)
+}
 
 pub fn for_mode(mode: i32) -> i32 { MODES.iter().position(|&m| m == mode).map_or(-1, |index| index as i32) }
 
