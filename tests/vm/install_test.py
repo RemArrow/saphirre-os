@@ -21,10 +21,24 @@ def say(name, text):
     print(f"[{time.strftime('%H:%M:%S')}] {name}: {text}", flush=True)
 
 
+def wait_for_menu(vm, name="menu"):
+    """Until the boot menu is on the screen. On a busy computer that can take a while, and it only stays for seconds."""
+    end = time.time() + 60
+    while True:
+        picture = Image.open(vm.shot(SHOTS / f"{vm.name}-{name}.png")).convert("RGB")
+        width, height = picture.size
+        corners = picture.getpixel((2, 2)), picture.getpixel((width - 3, height - 3))
+        if all(abs(a - b) < 4 for corner, ours in zip(corners, ((10, 21, 42), (10, 20, 39))) for a, b in zip(corner, ours)):
+            # The picture comes first and the entries on top of it.
+            if sum(picture.crop((0, height // 4, width, height * 3 // 4)).convert("L").histogram()[230:]) > 200:
+                return
+        assert time.time() < end, "the boot menu doesn't come"
+        time.sleep(0.2)
+
+
 def boot_live(vm):
     """Pick 'show messages' in the boot menu, which also turns on the serial console."""
-    time.sleep(6 if hasattr(vm, "vars") else 4)
-    vm.shot(SHOTS / f"{vm.name}-0-menu.png")
+    wait_for_menu(vm, "0-menu")
     vm.key("down"), vm.key("down"), vm.key("ret")
     vm.wait(r"root@saphirre[^\n]*[#$] ?$", 90)
     vm.shell_ready()
@@ -112,7 +126,7 @@ def unlock_disk(vm):
 
 def boot_installed(vm, scenario, menu=()):
     if menu:
-        time.sleep(4 if hasattr(vm, "vars") else 3)
+        wait_for_menu(vm)
         vm.key(*menu[0])
         for k in menu[1:]:
             vm.key(*k)
@@ -248,7 +262,7 @@ def start_windows(args):
     VM.current.run("grep -A2 '^/Windows Boot Manager' /boot/EFI/saphirre/limine.conf; sync")
     VM.current.close()
     vm = VM(**args)
-    time.sleep(4)
+    wait_for_menu(vm)
     for k in ("up", "ret"):  # up from the first entry wraps around to the last
         vm.key(k)
     # The firmware says what it starts.
