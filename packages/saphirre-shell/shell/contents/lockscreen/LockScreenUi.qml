@@ -107,27 +107,6 @@ Item {
         }
     }
 
-    component LockAction : ActionButton {
-        id: action
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        opacity: 1
-        leftInset: 0
-        rightInset: 0
-        padding: Kirigami.Units.largeSpacing
-        bottomPadding: padding
-        horizontalPadding: Kirigami.Units.smallSpacing
-        spacing: Kirigami.Units.smallSpacing
-        icon.width: Kirigami.Units.iconSizes.medium
-        icon.height: Kirigami.Units.iconSizes.medium
-        background: Facet {
-            color: action.down || action.hovered || action.activeFocus ? Rice.selected : Rice.raised
-            borderColor: action.activeFocus ? Kirigami.Theme.focusColor : Rice.line
-            borderWidth: action.activeFocus ? Math.max(2, Rice.border) : Rice.border
-            size: Rice.sizeSmall
-        }
-    }
-
     SessionManagement {
         id: sessionManagement
     }
@@ -418,21 +397,21 @@ Item {
                 }
 
                 actionItems: [
-                    LockAction {
+                    ActionTile {
                         Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
                         text: i18ndc("plasma_shell_org.kde.plasma.desktop", "@action:button", "Slee&p")
                         icon.name: "system-suspend"
                         onClicked: sessionManagement.suspend()
                         visible: sessionManagement.canSuspend
                     },
-                    LockAction {
+                    ActionTile {
                         Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
                         text: i18ndc("plasma_shell_org.kde.plasma.desktop", "@action:button", "&Hibernate")
                         icon.name: "system-suspend-hibernate"
                         onClicked: sessionManagement.hibernate()
                         visible: sessionManagement.canHibernate
                     },
-                    LockAction {
+                    ActionTile {
                         Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
                         text: i18ndc("plasma_shell_org.kde.plasma.desktop", "@action:button", "Switch &User")
                         icon.name: "system-switch-user"

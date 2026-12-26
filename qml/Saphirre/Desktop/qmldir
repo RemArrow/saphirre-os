@@ -2,3 +2,7 @@ module Saphirre.Desktop
 singleton Rice 1.0 Rice.qml
 Facet 1.0 Facet.qml
 singleton TaskBar 1.0 TaskBar.qml
+SignInCard 1.0 SignInCard.qml
+ActionTile 1.0 ActionTile.qml
+GoButton 1.0 GoButton.qml
+People 1.0 People.qml

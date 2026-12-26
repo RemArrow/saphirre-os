@@ -17,8 +17,9 @@ import org.kde.plasma.workspace.dbus as DBus
 
 import org.kde.breeze.components
 
-LockPanel {
+SignInCard {
     id: sessionManager
+    showsClock: config.alwaysShowClock
 
     property alias passwordInputVisible: passwordLayout.visible
     readonly property alias mainPasswordBox: passwordBox
@@ -137,24 +138,11 @@ LockPanel {
             value: passwordBox.text
         }
 
-        PlasmaComponents3.Button {
+        GoButton {
             id: loginButton
             Accessible.name: i18ndc("plasma_shell_org.kde.plasma.desktop", "@action:button accessible only", "Unlock")
             Layout.preferredHeight: passwordBox.height
-            icon.color: down ? Kirigami.Theme.textColor : Rice.accentText
-            background: Facet {
-                color: loginButton.down ? Rice.selected : Rice.accent
-                borderColor: loginButton.activeFocus ? Kirigami.Theme.focusColor : Rice.line
-                borderWidth: loginButton.activeFocus ? Math.max(2, Rice.border) : Rice.border
-                size: Rice.sizeSmall
-            }
-            Layout.preferredWidth: loginButton.Layout.preferredHeight
-
-            icon.name: LayoutMirroring.enabled ? "go-previous" : "go-next"
-
             onClicked: sessionManager.startLogin()
-            Keys.onEnterPressed: clicked()
-            Keys.onReturnPressed: clicked()
         }
     }
 

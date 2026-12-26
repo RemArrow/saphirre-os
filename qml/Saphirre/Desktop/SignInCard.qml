@@ -7,12 +7,11 @@
 
 import QtQuick
 import QtQuick.Layouts
-import org.kde.breeze.components
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.clock as PlasmaClock
 import org.kde.plasma.components as PlasmaComponents
-import Saphirre.Desktop
 
+// Who somebody is, and what they type to show it: the card in the middle of the lock screen and of the login screen.
 FocusScope {
     id: panel
 
@@ -21,6 +20,8 @@ FocusScope {
     property alias userListModel: usersView.model
     property alias userList: usersView
     property Item authenticationTypeItem
+    property bool showsClock: true
+    property bool showsUsers: true
     default property alias fields: prompts.data
     signal userSelected()
 
@@ -30,6 +31,8 @@ FocusScope {
     }
 
     readonly property int unit: Kirigami.Units.gridUnit
+    // What has the focus gets a ring, which must not be cut off at the sides.
+    readonly property int ring: Kirigami.Units.largeSpacing
 
     Facet {
         id: card
@@ -53,9 +56,9 @@ FocusScope {
     Flickable {
         id: scroll
         anchors.fill: card
-        anchors.margins: panel.unit
+        anchors.margins: panel.unit - panel.ring
         contentWidth: width
-        contentHeight: column.implicitHeight
+        contentHeight: column.implicitHeight + panel.ring * 2
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         PlasmaComponents.ScrollBar.vertical: PlasmaComponents.ScrollBar {}
@@ -66,8 +69,8 @@ FocusScope {
             if (!item || !panel.activeFocus || contentHeight <= height) {
                 return
             }
-            const y = item.mapToItem(column, 0, 0).y
-            contentY = Math.max(0, Math.min(y, Math.max(contentY, y + item.height - height)))
+            const y = item.mapToItem(contentItem, 0, 0).y - panel.ring
+            contentY = Math.max(0, Math.min(y, Math.max(contentY, y + item.height + panel.ring * 2 - height)))
         }
         onContentHeightChanged: Qt.callLater(revealFocus)
         onHeightChanged: Qt.callLater(revealFocus)
@@ -78,7 +81,9 @@ FocusScope {
 
         ColumnLayout {
             id: column
-            width: scroll.width
+            x: panel.ring
+            y: panel.ring
+            width: scroll.width - panel.ring * 2
             spacing: Kirigami.Units.largeSpacing
 
             PlasmaComponents.Label {
@@ -87,7 +92,7 @@ FocusScope {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                visible: config.alwaysShowClock
+                visible: panel.showsClock
                 text: Qt.formatDate(timeSource.dateTime, Qt.locale(), Locale.LongFormat)
                     + "  ·  " + Qt.formatTime(timeSource.dateTime, Qt.locale(), Locale.ShortFormat)
 
@@ -97,16 +102,16 @@ FocusScope {
                 }
             }
 
-            UserList {
+            People {
                 id: usersView
                 Layout.fillWidth: true
                 Layout.bottomMargin: Kirigami.Units.largeSpacing
-                visible: panel.height >= panel.unit * 24
+                visible: panel.showsUsers && panel.height >= panel.unit * 24
                 onUserSelected: panel.userSelected()
             }
 
             PlasmaComponents.Label {
-                visible: !usersView.visible
+                visible: panel.showsUsers && !usersView.visible
                 Layout.fillWidth: true
                 text: usersView.selectedUser
                 textFormat: Text.PlainText
@@ -147,7 +152,12 @@ FocusScope {
             GridLayout {
                 id: actions
                 Layout.fillWidth: true
-                columns: Math.max(1, Math.floor(scroll.width / (panel.unit * 6)))
+                // The last row doesn't get only one of them if there is another way.
+                columns: {
+                    const most = Math.max(1, Math.floor(width / (panel.unit * 6)));
+                    const all = Array.from(children).filter(c => c.visible).length;
+                    return all === most + 1 ? Math.ceil(all / 2) : most;
+                }
                 uniformCellWidths: true
                 columnSpacing: Kirigami.Units.smallSpacing
                 rowSpacing: columnSpacing

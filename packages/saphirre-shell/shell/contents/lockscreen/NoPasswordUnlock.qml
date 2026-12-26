@@ -8,9 +8,11 @@ import QtQuick
 import org.kde.plasma.components as PlasmaComponents3
 
 import QtQuick.Layouts
+import Saphirre.Desktop
 
-LockPanel {
+SignInCard {
     focus: true
+    showsClock: config.alwaysShowClock
     PlasmaComponents3.Button {
         id: loginButton
         Layout.fillWidth: true
