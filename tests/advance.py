@@ -2,8 +2,10 @@
 """tools/advance.sh without a network: reading Arch's lists, judging security problems, and putting everything back."""
 import contextlib, io, sys, tarfile, tempfile, unittest
 from datetime import date
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -38,6 +40,25 @@ class Lists(unittest.TestCase):
     def test_a_download_that_stopped_is_noticed(self):
         with self.assertRaises((EOFError, OSError, tarfile.TarError)):
             arch.database(db({"a": ("1-1", "x" * 5000)})[:-20])
+
+    def test_a_slow_server_gets_another_chance(self):
+        class Answer(io.BytesIO):
+            url = "https://example.org/x"
+
+        def server(*answers):
+            return mock.patch.object(arch, "urlopen", side_effect=answers)
+
+        missing = HTTPError("https://example.org/x", 404, "Not Found", {}, None)
+        with mock.patch.object(arch, "sleep"):
+            with server(TimeoutError(), IncompleteRead(b""), HTTPError("https://example.org/x", 503, "Busy", {}, None), Answer(b"yes")):
+                self.assertEqual(quiet(arch.fetch, Answer.url)[0], b"yes")
+            with server(*[TimeoutError()] * 4) as asked:
+                self.assertRaises(OSError, quiet, arch.fetch, Answer.url)
+                self.assertEqual(asked.call_count, 4)
+            # What isn't there won't come by asking again.
+            with server(missing) as asked:
+                self.assertRaises(arch.Incomplete, arch.fetch, Answer.url)
+                self.assertEqual(asked.call_count, 1)
 
     def test_dates_are_checked(self):
         self.assertEqual(arch.stamp(arch.parse_date("2026/12/16\n")), "2026/12/16")

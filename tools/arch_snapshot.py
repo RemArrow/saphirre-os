@@ -10,13 +10,16 @@ import tarfile
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import cache
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from time import sleep
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ARCHIVE = "https://archive.archlinux.org/repos"
 KDE = "https://download.kde.org/stable/plasma/"
 NVIDIA = "https://download.nvidia.com/XFree86/Linux-x86_64/"
 TRACKER = "https://security.archlinux.org"
+PAUSE = 5  # seconds before another try
 # A readable core.db alone doesn't mean the day's upload is finished.
 REPOS = {
     "core": ("linux-lts", "systemd"),
@@ -40,18 +43,24 @@ def stamp(day):
     return day.isoformat().replace("-", "/")
 
 
-def fetch(url):
-    try:
-        with urlopen(url, timeout=60) as response:
-            if not response.url.startswith("https://"):
-                raise ValueError(f"refusing insecure redirect from {url}")
-            return response.read()
-    except HTTPError as e:
-        if e.code in (404, 410):
-            raise Incomplete(f"{url} returned {e.code}") from e
-        raise OSError(f"{url}: {e}") from e
-    except (URLError, OSError) as e:
-        raise OSError(f"{url}: {e}") from e
+def fetch(url, tries=4):
+    """Slow servers and lost connections get another chance, because nobody watches this."""
+    for left in reversed(range(tries)):
+        try:
+            with urlopen(url, timeout=60) as response:
+                if not response.url.startswith("https://"):
+                    raise ValueError(f"refusing insecure redirect from {url}")
+                return response.read()
+        except HTTPError as e:
+            if e.code in (404, 410):
+                raise Incomplete(f"{url} returned {e.code}") from e
+            problem = e
+        except (HTTPException, OSError) as e:
+            problem = e
+        if left:
+            print(f"Again — {url}: {problem}")
+            sleep(PAUSE)
+    raise OSError(f"{url}: {problem}") from problem
 
 
 @dataclass(frozen=True)
