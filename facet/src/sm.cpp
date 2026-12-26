@@ -316,11 +316,12 @@ SessionState SessionManager::state() const
 
 void SessionManager::setState(uint state)
 {
+    // The numbers of our session manager, crates/ksmserver. KWin counted differently from KDE's.
     switch (state) {
-    case 0:
+    case 1:
         setState(SessionState::Saving);
         break;
-    case 1:
+    case 2:
         setState(SessionState::Quitting);
         break;
     default:

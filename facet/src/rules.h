@@ -144,6 +144,7 @@ public:
         ForceRuleDummy = 256, // so that it's at least short int
     };
     void write(RuleSettings *) const;
+    void writeRemembered(RuleSettings *) const;
     bool isEmpty() const;
     QString id() const;
 

@@ -2,6 +2,7 @@
 # Run the real compositor and desktop without a screen or a VM, and take pictures.
 #   tools/preview.sh SCRIPT [ARGS...]     SCRIPT runs inside the session (see tests/shell/)
 # Uses the core system from the last image build with the current shell files on top.
+# OWN_FACET=1 takes the compositor from "tools/facet.sh stage" instead of the one in the last image.
 # BUNDLES=1 adds every optional software set (Gaming, Development, ...).
 # Pictures and logs go to out/preview. Nothing outside .build and out is touched.
 set -euo pipefail
@@ -28,5 +29,6 @@ SIZE="${SIZE:-1600x900}" "$ROOT/tools/ns.sh" bash -euc '
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   mkdir -p $R/src; mount --rbind /src $R/src
   shopt -s nullglob; for i in /src/packages/*/install.sh; do bash "$i" $R; done
+  [[ -z "${OWN_FACET:-}" ]] || cp -a /work/facet-root/usr/. $R/usr/
   chroot $R bash /src/tests/shell/session.sh "$size" "$script" "$@"
 ' preview "$name" "${SIZE:-1600x900}" "$script" "$lower" "$@"

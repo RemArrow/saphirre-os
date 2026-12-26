@@ -23,6 +23,8 @@ Code that decides or computes something: layouts, rules, state machines, parsing
 ## Faithful
 Same results as the original, bit for bit, also where the original is odd. If you find a real mistake in KWin (a crash, a hang, uninitialised memory), fix it in ours, say so at the top of the comparison, and report it. Don't "improve" anything else.
 
+Different on purpose: window rules that remember something write it down. KWin's keep it in memory, and it's gone after the logout. Rules about tearing and about hiding from recordings survive when another part of the same rule is used up. The numbers in `org.kde.KWin.Session` are the ones that the session manager sends.
+
 ## Style
 Like the code that is there: short, plain names, comments that say why. No abbreviations in comments, no em dashes. One struct or function per idea. Fewer lines are better than more.
 

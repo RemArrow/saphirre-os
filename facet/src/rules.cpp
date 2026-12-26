@@ -251,6 +251,8 @@ void Rules::write(RuleSettings *settings) const
     WRITE_SET_RULE(desktopfile, Desktopfile, );
     WRITE_FORCE_RULE(layer, Layer, );
     WRITE_FORCE_RULE(adaptivesync, Adaptivesync, );
+    WRITE_FORCE_RULE(tearing, Tearing, );
+    WRITE_SET_RULE(excludefromcapture, Excludefromcapture, );
 }
 
 #undef WRITE_MATCH_STRING
@@ -590,6 +592,33 @@ bool Rules::update(Window *c, int selection)
 }
 
 #undef NOW_REMEMBER
+
+#define WRITE_REMEMBERED(var, capital)      \
+    if (var##rule == (SetRule)Remember) {   \
+        settings->set##capital(var);        \
+    }
+
+void Rules::writeRemembered(RuleSettings *settings) const
+{
+    WRITE_REMEMBERED(position, Position);
+    WRITE_REMEMBERED(size, Size);
+    WRITE_REMEMBERED(desktops, Desktops);
+    WRITE_REMEMBERED(screen, Screen);
+    WRITE_REMEMBERED(activity, Activity);
+    WRITE_REMEMBERED(maximizevert, Maximizevert);
+    WRITE_REMEMBERED(maximizehoriz, Maximizehoriz);
+    WRITE_REMEMBERED(minimize, Minimize);
+    WRITE_REMEMBERED(skiptaskbar, Skiptaskbar);
+    WRITE_REMEMBERED(skippager, Skippager);
+    WRITE_REMEMBERED(skipswitcher, Skipswitcher);
+    WRITE_REMEMBERED(above, Above);
+    WRITE_REMEMBERED(below, Below);
+    WRITE_REMEMBERED(fullscreen, Fullscreen);
+    WRITE_REMEMBERED(decorationpolicy, Decorationpolicy);
+    WRITE_REMEMBERED(desktopfile, Desktopfile);
+}
+
+#undef WRITE_REMEMBERED
 
 #define APPLY_RULE(var, name, type)                     \
     bool Rules::apply##name(type &arg, bool init) const \
@@ -1002,6 +1031,12 @@ void RuleBook::save()
     if (!m_book) {
         qCWarning(KWIN_CORE) << "RuleBook::save invoked without prior invocation of RuleBook::load";
         return;
+    }
+    // KWin forgets here what the rules that remember something have learned.
+    for (const Rules *rule : std::as_const(m_rules)) {
+        if (const auto index = m_book->indexForId(rule->id())) {
+            rule->writeRemembered(m_book->ruleSettingsAt(*index));
+        }
     }
     m_book->save();
 }
