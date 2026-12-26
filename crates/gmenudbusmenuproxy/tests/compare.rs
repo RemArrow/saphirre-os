@@ -391,16 +391,13 @@ fn change(r: &mut Random, m: &mut Model, connections: &[Connection; 2]) -> Resul
 
 /// What the panel would do with our news.
 fn follow(side: &Side, path: &str, news: &mut MessageIterator, tree: &mut Tree) -> Result<()> {
-    // An answer to a question comes after everything that was sent before.
-    let end = side.bus.call_method(Some(PROXY), path, Some(MENU), "AboutToShow", &0)?.recv_position();
+    // An answer to a question comes after everything that was sent before, and our own mark comes after the answer.
+    side.bus.call_method(Some(PROXY), path, Some(MENU), "AboutToShow", &0)?;
+    side.bus.emit_signal(None::<&str>, "/test", "com.canonical.dbusmenu", "Mark", &())?;
     loop {
-        // There is always one more: this.
-        side.bus.emit_signal(None::<&str>, "/test", "com.canonical.dbusmenu", "Mark", &())?;
         let message = news.next().context("no more")??;
-        if message.recv_position() > end {
-            return Ok(());
-        }
         match message.header().member().map(|m| m.to_string()).as_deref() {
+            Some("Mark") => return Ok(()),
             Some("LayoutUpdated") => {
                 let (_, id): (u32, i32) = message.body().deserialize()?;
                 if tree.contains_key(&id) {

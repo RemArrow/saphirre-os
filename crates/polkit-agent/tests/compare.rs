@@ -171,13 +171,15 @@ fn converse(mut stream: UnixStream) -> Result<()> {
 }
 
 fn answer(stream: &mut UnixStream, steps: Vec<Step>, mut read: impl FnMut() -> Option<String>, thinking: &AtomicBool, note: impl Fn(String), login: &str) -> Result<()> {
+    // At once, like polkit's own. Its library gives up when it finds half a line.
+    let mut say = |text: &str| stream.write_all(format!("{text}\n").as_bytes());
     note(format!("check {login}"));
     let mut right = true;
     for step in steps {
         match step {
-            Step::Say(text) => writeln!(stream, "{text}")?,
+            Step::Say(text) => say(text)?,
             Step::Ask(text) => {
-                writeln!(stream, "{text}")?;
+                say(text)?;
                 let Some(answer) = read() else { return Ok(()) };
                 right &= answer == "right";
                 note(format!("answer {answer:?}"));
@@ -188,8 +190,9 @@ fn answer(stream: &mut UnixStream, steps: Vec<Step>, mut read: impl FnMut() -> O
                     thread::sleep(Duration::from_millis(5));
                 }
             }
-            Step::Judge => writeln!(stream, "{}", if right { "SUCCESS" } else { "FAILURE" })?,
-            Step::End(text) => write!(stream, "{text}")?,
+            Step::Judge => say(if right { "SUCCESS" } else { "FAILURE" })?,
+            Step::End("") => {}
+            Step::End(text) => say(text)?,
         }
     }
     Ok(())
@@ -357,7 +360,7 @@ impl Step {
         if r.below(3) == 0 {
             out.push(Self::Think);
         }
-        out.push(r.one(&[Self::Judge, Self::Judge, Self::Judge, Self::Judge, Self::Judge, Self::End("FAILURE\n"), Self::End(""), Self::End("Nonsense\n"), Self::End("SUCCESS")]));
+        out.push(r.one(&[Self::Judge, Self::Judge, Self::Judge, Self::Judge, Self::Judge, Self::End("FAILURE"), Self::End(""), Self::End("Nonsense"), Self::End("SUCCESS")]));
         out
     }
 }
