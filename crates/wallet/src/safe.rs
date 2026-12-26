@@ -73,7 +73,11 @@ impl Files {
         let stamp = self.stamp();
         let all = fs::read(self.path(FILE)).map_err(|_| Problem::CantRead)?;
         let salt = if matches!(with, Attempt::Password(_)) { fs::read(self.path(SALT)).unwrap_or_default() } else { Vec::new() };
-        let (folders, lock, is_old) = file::open(&all, &salt, with)?;
+        let (folders, mut lock, is_old) = file::open(&all, &salt, with)?;
+        if let Attempt::Password(password) = with && is_old && salt.is_empty() && matches!(lock, Lock::Key(_)) {
+            // It's from KDE 4, and in the new format nobody could open it without one.
+            lock = self.key(password).map_err(|_| Problem::CantRead)?;
+        }
         Ok(Opened { folders, lock, is_old, stamp })
     }
 
@@ -101,6 +105,8 @@ impl Files {
     pub fn write(&self, folders: &Folders, lock: &Lock) -> Result<Option<Stamp>> {
         let all = file::close(folders, lock)?;
         if let Lock::Key(_) = lock {
+            let salt = self.path(SALT);
+            ensure!(fs::metadata(&salt).is_ok_and(|m| m.len() > 0), "{} is missing", salt.display());
             let again = file::open(&all, &[], &Attempt::Lock(lock.clone()))?;
             ensure!(again.0 == *folders, "what is written isn't what it should be");
         }
@@ -613,5 +619,28 @@ mod tests {
         }
         assert!(there_and_back(b"\xff", "text/plain", &About::new()).is_err());
         assert_eq!(there_and_back(b"a", "x/y", &About::from([(SCHEMA.into(), "org.kde.KWallet.Password".into())])).unwrap().0, file::PASSWORD);
+    }
+
+    /// One from KDE 4 that never got a salt. The new format needs one.
+    #[test]
+    fn old_without_a_salt() {
+        let (_place, safe, _) = Place::new();
+        let files = safe.files("my/wallet");
+        let folders: Folders = [("Passwords".to_owned(), [("mail".to_owned(), Entry::password("a"))].into())].into();
+        let mut old = file::close(&folders, &Lock::Key(file::old_key("pass"))).unwrap();
+        old[13] = 0;
+        fs::write(files.path(FILE), old).unwrap();
+        fs::remove_file(files.path(SALT)).unwrap();
+        let password = |text: &str| Attempt::Password(Zeroizing::new(text.to_owned()));
+        assert!(files.open(&password("other")).is_err());
+        assert!(!files.path(SALT).exists(), "it's only needed for the right password");
+        let opened = files.open(&password("pass")).unwrap();
+        assert!(opened.is_old);
+        files.write(&opened.folders, &opened.lock).unwrap();
+        let again = files.open(&password("pass")).unwrap();
+        assert_eq!((again.folders, again.is_old), (folders, false));
+        // Whoever takes the salt away hears about it while the wallet is still open.
+        fs::remove_file(files.path(SALT)).unwrap();
+        assert!(files.write(&opened.folders, &opened.lock).is_err());
     }
 }

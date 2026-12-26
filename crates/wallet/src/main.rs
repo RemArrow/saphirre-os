@@ -107,8 +107,10 @@ async fn work(bus: &Connection, key: Option<Secret>) -> Result<()> {
         }
         future::pending().await
     };
-    let tend = async { home.tend().await };
-    let result = future::or(future::or(lost, over), future::or(logout, future::or(watch, tend))).await;
+    // It could be writing when we have to end, and nobody may stop it then.
+    let tending = home.clone();
+    bus.executor().spawn(async move { tending.tend().await }, "writing").detach();
+    let result = future::or(future::or(lost, over), future::or(logout, watch)).await;
     let written = async {
         home.finish().await;
         config::written().await;

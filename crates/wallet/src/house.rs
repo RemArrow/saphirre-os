@@ -575,12 +575,17 @@ impl House {
         }
     }
 
-    /// Before we end
+    /// Before we end. Programs can still put something in while we write.
     pub async fn finish(&self) {
-        let names: BTreeSet<_> = self.safe().names().into_iter().collect();
-        for name in names {
+        let mut failed = BTreeSet::new();
+        loop {
+            // What `tend` is writing doesn't count as new any more, but it isn't in the file yet.
+            drop(self.writing.lock().await);
+            let changed = self.safe().all.values().find(|w| w.changed.is_some() && !failed.contains(&w.name)).map(|w| w.name.clone());
+            let Some(name) = changed else { return };
             if let Err(e) = self.write(&name).await {
                 eprintln!("{name} isn't written: {e:#}");
+                failed.insert(name);
             }
         }
     }

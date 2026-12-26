@@ -142,7 +142,7 @@ fn hash(data: &[u8]) -> Zeroizing<[u8; SHA1]> {
 }
 
 /// The way of KDE 4, for files that nobody has changed since then
-fn old_key(password: &str) -> Secret {
+pub fn old_key(password: &str) -> Secret {
     let part = |bytes: &[u8]| {
         // The last one is for the next round and never comes.
         (1..2000).fold(hash(bytes), |all, _| hash(&*all))

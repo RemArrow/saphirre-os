@@ -128,6 +128,30 @@ fn own_power_cut() -> Result<()> {
     Ok(())
 }
 
+/// The user logs out just when it writes something. Nothing is lost, however new it is.
+#[test]
+#[ignore = "needs KDE's program"]
+fn own_logout() -> Result<()> {
+    let mut r = Random(6);
+    let mut side = Side::new(OURS_ONLY)?;
+    let files = ["kdewallet.kwl", "kdewallet.salt", "kdewallet_attributes.json"].map(Into::into).into();
+    side.open()?;
+    // Writing takes longer with more in it.
+    side.put("much", &"x".repeat(4_000_000))?;
+    for round in 0..25 {
+        side.open()?;
+        let key = format!("k{round}");
+        side.put(&key, "x")?;
+        thread::sleep(Duration::from_millis(480 + r.below(120)));
+        side.world.quit()?;
+        ensure!(side.files() == files, "round {round}: something is left: {:?}", side.files());
+        side.start(&login())?;
+        side.open()?;
+        ensure!(side.get(&key) == json!("x"), "round {round}: it's lost");
+    }
+    Ok(())
+}
+
 /// Somebody else changes the files, for example a program that has them on several computers.
 #[test]
 #[ignore = "needs KDE's program"]
