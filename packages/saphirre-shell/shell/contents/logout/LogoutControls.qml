@@ -25,6 +25,7 @@ Item {
     readonly property bool showAllOptions: sdtype === ShutdownType.ShutdownTypeDefault
     // Programs that block shutting down. Plasma before 6.9 doesn't list them.
     readonly property bool shutdownInhibited: maysd && typeof shutdownInhibitors !== "undefined" && shutdownInhibitors.length > 0
+    readonly property bool mayShutDown: maysd && !shutdownInhibited
 
     opacity: 0
     onHostRootChanged: fadeIn.restart()
@@ -290,8 +291,8 @@ Item {
                     }
                     KeyNavigation.left: hibernateButton
                     KeyNavigation.right: rebootWithoutUpdatesButton
-                    focus: sdtype === ShutdownType.ShutdownTypeReboot && !controls.shutdownInhibited
-                    visible: maysd && !controls.shutdownInhibited && (sdtype === ShutdownType.ShutdownTypeReboot || controls.showAllOptions)
+                    focus: sdtype === ShutdownType.ShutdownTypeReboot && controls.mayShutDown
+                    visible: controls.mayShutDown && (sdtype === ShutdownType.ShutdownTypeReboot || controls.showAllOptions)
                 }
                 LogoutButton {
                     id: rebootWithoutUpdatesButton
@@ -304,7 +305,7 @@ Item {
                     }
                     KeyNavigation.left: rebootButton
                     KeyNavigation.right: shutdownButton
-                    visible: maysd && !controls.shutdownInhibited && softwareUpdatePending && (sdtype === ShutdownType.ShutdownTypeReboot || controls.showAllOptions)
+                    visible: controls.mayShutDown && softwareUpdatePending && (sdtype === ShutdownType.ShutdownTypeReboot || controls.showAllOptions)
                 }
                 LogoutButton {
                     id: shutdownButton
@@ -327,8 +328,8 @@ Item {
                     }
                     KeyNavigation.left: rebootWithoutUpdatesButton
                     KeyNavigation.right: shutdownWithoutUpdatesButton
-                    focus: (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions) && !controls.shutdownInhibited
-                    visible: maysd && !controls.shutdownInhibited && (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions)
+                    focus: (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions) && controls.mayShutDown
+                    visible: controls.mayShutDown && (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions)
                 }
                 LogoutButton {
                     id: shutdownWithoutUpdatesButton
@@ -341,8 +342,8 @@ Item {
                     }
                     KeyNavigation.left: shutdownButton
                     KeyNavigation.right: logoutButton
-                    focus: (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions) && !controls.shutdownInhibited
-                    visible: maysd && !controls.shutdownInhibited && softwareUpdatePending && (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions)
+                    focus: (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions) && controls.mayShutDown
+                    visible: controls.mayShutDown && softwareUpdatePending && (sdtype === ShutdownType.ShutdownTypeHalt || controls.showAllOptions)
                 }
                 LogoutButton {
                     id: logoutButton
@@ -353,7 +354,7 @@ Item {
                     onClicked: controls.hostRoot.logoutRequested()
                     KeyNavigation.left: shutdownWithoutUpdatesButton
                     KeyNavigation.right: cancelButton
-                    focus: sdtype === ShutdownType.ShutdownTypeNone || (controls.showAllOptions && controls.shutdownInhibited)
+                    focus: sdtype === ShutdownType.ShutdownTypeNone || (controls.showAllOptions && !controls.mayShutDown)
                     visible: canLogout && (sdtype === ShutdownType.ShutdownTypeNone || controls.showAllOptions)
                 }
                 LogoutButton {
@@ -364,7 +365,7 @@ Item {
                     onClicked: controls.hostRoot.cancelRequested()
                     KeyNavigation.left: logoutButton
                     KeyNavigation.right: suspendButton
-                    focus: controls.shutdownInhibited && (sdtype === ShutdownType.ShutdownTypeHalt || sdtype === ShutdownType.ShutdownTypeReboot)
+                    focus: !controls.mayShutDown && (sdtype === ShutdownType.ShutdownTypeHalt || sdtype === ShutdownType.ShutdownTypeReboot)
                 }
             }
         }

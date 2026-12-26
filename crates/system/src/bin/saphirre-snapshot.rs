@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, bail};
 use saphirre_system::{is_installed, require_root, snapshot};
+use std::os::unix::process::{CommandExt, parent_id};
+use std::process::{Command, Stdio};
 
 const HELP: &str = "\
 saphirre-snapshot: save and restore the system
@@ -17,6 +19,22 @@ fn id(arg: Option<&String>) -> Result<u32> {
         .context("the snapshot ID must be a number")
 }
 
+/// Nobody should shut down while pacman replaces files. The desktop shows who prevents it, and why. Ends with this program.
+fn hold(pid: u32) {
+    let blocker = Command::new("systemd-inhibit")
+        .args(["--what=shutdown", "--mode=block", "--who=Software", "--why=Packages are being installed or removed."])
+        .args(["tail", "-s0.2", "-f", "/dev/null"])
+        .arg(format!("--pid={pid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    if let Err(e) = blocker {
+        eprintln!("Nothing keeps the computer from shutting down: {e}");
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -25,7 +43,11 @@ fn main() -> Result<()> {
             if snapshot::booted().is_some() {
                 bail!("you are running a snapshot, so changes to packages would be lost at the next restart. To keep this snapshot: saphirre-snapshot restore ID");
             }
-            if !is_installed() || std::env::var_os(snapshot::DONE_ENV).is_some() {
+            if !is_installed() {
+                return Ok(());
+            }
+            hold(parent_id());
+            if std::env::var_os(snapshot::DONE_ENV).is_some() {
                 return Ok(());
             }
             let s = snapshot::create("before package changes", true)?;

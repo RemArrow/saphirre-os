@@ -5,8 +5,8 @@
 //! The keys to log out, shut down and restart.
 use anyhow::{Result, bail};
 use futures_lite::{StreamExt, stream};
-use saphirre_kde::config::Config;
 use saphirre_kde::keys::{self, Action};
+use saphirre_kde::login::{LOGIN, is_possible, may_log_out};
 use saphirre_kde::service::{self, Place};
 use saphirre_kde::text::Texts;
 use zbus::Connection;
@@ -16,7 +16,6 @@ const COMPONENT: &str = "ksmserver";
 const SCREEN: Place = ["org.kde.LogoutPrompt", "/LogoutPrompt", "org.kde.LogoutPrompt"];
 const SHUTDOWN: Place = ["org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown"];
 const LOCK: Place = ["org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver"];
-const LOGIN: Place = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"];
 /// In Qt's numbers.
 const CTRL_ALT_DELETE: i32 = 0x0c00_0000 | 0x0100_0007;
 
@@ -42,18 +41,10 @@ const KEYS: [Key; 7] = [
     key("Reboot Without Confirmation", "Reboot Without Confirmation", SHUTDOWN, "logoutAndReboot", Some("CanReboot")),
 ];
 
-/// Whoever looks after the computer can forbid it.
-fn may_log_out() -> bool {
-    let config = Config::open("kdeglobals");
-    ["action/logout", "logout"].iter().all(|k| config.get("KDE Action Restrictions", k, true))
-}
-
 async fn login_allows(what: &str) -> Result<bool> {
     let system = service::system().await?;
     let reply = service::drive(&system, service::ask(&system, LOGIN, what, &())).await?;
-    let answer: String = reply.body().deserialize()?;
-    // Somebody may still have to give a password, or to close a program that has something against it.
-    Ok(matches!(&*answer, "yes" | "challenge" | "inhibited" | "inhibited-blocked" | "challenge-inhibitor-blocked"))
+    Ok(is_possible(reply.body().deserialize()?))
 }
 
 async fn press(bus: &Connection, key: &Key) -> Result<()> {

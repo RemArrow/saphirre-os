@@ -23,6 +23,9 @@ mkdir -p "$dest/usr/local/share/dbus-1/services"
 on_bus() { printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/%s\n' "$1" "$2" > "$dest/usr/local/share/dbus-1/services/$1.service"; }
 install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
 on_bus org.kde.Shutdown shutdown
+# Asks before that. The compositor knows it by this name.
+install -Dm755 "$programs/saphirre-logout-window" "$dest/usr/lib/saphirre/ksmserver-logout-greeter"
+on_bus org.kde.LogoutPrompt ksmserver-logout-greeter
 # In place of KDE's splash screen. The compositor knows it by this name, and the settings start it by this name.
 install -Dm755 "$programs/saphirre-splash" "$dest/usr/lib/saphirre/ksplashqml"
 mkdir -p "$dest/usr/lib/systemd/user/plasma-ksplash.service.d" "$dest/usr/local/bin"

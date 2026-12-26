@@ -16,6 +16,7 @@ pub mod gate;
 pub mod idle;
 pub mod keys;
 pub mod menu;
+pub mod login;
 pub mod mime;
 pub mod mounts;
 pub mod notify;

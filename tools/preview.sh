@@ -9,9 +9,9 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -x "$MAIN/core/usr/bin/kwin_wayland" ]] || die "build the ISO first"
 # Old programs with new files around them give puzzling results.
-bin="$WORK/target/release"; programs=(ask-window gmenudbusmenuproxy guests kaccess kactivitymanagerd kiod knighttimed ksmserver ksystemstats menu-window modules polkit-agent polkit-window portal power-helper search shutdown space-window splash wallet xembedsniproxy rice rices session)
+bin="$WORK/target/release"; programs=(ask-window gmenudbusmenuproxy guests kaccess kactivitymanagerd kiod knighttimed ksmserver ksystemstats logout-window menu-window modules polkit-agent polkit-window portal power-helper search shutdown space-window splash wallet xembedsniproxy rice rices session)
 oldest="$(ls -t "${programs[@]/#/$bin/saphirre-}" 2>/dev/null | tail -1 || true)"
-if (($(ls "${programs[@]/#/$bin/saphirre-}" 2>/dev/null | wc -l) < ${#programs[@]})) || [[ -n "$(find "$ROOT/crates/kde" "$ROOT"/crates/{ask-window,gmenudbusmenuproxy,guests,kaccess,kactivitymanagerd,kiod,knighttimed,ksmserver,ksystemstats,menu-window,modules,polkit-agent,polkit-window,portal,power-helper,search,shutdown,space-window,splash,wallet,xembedsniproxy} "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/crates/session" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
+if (($(ls "${programs[@]/#/$bin/saphirre-}" 2>/dev/null | wc -l) < ${#programs[@]})) || [[ -n "$(find "$ROOT/crates/kde" "$ROOT"/crates/{ask-window,gmenudbusmenuproxy,guests,kaccess,kactivitymanagerd,kiod,knighttimed,ksmserver,ksystemstats,logout-window,menu-window,modules,polkit-agent,polkit-window,portal,power-helper,search,shutdown,space-window,splash,wallet,xembedsniproxy} "$ROOT/crates/rice" "$ROOT/crates/rices-ui" "$ROOT/crates/session" "$ROOT/qml" -type f -newer "$oldest" -print -quit)" ]]; then
   "$ROOT/tools/cargo.sh" build --release "${programs[@]/#/-psaphirre-}"
   touch "${programs[@]/#/$bin/saphirre-}"
 fi

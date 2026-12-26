@@ -256,6 +256,8 @@ Different on purpose:
 
 **The splash screen** (`crates/splash`) has windows, so it needs as much as KDE's. It must be called `ksplashqml`: the compositor lets a program with this name fade away at the end. It counts how many parts of the desktop have said that they are ready. The starter is one of them, long before the splash screen is there; for this, the bus starts `saphirre-session wait org.kde.KSplash`, and keeps the message until that has found the name. `tests/shell/splash.sh` compares the pictures with KDE's.
 
+**The question before the end** (`crates/logout-window`) is in place of `ksmserver-logout-greeter`, again with KDE's name because of the compositor. What it looks like comes from the shell, and themes find the same names in it as before. One thing is new: if a program doesn't let the computer shut down, the question says which one and why, instead of ending the session for nothing. Pacman is such a program: `saphirre-snapshot`, which its hook calls before every change, blocks the shutdown until pacman has finished. `tests/shell/logout.sh` presses the same keys in both programs and compares the pictures and the calls; its login service is made up, so that nothing shuts down for real.
+
 | | KDE's | ours |
 |---|---|---|
 | until the desktop is asked to start | 42 ms | 7 ms |

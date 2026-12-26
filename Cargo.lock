@@ -1638,6 +1638,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-logout-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "saphirre-kde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-menu-window"
 version = "0.1.0"
 dependencies = [
