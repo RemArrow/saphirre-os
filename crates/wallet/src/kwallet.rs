@@ -26,6 +26,8 @@ pub const PATHS: [&str; 2] = ["/modules/kwalletd5", "/modules/kwalletd6"];
 const INTERFACE: &str = "org.kde.KWallet";
 /// Scripts use numbers after the program that has got them is gone. So many stay for each name.
 const OLD: usize = 8;
+/// Some programs open one for each password and never close any. After so many they get the last one again.
+const ENOUGH: usize = 100;
 const MOST: usize = 5000;
 
 struct Handle {
@@ -50,6 +52,10 @@ pub struct Users {
 
 impl Users {
     fn add(&mut self, app: &str, wallet: &str, owner: Option<OwnedUniqueName>, is_bound: bool) -> Option<i32> {
+        let is_same = |h: &&Handle| h.app == app && h.wallet == wallet && h.owner == owner && h.is_bound == is_bound;
+        if self.handles.values().filter(is_same).count() >= ENOUGH {
+            return self.handles.iter().filter(|(_, h)| is_same(h)).max_by_key(|(_, h)| h.age).map(|(n, _)| *n);
+        }
         if self.handles.len() >= MOST {
             return None;
         }
@@ -241,6 +247,10 @@ impl Api {
         Some(what(&path, wallet))
     }
 
+    /// Browsers that hear about an empty password make a new one, and then nobody can read what the old one was for. KDE's says
+    /// that about a wallet that has been closed since then.
+    fn check(&self, handle: i32, app: &str) -> fdo::Result<()> { self.with(handle, app, |_, _| ()).ok_or_else(|| fdo::Error::Failed("this wallet isn't open".into())) }
+
     /// Something about one entry
     fn entry<T>(&self, handle: i32, folder: &str, key: &str, app: &str, what: impl FnOnce(&mut Wallet, u32) -> T) -> Option<T> {
         self.with(handle, app, |_, wallet| {
@@ -259,10 +269,16 @@ impl Api {
 
     async fn put(&self, handle: i32, folder: &str, key: &str, kind: &str, entry: Entry, app: &str) -> i32 {
         let done = self.with(handle, app, |path, wallet| {
-            let about = About::from([(FOLDER, folder), (NAME, key), (KIND, kind), (SCHEMA, "org.qt.keychain")].map(|(k, v)| (k.into(), v.into())));
+            let mut about = About::from([(FOLDER, folder), (NAME, key), (KIND, kind), (SCHEMA, "org.qt.keychain")].map(|(k, v)| (k.into(), v.into())));
             // KDE's leaves those of another type.
             let mut same = wallet.all_called(folder, key).into_iter();
-            let mut news = vec![wallet.put(path, same.next(), &format!("{folder}/{key}"), Some("text/plain"), &about, entry)?.1];
+            let first = same.next();
+            if let Some(number) = first.filter(|n| !wallet.is_kdes(*n)) {
+                // Its own program still has to find it.
+                about = wallet.notes.about(wallet.place(number)?);
+                about.insert(KIND.into(), kind.into());
+            }
+            let mut news = vec![wallet.put(path, first, &format!("{folder}/{key}"), Some("text/plain"), &about, entry)?.1];
             for other in same {
                 news.push(wallet.remove(path, other)?);
             }
@@ -285,7 +301,10 @@ impl Api {
         let (name, entry) = match kind {
             PASSWORD => ("plaintext", Entry::password(&String::from_utf8_lossy(value))),
             DATA => ("base64", Entry::password(&base64::encode(value))),
-            PAIRS => ("map", Entry::pairs(&crate::file::pairs(value).unwrap_or_default())),
+            PAIRS => match crate::file::pairs(value) {
+                Some(pairs) => ("map", Entry::pairs(&pairs)),
+                None => return -1,
+            },
             _ => return -1,
         };
         self.put(handle, folder, key, name, entry, app).await
@@ -412,7 +431,10 @@ impl Api {
         }).unwrap_or_default()
     }
 
-    fn has_folder(&self, handle: i32, folder: &str, app: &str) -> bool { self.folder_list(handle, app).iter().any(|f| f == folder) }
+    fn has_folder(&self, handle: i32, folder: &str, app: &str) -> fdo::Result<bool> {
+        self.check(handle, app)?;
+        Ok(self.folder_list(handle, app).iter().any(|f| f == folder))
+    }
 
     async fn create_folder(&self, handle: i32, folder: String, app: &str) -> bool {
         let Some(name) = self.with(handle, app, |_, wallet| wallet.name.clone()) else { return false };
@@ -438,14 +460,19 @@ impl Api {
         self.with(handle, app, |_, wallet| wallet.names(folder).into_iter().map(Into::into).collect()).unwrap_or_default()
     }
 
-    fn read_entry(&self, handle: i32, folder: &str, key: &str, app: &str) -> Vec<u8> { self.entry(handle, folder, key, app, bytes).flatten().unwrap_or_default() }
-
-    fn read_map(&self, handle: i32, folder: &str, key: &str, app: &str) -> Vec<u8> {
-        self.entry(handle, folder, key, app, |wallet, number| Entry::pairs(&pairs(wallet, number).unwrap_or_default()).value.to_vec()).unwrap_or_default()
+    fn read_entry(&self, handle: i32, folder: &str, key: &str, app: &str) -> fdo::Result<Vec<u8>> {
+        self.check(handle, app)?;
+        Ok(self.entry(handle, folder, key, app, bytes).flatten().unwrap_or_default())
     }
 
-    fn read_password(&self, handle: i32, folder: &str, key: &str, app: &str) -> String {
-        self.entry(handle, folder, key, app, |wallet, number| Some(text(wallet.read(number).ok()?))).flatten().unwrap_or_default()
+    fn read_map(&self, handle: i32, folder: &str, key: &str, app: &str) -> fdo::Result<Vec<u8>> {
+        self.check(handle, app)?;
+        Ok(self.entry(handle, folder, key, app, |wallet, number| Entry::pairs(&pairs(wallet, number).unwrap_or_default()).value.to_vec()).unwrap_or_default())
+    }
+
+    fn read_password(&self, handle: i32, folder: &str, key: &str, app: &str) -> fdo::Result<String> {
+        self.check(handle, app)?;
+        Ok(self.entry(handle, folder, key, app, |wallet, number| Some(text(wallet.read(number).ok()?))).flatten().unwrap_or_default())
     }
 
     fn read_entry_list(&self, handle: i32, folder: &str, key: &str, app: &str) -> Values {
@@ -505,7 +532,10 @@ impl Api {
 
     async fn write_password(&self, handle: i32, folder: &str, key: &str, value: &str, app: &str) -> i32 { self.put(handle, folder, key, "plaintext", Entry::password(value), app).await }
 
-    fn has_entry(&self, handle: i32, folder: &str, key: &str, app: &str) -> bool { self.entry(handle, folder, key, app, |_, _| ()).is_some() }
+    fn has_entry(&self, handle: i32, folder: &str, key: &str, app: &str) -> fdo::Result<bool> {
+        self.check(handle, app)?;
+        Ok(self.entry(handle, folder, key, app, |_, _| ()).is_some())
+    }
 
     fn entry_type(&self, handle: i32, folder: &str, key: &str, app: &str) -> i32 { self.entry(handle, folder, key, app, |wallet, number| kind(wallet, number)).unwrap_or(0) }
 
@@ -530,7 +560,10 @@ impl Api {
         emit(&self.0, "walletListDirty", &()).await;
     }
 
-    fn folder_does_not_exist(&self, wallet: &str, folder: &str) -> bool { !self.0.safe().all.values().any(|w| w.name == wallet && w.folders().contains(folder)) }
+    fn folder_does_not_exist(&self, wallet: &str, folder: &str) -> bool {
+        let is_new = locked(&self.0.users).folders.get(wallet).is_some_and(|all| all.contains(folder));
+        !is_new && !self.0.safe().all.values().any(|w| w.name == wallet && w.folders().contains(folder))
+    }
 
     fn key_does_not_exist(&self, wallet: &str, folder: &str, key: &str) -> bool { !self.0.safe().all.values().any(|w| w.name == wallet && !w.all_called(folder, key).is_empty()) }
 

@@ -45,9 +45,10 @@ impl Portal {
         };
         if let Some(news) = news {
             self.0.tell(vec![news]).await;
-            // The program encrypts something with it right away.
-            self.0.write(&name).await?;
         }
+        // The program encrypts something with it right away. Also one that is there already could still be only in memory, if
+        // it couldn't be written the last time.
+        self.0.write(&name).await?;
         Ok(key)
     }
 }

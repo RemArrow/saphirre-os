@@ -5,9 +5,9 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later AND GPL-3.0-or-later
 
 //! Everything around the wallets: questions to the user, files, and who hears about what.
-use crate::file::{Attempt, Folders, Lock, Problem, Secret};
+use crate::file::{self, Attempt, Folders, Lock, Problem, Secret};
 use crate::kwallet::Users;
-use crate::safe::{self, FILE, News, Opened, Safe};
+use crate::safe::{self, News, Opened, Safe};
 use crate::secrets::{self, Guests};
 use anyhow::{Context, Result, bail, ensure};
 use async_io::Timer;
@@ -22,6 +22,7 @@ use saphirre_kde::text::{QtTexts, Texts, fill, html};
 use saphirre_kde::watch::Folders as Watch;
 use std::collections::{BTreeSet, HashMap};
 use std::os::unix::fs::DirBuilderExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use zbus::Connection;
@@ -37,6 +38,8 @@ const LATER: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_millis(200);
 /// Every new wallet of KDE's has these.
 const FIRST_FOLDERS: [&str; 2] = ["Passwords", "Form Data"];
+/// More than a year is the same as never.
+const LONGEST: u64 = 60 * 24 * 365;
 /// Nobody has that many. A program that goes wrong could make some.
 const MOST: usize = 100;
 
@@ -63,6 +66,21 @@ struct Opening {
     over: Event,
     /// Somebody else wants it, too.
     again: Event,
+    /// How many wait for it
+    waiting: AtomicUsize,
+}
+
+struct Waiting<'a>(&'a Opening);
+
+impl<'a> Waiting<'a> {
+    fn new(opening: &'a Opening) -> Self {
+        opening.waiting.fetch_add(1, Ordering::Relaxed);
+        Self(opening)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) { self.0.waiting.fetch_sub(1, Ordering::Relaxed); }
 }
 
 pub struct House {
@@ -134,6 +152,13 @@ impl House {
         Ok(())
     }
 
+    /// The same for the setter of a property. The bus lets nobody change what's on it until that is through, and telling can
+    /// need just that.
+    pub fn tell_later(self: &Arc<Self>, news: Vec<News>) {
+        let home = self.clone();
+        self.bus.executor().spawn(async move { home.tell(news).await }, "telling what's new").detach();
+    }
+
     /// Tells everybody what is new, and has it written.
     pub async fn tell(self: &Arc<Self>, news: Vec<News>) {
         if news.is_empty() {
@@ -167,13 +192,14 @@ impl House {
             let (home, name, own) = (self.clone(), name.to_owned(), opening.clone());
             // It goes on when whoever wanted it has gone.
             self.bus.executor().spawn(async move {
-                let result = home.unlock(&name, &own.again).await.inspect_err(|e| eprintln!("{name} doesn't open: {e:#}")).unwrap_or(false);
+                let result = home.unlock(&name, &own).await.inspect_err(|e| eprintln!("{name} doesn't open: {e:#}")).unwrap_or(false);
                 locked(&home.openings).remove(&name);
                 *locked(&own.result) = Some(result);
                 own.over.notify(usize::MAX);
             }, "opening a wallet").detach();
             opening
         };
+        let _waiting = Waiting::new(&opening);
         loop {
             let over = opening.over.listen();
             if let Some(result) = *locked(&opening.result) {
@@ -208,8 +234,9 @@ impl House {
         blocking::unblock(move || files.open(&with)).await
     }
 
-    async fn unlock(self: &Arc<Self>, name: &str, again: &Event) -> Result<bool> {
+    async fn unlock(self: &Arc<Self>, name: &str, opening: &Opening) -> Result<bool> {
         let _turn = self.turn.lock().await;
+        let again = &opening.again;
         if self.safe().is_open(name) {
             return Ok(true);
         }
@@ -227,6 +254,11 @@ impl House {
                 }
             }
         } else {
+            // Nobody should get a new wallet that they don't want any more.
+            let is_wanted = || opening.waiting.load(Ordering::Relaxed) > 0;
+            if !is_wanted() {
+                return Ok(false);
+            }
             ensure!(self.safe().names().len() < MOST, "there are too many wallets");
             let default = [local_wallet(), default_wallet()];
             let words = texts();
@@ -235,7 +267,7 @@ impl House {
             } else {
                 fill(&words.get("", "<qt>KDE has requested to create a new wallet named '<b>%1</b>'. Please choose a password for this wallet, or cancel to deny the application's request.</qt>"), &[&html(name)])
             };
-            match self.ask_for_new(&text, again).await? {
+            match self.ask_for_new(&text, again).await?.filter(|_| is_wanted()) {
                 Some(password) => Some(self.create(name, Some(password), None).await?),
                 None => None,
             }
@@ -302,12 +334,11 @@ impl House {
         blocking::unblock(move || {
             let lock = match (password, key) {
                 (Some(password), _) => files.key(&password)?,
-                (_, Some(key)) => Lock::Key(key),
+                (_, Some(key)) => files.key_of_login(key)?,
                 _ => bail!("nothing to close it with"),
             };
             let folders: Folders = FIRST_FOLDERS.map(|f| (f.to_owned(), Default::default())).into();
-            let stamp = files.write(&folders, &lock)?;
-            Ok(Opened { folders, lock, is_old: false, stamp })
+            files.begin(folders, lock)
         }).await
     }
 
@@ -354,18 +385,21 @@ impl House {
     }
 
     async fn set_password(&self, name: &str, password: Zeroizing<String>) -> Result<()> {
-        let files = self.safe().files(name);
-        let lock = blocking::unblock(move || files.key(&password)).await?;
+        let salt = {
+            let mut safe = self.safe();
+            let open = safe.named(name).and_then(|w| w.open.as_ref()).context("it's locked")?;
+            if let Lock::Key(_, salt) = &open.lock { salt.clone() } else { bail!("gpg has the password") }
+        };
+        let lock = blocking::unblock(move || Lock::Key(file::key(&password, &salt), salt)).await;
         let old = {
             let mut safe = self.safe();
-            let path = safe.path(name).context("it's gone")?.to_owned();
-            let wallet = safe.wallet(&path)?;
+            let wallet = safe.named(name).context("it's gone")?;
             let open = wallet.open.as_mut().context("it's locked")?;
             wallet.changed.get_or_insert_with(Instant::now);
             std::mem::replace(&mut open.lock, lock)
         };
         let done = self.write(name).await;
-        if done.is_err() && let Some(path) = self.safe().path(name).map(str::to_owned) && let Some(open) = self.safe().wallet(&path)?.open.as_mut() {
+        if done.is_err() && let Some(open) = self.safe().named(name).and_then(|w| w.open.as_mut()) {
             open.lock = old;
         }
         done
@@ -374,46 +408,20 @@ impl House {
     /// Writes what is new about this wallet, if there is something.
     pub async fn write(&self, name: &str) -> Result<()> {
         let _turn = self.writing.lock().await;
-        let (files, notes, open) = {
+        let (files, mut save) = {
             let mut safe = self.safe();
             let files = safe.files(name);
-            let Some(path) = safe.path(name).map(str::to_owned) else { return Ok(()) };
-            let wallet = safe.wallet(&path)?;
-            if wallet.changed.take().is_none() {
-                return Ok(());
-            }
-            wallet.notes.is_new = false;
-            (files, wallet.notes.text()?, wallet.open.as_ref().map(|o| (o.folders.clone(), o.lock.clone(), o.stamp)))
+            let Some(save) = safe.named(name).map(|w| w.save()).transpose()?.flatten() else { return Ok(()) };
+            (files, save)
         };
-        // If the power fails in between, there's a note about nothing. The other way round, nobody would find an entry.
-        let done = blocking::unblock(move || {
-            files.write_notes(&notes)?;
-            let Some((folders, lock, stamp)) = open else { return Ok(None) };
-            let now = files.stamp();
-            ensure!(now.is_some(), "somebody has deleted it");
-            if now != stamp {
-                // Somebody else has written it while we had something new. Nobody should lose anything.
-                let copy = files.path(&format!("{}-{FILE}", jiff::Zoned::now().strftime("%Y%m%d-%H%M%S")));
-                eprintln!("somebody else has changed the wallet, their version is {}", copy.display());
-                std::fs::copy(files.path(FILE), copy)?;
-            }
-            files.write(&folders, &lock)
+        let (save, done) = blocking::unblock(move || {
+            let done = files.save(&mut save);
+            (save, done)
         }).await;
-        let mut safe = self.safe();
-        let Some(path) = safe.path(name).map(str::to_owned) else { return Ok(()) };
-        let wallet = safe.wallet(&path)?;
-        match done {
-            Ok(stamp) => {
-                if let (Some(open), Some(_)) = (&mut wallet.open, stamp) {
-                    open.stamp = stamp;
-                }
-                Ok(())
-            }
-            Err(e) => {
-                wallet.changed = Some(Instant::now() + LATER);
-                Err(e)
-            }
+        if let Some(wallet) = self.safe().named(name) {
+            wallet.saved(&save, done.is_err().then(|| Instant::now() + LATER));
         }
+        done
     }
 
     /// The user hears about it when something can't be written.
@@ -483,11 +491,14 @@ impl House {
     /// When something has to happen without anybody asking for it
     fn next(&self) -> (Option<Instant>, Vec<String>, Vec<String>) {
         let settings = settings();
-        let idle = settings.get("Wallet", "Close When Idle", false).then(|| Duration::from_secs(settings.get("Wallet", "Idle Timeout", 10u64) * 60));
+        let idle = settings.get("Wallet", "Close When Idle", false).then(|| Duration::from_secs(settings.get("Wallet", "Idle Timeout", 10u64).min(LONGEST) * 60));
         let (now, safe) = (Instant::now(), self.safe());
         let (mut next, mut write, mut close) = (None, Vec::new(), Vec::new());
         for wallet in safe.all.values() {
-            let times = [(wallet.changed.map(|t| t + SOON), &mut write), (idle.and_then(|i| Some(wallet.open.as_ref()?.used + i)), &mut close)];
+            let changed = wallet.changed.map(|t| t + SOON);
+            // One that can't be written now can't be closed either.
+            let idle = idle.and_then(|i| Some((wallet.open.as_ref()?.used + i).max(changed.unwrap_or(now))));
+            let times = [(changed, &mut write), (idle, &mut close)];
             for (time, list) in times {
                 match time {
                     Some(time) if time <= now => list.push(wallet.name.clone()),
@@ -528,49 +539,54 @@ impl House {
         let folder = self.safe().folder.clone();
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
         loop {
+            // Also right now: before we had the name, somebody else could have written something.
             watch.add(&folder, ());
-            watch.wait().await?;
-            Timer::after(QUIET).await;
-            watch.read()?;
             // Not in the middle of our own writing
             let turn = self.writing.lock().await;
             let news = self.safe().look();
             drop(turn);
             self.tell(news).await;
             self.look_at_open_ones().await;
+            watch.wait().await?;
+            Timer::after(QUIET).await;
+            watch.read()?;
         }
     }
 
     /// Somebody else has changed a file, for example a program that copies them between computers.
     async fn look_at_open_ones(self: &Arc<Self>) {
-        let _turn = self.writing.lock().await;
-        let changed: Vec<_> = {
+        let (mut news, mut wrong) = (Vec::new(), Vec::new());
+        let turn = self.writing.lock().await;
+        let open: Vec<_> = {
             let safe = self.safe();
             let open = safe.all.values().filter(|w| w.changed.is_none()).filter_map(|w| Some((w.name.clone(), w.open.as_ref()?)));
-            open.filter(|(name, open)| safe.files(name).stamp() != open.stamp).map(|(name, open)| (name, open.lock.clone())).collect()
+            open.map(|(name, open)| (safe.files(&name), name, open.lock.clone(), open.stamp)).collect()
         };
-        for (name, lock) in changed {
-            match self.attempt(&name, Attempt::Lock(lock)).await {
-                Ok(opened) => {
-                    let is_same = {
-                        let mut safe = self.safe();
-                        let path = safe.path(&name).map(str::to_owned);
-                        let open = path.and_then(|p| safe.wallet(&p).ok()?.open.as_mut());
-                        // We could have something new by now.
-                        open.is_none_or(|open| {
-                            let is_same = open.folders == opened.folders;
-                            if is_same {
-                                open.stamp = opened.stamp;
-                            }
-                            is_same
-                        })
-                    };
-                    if !is_same {
-                        let news = self.safe().opened(&name, opened);
-                        self.tell(news).await;
+        for (files, name, lock, stamp) in open {
+            // It's gone, or somebody is still writing it. Then we hear about it again.
+            let is_same = |now: &safe::Stamp| *now == stamp;
+            let opened = blocking::unblock({
+                let is_other = files.stamp().is_ok_and(|now| !is_same(&now));
+                move || is_other.then(|| files.open(&Attempt::Lock(lock)))
+            });
+            match opened.await {
+                None => {}
+                Some(Ok(opened)) => news.extend(self.safe().again(&name, opened)),
+                Some(Err(e)) => {
+                    eprintln!("{name} is different now, and doesn't open: {e}");
+                    if e == Problem::WrongPassword {
+                        wrong.push(name);
                     }
                 }
-                Err(e) => eprintln!("{name} is different now, and doesn't open: {e}"),
+            }
+        }
+        // Whoever puts something new on the bus could wait for somebody who wants to write.
+        drop(turn);
+        self.tell(news).await;
+        for name in wrong {
+            // It got another password on another computer. Whoever needs it next is asked for that one.
+            if let Err(e) = self.lock(&name).await {
+                eprintln!("{name} stays open: {e:#}");
             }
         }
     }

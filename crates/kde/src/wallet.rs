@@ -22,7 +22,8 @@ const SAFE: [&str; 2] = ["org.freedesktop.secrets", "/org/freedesktop/secrets"];
 /// it, even after `close`. So there's only one of each, and it stays.
 static OPEN: Mutex<BTreeMap<(String, &str), i32>> = Mutex::new(BTreeMap::new());
 /// Two questions for the same password would be one too many.
-static OPENING: async_lock::Mutex<()> = async_lock::Mutex::new(());
+/// One for networks and one for everything else. Nobody has to wait for a question about the other one.
+static OPENING: [async_lock::Mutex<()>; 2] = [const { async_lock::Mutex::new(()) }; 2];
 
 fn known() -> MutexGuard<'static, BTreeMap<(String, &'static str), i32>> { OPEN.lock().unwrap_or_else(PoisonError::into_inner) }
 
@@ -43,7 +44,7 @@ async fn name(bus: &Connection, which: &str) -> Result<String> {
 }
 
 async fn begin(bus: &Connection, which: &str, program: &'static str) -> Result<i32> {
-    let _turn = OPENING.lock().await;
+    let _turn = OPENING[usize::from(which == NETWORKS)].lock().await;
     let name = name(bus, which).await?;
     if let Some(handle) = opened(bus, &name, program).await? {
         return Ok(handle);
@@ -182,7 +183,8 @@ fn text(rest: &mut &[u8]) -> Option<String> {
 /// As a `QDataStream` has them
 fn pairs(mut data: &[u8]) -> Option<BTreeMap<String, String>> {
     let count = number(&mut data)?;
-    (0..count).map(|_| Some((text(&mut data)?, text(&mut data)?))).collect()
+    let all = (0..count).map(|_| Some((text(&mut data)?, text(&mut data)?))).collect::<Option<_>>()?;
+    data.is_empty().then_some(all)
 }
 
 fn from_pairs(all: &BTreeMap<String, String>) -> Vec<u8> {

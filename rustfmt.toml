@@ -1,0 +1,2 @@
+# The code has its own layout, with long lines and short functions in one line. rustfmt would tear it apart.
+disable_all_formatting = true

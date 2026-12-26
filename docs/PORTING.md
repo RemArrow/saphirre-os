@@ -172,13 +172,20 @@ The wallet keeps the passwords of all programs in encrypted files. KDE has two p
 Different on purpose:
 - What is new is in the file after half a second, and before the end of the session. KDE's waits for five seconds, and loses it when the session ends before that. Whatever is written is read again before it takes the place of the old file.
 - If the disk is full, the old file stays whole, the user hears about it, and the wallet stays open until it is written.
-- If somebody else has changed the file, for example a program that has it on several computers, the wallet shows what is in it now. If both have something new, a copy of the other one stays.
+- If somebody else has changed the file, for example a program that has it on several computers, the wallet shows what is in it now. Only what is in the files counts, not their times. If both have something new, the other one stays in a folder `NAME.DATE-TIME` next to it, with its salt and its notes, so it can still be opened. If the files are gone for a moment, what is new is written again.
+- The wallet, its salt and the notes about its entries are three files. Whatever fails in between, no entry ever gets the notes of another one: first the notes of both go into the file, then the wallet, then the old notes leave. An entry's old name isn't used again before that.
+- Another salt in the folder, or none at all, doesn't matter while the wallet is open: ours is written again. With KDE's, the password doesn't open the wallet any more after that.
+- A new wallet never takes the place of a file that is there, also not of one that nobody can read.
+- `CreateItem` only replaces an entry with the same words about it. With KDE's, git's password for one protocol replaces the one for another. KDE's own programs only know two words, a folder and a name; if only entries of other programs have these, they get the first one, and what else it says stays.
+- Whatever isn't in the wallet and whatever isn't there at all are different errors. Reading with a handle that isn't valid is an error as well; KDE's gives out an empty password, and browsers make a new one then.
+- A question that a program doesn't want to know any more goes away, and so does one of a program that has ended.
+- The numbers of entries are never used again, also not for another wallet.
 - The first wallet is the one that the login can open, also if a program calls it "Default keyring".
 - An entry that says nothing about itself never replaces another one. With KDE's, it takes the place of the first one in the wallet.
 - An entry in a wallet that is locked is an error. KDE's gives out an empty password, and some programs save that.
 - Only the program that has opened a session or a question can use it. Both end with that program.
 - A label that an entry has already doesn't change its name in the file. With KDE's, its own programs don't find it after that.
-- One name is one entry. KDE's can have three of them: a password, bytes and a map.
+- One name is one entry. KDE's can have three of them: a password, bytes and a map. Labels that end like a number, such as `x__3_`, stay whole.
 - `hasFolder` only knows whole names, and empty folders stay until the end. `entriesList` works with empty entries. `openAsync` also answers if the user doesn't want to. `close` with force locks the wallet, and programs hear about it.
 - Signals come once, and a changed entry isn't called a new one.
 - Nobody can read its memory, not even other programs of the same user, and it leaves nothing behind when it crashes.

@@ -180,6 +180,8 @@ Kirigami.AbstractApplicationWindow {
                             Layout.column: 1
                             Layout.fillWidth: true
                             Accessible.name: modelData.label
+                            // Otherwise, a very long one loses its end.
+                            maximumLength: 0x7fffffff
                             text: modelData.text
                             showPassword: modelData.open
                             readOnly: modelData.fixed

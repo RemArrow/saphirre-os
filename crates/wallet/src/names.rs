@@ -30,16 +30,11 @@ pub fn from_file(file: &str) -> String {
 /// Only a few characters are allowed there.
 pub fn to_path(name: &str) -> String { name.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' { char::from(b).to_string() } else { format!("_{b:02x}") }).collect() }
 
-/// If a name is taken already, the next one gets a number that people don't see.
+/// If a name is taken already, the next one gets a number that people don't see. One that looks as if it had such a number
+/// gets another one, so that nobody takes a part of the name for it.
 pub fn free(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
-    let mut free = name.to_owned();
-    for n in 0.. {
-        if !is_taken(&free) {
-            break;
-        }
-        free = format!("{name}__{n}_");
-    }
-    free
+    let own = Some(name.to_owned()).filter(|n| label(n) == n);
+    own.into_iter().chain((0..).map(|n| format!("{name}__{n}_"))).find(|n| !is_taken(n)).unwrap_or_default()
 }
 
 /// Without that number
@@ -84,6 +79,7 @@ mod tests {
     fn numbers() {
         let taken = ["a", "a__0_", "b"];
         assert_eq!((&*free("a", |n| taken.contains(&n)), &*free("b", |n| taken.contains(&n)), &*free("c", |n| taken.contains(&n))), ("a__1_", "b__0_", "c"));
+        assert_eq!((&*free("x__1_", |_| false), label("x__1___0_")), ("x__1___0_", "x__1_"));
         for (name, seen) in [("a__1_", "a"), ("a___12_", "a_"), ("__0_", ""), ("a_1_", "a_1_"), ("a___", "a___"), ("a__1_ ", "a__1_ "), ("a__99999999999_", "a__99999999999_"), ("1_", "1_")] {
             assert_eq!(label(name), seen);
         }
