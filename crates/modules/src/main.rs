@@ -7,7 +7,9 @@ mod accent;
 mod buttons;
 mod donation;
 mod folders;
+mod fresh;
 mod gtk;
+mod host;
 mod idle;
 mod looks;
 mod media;
@@ -23,18 +25,49 @@ mod thunderbolt;
 mod tray;
 mod zone;
 
-use anyhow::{Context, Result};
-use futures_lite::future;
-use saphirre_kde::config::Config;
+use anyhow::{Context, Result, bail, ensure};
+use futures_lite::StreamExt;
+use host::{Host, Module};
 use saphirre_kde::service;
 use std::process::{Command, Stdio};
 use std::thread;
 use zbus::Connection;
+use zbus::fdo::DBusProxy;
 
-/// One that fails must not take the others with it.
-fn begin(bus: &Connection, name: &'static str, module: impl Future<Output = Result<()>> + Send + 'static) {
+/// KDE's daemon. We can be there in its place.
+const DAEMON: &str = "org.kde.kded6";
+
+/// With `ready`, others call something in it.
+macro_rules! module {
+    ($name:literal, $run:path) => { Module { name: $name, run: |bus, _| Box::pin($run(bus)), autoload: true, on_demand: true } };
+    ($name:literal, $run:path, ready) => { Module { name: $name, run: |bus, ready| Box::pin($run(bus, ready)), autoload: true, on_demand: true } };
+}
+
+const MODULES: &[Module] = &[
+    module!("appmenu", menus::run, ready).strict(),
+    module!("baloosearchmodule", search::run).strict(),
+    module!("donationmessage", donation::run),
+    module!("freespacenotifier", space::run),
+    module!("gtkconfig", gtk::run, ready).strict(),
+    module!("kded_bolt", thunderbolt::run).strict(),
+    module!("ktimezoned", zone::run),
+    module!("lookandfeelautoswitcher", looks::run),
+    module!("mprisservice", media::run),
+    module!("oom_notifier", memory::run),
+    module!("plasma_accentcolor_service", accent::run, ready),
+    module!("plasma_session_shortcuts", session::run).strict(),
+    module!("remotenotifier", folders::network),
+    module!("smbwatcher", shares::run),
+    module!("trashdirnotify", folders::trash),
+    module!("wpad_detector", proxy::run),
+    // Programs that start with the session wait for its name.
+    module!("statusnotifierwatcher", tray::run, ready).strict(),
+];
+
+/// Something that goes on beside everything else. If it fails, only that is over.
+fn begin(bus: &Connection, name: &'static str, work: impl Future<Output = Result<()>> + Send + 'static) {
     bus.executor().spawn(async move {
-        if let Err(e) = module.await {
+        if let Err(e) = work.await {
             eprintln!("{name} doesn't work: {e:#}");
         }
     }, name).detach();
@@ -47,40 +80,32 @@ fn start(program: &str, args: &[&str], token: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// KDE's program and ours read the same settings: what it leaves out is for us.
-fn is_ours(settings: &Config, name: &str) -> bool { !settings.get(&format!("Module-{name}"), "autoload", true) }
+async fn work(bus: Connection, is_alone: bool) -> Result<()> {
+    let mut lost = DBusProxy::new(&bus).await?.receive_name_lost().await?;
+    let host = Host::new(bus.clone(), MODULES, is_alone);
+    if is_alone {
+        for path in ["/kded", "/kbuildsycoca"] {
+            bus.object_server().at(path, host.clone()).await?;
+        }
+        begin(&bus, "the list of programs", fresh::run(bus.clone()));
+    }
+    host.look().await;
+    if is_alone {
+        ensure!(service::register(&bus, DAEMON).await?, "KDE's daemon is running");
+    }
+    while let Some(name) = lost.next().await {
+        if name.args().is_ok_and(|a| a.name() == DAEMON) {
+            bail!("somebody else looks after the modules now");
+        }
+    }
+    bail!("the bus is gone")
+}
 
+/// With `--alone` in place of KDE's kded6. Without it, only what that leaves out runs.
 fn main() -> Result<()> {
-    // kded6 still calls its file so.
-    let settings = Config::open("kded5rc");
+    let is_alone = std::env::args().any(|a| a == "--alone");
     service::run(async {
         let bus = service::session().await?;
-        macro_rules! begin {
-            ($($name:literal $module:ident,)*) => { $(if is_ours(&settings, $name) {
-                begin(&bus, $name, $module::run(bus.clone()));
-            })* };
-        }
-        begin! {
-            "ktimezoned" zone,
-            "oom_notifier" memory,
-            "mprisservice" media,
-            "appmenu" menus,
-            "plasma_accentcolor_service" accent,
-            "donationmessage" donation,
-            "remotenotifier" folders,
-            "lookandfeelautoswitcher" looks,
-            "plasma_session_shortcuts" session,
-            "freespacenotifier" space,
-            "gtkconfig" gtk,
-            "baloosearchmodule" search,
-            "smbwatcher" shares,
-            "wpad_detector" proxy,
-            "kded_bolt" thunderbolt,
-        }
-        let tray = async {
-            if is_ours(&settings, "statusnotifierwatcher") { tray::run(&bus).await } else { future::pending().await }
-        };
-        // Others wait for its name.
-        service::drive(&bus, tray).await
+        service::drive(&bus, work(bus.clone(), is_alone)).await
     })
 }

@@ -6,17 +6,15 @@
 //! Tells file managers when something else changed the trash or the list of network folders. They show both under names
 //! of their own, `trash:/` and `remote:/`, so they can't watch them like other folders.
 use anyhow::{Context, Result, bail};
-use async_io::{Async, Timer};
+use async_io::Timer;
 use futures_lite::future;
 use rustix::event::{PollFd, PollFlags, poll};
-use rustix::fs::{Access, inotify};
+use rustix::fs::Access;
 use saphirre_kde::mime::data_folders;
-use std::collections::HashMap;
+use saphirre_kde::watch;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io;
-use std::mem::MaybeUninit;
-use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -77,77 +75,38 @@ fn trash_of(disk: &Path, person: u32, home: Option<u64>) -> Option<PathBuf> {
 }
 
 struct Folders {
-    inotify: Async<OwnedFd>,
+    what: What,
+    watched: watch::Folders<()>,
     data: PathBuf,
     person: u32,
     home: Option<u64>,
-    /// What each number stands for. Without anything, it is a folder above one that doesn't exist yet.
-    known: HashMap<i32, Option<What>>,
-    trash: Vec<PathBuf>,
-    network: bool,
+    there: Vec<PathBuf>,
 }
 
 impl Folders {
-    fn new() -> Result<Self> {
+    fn new(what: What) -> Result<Self> {
         let data = data_folders().into_iter().next().context("no folder for data")?;
-        let trash = data.join("Trash");
-        for folder in ["info", "files"] {
-            DirBuilder::new().recursive(true).mode(0o700).create(trash.join(folder)).with_context(|| format!("no trash in {}", data.display()))?;
+        if what == What::Trash {
+            for folder in ["Trash/info", "Trash/files"] {
+                DirBuilder::new().recursive(true).mode(0o700).create(data.join(folder)).with_context(|| format!("no trash in {}", data.display()))?;
+            }
         }
-        let inotify = Async::new(inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?)?;
         let home = std::env::home_dir().and_then(|h| Some(h.metadata().ok()?.dev()));
-        Ok(Self { inotify, data, person: rustix::process::getuid().as_raw(), home, known: HashMap::new(), trash: Vec::new(), network: false })
+        Ok(Self { what, watched: watch::Folders::new()?, data, person: rustix::process::getuid().as_raw(), home, there: Vec::new() })
     }
 
-    /// Watch this folder, or the closest one above it that exists.
-    fn watch(&mut self, folder: &Path, what: What) -> bool {
-        use inotify::WatchFlags as W;
-        let coming = W::CREATE | W::MOVED_TO | W::DELETE_SELF | W::MOVE_SELF | W::ONLYDIR;
-        // KDE's says it while a file is being written, too. Once it is done is enough.
-        let inside = W::DELETE | W::MOVED_FROM | W::ATTRIB | W::CLOSE_WRITE;
-        for (above, place) in folder.ancestors().enumerate() {
-            // One folder can be above several. Don't forget what is waited for already.
-            let flags = if above == 0 { coming | inside } else { coming | W::MASK_ADD };
-            if let Ok(id) = inotify::add_watch(self.inotify.get_ref(), place, flags) {
-                let entry = self.known.entry(id).or_default();
-                if above == 0 {
-                    *entry = Some(what);
-                }
-                return above == 0;
+    /// Looks which folders there are now. Says whether that is new.
+    fn look(&mut self) -> bool {
+        let mut folders = vec![self.data.join(if self.what == What::Trash { "Trash/files" } else { "remoteview" })];
+        if self.what == What::Trash {
+            for disk in local_disks(&fs::read(MOUNTS).unwrap_or_default()) {
+                folders.extend(trash_of(&disk, self.person, self.home).filter(|t| !folders.contains(t)));
             }
         }
-        false
-    }
-
-    /// Look which folders there are now, and what that changes.
-    fn look(&mut self) -> Vec<What> {
-        let mounts = fs::read(MOUNTS).unwrap_or_default();
-        let mut trash = vec![self.data.join("Trash/files")];
-        for disk in local_disks(&mounts) {
-            trash.extend(trash_of(&disk, self.person, self.home).filter(|t| !trash.contains(t)));
-        }
-        trash.retain(|t| self.watch(t, What::Trash));
-        let network = self.watch(&self.data.join("remoteview"), What::Network);
-        let changed = [(What::Trash, trash != self.trash), (What::Network, network != self.network)];
-        (self.trash, self.network) = (trash, network);
-        changed.into_iter().filter_map(|(what, new)| new.then_some(what)).collect()
-    }
-
-    /// Everything that happened so far, as what it means.
-    fn read(&mut self) -> Result<Vec<What>> {
-        let mut found = Vec::new();
-        let mut buffer = [MaybeUninit::uninit(); 4096];
-        let mut events = inotify::Reader::new(self.inotify.get_ref(), &mut buffer);
-        loop {
-            match events.next() {
-                Ok(event) => {
-                    let what = if event.events().contains(inotify::ReadFlags::IGNORED) { self.known.remove(&event.wd()).flatten() } else { self.known.get(&event.wd()).copied().flatten() };
-                    found.extend(what.filter(|w| !found.contains(w)));
-                }
-                Err(rustix::io::Errno::AGAIN) => return Ok(found),
-                Err(e) => return Err(e.into()),
-            }
-        }
+        folders.retain(|f| self.watched.add(f, ()));
+        let is_new = folders != self.there;
+        self.there = folders;
+        is_new
     }
 }
 
@@ -171,26 +130,29 @@ fn disks() -> io::Result<async_channel::Receiver<()>> {
     Ok(changes)
 }
 
-pub async fn run(bus: Connection) -> Result<()> {
+async fn report(bus: Connection, what: What) -> Result<()> {
     let disks = disks()?;
-    let mut folders = Folders::new()?;
+    let mut folders = Folders::new(what)?;
     folders.look();
-    tell(&bus, What::Trash).await?;
+    if what == What::Trash {
+        tell(&bus, what).await?;
+    }
     loop {
         let other = async { Ok::<_, anyhow::Error>(disks.recv().await?) };
-        let own = async { Ok(folders.inotify.readable().await?) };
-        if let Err(e) = future::or(own, other).await {
+        if let Err(e) = future::or(folders.watched.wait(), other).await {
             bail!("nothing to watch: {e:#}");
         }
         Timer::after(PAUSE).await;
-        let mut changed = folders.read()?;
-        let new = folders.look();
-        changed.extend(new.into_iter().filter(|w| !changed.contains(w)).collect::<Vec<_>>());
-        for what in changed {
+        let has_changed = !folders.watched.read()?.is_empty();
+        if folders.look() || has_changed {
             tell(&bus, what).await?;
         }
     }
 }
+
+pub fn trash(bus: Connection) -> impl Future<Output = Result<()>> { report(bus, What::Trash) }
+
+pub fn network(bus: Connection) -> impl Future<Output = Result<()>> { report(bus, What::Network) }
 
 #[cfg(test)]
 mod tests {

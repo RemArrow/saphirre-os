@@ -10,6 +10,8 @@ mod donation;
 mod folders;
 #[path = "compare/gtk.rs"]
 mod gtk;
+#[path = "compare/host.rs"]
+mod host;
 #[path = "compare/looks.rs"]
 mod looks;
 #[path = "compare/media.rs"]
@@ -45,7 +47,10 @@ use zbus::{MatchRule, fdo, interface};
 
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
+/// The second only runs what the first leaves out.
 const PROGRAMS: [&str; 2] = ["/usr/bin/kded6", "/work/target/release/saphirre-modules"];
+/// In place of KDE's
+const ALONE: &str = "/work/target/release/saphirre-modules --alone";
 const MODULES: [&str; 12] = ["appmenu", "donationmessage", "freespacenotifier", "lookandfeelautoswitcher", "plasma_accentcolor_service", "statusnotifierwatcher", "ktimezoned", "oom_notifier", "mprisservice", "plasma_session_shortcuts", "trashdirnotify", "remotenotifier"];
 
 fn world(program: &str) -> Result<World> { world_with(program, &MODULES) }
@@ -59,7 +64,7 @@ fn world_with(program: &str, modules: &[&str]) -> Result<World> {
     let mut off = String::new();
     for file in fs::read_dir("/usr/lib/qt6/plugins/kf6/kded")? {
         let name = file?.file_name().to_string_lossy().replace(".so", "");
-        if modules.contains(&&*name) != (program == PROGRAMS[0]) {
+        if modules.contains(&&*name) != (program != PROGRAMS[1]) {
             off += &format!("[Module-{name}]\nautoload=false\n");
         }
     }
@@ -68,7 +73,7 @@ fn world_with(program: &str, modules: &[&str]) -> Result<World> {
     symlink("/etc/xdg/menus", world.folder.join("system/menus"))?;
     fs::create_dir_all(world.folder.join("home/.local/share/applications"))?;
     fs::create_dir_all(world.folder.join("system/autostart"))?;
-    ensure!(Path::new(program).exists(), "no {program}");
+    ensure!(Path::new(program.split(' ').next().unwrap_or_default()).exists(), "no {program}");
     Ok(world)
 }
 
@@ -78,7 +83,7 @@ fn begin_with(world: &mut World, program: &str, modules: &[&str]) -> Result<Conn
     let bus = world.start(program, NAME)?;
     let start = Instant::now();
     // Ours has everything as soon as it has its name.
-    if program == PROGRAMS[0] {
+    if program != PROGRAMS[1] {
         loop {
             let reply = bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), "loadedModules", &());
             let loaded: Vec<String> = reply.map_or_else(|_| Ok(Vec::new()), |r| r.body().deserialize())?;

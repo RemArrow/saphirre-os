@@ -6,6 +6,7 @@
 
 //! GTK programs get the fonts, colours, icons and title bar buttons of the desktop. They look for them in many places.
 use crate::buttons;
+use crate::host::Ready;
 use anyhow::{Context, Result};
 use async_channel::Sender;
 use async_io::Timer;
@@ -17,6 +18,7 @@ use rustix::process::{Pid, Signal, getuid, kill_process};
 use saphirre_kde::colors::{Color, State, shades};
 use saphirre_kde::config::{Config, replace, user_folder};
 use saphirre_kde::mime::data_folders;
+use saphirre_kde::service::Offer;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -545,18 +547,19 @@ fn is_ours(message: &Message) -> Option<bool> {
     Some(all.get("KDE").is_some_and(|keys| keys.iter().any(|k| k == b"LookAndFeelPackage")))
 }
 
-pub async fn run(bus: Connection) -> Result<()> {
+pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).interface("org.kde.kconfig.notify")?.member("ConfigChanged")?.build();
     let mut news = MessageStream::for_match_rule(rule, &bus, None).await?;
     let (changed, themes) = async_channel::bounded(1);
-    bus.object_server().at("/GtkConfig", Themes { changed, preview: None }).await?;
-    bus.request_name("org.kde.GtkConfig").await?;
+    let mut own = Offer::new(&bus, "/GtkConfig", Themes { changed, preview: None }).await?;
+    own.name("org.kde.GtkConfig").await?;
     let path = "/org/gtk/Settings";
     // Whoever wants programs to ask the portal doesn't need this.
+    let mut settings = None;
     if env::var("GTK_USE_PORTAL").as_deref() != Ok("1") {
-        bus.object_server().at(path, Settings).await?;
-        bus.request_name("org.gtk.Settings").await?;
+        settings.insert(Offer::new(&bus, path, Settings).await?).name("org.gtk.Settings").await?;
     }
+    drop(ready);
     let mut last = Wanted::default();
     loop {
         let news_for_programs;

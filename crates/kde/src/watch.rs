@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Notice when a file changes.
+//! Notice when a file or a folder changes.
 use anyhow::Result;
 use async_io::Async;
 use rustix::fs::inotify;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 /// Waits for files, also for those that don't exist yet.
@@ -70,6 +70,71 @@ impl Watch {
                 self.inotify.readable().await?;
             }
             self.changed.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        }
+    }
+}
+
+/// Folders in which something can change, also those that don't exist yet. `T` says what each of them is for.
+pub struct Folders<T> {
+    inotify: Async<OwnedFd>,
+    /// What each number stands for. Without anything, it is a folder above one that doesn't exist yet.
+    known: HashMap<i32, Option<T>>,
+}
+
+impl<T: Copy + PartialEq> Folders<T> {
+    pub fn new() -> Result<Self> {
+        let inotify = Async::new(inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?)?;
+        Ok(Self { inotify, known: HashMap::new() })
+    }
+
+    /// Watches this folder, or the closest one above it that exists. Says whether it's there.
+    pub fn add(&mut self, folder: &Path, what: T) -> bool {
+        use inotify::WatchFlags as W;
+        let coming = W::CREATE | W::MOVED_TO | W::DELETE_SELF | W::MOVE_SELF | W::ONLYDIR;
+        // Once a file is written is enough.
+        let inside = W::DELETE | W::MOVED_FROM | W::ATTRIB | W::CLOSE_WRITE;
+        for (above, place) in folder.ancestors().enumerate() {
+            // One folder can be above several. Don't forget what is waited for already.
+            let flags = if above == 0 { coming | inside } else { coming | W::MASK_ADD };
+            if let Ok(id) = inotify::add_watch(self.inotify.get_ref(), place, flags) {
+                let entry = self.known.entry(id).or_default();
+                if above == 0 {
+                    *entry = Some(what);
+                }
+                return above == 0;
+            }
+        }
+        false
+    }
+
+    /// Also everything inside. False if it isn't there.
+    pub fn add_all(&mut self, folder: &Path, what: T) -> bool {
+        let is_there = self.add(folder, what);
+        for inside in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if inside.file_type().is_ok_and(|t| t.is_dir()) {
+                self.add_all(&inside.path(), what);
+            }
+        }
+        is_there
+    }
+
+    /// Waits until something has happened. It may be that only a folder has come that was waited for: `read` says.
+    pub async fn wait(&self) -> Result<()> { Ok(self.inotify.readable().await?) }
+
+    /// Everything that happened so far, as what it means.
+    pub fn read(&mut self) -> Result<Vec<T>> {
+        let mut found = Vec::new();
+        let mut buffer = [MaybeUninit::uninit(); 4096];
+        let mut events = inotify::Reader::new(self.inotify.get_ref(), &mut buffer);
+        loop {
+            match events.next() {
+                Ok(event) => {
+                    let what = if event.events().contains(inotify::ReadFlags::IGNORED) { self.known.remove(&event.wd()).flatten() } else { self.known.get(&event.wd()).copied().flatten() };
+                    found.extend(what.filter(|w| !found.contains(w)));
+                }
+                Err(rustix::io::Errno::AGAIN) => return Ok(found),
+                Err(e) => return Err(e.into()),
+            }
         }
     }
 }

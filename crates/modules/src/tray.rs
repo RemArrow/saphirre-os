@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND GPL-3.0-or-later
 
 //! Knows the icons in the tray. Programs say here that they have one, and the panel asks here for all of them.
+use crate::host::Ready;
 use anyhow::{Context, Result, bail};
 use async_io::Timer;
 use enumflags2::BitFlags;
 use futures_lite::{StreamExt, future};
-use saphirre_kde::service;
+use saphirre_kde::service::{self, Offer};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use zbus::fdo::{DBusProxy, RequestNameReply};
@@ -117,13 +118,15 @@ async fn take_name(bus: &Connection) -> Result<()> {
     future::or(ours.next(), late).await.map(|_| ()).context("KDE's daemon doesn't let go of the tray")
 }
 
-pub async fn run(bus: &Connection) -> Result<()> {
+pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let tray = Tray::default();
     // Whoever loses a name and has no other owner for it. The bus says that for every program that ends.
-    let mut endings = DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(2, "")]).await?;
-    bus.object_server().at(PATH, tray.clone()).await?;
-    take_name(bus).await?;
-    let emitter = SignalEmitter::new(bus, PATH)?;
+    let mut endings = DBusProxy::new(&bus).await?.receive_name_owner_changed_with_args(&[(2, "")]).await?;
+    let mut own = Offer::new(&bus, PATH, tray.clone()).await?;
+    take_name(&bus).await?;
+    own.keep(NAME);
+    drop(ready);
+    let emitter = SignalEmitter::new(&bus, PATH)?;
     while let Some(ending) = endings.next().await {
         let Ok(ending) = ending.args() else { continue };
         for id in tray.gone(ending.name()) {

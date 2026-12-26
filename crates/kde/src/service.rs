@@ -8,10 +8,12 @@ use futures_lite::future;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io;
+use std::marker::PhantomData;
 use std::process::{self, Command, ExitStatus};
 use std::time::Duration;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::message::Flags;
+use zbus::object_server::Interface;
 use zbus::zvariant::{DynamicType, OwnedValue};
 use zbus::{Connection, Message, connection, interface};
 
@@ -98,6 +100,43 @@ pub async fn wait(mut command: Command, limit: Duration) -> io::Result<ExitStatu
         Err(io::Error::new(io::ErrorKind::TimedOut, format!("still running after {} seconds", limit.as_secs())))
     };
     future::or(async { over.recv().await.unwrap_or_else(|e| Err(io::Error::other(e))) }, late).await
+}
+
+/// An object on the bus, for as long as somebody has this.
+pub struct Offer<T: Interface> {
+    bus: Connection,
+    path: String,
+    name: Option<&'static str>,
+    kind: PhantomData<fn() -> T>,
+}
+
+impl<T: Interface> Offer<T> {
+    pub async fn new(bus: &Connection, path: &str, object: T) -> zbus::Result<Self> {
+        bus.object_server().at(path, object).await?;
+        Ok(Self { bus: bus.clone(), path: path.into(), name: None, kind: PhantomData })
+    }
+
+    /// Others find it under this name. It fails if somebody else has that.
+    pub async fn name(&mut self, name: &'static str) -> zbus::Result<()> {
+        self.bus.request_name_with_flags(name, RequestNameFlags::DoNotQueue.into()).await?;
+        self.keep(name);
+        Ok(())
+    }
+
+    /// Gives this name back, too. We have it already.
+    pub fn keep(&mut self, name: &'static str) { self.name = Some(name); }
+}
+
+impl<T: Interface> Drop for Offer<T> {
+    fn drop(&mut self) {
+        let (bus, path, name) = (self.bus.clone(), std::mem::take(&mut self.path), self.name);
+        self.bus.executor().spawn(async move {
+            if let Some(name) = name {
+                let _ = bus.release_name(name).await;
+            }
+            let _ = bus.object_server().remove::<T, _>(path).await;
+        }, "goodbye").detach();
+    }
 }
 
 /// Take the name, once everything can be called. False if the program is running already.

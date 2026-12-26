@@ -91,12 +91,10 @@ pub async fn run(bus: Connection) -> Result<()> {
                     let (sender, closed) = async_channel::bounded(1);
                     open = Some(sender);
                     let own = bus.clone();
-                    bus.executor().spawn(async move {
-                        if let Err(e) = tell(&own).await {
-                            eprintln!("the slow proxy: {e:#}");
-                        }
-                        drop(closed);
-                    }, "proxy").detach();
+                    crate::begin(&bus, "the message about proxies", async move {
+                        let _closed = closed;
+                        tell(&own).await
+                    });
                 }
                 Ok(_) => {}
                 Err(e) => eprintln!("the proxy: {e:#}"),

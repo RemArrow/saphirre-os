@@ -6,12 +6,13 @@
 
 //! Menu bars outside of the windows: programs say here where their menus are, and the button in the title bar opens them.
 //! The panel's menu bar reads them by itself.
+use crate::host::Ready;
 use anyhow::{Context, Result};
 use async_io::Timer;
 use blocking::Unblock;
-use enumflags2::BitFlags;
 use futures_lite::io::{AsyncBufReadExt, BufReader};
 use futures_lite::{StreamExt, future, stream};
+use saphirre_kde::service::Offer;
 use std::collections::BTreeMap;
 use std::env;
 use std::io::Write;
@@ -22,7 +23,7 @@ use std::time::Duration;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
-use zbus::fdo::{DBusProxy, RequestNameFlags};
+use zbus::fdo::DBusProxy;
 use zbus::message::{Header, Type};
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::object_server::SignalEmitter;
@@ -191,19 +192,17 @@ impl Menus {
 }
 
 /// Programs keep their menus to themselves while nobody has this name.
-async fn offer(bus: &Connection, registrar: &Registrar, wanted: bool) -> Result<()> {
-    if wanted {
-        bus.object_server().at(LIST, registrar.clone()).await?;
-        // Some people have a panel of another desktop, with its own list.
-        if let Err(e) = bus.request_name_with_flags(REGISTRAR, RequestNameFlags::DoNotQueue.into()).await {
-            eprintln!("somebody else looks after menu bars: {e}");
-        }
-    } else {
-        bus.release_name(REGISTRAR).await?;
-        bus.object_server().remove::<Registrar, _>(LIST).await?;
+async fn offer(bus: &Connection, registrar: &Registrar, wanted: bool) -> Result<Option<Offer<Registrar>>> {
+    if !wanted {
         registrar.windows().clear();
+        return Ok(None);
     }
-    Ok(())
+    let mut offer = Offer::new(bus, LIST, registrar.clone()).await?;
+    // Some people have a panel of another desktop, with its own list.
+    if let Err(e) = offer.name(REGISTRAR).await {
+        eprintln!("somebody else looks after menu bars: {e}");
+    }
+    Ok(Some(offer))
 }
 
 enum News {
@@ -213,7 +212,7 @@ enum News {
     Open(OwnedUniqueName, OwnedObjectPath, i32),
 }
 
-pub async fn run(bus: Connection) -> Result<()> {
+pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let (menus, registrar) = (Menus::default(), Registrar::default());
     let names = DBusProxy::new(&bus).await?;
     let views = names.receive_name_owner_changed_with_args(&[(0, VIEW)]).await?;
@@ -229,20 +228,21 @@ pub async fn run(bus: Connection) -> Result<()> {
         let header = message.header();
         Some(News::Open(header.sender()?.to_owned().into(), header.path()?.to_owned().into(), id))
     });
-    bus.object_server().at(PATH, menus.clone()).await?;
-    bus.request_name_with_flags(NAME, BitFlags::from(RequestNameFlags::DoNotQueue)).await?;
+    let mut own = Offer::new(&bus, PATH, menus.clone()).await?;
+    own.name(NAME).await?;
     let emitter = SignalEmitter::new(&bus, PATH)?;
-    if names.name_has_owner(VIEW.try_into()?).await? {
-        *lock(&menus.wanted) = true;
-        offer(&bus, &registrar, true).await?;
-    }
+    let is_wanted = names.name_has_owner(VIEW.try_into()?).await?;
+    *lock(&menus.wanted) = is_wanted;
+    let mut list = offer(&bus, &registrar, is_wanted).await?;
+    drop(ready);
     let mut news = std::pin::pin!(stream::or(owners, wishes));
     while let Some(news) = news.next().await {
         match news {
             News::Owner(name, there) if name == VIEW => {
                 let before = std::mem::replace(&mut *lock(&menus.wanted), there);
                 if before != there {
-                    offer(&bus, &registrar, there).await?;
+                    drop(list.take());
+                    list = offer(&bus, &registrar, there).await?;
                 }
             }
             News::Owner(name, _) => registrar.windows().retain(|_, (program, _)| program.as_str() != name),

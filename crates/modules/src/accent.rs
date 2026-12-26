@@ -4,10 +4,12 @@
 
 //! The accent colour of the wallpaper. The desktop sends it with every new picture, and here it gets into the settings if
 //! the user wants that.
+use crate::host::Ready;
 use anyhow::{Context, Result};
+use futures_lite::future;
 use saphirre_kde::colors::{self, Color};
 use saphirre_kde::config::Config;
-use saphirre_kde::service;
+use saphirre_kde::service::{self, Offer};
 use zbus::{Connection, interface};
 
 const NAME: &str = "org.kde.plasmashell.accentColor";
@@ -42,7 +44,9 @@ async fn take(bus: &Connection, color: Color) -> Result<()> {
     colors::save(bus, &mut settings).await
 }
 
-pub async fn run(bus: Connection) -> Result<()> {
-    bus.object_server().at("/AccentColor", Accent).await?;
-    Ok(bus.request_name(NAME).await?)
+pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
+    let mut offer = Offer::new(&bus, "/AccentColor", Accent).await?;
+    offer.name(NAME).await?;
+    drop(ready);
+    future::pending().await
 }

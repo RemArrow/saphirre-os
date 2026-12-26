@@ -183,11 +183,7 @@ pub async fn run(session: Connection) -> Result<()> {
                     let (sender, gone) = async_channel::bounded(1);
                     asked.push((devices.clone(), sender));
                     let (session, system) = (session.clone(), system.clone());
-                    session.clone().executor().spawn(async move {
-                        if let Err(e) = question(&session, &system, devices, gone).await {
-                            eprintln!("Thunderbolt: {e:#}");
-                        }
-                    }, "Thunderbolt").detach();
+                    crate::begin(&session.clone(), "Thunderbolt", async move { question(&session, &system, devices, gone).await });
                 }
             }
         }
