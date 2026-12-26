@@ -55,6 +55,9 @@ It is not switched on yet: `packages/saphirre-services/install.sh` leaves it out
 - Refusing a program that wants to keep the computer awake doesn't forget who it was.
 - An activity that keeps the computer awake goes on doing so when the cord is pulled out, or when somebody changes to another one that does. KDE's lets go for five seconds.
 - Holding a key repeats only for brightness. A keyboard brightness over the highest one is the highest one.
+- It warns about an almost empty battery when somebody pulls out the cord or takes out a second battery, not only when the percentage falls. As long as nobody knows how full a battery is, nothing happens because of it, and an empty place for one doesn't count as a battery.
+- Before it lets the computer sleep by itself, it looks once more whether the lid is still closed and nobody is there.
+- When UPower, logind or the service for performance starts again, it asks all of them anew.
 - Settings of Plasma 5 aren't converted.
 - Its D-Bus description names the types that are really sent.
 - The command for the end of a power profile is over before the one for the next begins, unless it takes longer than half a second. KDE's starts both without waiting. The one for the end doesn't run at a logout.

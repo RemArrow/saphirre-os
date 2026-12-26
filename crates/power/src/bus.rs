@@ -7,7 +7,7 @@
 use crate::compositor::Lamp;
 use crate::battery::{Energy, Remaining, Supply};
 use crate::holds::{Foreign, Listed, What};
-use crate::mind::{Do, Mind};
+use crate::mind::{Do, Mind, Why};
 use crate::screens::By;
 use crate::senses::{Device, Start};
 use crate::settings::{Deed, Sleep};
@@ -92,6 +92,7 @@ pub enum Order {
     Owners,
 
     // From here on, what has happened outside.
+    /// How everything is when this program starts, or when UPower does
     Start(Start),
     Plugged(bool),
     Lid(bool),
@@ -159,7 +160,7 @@ impl Handle {
     fn act(&self, deed: Deed, sleep: Option<Sleep>) {
         self.think(|mind, now| {
             let mut all = Vec::new();
-            mind.act(deed, sleep, now, &mut all);
+            mind.act(deed, sleep, Why::User, now, &mut all);
             all
         });
     }
@@ -635,6 +636,14 @@ pub async fn offer(bus: &Connection, handle: &Handle) -> Result<()> {
     Ok(())
 }
 
+impl Performance {
+    /// The one after the current one, for the key
+    pub fn next(&self) -> Option<&String> {
+        let now = self.choices.iter().position(|c| *c == self.now)?;
+        self.choices.get((now + 1) % self.choices.len())
+    }
+}
+
 /// What the profile service says about itself
 pub fn learn_performance(performance: &mut Performance, changes: &HashMap<String, OwnedValue>) {
     let text = |key: &str| changes.get(key).and_then(|v| <&str>::try_from(v).ok()).map(str::to_owned);
@@ -651,5 +660,18 @@ pub fn learn_performance(performance: &mut Performance, changes: &HashMap<String
     }
     if let Some(all) = list("ActiveProfileHolds") {
         performance.holds = all.into_iter().map(words).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_profile() {
+        let choices = |now: &str| Performance { now: now.into(), choices: ["slow", "fast"].map(String::from).into(), ..Performance::default() };
+        assert_eq!((choices("slow").next().unwrap(), choices("fast").next().unwrap()), (&"fast".to_owned(), &"slow".to_owned()));
+        // Its list may come later than the profile itself.
+        assert_eq!((choices("other").next(), Performance::default().next()), (None, None));
     }
 }

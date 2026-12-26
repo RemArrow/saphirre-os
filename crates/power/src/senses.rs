@@ -20,6 +20,8 @@ use saphirre_kde::text::Texts;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use zbus::fdo::DBusProxy;
 use zbus::message::Type;
@@ -63,6 +65,33 @@ type Orders = Sender<Order>;
 /// Runs next to everything else. If it can't, the rest goes on without it.
 pub fn follow(bus: &Connection, what: &'static str, work: impl Future<Output = Result<()>> + Send + 'static) {
     bus.executor().spawn(async move { _ = complain(what, work.await) }, what).detach();
+}
+
+/// Runs `work` for a service of the system, and once more whenever somebody else gets its name: after a crash or an
+/// update, it doesn't know us any more, and nobody has told us what has changed. Without the service, this waits for it.
+pub async fn with_service<F: Future<Output = Result<()>>>(system: Connection, service: &'static str, mut work: impl FnMut() -> F) -> Result<()> {
+    let bus = DBusProxy::new(&system).await?;
+    let mut owners = bus.receive_name_owner_changed_with_args(&[(0, service)]).await?;
+    loop {
+        // If that fails, `work` says what is missing.
+        _ = bus.start_service_by_name(service.try_into()?, 0).await;
+        let now = bus.get_name_owner(service.try_into()?).await.ok();
+        let new = async {
+            while let Some(change) = owners.next().await {
+                let new = change.args()?.new_owner().as_ref().map(ToString::to_string);
+                // Those from before `now` come late.
+                if new.is_none() && now.is_some() || new.is_some() && new != now.as_ref().map(ToString::to_string) {
+                    return anyhow::Ok(());
+                }
+            }
+            future::pending().await
+        };
+        let work = async {
+            complain(service, work().await);
+            future::pending().await
+        };
+        future::or(new, work).await?;
+    }
 }
 
 async fn signals(bus: &Connection, service: &str, path: Option<&str>, interface: &str, member: Option<&str>) -> Result<MessageStream> {
@@ -169,25 +198,42 @@ impl Batteries {
     fn energy(&self) -> Option<Energy> { self.all.get(self.sum.as_deref()?).map(Device::read).filter(|d| d.present).map(|d| d.energy) }
 }
 
-fn supply(device: &Device) -> Option<Supply> { (device.is_battery() && device.supply).then_some(Supply { percent: device.percent, full: device.state == FULL }) }
+/// Some laptops have room for a second battery. Without one, UPower still has a device for it.
+fn supply(device: &Device) -> Option<Supply> { (device.is_battery() && device.supply && device.present).then_some(Supply { percent: device.percent, full: device.state == FULL }) }
 
-/// The cord, the lid and all batteries. `low` is when those in mice and headphones are.
+/// How full mice, headphones and so on were, so that nobody hears twice about the same. Nothing before the first start
+type Known = Arc<Mutex<Option<HashMap<String, i32>>>>;
+
+/// The cord, the lid and all batteries
 pub async fn power(system: Connection, orders: Orders) -> Result<()> {
-    let started = start_power(&system).await;
-    let (first, batteries, mut events) = match started {
-        Ok((first, batteries, events)) => (first, batteries, Some(events)),
-        // A computer without UPower has a cord and no lid.
+    let known = Known::default();
+    with_service(system.clone(), UPOWER[0], || watch_power(system.clone(), orders.clone(), known.clone())).await
+}
+
+async fn watch_power(system: Connection, orders: Orders, known: Known) -> Result<()> {
+    let all = || known.lock().unwrap_or_else(PoisonError::into_inner);
+    let (first, mut batteries, mut events) = match start_power(&system).await {
+        Ok(started) => started,
         Err(e) => {
-            eprintln!("Nothing is known about batteries: {e:#}");
-            (Start { plugged: true, ..Start::default() }, Batteries::default(), None)
+            // A computer without UPower has a cord and no lid. If it was there before, what it said last is a better guess.
+            if all().is_none() {
+                *all() = Some(HashMap::new());
+                orders.send(Order::Start(Start { plugged: true, ..Start::default() })).await?;
+            }
+            return Err(e.context("Nothing is known about batteries"));
         }
     };
-    let mut batteries = batteries;
+    let tell = async |path: &str, device: Device| -> Result<()> {
+        let before = all().get_or_insert_default().insert(path.to_owned(), device.percent);
+        if before.is_none_or(|b| device.percent < b) {
+            orders.send(Order::Device(device, before)).await?;
+        }
+        Ok(())
+    };
     orders.send(Order::Start(first)).await?;
-    for device in batteries.all.values().map(Device::read).filter(|d| d.is_battery() && !d.supply) {
-        orders.send(Order::Device(device, None)).await?;
+    for (path, device) in batteries.all.iter().map(|(p, d)| (p, Device::read(d))).filter(|(_, d)| d.is_battery() && !d.supply) {
+        tell(path, device).await?;
     }
-    let Some(events) = &mut events else { return Ok(()) };
     while let Some(signal) = events.next().await {
         let signal = signal?;
         let header = signal.header();
@@ -196,11 +242,12 @@ pub async fn power(system: Connection, orders: Orders) -> Result<()> {
             let Ok(path) = signal.body().deserialize::<OwnedObjectPath>() else { continue };
             if member == "DeviceRemoved" {
                 batteries.all.remove(path.as_str());
+                all().get_or_insert_default().remove(path.as_str());
                 orders.send(Order::NoSupply(path.to_string())).await?;
             } else if let Some(device) = complain("Can't read a battery", batteries.add(&system, &path).await) {
                 match supply(&device) {
                     Some(supply) => orders.send(Order::Supply(path.to_string(), supply)).await?,
-                    None if device.is_battery() => orders.send(Order::Device(device, None)).await?,
+                    None if device.is_battery() && !device.supply => tell(&path, device).await?,
                     None => {}
                 }
             }
@@ -227,8 +274,10 @@ pub async fn power(system: Connection, orders: Orders) -> Result<()> {
                 if supply(&before) != Some(new) {
                     orders.send(Order::Supply(path.to_string(), new)).await?;
                 }
-            } else if now.is_battery() && now.percent < before.percent {
-                orders.send(Order::Device(now, Some(before.percent))).await?;
+            } else if supply(&before).is_some() {
+                orders.send(Order::NoSupply(path.to_string())).await?;
+            } else if now.is_battery() && !now.supply {
+                tell(path, now).await?;
             }
         }
     }
@@ -260,7 +309,9 @@ async fn start_power(system: &Connection) -> Result<(Start, Batteries, impl Stre
 pub fn is_worth_telling(device: &Device, before: Option<i32>, low: i32) -> bool { device.is_low(before.unwrap_or(i32::MAX), low) }
 
 /// The light under the keys
-pub async fn keyboard(system: Connection, orders: Orders) -> Result<()> {
+pub async fn keyboard(system: Connection, orders: Orders) -> Result<()> { with_service(system.clone(), KEYBOARD[0], || watch_keyboard(system.clone(), orders.clone())).await }
+
+async fn watch_keyboard(system: Connection, orders: Orders) -> Result<()> {
     let mut changes = signals(&system, KEYBOARD[0], Some(KEYBOARD[1]), KEYBOARD[2], Some("BrightnessChangedWithSource")).await?;
     // Most computers have none.
     let Ok(reply) = service::ask(&system, KEYBOARD, "GetMaxBrightness", &()).await else { return Ok(()) };
@@ -290,7 +341,9 @@ async fn named_path(system: &Connection, path: &str, interface: &str, name: &str
 }
 
 /// Sleeping and waking up, and who else doesn't want the computer to sleep
-pub async fn login(system: Connection, orders: Orders) -> Result<()> {
+pub async fn login(system: Connection, orders: Orders) -> Result<()> { with_service(system.clone(), LOGIND[0], || watch_login(system.clone(), orders.clone())).await }
+
+async fn watch_login(system: Connection, orders: Orders) -> Result<()> {
     let sleeps = signals(&system, LOGIND[0], Some(LOGIND[1]), LOGIND[2], Some("PrepareForSleep")).await?;
     let changed = signals(&system, LOGIND[0], Some(LOGIND[1]), PROPERTIES, Some("PropertiesChanged")).await?;
     let ours = service::ask(&system, LOGIND, "Inhibit", &(OURS, "PowerDevil", "KDE handles power events", "block")).await?;
@@ -311,18 +364,21 @@ pub async fn login(system: Connection, orders: Orders) -> Result<()> {
 
 /// Whether this session is the one on the screen
 pub async fn seat(system: Connection, orders: Orders) -> Result<()> {
+    let was_active = Arc::new(AtomicBool::new(true));
+    with_service(system.clone(), LOGIND[0], || watch_seat(system.clone(), orders.clone(), was_active.clone())).await
+}
+
+async fn watch_seat(system: Connection, orders: Orders, was_active: Arc<AtomicBool>) -> Result<()> {
     let session: OwnedObjectPath = service::ask(&system, LOGIND, "GetSession", &"auto").await?.body().deserialize()?;
     let seat = named_path(&system, &session, SESSION, "Seat").await?;
     if seat == "/" {
         return Ok(());
     }
     let mut changed = signals(&system, LOGIND[0], Some(&seat), PROPERTIES, Some("PropertiesChanged")).await?;
-    let mut was_active = true;
     loop {
         let is_active = named_path(&system, &seat, SEAT, "ActiveSession").await? == session.as_str();
-        if is_active != was_active {
+        if was_active.swap(is_active, Ordering::Relaxed) != is_active {
             orders.send(Order::Active(is_active)).await?;
-            was_active = is_active;
         }
         if changed.next().await.is_none() {
             return Ok(());
@@ -399,9 +455,11 @@ pub async fn owner(bus: Connection, name: String, orders: Orders) -> Result<()> 
 
 // Fast or saving power
 
-pub async fn performance(system: Connection, orders: Orders) -> Result<()> {
-    let bus = DBusProxy::new(&system).await?;
-    if !world::is_there(&system, PROFILES[0]).await && !bus.list_activatable_names().await?.iter().any(|n| n.as_str() == PROFILES[0]) {
+/// Some computers get a service for this later, others never.
+pub async fn performance(system: Connection, orders: Orders) -> Result<()> { with_service(system.clone(), PROFILES[0], || watch_performance(system.clone(), orders.clone())).await }
+
+async fn watch_performance(system: Connection, orders: Orders) -> Result<()> {
+    if !world::is_there(&system, PROFILES[0]).await {
         return Ok(());
     }
     let changed = signals(&system, PROFILES[0], Some(PROFILES[1]), PROPERTIES, Some("PropertiesChanged")).await?;
@@ -542,6 +600,7 @@ mod tests {
     fn batteries() {
         let laptop = device(&[("Type", 2u32.into()), ("PowerSupply", true.into()), ("Percentage", 79.6.into()), ("State", 2u32.into()), ("EnergyRate", 8.5.into()), ("IsPresent", true.into())]);
         assert_eq!((supply(&laptop), laptop.energy.rate), (Some(Supply { percent: 80, full: false }), -8.5));
+        assert_eq!(supply(&Device { present: false, ..laptop }), None, "there is only room for one");
         let mouse = device(&[("Type", 5u32.into()), ("Percentage", 9.0.into()), ("State", 2u32.into()), ("IsPresent", true.into())]);
         assert_eq!((supply(&mouse), mouse.is_battery()), (None, true));
         assert!(is_worth_telling(&mouse, None, 10) && is_worth_telling(&mouse, Some(11), 10));

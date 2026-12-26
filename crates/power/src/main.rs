@@ -27,7 +27,7 @@ use bus::{ACTIONS, FREEDESKTOP, Facts, Handle, INHIBIT, Order, POLICY, POWER, SC
 use compositor::{Compositor, Event, Lamp, Screen, Turn};
 use futures_lite::future;
 use holds::What;
-use mind::{Do, Mind};
+use mind::{Do, Mind, Why};
 use saphirre_kde::config::Config;
 use saphirre_kde::qt::{Map, Value as Simple};
 use saphirre_kde::service;
@@ -136,11 +136,11 @@ impl Main {
                     follow(&self.session, "Can't change the performance profile", async move { Ok(world::set_performance(&system, &profile).await?) });
                 }
                 Do::Run(command) => _ = self.commands.send(command),
-                Do::Sleep(sleep) => {
+                Do::Sleep(sleep, why) => {
                     let [both, later] = { let facts = self.handle.facts(); [facts.sleeps_both, facts.sleeps_later] };
-                    self.sleep(world::way(sleep, both, later));
+                    self.sleep(world::way(sleep, both, later), why);
                 }
-                Do::Hibernate => self.sleep("Hibernate"),
+                Do::Hibernate(why) => self.sleep("Hibernate", why),
                 Do::ShutDown => world::shut_down(&self.session).await,
                 Do::AskToLeave => {
                     // Behind the lock, nobody sees the question.
@@ -159,10 +159,14 @@ impl Main {
     }
 
     /// Everything else goes on while logind thinks about it.
-    fn sleep(&self, method: &'static str) {
-        let (session, system) = (self.session.clone(), self.system.clone());
+    fn sleep(&self, method: &'static str, why: Why) {
+        let (session, system, handle) = (self.session.clone(), self.system.clone(), self.handle.clone());
         follow(&self.session, "The computer doesn't sleep", async move {
             world::count_wakeups(&system).await;
+            // That can take a few seconds.
+            if !handle.mind().still(why) {
+                return Ok(());
+            }
             bus::Suspend::about_to_suspend(&SignalEmitter::new(&session, format!("{ACTIONS}/SuspendSession"))?).await?;
             world::sleep(&session, &system, method).await
         });
@@ -400,8 +404,8 @@ impl Main {
         let all = self.think(|mind, now| {
             let mut all = Vec::new();
             match key {
-                "Sleep" => mind.act(Deed::Sleep, None, now, &mut all),
-                "Hibernate" => mind.act(Deed::Hibernate, None, now, &mut all),
+                "Sleep" => mind.act(Deed::Sleep, None, Why::User, now, &mut all),
+                "Hibernate" => mind.act(Deed::Hibernate, None, Why::User, now, &mut all),
                 "PowerOff" => return mind.power_button(false, now),
                 "PowerDown" => return mind.power_button(true, now),
                 "Turn Off Screen" => mind.turn(Turn::Off, now, &mut all),
@@ -413,11 +417,7 @@ impl Main {
     }
 
     async fn next_performance(&self) -> Result<()> {
-        let next = {
-            let facts = self.handle.facts();
-            let performance = &facts.performance;
-            performance.choices.iter().cycle().skip_while(|c| **c != performance.now).nth(1).filter(|_| performance.choices.contains(&performance.now)).cloned()
-        };
+        let next = self.handle.facts().performance.next().cloned();
         if let Some(next) = next
             && complain("Can't change the performance profile", world::set_performance(&self.system, &next).await).is_some()
         {
@@ -552,6 +552,7 @@ impl Main {
                 self.watch_owners();
                 return Ok(());
             }
+            Order::Start(start) if self.started => return self.start_again(start).await,
             Order::Start(start) => return self.start(start).await,
             Order::Plugged(plugged) if plugged == self.handle.mind().plugged => Vec::new(),
             Order::Plugged(plugged) => {
@@ -567,10 +568,7 @@ impl Main {
                 self.think(|mind, now| mind.move_lid(closed, now))
             }
             Order::Supply(id, supply) => self.think(|mind, now| mind.supply(&id, supply, now)),
-            Order::NoSupply(id) => {
-                self.handle.mind().supplies.0.remove(&id);
-                Vec::new()
-            }
+            Order::NoSupply(id) => self.think(|mind, now| mind.no_supply(&id, now)),
             Order::Energy(energy) => return self.energy(energy).await,
             Order::Device(device, before) => {
                 if senses::is_worth_telling(&device, before, self.handle.mind().global.low_device) {
@@ -661,6 +659,19 @@ impl Main {
         complain("The system's bus doesn't give the name", self.system.request_name("org.freedesktop.Policy.Power").await);
         self.started = true;
         self.warn_at_start().await
+    }
+
+    /// UPower has started anew. Nobody has told us what has changed meanwhile.
+    async fn start_again(&mut self, start: senses::Start) -> Result<()> {
+        self.handle.facts().lid = start.lid;
+        let gone: Vec<_> = self.handle.mind().supplies.0.keys().filter(|id| !start.supplies.contains_key(*id)).cloned().collect();
+        let supplies = start.supplies.into_iter().map(|(id, supply)| Order::Supply(id, supply));
+        // First where the power comes from: a battery that has become low in between isn't worth a warning at the cord.
+        let all = [Order::Plugged(start.plugged)].into_iter().chain(supplies).chain(gone.into_iter().map(Order::NoSupply)).chain(start.energy.map(Order::Energy)).chain([Order::Lid(start.lid_closed)]);
+        for order in all {
+            Box::pin(self.order(order)).await?;
+        }
+        Ok(())
     }
 
     /// Of a battery that is low already, once there's somebody to tell and something to say.

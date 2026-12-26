@@ -50,7 +50,10 @@ fn answer(bus: &Connection, name: &str, path: &str, interface: &str, member: &st
 }
 
 impl Side {
-    fn new(who: usize, settings: &str, facts: Facts, screens: Vec<Screen>) -> Result<Self> {
+    fn new(who: usize, settings: &str, facts: Facts, screens: Vec<Screen>) -> Result<Self> { Self::late(who, settings, facts, screens, &[]) }
+
+    /// Without some of the services
+    fn late(who: usize, settings: &str, facts: Facts, screens: Vec<Screen>, missing: &[&'static str]) -> Result<Self> {
         let mut world = World::new("UTC")?;
         world.set_clock(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs().cast_signed())?;
         world.write("config/powerdevilrc", settings)?;
@@ -69,6 +72,9 @@ impl Side {
         }
         let driver = world.session.connect()?;
         let around = Around::new(&world, facts, &driver)?;
+        for name in missing {
+            around.system.release_name(*name)?;
+        }
         drop(world.start(PROGRAMS[who], NAME)?);
         Ok(Self { world, stage, around, bus: driver })
     }
@@ -269,6 +275,8 @@ enum Step {
     Fast(&'static str),
     HoldFast(&'static str),
     ReleaseFast(u32),
+    /// One after the other, but without a look in between
+    Together(Vec<Step>),
 }
 
 impl Step {
@@ -278,6 +286,11 @@ impl Step {
         let policy = "org.kde.Solid.PowerManagement.PolicyAgent";
         let inhibit = |member: &str, body: &dyn Fn(&str) -> String| Ok(body(member));
         match self {
+            Self::Together(steps) => return steps.iter().map(|s| {
+                let said = s.go(side);
+                thread::sleep(Duration::from_millis(200));
+                said
+            }).collect(),
             Self::Away(ms) => stage.away(*ms),
             Self::Back => stage.back(),
             Self::Plugged(plugged) => around.upower("OnBattery", !plugged)?,
@@ -466,10 +479,13 @@ fn messages() -> Result<()> {
     let pair = Pair::new("[BatteryManagement]\nBatteryCriticalAction=8\n", Facts::laptop, &inside())?;
     pair.steps(&[
         Device("Mouse", 5, 50., 2), Device("Mouse", 5, 9., 2), Device("Mouse", 5, 8., 2), Device("Head", 17, 4., 0), Device("Phone", 8, 3., 1), Device("Ears", 28, 3., 2), Device("Pad", 12, 0., 2), NoDevice("Mouse"),
-        Plugged(false), Battery(10., 2), Dismiss, Battery(9., 2), Battery(5., 2), Battery(4., 2), Answer("2"), Battery(3., 2), Lock(true), Lock(false), Answer("1"), Plugged(true), Plugged(false), Battery(2., 2),
-        Device("battery_BAT1", 2, 60., 2), NoDevice("battery_BAT1"), Energy(20., 10., 2, 1010), Energy(19., 20., 2, 1040), Energy(30., 15., 1, 1070), Energy(50., 0., 4, 1100),
+        Plugged(false), Battery(10., 2), Dismiss, Battery(9., 2), Battery(5., 2), Battery(4., 2), Answer("2"), Battery(3., 2), Lock(true), Lock(false), Answer("1"), Plugged(true), Battery(60., 1), Plugged(false), Battery(2., 2),
+        // KDE's only follows the settings for a battery that isn't low once it has a reason to look at them.
+        Together(vec![Device("battery_BAT1", 2, 60., 2), Settings("[BatteryManagement]\nBatteryCriticalAction=8\n".into())]), Plugged(true), NoDevice("battery_BAT1"),
+        // KDE's doesn't know how long ago the first one was.
+        Energy(20., 10., 2, 1010), Energy(19., 20., 2, 1080), Energy(18., 14., 2, 1110), Energy(30., 15., 1, 1170), Energy(50., 0., 4, 1200),
         // Nobody has closed the first warning when the next one comes.
-        Device("Keys", 6, 7., 2), Battery(60., 2), Battery(9., 2), Battery(4., 2), Plugged(true), Battery(100., 4), Plugged(false),
+        Device("Keys", 6, 7., 2), Battery(60., 2), Plugged(false), Battery(9., 2), Battery(4., 2), Plugged(true), Battery(100., 4), Plugged(false),
     ])?;
     pair.end()
 }
@@ -519,12 +535,14 @@ struct Now {
     asleep: bool,
     /// The settings say how bright the keyboard has to be.
     keyboard: bool,
+    percent: f64,
 }
 
 /// Without the few cases where ours is different on purpose:
 /// - While somebody else's session is in front, KDE's program waits for this user again after every change, but doesn't do
 ///   anything with it. Ours doesn't wait.
 /// - If the cord moves while the keyboard is dark, KDE's program follows the settings and then forgets about them.
+/// - Pulling out the cord when the battery is almost empty is no reason for a warning to KDE's program.
 fn random_step(r: &mut Random, now: &mut Now) -> Step {
     let step = match now {
         Now { asleep: true, .. } => r.one(&[Step::Sleeps(false), Step::Sleeps(false), Step::Lock(true), Step::Lid(true), Step::Lid(false), Step::Battery(20., 2)]),
@@ -532,7 +550,10 @@ fn random_step(r: &mut Random, now: &mut Now) -> Step {
         _ => any_step(r),
     };
     let step = if now.away && now.keyboard && matches!(step, Step::Plugged(_) | Step::Battery(..)) { Step::Back } else { step };
+    // The settings call at most 34 percent low.
+    let step = if now.percent < 35. && matches!(step, Step::Plugged(false)) { Step::Battery(80., 1) } else { step };
     match &step {
+        Step::Battery(percent, _) => now.percent = *percent,
         Step::Away(_) => now.away = true,
         Step::Back => now.away = false,
         Step::Front(front) => now.front = *front,
@@ -578,7 +599,7 @@ fn anything() -> Result<()> {
         let first = settings(&mut r);
         let screens = if r.below(3) == 0 { vec![Screen::new("eDP-1", 1, 6000), outside("HDMI-A-1", 2)] } else { inside() };
         let pair = Pair::new(&first, Facts::laptop, &screens)?;
-        let mut now = Now { front: true, away: false, asleep: false, keyboard: first.contains(KEYBOARD) };
+        let mut now = Now { front: true, away: false, asleep: false, keyboard: first.contains(KEYBOARD), percent: 80. };
         // Until a screen that was only gone for a moment is gone for good
         thread::sleep(Duration::from_millis(1800));
         for _ in 0..60 {
@@ -645,6 +666,57 @@ fn other_computers() -> Result<()> {
         all.into_iter().filter_map(|(name, h)| Some(format!("{name}: {:#}\n", h.join().unwrap().err()?))).collect::<Vec<_>>()
     });
     ensure!(failed.is_empty(), "{}", failed.concat());
+    Ok(())
+}
+
+/// UPower comes late, and starts again while nobody listens. So does logind. Only ours.
+#[test]
+#[ignore = "needs the finished system"]
+fn services_start_again() -> Result<()> {
+    let mut side = Side::late(1, "", Facts::laptop(), inside(), &[around::UPOWER])?;
+    let until = |what: &str, is: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !is() {
+            ensure!(start.elapsed() < PATIENCE, "{what}: {:#?}\n{}", side.view().0, side.world.read("log").unwrap_or_default());
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    let says = |member: &str, what: &str| side.ask(POWER, NAME, member).contains(what);
+    let heard = |what: &str| side.around.log().iter().any(|l| l.contains(what));
+    let anew = |name: &'static str, change: &dyn Fn()| -> Result<()> {
+        side.around.system.release_name(name)?;
+        thread::sleep(Duration::from_millis(100));
+        change();
+        side.around.log().clear();
+        Ok(side.around.system.request_name(name)?)
+    };
+    ensure!(says("currentProfile", "AC") && says("isLidPresent", "false"), "{:?}", side.view().0);
+    side.around.system.request_name(around::UPOWER)?;
+    until("the lid", &|| says("isLidPresent", "true"))?;
+
+    // While it's away, somebody pulls out the cord, uses the battery and closes the lid.
+    anew(around::UPOWER, &|| {
+        let mut facts = side.around.facts();
+        facts.upower.extend([("OnBattery".to_owned(), true.into()), ("LidIsClosed".to_owned(), true.into())]);
+        facts.devices.insert(path("battery_BAT0"), battery(8., 2));
+    })?;
+    until("the low battery", &|| says("currentProfile", "LowBattery") && says("isLidClosed", "true") && heard("Battery Low (8% Remaining)"))?;
+    until("sleeping", &|| heard("Manager.Suspend"))?;
+    // It still listens.
+    side.around.upower("LidIsClosed", false)?;
+    side.around.upower("OnBattery", false)?;
+    until("the cord", &|| says("currentProfile", "AC") && says("isLidClosed", "false"))?;
+
+    anew("org.freedesktop.login1", &|| side.around.facts().in_front = false)?;
+    until("a new promise to look after the lid", &|| heard("handle-lid-switch"))?;
+    until("the other session", &|| side.stage.waits().is_empty())?;
+    side.around.in_front(true)?;
+    until("our session", &|| !side.stage.waits().is_empty())?;
+    side.around.log().clear();
+    side.around.sleeps(false)?;
+    until("waking up", &|| heard("resumingFromSuspend"))?;
+    ensure!(side.world.running(), "it has ended");
     Ok(())
 }
 

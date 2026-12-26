@@ -71,8 +71,8 @@ pub enum Do {
     Performance(String),
     SetPerformance(String),
     Run(String),
-    Sleep(Sleep),
-    Hibernate,
+    Sleep(Sleep, Why),
+    Hibernate(Why),
     ShutDown,
     AskToLeave,
     Lock,
@@ -82,6 +82,17 @@ pub enum Do {
     Lid(bool),
     Warn(Step),
     Tell(Notice),
+}
+
+/// Why the computer should sleep. By the time that it can, that may be over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The user wants it.
+    User,
+    Lid,
+    /// Nobody is there.
+    Idle,
+    Battery,
 }
 
 /// The keyboard's light
@@ -148,7 +159,7 @@ impl Mind {
     /// The user has changed the settings. `load` follows them.
     pub fn configure(&mut self, global: Global, profiles: BTreeMap<Source, Profile>) -> Vec<Do> {
         (self.global, self.next_profiles) = (global, Some(profiles));
-        self.warnings.update(self.supplies.percent(), &self.global).into_iter().map(Do::Warn).collect()
+        self.warn_less()
     }
 
     pub fn source(&self) -> Source { self.source.unwrap_or(Source::Cord) }
@@ -185,8 +196,8 @@ impl Mind {
         }
         if self.warnings.until.is_some_and(|at| at <= now) {
             all.extend(self.warnings.cancel().map(Do::Warn));
-            if !self.plugged && self.supplies.percent() <= self.global.critical {
-                self.act(self.global.at_critical, None, now, &mut all);
+            if self.is_critical() {
+                self.act(self.global.at_critical, None, Why::Battery, now, &mut all);
             }
         }
         all
@@ -309,43 +320,67 @@ impl Mind {
             all.push(Do::Tell(Notice::PluggedIn { saved }));
         } else {
             all.push(Do::Tell(Notice::Unplugged));
+            // It may be almost empty already.
+            all.extend(self.check_battery(now));
         }
         all
     }
+
+    fn is_critical(&self) -> bool { !self.plugged && self.supplies.is_down_to(self.global.critical) }
+
+    /// Warnings show the new percentage, or go.
+    fn warn_less(&mut self) -> Vec<Do> { self.supplies.charge().map(|c| self.warnings.update(c, &self.global)).unwrap_or_default().into_iter().map(Do::Warn).collect() }
 
     /// Everybody has to hear about a low battery at the start, after sleeping, and when they unlock the screen.
     pub fn check_battery(&mut self, now: Instant) -> Vec<Do> { self.check(ANYTHING, false, now).1 }
 
     fn check(&mut self, before: i32, even_plugged: bool, now: Instant) -> (bool, Vec<Do>) {
-        let (warned, steps) = self.warnings.check(self.supplies.percent(), before, self.plugged, even_plugged, &self.global, now);
+        let Some(charge) = self.supplies.charge() else { return (false, Vec::new()) };
+        let (warned, steps) = self.warnings.check(charge, before, self.plugged, even_plugged, &self.global, now);
         (warned, steps.into_iter().map(Do::Warn).collect())
     }
 
     /// A battery has changed.
     pub fn supply(&mut self, id: &str, supply: Supply, now: Instant) -> Vec<Do> {
-        let (before, was_full) = (self.supplies.percent(), self.supplies.full());
+        let (before, was_full) = (self.supplies.charge(), self.supplies.full());
         let new = self.supplies.0.insert(id.into(), supply).is_none();
         let mut all = Vec::new();
-        if new {
-            if self.warnings.until.is_some() && self.supplies.percent() > self.global.critical {
-                all.push(Do::Tell(Notice::AnotherBattery));
-            }
-            all.extend(self.warnings.update(self.supplies.percent(), &self.global).into_iter().map(Do::Warn));
-            return all;
+        if new && self.warnings.until.is_some() && self.supplies.has_more_than(self.global.critical) {
+            all.push(Do::Tell(Notice::AnotherBattery));
         }
-        if self.supplies.percent() < before {
+        match before {
             // It may be plugged in and still run out.
-            let (warned, steps) = self.check(before, true, now);
-            all.extend(steps);
-            if warned {
+            Some(before) if self.supplies.charge() < Some(before) => {
+                let (warned, steps) = self.check(before, true, now);
+                all.extend(steps);
+                if warned {
+                    all.extend(self.load(false, now));
+                }
+            }
+            // The first one that says how full it is
+            None if self.warnings.until.is_none() => {
+                all.extend(self.check_battery(now));
                 all.extend(self.load(false, now));
             }
-        } else if self.supplies.percent() > before {
-            all.extend(self.warnings.update(self.supplies.percent(), &self.global).into_iter().map(Do::Warn));
+            _ => all.extend(self.warn_less()),
         }
-        if self.plugged && !was_full && self.supplies.full() {
+        if new {
+            all.extend(self.load(false, now));
+        } else if self.plugged && !was_full && self.supplies.full() {
             all.push(Do::Tell(Notice::Full));
         }
+        all
+    }
+
+    /// Somebody has taken out a battery. The others may be almost empty.
+    pub fn no_supply(&mut self, id: &str, now: Instant) -> Vec<Do> {
+        let before = self.supplies.charge();
+        // No computer runs on nothing: the last one comes back, or the cord comes.
+        if self.supplies.0.remove(id).is_none() || !self.plugged && self.supplies.0.is_empty() {
+            return Vec::new();
+        }
+        let (_, mut all) = self.check(before.unwrap_or(ANYTHING), false, now);
+        all.extend(self.load(false, now));
         all
     }
 
@@ -358,7 +393,7 @@ impl Mind {
         let gone = if at_once { self.warnings.close_critical() } else { self.warnings.cancel() };
         let mut all: Vec<_> = gone.map(Do::Warn).into_iter().collect();
         if at_once {
-            self.act(self.global.at_critical, None, now, &mut all);
+            self.act(self.global.at_critical, None, Why::User, now, &mut all);
         }
         all
     }
@@ -390,11 +425,11 @@ impl Mind {
                     let deed = self.profile().map(|p| p.idle).unwrap_or_default();
                     // The screens have a time of their own.
                     if !matches!(deed, Deed::ScreenOff | Deed::ToggleScreen) {
-                        self.act(deed, None, now, &mut all);
+                        self.act(deed, None, Why::Idle, now, &mut all);
                     }
                 }
                 Wait::Script => all.extend(self.profile().and_then(|p| Some(Do::Run(p.when_idle.clone()?.0)))),
-                Wait::Nobody => self.act(Deed::Sleep, None, now, &mut all),
+                Wait::Nobody => self.act(Deed::Sleep, None, Why::Idle, now, &mut all),
                 _ => {}
             }
         }
@@ -495,9 +530,12 @@ impl Mind {
         self.asleep = false;
         let mut all = Vec::new();
         if quiet {
-            self.waits.insert(Wait::Nobody, NOBODY);
-            // So that the user can stop it by touching something.
-            self.happened.insert(Wait::Nobody);
+            // Otherwise the session in front does that.
+            if self.active {
+                self.waits.insert(Wait::Nobody, NOBODY);
+                // So that the user can stop it by touching something.
+                self.happened.insert(Wait::Nobody);
+            }
         } else {
             self.keyboard_as_open(&mut all);
             all.push(Do::Turn(Turn::On));
@@ -508,12 +546,22 @@ impl Mind {
         all
     }
 
+    /// Whether the computer should still sleep. Somebody may have opened the lid or touched something meanwhile.
+    pub fn still(&self, why: Why) -> bool {
+        match why {
+            Why::User => true,
+            Why::Lid => self.active && self.lid_closed && self.lid_matters(),
+            Why::Idle => self.wants_back(),
+            Why::Battery => self.is_critical(),
+        }
+    }
+
     /// The user wants it, or it's time.
-    pub fn act(&mut self, deed: Deed, sleep: Option<Sleep>, now: Instant, all: &mut Vec<Do>) {
+    pub fn act(&mut self, deed: Deed, sleep: Option<Sleep>, why: Why, now: Instant, all: &mut Vec<Do>) {
         match deed {
             Deed::Nothing => {}
-            Deed::Sleep if !self.asleep => all.push(Do::Sleep(sleep.or_else(|| Some(self.profile()?.sleep)).unwrap_or_default())),
-            Deed::Hibernate if !self.asleep => all.push(Do::Hibernate),
+            Deed::Sleep if !self.asleep => all.push(Do::Sleep(sleep.or_else(|| Some(self.profile()?.sleep)).unwrap_or_default(), why)),
+            Deed::Hibernate if !self.asleep => all.push(Do::Hibernate(why)),
             Deed::Sleep | Deed::Hibernate => {}
             Deed::ShutDown => all.push(Do::ShutDown),
             Deed::AskToLeave => all.push(Do::AskToLeave),
@@ -534,7 +582,7 @@ impl Mind {
     pub fn power_button(&mut self, long: bool, now: Instant) -> Vec<Do> {
         let mut all = Vec::new();
         let deed = self.profile().map(|p| if long { p.power_button_long } else { p.power_button }).unwrap_or_default();
-        self.act(deed, None, now, &mut all);
+        self.act(deed, None, Why::User, now, &mut all);
         all
     }
 
@@ -545,7 +593,12 @@ impl Mind {
     /// With a screen next to it, people close the laptop and go on working.
     pub fn lid_matters(&self) -> bool { self.profile().is_some_and(|p| p.lid_always) || !self.external.unwrap_or_default() }
 
-    fn close(&mut self, now: Instant, all: &mut Vec<Do>) { self.act(self.lid_deed(), None, now, all); }
+    /// logind doesn't ask a session that nobody sees, so the one in front does something, or logind itself.
+    fn close(&mut self, now: Instant, all: &mut Vec<Do>) {
+        if self.active {
+            self.act(self.lid_deed(), None, Why::Lid, now, all);
+        }
+    }
 
     fn lid(&mut self, closed: bool, now: Instant, all: &mut Vec<Do>) {
         self.lid_closed = closed;
@@ -704,19 +757,19 @@ mod tests {
             assert_eq!(mind.tick(now + COUNTDOWN - S), []);
             mind.tick(now + COUNTDOWN)
         };
-        assert!(runs_out(false).contains(&Do::Sleep(Sleep::Memory)));
+        assert!(runs_out(false).contains(&Do::Sleep(Sleep::Memory, Why::Battery)));
 
         let mut mind = mind_with("[BatteryManagement]\nBatteryCriticalAction=1\n", now);
         mind.plug(false, now);
         mind.supply("BAT0", Supply { percent: 4, full: false }, now);
-        assert_eq!(mind.answered(true, now), [Do::Warn(Step::CloseCritical), Do::Sleep(Sleep::Memory)]);
-        assert_eq!(mind.tick(now + COUNTDOWN), [Do::Sleep(Sleep::Memory)], "it didn't work the first time");
+        assert_eq!(mind.answered(true, now), [Do::Warn(Step::CloseCritical), Do::Sleep(Sleep::Memory, Why::User)]);
+        assert_eq!(mind.tick(now + COUNTDOWN), [Do::Sleep(Sleep::Memory, Why::Battery)], "it didn't work the first time");
         mind.supply("BAT0", Supply { percent: 50, full: false }, now);
         mind.supply("BAT0", Supply { percent: 4, full: false }, now);
         assert_eq!((mind.answered(false, now), mind.tick(now + COUNTDOWN)), (vec![Do::Warn(Step::CloseCritical)], vec![]), "the user doesn't want it");
 
         let plugged = runs_out(true);
-        assert!(plugged.contains(&Do::Warn(Step::CloseCritical)) && !plugged.iter().any(|d| matches!(d, Do::Sleep(_))), "{plugged:?}");
+        assert!(plugged.contains(&Do::Warn(Step::CloseCritical)) && !plugged.iter().any(|d| matches!(d, Do::Sleep(..))), "{plugged:?}");
     }
 
     #[test]
@@ -746,7 +799,7 @@ mod tests {
         assert!(mind.wants_back());
         assert_eq!(mind.back(), [Do::Keyboard(2)]);
         assert_eq!((mind.screens.wrong(&[&screen("eDP-1", 8000)]), mind.wants_back(), mind.back()), (vec![], false, vec![]));
-        assert_eq!(mind.away(900 * S, now), [Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.away(900 * S, now), [Do::Sleep(Sleep::Memory, Why::Idle)]);
     }
 
     #[test]
@@ -764,7 +817,7 @@ mod tests {
         assert_eq!(mind.lock(true, now), [Do::Holds(holds::News::Now(What::SLEEP))]);
         assert_eq!((mind.away(60 * S, now).last(), mind.away(900 * S, now)), (Some(&Do::Turn(Turn::Off)), vec![]));
         assert_eq!(mind.release(film).len(), 3);
-        assert_eq!(mind.away(900 * S, now), [Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.away(900 * S, now), [Do::Sleep(Sleep::Memory, Why::Idle)]);
     }
 
     #[test]
@@ -779,7 +832,7 @@ mod tests {
         mind.lock(false, now);
         assert_eq!(waits(&mut mind), [300, 600, 900]);
         let mut all = Vec::new();
-        mind.act(Deed::ScreenOff, None, now, &mut all);
+        mind.act(Deed::ScreenOff, None, Why::User, now, &mut all);
         assert_eq!((all, mind.tick(now + mind.fade)), (vec![Do::Turn(Turn::Off)], vec![Do::Lock]));
     }
 
@@ -787,7 +840,7 @@ mod tests {
     fn the_lid() {
         let now = Instant::now();
         let mut mind = mind(now);
-        assert_eq!(mind.move_lid(true, now), [Do::Lid(true), Do::Keyboard(0), Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.move_lid(true, now), [Do::Lid(true), Do::Keyboard(0), Do::Sleep(Sleep::Memory, Why::Lid)]);
         assert_eq!(mind.falls_asleep(), [Do::Turn(Turn::Off)]);
         assert_eq!(mind.move_lid(false, now), [Do::Lid(false), Do::Keyboard(2)]);
         assert_eq!(mind.wakes_up(false, now), [Do::Keyboard(2), Do::Turn(Turn::On)]);
@@ -796,7 +849,7 @@ mod tests {
         mind.move_lid(true, now);
         mind.falls_asleep();
         mind.wakes_up(false, now);
-        assert_eq!((mind.tick(now + 9 * S), mind.tick(now + STILL_CLOSED)), (vec![], vec![Do::Sleep(Sleep::Memory)]));
+        assert_eq!((mind.tick(now + 9 * S), mind.tick(now + STILL_CLOSED)), (vec![], vec![Do::Sleep(Sleep::Memory, Why::Lid)]));
     }
 
     #[test]
@@ -812,7 +865,7 @@ mod tests {
         mind.see(&[&inside, &outside], "", false, now + S);
         assert_eq!(mind.tick(now + 9 * S), []);
         mind.see(&[&inside], "", false, now + 10 * S);
-        assert_eq!(mind.tick(now + 12 * S), [Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.tick(now + 12 * S), [Do::Sleep(Sleep::Memory, Why::Lid)]);
     }
 
     #[test]
@@ -822,7 +875,7 @@ mod tests {
         mind.move_lid(true, now);
         assert_eq!(mind.load(true, now), [Do::Profile(Source::Cord), Do::Lid(true)], "maybe there is another screen");
         mind.see(&[&screen("eDP-1", 1)], "", false, now);
-        assert_eq!(mind.tick(now + UNPLUGGED), [Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.tick(now + UNPLUGGED), [Do::Sleep(Sleep::Memory, Why::Lid)]);
     }
 
     #[test]
@@ -840,11 +893,77 @@ mod tests {
         assert_eq!((all.last(), mind.source()), (Some(&Do::Profile(Source::LowBattery)), Source::LowBattery));
         mind.supply("BAT0", supply(5), now);
         assert_eq!(mind.tick(now + 59 * S), []);
-        assert_eq!(mind.tick(now + 60 * S), [Do::Warn(Step::CloseCritical), Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.tick(now + 60 * S), [Do::Warn(Step::CloseCritical), Do::Sleep(Sleep::Memory, Why::Battery)]);
         // It warns again when it wakes up, and then somebody finds the cord.
         assert!(mind.wakes_up(false, now).contains(&Do::Warn(Step::ShowCritical { percent: 5, then: Deed::Sleep })));
         assert_eq!(mind.plug(true, now).last(), Some(&Do::Tell(Notice::PluggedIn { saved: true })));
-        assert_eq!(mind.tick(now + 60 * S).iter().filter(|d| matches!(d, Do::Sleep(_))).count(), 0);
+        assert_eq!(mind.tick(now + 60 * S).iter().filter(|d| matches!(d, Do::Sleep(..))).count(), 0);
+    }
+
+    /// A second battery comes and goes. Whatever is left of the first one counts again then.
+    #[test]
+    fn two_batteries() {
+        let now = Instant::now();
+        let mut mind = mind(now);
+        let supply = |percent| Supply { percent, full: false };
+        mind.supply("BAT0", supply(4), now);
+        mind.plug(true, now);
+        assert_eq!(mind.supply("BAT1", supply(80), now), []);
+        assert_eq!(mind.plug(false, now), [Do::Profile(Source::Battery), Do::Tell(Notice::Unplugged)]);
+        let critical = Do::Warn(Step::ShowCritical { percent: 4, then: Deed::Sleep });
+        let all = mind.no_supply("BAT1", now);
+        assert!(all.contains(&critical) && all.contains(&Do::Profile(Source::LowBattery)), "{all:?}");
+        let all = mind.supply("BAT1", supply(80), now);
+        assert_eq!((all.first(), all.last()), (Some(&Do::Tell(Notice::AnotherBattery)), Some(&Do::Profile(Source::Battery))), "{all:?}");
+        assert!(all.contains(&Do::Warn(Step::CloseCritical)) && mind.tick(now + COUNTDOWN).is_empty());
+        // The cord is in: nobody has to hurry. Without it, everybody has to.
+        mind.plug(true, now);
+        assert_eq!(mind.no_supply("BAT1", now), []);
+        assert_eq!(mind.plug(false, now).last(), Some(&critical));
+        assert_eq!(mind.no_supply("BAT1", now), [], "it's gone already");
+    }
+
+    /// While UPower looks for batteries, and on computers that don't tell
+    #[test]
+    fn nobody_knows_how_much_is_left() {
+        let now = Instant::now();
+        let mut mind = mind(now);
+        let supply = |percent| Supply { percent, full: false };
+        mind.plug(false, now);
+        assert_eq!(mind.no_supply("BAT0", now), [], "no computer runs on nothing");
+        assert_eq!((mind.source(), mind.check_battery(now)), (Source::Battery, vec![]));
+        assert_eq!(mind.supply("BAT0", supply(-1), now), []);
+        assert_eq!((mind.check_battery(now), mind.due()), (vec![], None));
+        let all = mind.supply("BAT0", supply(4), now);
+        assert!(all.contains(&Do::Warn(Step::ShowCritical { percent: 4, then: Deed::Sleep })) && all.contains(&Do::Profile(Source::LowBattery)), "{all:?}");
+        // It's gone for a moment, in the last minute.
+        mind.no_supply("BAT0", now);
+        assert!(!mind.still(Why::Battery));
+        assert_eq!(mind.supply("BAT0", supply(4), now + S), []);
+        assert_eq!(mind.tick(now + COUNTDOWN), [Do::Warn(Step::CloseCritical), Do::Sleep(Sleep::Memory, Why::Battery)]);
+    }
+
+    #[test]
+    fn sleeps_only_if_it_still_should() {
+        let now = Instant::now();
+        let mut mind = mind(now);
+        mind.move_lid(true, now);
+        assert!(mind.still(Why::Lid) && mind.still(Why::User) && !mind.still(Why::Battery) && !mind.still(Why::Idle));
+        mind.see(&[&screen("eDP-1", 8000), &screen("DP-3", 8000)], "", false, now);
+        assert!(!mind.still(Why::Lid), "somebody has put it into its dock");
+        mind.see(&[&screen("eDP-1", 8000)], "", false, now);
+        assert!(mind.still(Why::Lid));
+        mind.move_lid(false, now);
+        assert!(!mind.still(Why::Lid));
+        mind.away(900 * S, now);
+        assert!(mind.still(Why::Idle));
+        mind.back();
+        assert!(!mind.still(Why::Idle));
+        mind.plug(false, now);
+        mind.supply("BAT0", Supply { percent: 3, full: false }, now);
+        assert!(mind.still(Why::Battery));
+        mind.plug(true, now);
+        assert!(!mind.still(Why::Battery));
     }
 
     #[test]
@@ -854,7 +973,7 @@ mod tests {
         mind.falls_asleep();
         assert_eq!(mind.wakes_up(true, now), [], "the screens and the keyboard stay dark");
         assert!(mind.wants_back());
-        assert_eq!(mind.away(30 * S, now), [Do::Sleep(Sleep::Memory)]);
+        assert_eq!(mind.away(30 * S, now), [Do::Sleep(Sleep::Memory, Why::Idle)]);
         mind.falls_asleep();
         mind.wakes_up(true, now);
         assert_eq!(mind.back(), [Do::Keyboard(2)]);
@@ -870,7 +989,16 @@ mod tests {
         mind.lock(true, now);
         mind.plug(false, now);
         assert_eq!(waits(&mut mind), []);
-        mind.activate(true, now);
+        // Whoever is in front looks after the lid.
+        assert_eq!(mind.move_lid(true, now), [Do::Lid(true), Do::Keyboard(0)]);
+        mind.falls_asleep();
+        mind.wakes_up(false, now);
+        assert_eq!(mind.tick(now + STILL_CLOSED), []);
+        mind.falls_asleep();
+        mind.wakes_up(true, now);
+        assert_eq!((waits(&mut mind), mind.wants_back()), (vec![], false));
+        assert!(mind.activate(true, now).contains(&Do::Sleep(Sleep::Memory, Why::Lid)), "the lid is still closed");
+        mind.move_lid(false, now);
         assert_eq!(waits(&mut mind), [60, 120, 600]);
     }
 

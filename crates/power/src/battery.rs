@@ -48,20 +48,17 @@ impl Remaining {
             self.smooth = self.exact;
             return;
         }
-        if self.rate == 0. {
-            self.rate = rate;
-        } else {
-            // The longer ago the last one was, the more the new one counts.
-            let weight = 0.005 * measured.wrapping_sub(self.measured).min(60) as f64;
-            self.measured = measured;
-            self.rate = self.rate * (1. - weight) + rate * weight;
-        }
+        // The longer ago the last one was, the more the new one counts.
+        let weight = 0.005 * measured.saturating_sub(self.measured).min(60) as f64;
+        self.rate = if self.rate == 0. { rate } else { self.rate * (1. - weight) + rate * weight };
+        self.measured = measured;
         self.smooth = time(-now, self.rate);
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Supply {
+    /// Nobody knows if it's below 0.
     pub percent: i32,
     pub full: bool,
 }
@@ -71,15 +68,20 @@ pub struct Supply {
 pub struct Supplies(pub BTreeMap<String, Supply>);
 
 impl Supplies {
-    /// Two half full ones are as good as a full one.
-    pub fn percent(&self) -> i32 { self.0.values().map(|b| b.percent).sum() }
+    /// In percent, if anybody knows. Two half full ones are as good as a full one.
+    pub fn charge(&self) -> Option<i32> { self.0.values().map(|b| b.percent).filter(|p| *p >= 0).reduce(|a, b| a + b) }
+
+    pub fn has_more_than(&self, limit: i32) -> bool { self.charge().is_some_and(|c| c > limit) }
+
+    /// Never when nobody knows: then nothing may happen to the computer because of it.
+    pub fn is_down_to(&self, limit: i32) -> bool { self.charge().is_some_and(|c| c <= limit) }
 
     pub fn full(&self) -> bool { self.0.values().all(|b| b.full) }
 
     pub fn source(&self, plugged: bool, low: i32) -> Source {
         if plugged || self.0.is_empty() {
             Source::Cord
-        } else if self.percent() <= low {
+        } else if self.is_down_to(low) {
             Source::LowBattery
         } else {
             Source::Battery
@@ -175,7 +177,11 @@ mod tests {
         assert_eq!((time.exact, time.smooth), (7_200_000, 7_200_000));
         time.measure(energy(20., -20., 1010));
         time.measure(energy(20., -20., 1010));
-        assert_eq!((time.exact, time.smooth), (3_600_000, 5_538_461), "only a little faster");
+        assert_eq!((time.exact, time.smooth), (3_600_000, 6_857_142), "only a little faster");
+        time.measure(energy(20., -20., 500));
+        assert_eq!(time.smooth, 6_857_142, "somebody has set the clock back");
+        time.measure(energy(20., -20., 9000));
+        assert_eq!(time.smooth, 5_393_258);
         time.measure(energy(20., 30., 1070));
         assert_eq!((time.exact, time.smooth), (3_600_000, 3_600_000));
         time.measure(energy(50., 0., 1080));
@@ -187,7 +193,9 @@ mod tests {
     #[test]
     fn where_the_power_comes_from() {
         let mut all = Supplies::default();
-        assert_eq!((all.source(false, 10), all.percent()), (Source::Cord, 0), "no battery at all");
+        assert_eq!((all.source(false, 10), all.charge(), all.is_down_to(10)), (Source::Cord, None, false), "no battery at all");
+        all.0.insert("a".into(), Supply { percent: -1, full: false });
+        assert_eq!((all.source(false, 10), all.charge(), all.is_down_to(10)), (Source::Battery, None, false), "nobody knows how much is left");
         all.0.insert("a".into(), Supply { percent: 6, full: false });
         assert_eq!((all.source(false, 10), all.source(true, 10)), (Source::LowBattery, Source::Cord));
         all.0.insert("b".into(), Supply { percent: 6, full: true });
