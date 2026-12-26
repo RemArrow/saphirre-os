@@ -11,7 +11,7 @@ use crate::host::Ready;
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
 use futures_lite::future;
-use saphirre_kde::ask::{Ask, Reply, Window};
+use saphirre_kde::ask::{Ask, Field, Reply, Window};
 use saphirre_kde::bus::Objects;
 use saphirre_kde::disks::{Object, objects};
 use saphirre_kde::service::{self, Offer};
@@ -36,11 +36,9 @@ pub async fn ask(bus: &Connection, all: &Objects, id: &str, again: Option<&Recei
         title: words.get("@title:window", "Password"),
         text: fill(&Texts::load("soliduiserver").get("", "'%1' needs a password to be accessed. Please enter a password."), &[&name]),
         icon: icon(all, &block),
-        label: words.get("@label:textbox", "Password:"),
         kept: saved.is_some(),
-        password: saved.unwrap_or_default(),
+        fields: vec![Field { label: words.get("@label:textbox", "Password:"), text: saved.unwrap_or_default(), ..Field::default() }],
         keep: words.get("@option:check", "Remember password"),
-        ..Ask::default()
     };
     let window = Window::open(&ask, None).await.inspect_err(|e| eprintln!("nobody can enter a password: {e:#}")).ok()?;
     let forward = async {
@@ -52,7 +50,7 @@ pub async fn ask(bus: &Connection, all: &Objects, id: &str, again: Option<&Recei
         future::pending().await
     };
     // Without a password, it's the same as if they didn't want to.
-    future::or(window.reply(), forward).await.filter(|r| !r.password.is_empty())
+    future::or(window.reply(), forward).await.filter(|r| !r.text().is_empty())
 }
 
 async fn read(bus: &Connection, key: &str) -> Result<Option<String>> {
@@ -66,7 +64,7 @@ async fn read(bus: &Connection, key: &str) -> Result<Option<String>> {
 pub async fn remember(bus: &Connection, key: &str, reply: &Reply) {
     let work = async {
         if let Some(wallet) = Wallet::open(bus, PROGRAM).await? {
-            let done = wallet.write(FOLDER, key, &reply.password).await;
+            let done = wallet.write(FOLDER, key, reply.text()).await;
             wallet.close().await?;
             done?;
         }
@@ -92,7 +90,7 @@ async fn answer(bus: &Connection, asked: &Asked, object: &str, again: &Receiver<
     let system = service::system().await?;
     let all = service::drive(&system, objects(&system)).await?;
     let reply = ask(bus, &all, id, Some(again)).await;
-    let password = reply.as_ref().map_or("", |r| &r.password);
+    let password = reply.as_ref().map_or("", Reply::text);
     bus.call_method(Some(&**service), object, None::<&str>, "passphraseReply", &password).await.context("the program doesn't take the password")?;
     if let Some(reply) = &reply {
         remember(bus, &Object::new(&all, Some(id)).text("IdUUID"), reply).await;

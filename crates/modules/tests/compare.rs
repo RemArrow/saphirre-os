@@ -24,6 +24,8 @@ mod looks;
 mod media;
 #[path = "compare/menus.rs"]
 mod menus;
+#[path = "compare/networks.rs"]
+mod networks;
 #[path = "compare/plugs.rs"]
 mod plugs;
 #[path = "compare/printers.rs"]

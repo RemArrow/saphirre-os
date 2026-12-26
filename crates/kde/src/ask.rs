@@ -13,20 +13,28 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command};
 
+/// Something to type in
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Field {
+    /// In front of it
+    pub label: String,
+    /// What is in it at first
+    pub text: String,
+    /// Everybody may see it.
+    pub open: bool,
+    /// What can be in it, as a regular expression. Without one, that is everything.
+    pub pattern: String,
+    /// It has to be the same as the one before.
+    pub again: bool,
+}
+
 /// All texts are in the user's language.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Ask {
     pub title: String,
     pub text: String,
     pub icon: String,
-    /// In front of the field
-    pub label: String,
-    /// What is in the field at first
-    pub password: String,
-    /// Everybody may see it.
-    pub open: bool,
-    /// What can be in the field, as a regular expression. Without one, that is everything.
-    pub pattern: String,
+    pub fields: Vec<Field>,
     /// The text of the box for having it remembered, and whether it's ticked. Without a text there is none.
     pub keep: String,
     pub kept: bool,
@@ -34,8 +42,14 @@ pub struct Ask {
 
 #[derive(Deserialize, PartialEq, Serialize)]
 pub struct Reply {
-    pub password: String,
+    /// For each field
+    pub texts: Vec<String>,
     pub kept: bool,
+}
+
+impl Reply {
+    /// If there is only one field
+    pub fn text(&self) -> &str { self.texts.first().map_or("", |t| t) }
 }
 
 pub struct Window {

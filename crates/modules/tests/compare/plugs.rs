@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Screens and things with USB, plugged in and pulled out. The test says what otherwise udev and the compositor do.
-use super::questions::{MESSAGES, Panel};
+use super::questions::{MESSAGES, Panel, answer};
 use super::stage::{Screen, Stage};
 use super::{ALONE, Log, PROGRAMS, begin_with, world_with};
 use anyhow::{Context, Result, ensure};
@@ -75,7 +75,7 @@ struct Side {
     stage: Stage,
     log: Log,
     bus: Connection,
-    _panel: Connection,
+    panel: Connection,
 }
 
 fn side(program: &str, internal: bool) -> Result<Side> {
@@ -89,7 +89,7 @@ fn side(program: &str, internal: bool) -> Result<Side> {
     let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.serve_at(MESSAGES, Panel { log: log.clone(), next: 0 })?.build()?;
     let bus = begin_with(&mut world, program, &ONLY)?;
     thread::sleep(Duration::from_millis(300));
-    Ok(Side { world, stage, log, bus, _panel: panel })
+    Ok(Side { world, stage, log, bus, panel })
 }
 
 #[test]
@@ -151,5 +151,23 @@ fn same_plugs() -> Result<()> {
     }
     println!("72 steps, {shown} messages, 0 differ");
     ensure!(shown > 40, "too little happened");
+    Ok(())
+}
+
+/// Other programs' messages come and go while one of ours stays.
+#[test]
+#[ignore = "needs KDE's program"]
+fn others_have_messages_too() -> Result<()> {
+    let side = side(ALONE, false)?;
+    side.stage.add(Screen::new("DP-9", 3, 5000));
+    thread::sleep(Duration::from_millis(500));
+    ensure!(side.log.lock().expect("log").len() == 1, "no message about the screen");
+    for id in 100..400 {
+        answer(&side.panel, id, Some("1"))?;
+    }
+    thread::sleep(Duration::from_millis(500));
+    let (sender, over) = std::sync::mpsc::channel();
+    thread::spawn(move || sender.send(side.bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), "loadedModules", &()).is_ok()));
+    ensure!(over.recv_timeout(Duration::from_secs(5)) == Ok(true), "it doesn't listen any more");
     Ok(())
 }

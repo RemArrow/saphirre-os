@@ -7,6 +7,7 @@
 //! Files that come over Bluetooth, and looking at those on a phone. The service "obexd" moves them.
 use crate::bluetooth::{Bluetooth, End, preferred_target, question, texts};
 use crate::host::Ready;
+use crate::locked;
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
 use futures_lite::{StreamExt, future};
@@ -23,7 +24,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::message::Type;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
@@ -54,8 +55,6 @@ enum No {
 }
 
 fn canceled() -> No { No::Canceled("Canceled".into()) }
-
-fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> { it.lock().unwrap_or_else(PoisonError::into_inner) }
 
 /// When a file from a device was last complete, by address
 type Last = Arc<Mutex<BTreeMap<String, Instant>>>;

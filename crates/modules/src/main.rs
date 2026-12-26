@@ -21,7 +21,11 @@ mod looks;
 mod media;
 mod memory;
 mod menus;
+mod modems;
 mod names;
+mod networks;
+mod passwords;
+mod phones;
 mod places;
 mod plugs;
 mod printers;
@@ -31,6 +35,7 @@ mod reader;
 mod received;
 mod screens;
 mod search;
+mod secrets;
 mod session;
 mod shares;
 mod shown;
@@ -40,6 +45,7 @@ mod tray;
 mod unlock;
 mod usb;
 mod volume;
+mod vpn;
 mod zone;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -48,6 +54,7 @@ use futures_lite::{StreamExt, future};
 use host::{Host, Module};
 use saphirre_kde::service;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use zbus::Connection;
 use zbus::fdo::DBusProxy;
@@ -78,6 +85,7 @@ const MODULES: &[Module] = &[
     module!("ktimezoned", zone::run),
     module!("lookandfeelautoswitcher", looks::run),
     module!("mprisservice", media::run),
+    module!("networkmanagement", networks::run, ready),
     module!("oom_notifier", memory::run),
     module!("plasma_accentcolor_service", accent::run, ready),
     module!("plasma_session_shortcuts", session::run).strict(),
@@ -91,6 +99,8 @@ const MODULES: &[Module] = &[
     // Programs that start with the session wait for its name.
     module!("statusnotifierwatcher", tray::run, ready).strict(),
 ];
+
+fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> { it.lock().unwrap_or_else(PoisonError::into_inner) }
 
 /// Something that goes on beside everything else. If it fails, only that is over.
 fn begin(bus: &Connection, name: &'static str, work: impl Future<Output = Result<()>> + Send + 'static) {

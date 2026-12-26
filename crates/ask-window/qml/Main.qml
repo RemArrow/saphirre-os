@@ -13,11 +13,15 @@ Kirigami.AbstractApplicationWindow {
     readonly property var ask: JSON.parse(Talk.ask)
     readonly property int fitting: column.implicitHeight + 2 * column.anchors.margins
 
-    readonly property bool fits: !ask.pattern || (password.text.length > 0 && password.acceptableInput)
+    readonly property var texts: Array.from({length: fields.count}, (_, i) => fields.itemAt(i)?.text ?? "")
+    readonly property bool fits: ask.fields.every((f, i) => (!f.pattern || (texts[i] && fields.itemAt(i).acceptableInput)) && (!f.again || texts[i] === texts[i - 1]))
+
+    // The one that somebody types in, at first the first one without a text
+    property Item current: null
 
     function accept() {
         if (fits) {
-            Talk.reply(password.text, keep.visible && keep.checked)
+            Talk.reply(JSON.stringify(texts), keep.visible && keep.checked)
         }
     }
 
@@ -30,10 +34,13 @@ Kirigami.AbstractApplicationWindow {
     maximumHeight: fitting
     onFittingChanged: height = fitting
 
-    Component.onCompleted: show()
+    Component.onCompleted: {
+        current = fields.itemAt(Math.max(0, ask.fields.findIndex(f => !f.text)))
+        show()
+    }
     onClosing: Talk.cancel()
     onActiveChanged: if (active) {
-        password.forceActiveFocus()
+        current.forceActiveFocus()
     }
 
     Connections {
@@ -89,26 +96,48 @@ Kirigami.AbstractApplicationWindow {
                     wrapMode: Text.Wrap
                 }
 
-                RowLayout {
-                    spacing: Kirigami.Units.smallSpacing
+                GridLayout {
+                    columnSpacing: Kirigami.Units.smallSpacing
+                    rowSpacing: Kirigami.Units.smallSpacing
 
-                    QQC2.Label {
-                        text: root.ask.label
-                        textFormat: Text.PlainText
+                    Repeater {
+                        model: root.ask.fields
+
+                        QQC2.Label {
+                            required property var modelData
+                            required property int index
+
+                            Layout.row: index
+                            Layout.column: 0
+                            text: modelData.label
+                            textFormat: Text.PlainText
+                        }
                     }
 
-                    Kirigami.PasswordField {
-                        id: password
+                    Repeater {
+                        id: fields
 
-                        Layout.fillWidth: true
-                        Accessible.name: root.ask.label
-                        focus: true
-                        text: root.ask.password
-                        showPassword: root.ask.open
-                        validator: RegularExpressionValidator {
-                            regularExpression: new RegExp(root.ask.pattern || "[^]*")
+                        model: root.ask.fields
+
+                        Kirigami.PasswordField {
+                            required property var modelData
+                            required property int index
+
+                            Layout.row: index
+                            Layout.column: 1
+                            Layout.fillWidth: true
+                            Accessible.name: modelData.label
+                            text: modelData.text
+                            showPassword: modelData.open
+                            validator: RegularExpressionValidator {
+                                regularExpression: new RegExp(modelData.pattern || "[\\s\\S]*")
+                            }
+                            onActiveFocusChanged: if (activeFocus) {
+                                root.current = this
+                            }
+                            // On to the next one, if something is missing
+                            onAccepted: root.fits ? root.accept() : nextItemInFocusChain().forceActiveFocus(Qt.TabFocusReason)
                         }
-                        onAccepted: root.accept()
                     }
                 }
 

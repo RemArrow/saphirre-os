@@ -985,10 +985,10 @@ mod tests {
         let now = Instant::now();
         let mut mind = mind(now);
         mind.activate(false, now);
-        assert_eq!(waits(&mut mind), []);
+        assert!(waits(&mut mind).is_empty());
         mind.lock(true, now);
         mind.plug(false, now);
-        assert_eq!(waits(&mut mind), []);
+        assert!(waits(&mut mind).is_empty());
         // Whoever is in front looks after the lid.
         assert_eq!(mind.move_lid(true, now), [Do::Lid(true), Do::Keyboard(0)]);
         mind.falls_asleep();

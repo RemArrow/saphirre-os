@@ -6,13 +6,14 @@
 
 //! Bluetooth as the user left it, and the questions of devices that want to connect. The service "bluez" does the rest.
 use crate::host::Ready;
+use crate::locked;
 use crate::radio::{self, Radio};
 use crate::{places, received, shown};
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::{StreamExt, future};
-use saphirre_kde::ask::{Ask, Reply, Window};
+use saphirre_kde::ask::{Ask, Field, Window};
 use saphirre_kde::bus::{self, Known, Properties, Tree};
 use saphirre_kde::config::Config;
 use saphirre_kde::notify::{Answer, Event, Shown, Words};
@@ -20,7 +21,7 @@ use saphirre_kde::service::{self, Offer, Place};
 use saphirre_kde::text::{Texts, fill, html};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zbus::message::Type;
 use zbus::zvariant::{ObjectPath, Value};
@@ -42,8 +43,6 @@ const SETTINGS: &str = "bluedevilglobalrc";
 const PAUSE: Duration = Duration::from_secs(1);
 
 pub fn texts() -> Texts { Texts::load("bluedevil") }
-
-fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> { it.lock().unwrap_or_else(PoisonError::into_inner) }
 
 /// What the user is asked
 #[derive(Debug, DBusError)]
@@ -367,14 +366,11 @@ impl Agent {
             text: fill(&texts.get("Shown in a dialog which asks to introduce a PIN that will be used to pair a Bluetooth device,%1 is the name of the Bluetooth device",
                 "In order to pair this computer with %1, you have to enter a PIN. Please do it below."), &[&name]),
             icon: "preferences-system-bluetooth".into(),
-            label: texts.get("", "PIN:"),
-            open: true,
-            pattern: pattern.into(),
+            fields: vec![Field { label: texts.get("", "PIN:"), open: true, pattern: pattern.into(), ..Field::default() }],
             ..Ask::default()
         };
         let window = Window::open(&ask, token.as_deref()).await.inspect_err(|e| eprintln!("nobody can enter a PIN: {e:#}")).map_err(|_| rejected())?;
-        let Reply { password, .. } = self.0.end.before(window.reply()).await.ok_or_else(rejected)?;
-        Ok(password)
+        Ok(self.0.end.before(window.reply()).await.ok_or_else(rejected)?.text().to_owned())
     }
 }
 

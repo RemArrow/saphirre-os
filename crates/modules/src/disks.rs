@@ -141,7 +141,7 @@ async fn set_up(bus: &Connection, system: &Connection, all: &Objects, id: &str) 
     let mut inner = inside(&block);
     if block.is("Encrypted") && inner.is_none() {
         let Some(reply) = unlock::ask(bus, all, id, None).await else { return Ok(None) };
-        let new = system.call_method(Some(SERVICE), id, Some("org.freedesktop.UDisks2.Encrypted"), "Unlock", &(&reply.password, Options::new())).await?;
+        let new = system.call_method(Some(SERVICE), id, Some("org.freedesktop.UDisks2.Encrypted"), "Unlock", &(reply.text(), Options::new())).await?;
         inner = Some(new.body().deserialize::<OwnedObjectPath>()?.to_string());
         unlock::remember(bus, &block.text("IdUUID"), &reply).await;
     }

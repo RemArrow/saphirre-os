@@ -1,78 +1,115 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Loaded into KDE's daemon in a test: writes down what a password dialog asks, and answers it with what the file says.
+// Loaded into KDE's daemon in a test: writes down what a dialog asks, and answers it with what the file says.
 #include <KPasswordDialog>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QTimer>
+#include <algorithm>
 
-// The only other one asks for the PIN of a Bluetooth device.
-static bool answered(QDialog *dialog, const QString &home)
+static QPoint place(const QWidget *w, const QDialog *dialog) { return w->mapTo(dialog, QPoint(0, w->height() / 2)); }
+
+// Those that somebody can type in, from top to bottom
+static QList<QLineEdit *> fields(const QDialog *dialog)
 {
-    const auto pin = dialog->findChild<QLineEdit *>(QStringLiteral("pin"));
-    if (!pin || !dialog->isVisible())
-        return false;
-    if (!dialog->property("seen").toBool()) {
-        dialog->setProperty("seen", true);
-        QFile asked(home + "/asked");
-        const QJsonObject all{{"title", dialog->windowTitle()}, {"text", dialog->findChild<QLabel *>(QStringLiteral("descLabel"))->text()}};
-        if (asked.open(QIODevice::Append))
-            asked.write(QJsonDocument(all).toJson(QJsonDocument::Compact) + '\n');
-        return true;
+    auto all = dialog->findChildren<QLineEdit *>();
+    all.removeIf([](QLineEdit *e) { return !e->isVisible() || e->isReadOnly() || !e->isEnabled(); });
+    std::ranges::sort(all, {}, [dialog](QLineEdit *e) { return place(e, dialog).y(); });
+    return all;
+}
+
+// The text to the left of a field
+static QString label(const QLineEdit *field, const QDialog *dialog)
+{
+    const QPoint here = place(field, dialog);
+    const QLabel *best = nullptr;
+    for (const QLabel *l : dialog->findChildren<QLabel *>()) {
+        const QPoint there = place(l, dialog);
+        if (l->isVisible() && !l->text().isEmpty() && there.x() < here.x() && std::abs(there.y() - here.y()) < field->height() / 2 && (!best || there.x() > place(best, dialog).x()))
+            best = l;
     }
-    QFile say(home + "/say");
-    if (!say.open(QIODevice::ReadOnly))
-        return false;
-    const auto reply = QJsonDocument::fromJson(say.readAll()).object();
-    say.remove();
-    // As if somebody types it, so that it can refuse some of it.
-    pin->clear();
-    pin->insert(reply["password"].toString());
-    if (reply.isEmpty() || !pin->hasAcceptableInput())
+    return best ? best->text().remove(u'&').trimmed() : QString();
+}
+
+static QString text(const QDialog *dialog)
+{
+    if (auto password = qobject_cast<const KPasswordDialog *>(dialog))
+        return password->prompt();
+    for (const char *name : {"descLabel", "labelText", "prompt"}) {
+        if (auto l = dialog->findChild<QLabel *>(QLatin1String(name)))
+            return l->text();
+    }
+    const auto all = dialog->findChildren<QLabel *>();
+    const auto longest = std::ranges::max_element(all, {}, [](QLabel *l) { return l->text().size(); });
+    return longest == all.end() ? QString() : (*longest)->text();
+}
+
+static void ask(const QDialog *dialog, const QString &home)
+{
+    QJsonArray all;
+    for (const QLineEdit *f : fields(dialog))
+        all.append(QJsonObject{{"label", label(f, dialog)}, {"text", f->text()}, {"open", f->echoMode() == QLineEdit::Normal}});
+    const auto keep = dialog->findChild<QCheckBox *>(QStringLiteral("keepCheckBox"));
+    const QJsonObject asked{{"title", dialog->windowTitle()}, {"text", text(dialog)}, {"fields", all},
+                            {"keep", keep ? keep->text().remove(u'&') : QString()}, {"kept", keep && keep->isChecked()}};
+    QFile file(home + "/asked");
+    if (file.open(QIODevice::Append))
+        file.write(QJsonDocument(asked).toJson(QJsonDocument::Compact) + '\n');
+}
+
+static void reply(QDialog *dialog, const QJsonObject &says)
+{
+    const auto all = fields(dialog);
+    const auto texts = says["texts"].toArray();
+    // As if somebody types it, so that a field can refuse some of it.
+    for (qsizetype i = 0; i < all.size() && i < texts.size(); i++) {
+        all[i]->clear();
+        all[i]->insert(texts[i].toString());
+    }
+    const auto password = qobject_cast<KPasswordDialog *>(dialog);
+    if (password && !says.isEmpty())
+        password->setKeepPassword(says["kept"].toBool());
+    const auto buttons = dialog->findChild<QDialogButtonBox *>();
+    const auto button = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+    const bool can = !says.isEmpty() && button && button->isEnabled();
+    if (can)
+        button->click();
+    // It may not like the texts. A password dialog takes them, but closes a bit later.
+    if (dialog->isVisible() && !(can && password))
         dialog->reject();
-    else
-        dialog->accept();
-    return true;
 }
 
 static void look()
 {
     const QString home = qEnvironmentVariable("HOME");
     for (QWidget *w : QApplication::topLevelWidgets()) {
-        if (auto dialog = qobject_cast<QDialog *>(w); dialog && answered(dialog, home))
-            return;
-        auto dialog = qobject_cast<KPasswordDialog *>(w);
+        auto dialog = qobject_cast<QDialog *>(w);
         if (!dialog || !dialog->isVisible())
             continue;
         if (!dialog->property("seen").toBool()) {
             dialog->setProperty("seen", true);
-            const auto keep = dialog->findChild<QCheckBox *>(QStringLiteral("keepCheckBox"));
-            const QJsonObject all{{"title", dialog->windowTitle()}, {"text", dialog->prompt()},
-                                  {"password", dialog->password()}, {"keep", keep->text().remove(u'&')}, {"kept", keep->isChecked()}};
-            QFile asked(home + "/asked");
-            if (asked.open(QIODevice::Append))
-                asked.write(QJsonDocument(all).toJson(QJsonDocument::Compact) + '\n');
+            ask(dialog, home);
+            // Something that people can only read
+            if (fields(dialog).isEmpty())
+                dialog->accept();
             continue;
         }
         QFile say(home + "/say");
         if (!say.open(QIODevice::ReadOnly))
             continue;
-        const auto reply = QJsonDocument::fromJson(say.readAll()).object();
+        const auto says = QJsonDocument::fromJson(say.readAll()).object();
         say.remove();
-        if (reply.isEmpty()) {
-            dialog->reject();
-        } else {
-            dialog->setPassword(reply["password"].toString());
-            dialog->setKeepPassword(reply["kept"].toBool());
-            QMetaObject::invokeMethod(dialog, "accept");
-        }
+        reply(dialog, says);
         return;
     }
 }

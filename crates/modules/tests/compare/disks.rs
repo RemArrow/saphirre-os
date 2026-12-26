@@ -39,34 +39,107 @@ pub fn prepare() {
         assert!(Command::new("g++").args(["-O1", "-shared", "-fPIC", "-o", "/tmp/ask.so", "/src/tests/services/ask.cpp"]).args(flags.split_whitespace()).args(kde).status().expect("g++").success());
         fs::create_dir_all("/tmp/ours").expect("folder");
         fs::copy(ALONE.split(' ').next().expect("a program"), "/tmp/ours/modules").expect("ours");
-        let script = "#!/bin/bash\nread -r line <&0; exec 3<&0; cat <&3 >/dev/null & echo \"$line\" >> \"$HOME/asked\"\nuntil mv \"$HOME/say\" \"$HOME/said\" 2>/dev/null; do sleep 0.01; done\n[[ $(<\"$HOME/said\") == '{}' ]] || cat \"$HOME/said\" >&3\nkill %1\n";
+        let script = r#"#!/usr/bin/python3 -I
+import json, os, re, select, sys
+home = os.environ["HOME"]
+line = b""
+while not line.endswith(b"\n"):
+    line += os.read(0, 1) or sys.exit()
+with open(home + "/asked", "ab") as f:
+    f.write(line)
+fields = json.loads(line)["fields"]
+while True:
+    # The service closes the window.
+    if select.select([0], [], [], 0.01)[0] and not os.read(0, 100):
+        sys.exit()
+    try:
+        os.rename(home + "/say", home + "/said")
+    except FileNotFoundError:
+        continue
+    break
+with open(home + "/said") as f:
+    says = json.load(f)
+texts = says.get("texts", [])
+if len(texts) > len(fields):
+    texts = says["texts"] = texts[:len(fields)]
+fits = all(re.fullmatch(f["pattern"] or "(?s:.*)", t) and (not f["again"] or t == texts[i - 1]) for i, (f, t) in enumerate(zip(fields, texts)))
+if says and fits:
+    os.write(0, json.dumps(says).encode() + b"\n")
+"#;
         fs::write("/tmp/ours/ask-window", script).expect("script");
         fs::set_permissions("/tmp/ours/ask-window", fs::Permissions::from_mode(0o755)).expect("script");
     });
 }
 
+/// The lines in a file that weren't there the last time. Nobody loses any that come just now.
+pub fn fresh(world: &World, file: &str, seen: &mut usize) -> Vec<String> {
+    let new: Vec<_> = world.read(file).unwrap_or_default().split_inclusive('\n').skip(*seen).filter_map(|l| Some(l.strip_suffix('\n')?.to_owned())).collect();
+    *seen += new.len();
+    new
+}
+
+/// What the program has asked the user in windows, after the first `seen`
+pub fn asked(world: &World, seen: &mut usize) -> Result<Vec<Json>> {
+    fresh(world, "home/asked", seen).iter().map(|l| {
+        let mut all: Json = serde_json::from_str(l)?;
+        // Only ours has these from the program.
+        all.as_object_mut().context("no question")?.remove("icon");
+        for field in all["fields"].as_array_mut().context("no fields")? {
+            let field = field.as_object_mut().context("no field")?;
+            field.retain(|k, _| !["pattern", "again"].contains(&&**k));
+        }
+        Ok(all)
+    }).collect()
+}
+
+/// The next window gets this answer. Nobody sees half of it.
+pub fn say(world: &World, what: &Json) -> Result<()> {
+    world.write("home/say-new", &what.to_string())?;
+    Ok(fs::rename(world.folder.join("home/say-new"), world.folder.join("home/say"))?)
+}
+
 #[derive(Default)]
-struct Safe {
-    passwords: BTreeMap<String, String>,
-    folders: Vec<String>,
+pub struct Safe {
+    pub passwords: BTreeMap<String, String>,
+    /// Pairs of texts, the way that older programs have written them
+    pub pairs: BTreeMap<String, Vec<u8>>,
+    pub folders: Vec<String>,
     /// Those that have it open
     open: i32,
-    refuses: bool,
+    pub refuses: bool,
 }
 
 /// Everything in it, and who has opened it
 #[derive(Clone, Default)]
-struct Wallet(Arc<Mutex<Safe>>);
+pub struct Wallet(pub Arc<Mutex<Safe>>);
 
 #[interface(name = "org.kde.KWallet")]
 impl Wallet {
     #[zbus(name = "localWallet")]
     fn local_wallet(&self) -> &str { "private" }
 
+    #[zbus(name = "networkWallet")]
+    fn network_wallet(&self) -> &str { "network" }
+
+    #[zbus(name = "entryType")]
+    fn entry_type(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> i32 {
+        let (safe, key) = (self.0.lock().expect("wallet"), format!("{folder}/{key}"));
+        if safe.passwords.contains_key(&key) { 1 } else if safe.pairs.contains_key(&key) { 3 } else { 0 }
+    }
+
+    #[zbus(name = "readMap")]
+    fn read_map(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> Vec<u8> { self.0.lock().expect("wallet").pairs.get(&format!("{folder}/{key}")).cloned().unwrap_or_default() }
+
+    #[zbus(name = "removeEntry")]
+    fn remove_entry(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> i32 {
+        let (mut safe, key) = (self.0.lock().expect("wallet"), format!("{folder}/{key}"));
+        if safe.passwords.remove(&key).is_some() || safe.pairs.remove(&key).is_some() { 0 } else { -1 }
+    }
+
     #[zbus(name = "open")]
     fn open(&self, name: &str, _window: i64, program: &str) -> i32 {
         let mut safe = self.0.lock().expect("wallet");
-        if safe.refuses || (name, program) != ("private", "kded6") {
+        if safe.refuses || ![("private", "kded6"), ("network", "Network Management")].contains(&(name, program)) {
             return -1;
         }
         safe.open += 1;
@@ -190,18 +263,7 @@ impl Side {
         Ok(Self { world, disks, calls, wallet, signals, _safe: safe, bus })
     }
 
-    fn asked(&self) -> Result<Vec<Json>> {
-        self.world.read("home/asked").unwrap_or_default().lines().map(|l| {
-            let mut line: Json = serde_json::from_str(l)?;
-            // KDE's doesn't tell what it says in front of the field. The picture is the same as in the settings.
-            let all = line.as_object_mut().context("no object")?;
-            all.remove("icon");
-            if let Some(label) = all.remove("label") {
-                ensure!(label == "Passwort:", "{label}");
-            }
-            Ok(line)
-        }).collect()
-    }
+    fn asked(&self) -> Result<Vec<Json>> { asked(&self.world, &mut 0) }
 
     /// Answers what the program asks of UDisks, until there is nothing for a while. What it asked for.
     fn serve(&self, luck: usize) -> Result<Vec<String>> {
@@ -298,9 +360,7 @@ fn same_automount() -> Result<()> {
                     if questions <= answered {
                         break;
                     }
-                    let say = r.one(&["{}", r#"{"password":"right","kept":true}"#, r#"{"password":"right","kept":false}"#, r#"{"password":"wrong","kept":false}"#]);
-                    side.world.write("home/say-new", say)?;
-                    fs::rename(side.world.folder.join("home/say-new"), side.world.folder.join("home/say"))?;
+                    say(&side.world, &r.one(&[json!({}), json!({"texts": ["right"], "kept": true}), json!({"texts": ["right"], "kept": false}), json!({"texts": ["wrong"], "kept": false})]))?;
                     calls.push("answered".into());
                     calls.extend(side.serve(luck)?);
                 }
@@ -419,9 +479,7 @@ fn same_unlock() -> Result<()> {
             ask()?;
             thread::sleep(Duration::from_millis(60));
             ensure!(side.asked()?.len() == step + 1, "asked twice");
-            let say = r.one(&[json!({}), json!({"password": "ä\"b ", "kept": true}), json!({"password": "x", "kept": true}), json!({"password": "y", "kept": false})]);
-            side.world.write("home/say-new", &say.to_string())?;
-            fs::rename(side.world.folder.join("home/say-new"), side.world.folder.join("home/say"))?;
+            say(&side.world, &r.one(&[json!({}), json!({"texts": ["ä\"b "], "kept": true}), json!({"texts": ["x"], "kept": true}), json!({"texts": ["y"], "kept": false})]))?;
             until("the answer", || Ok(!asker.got.lock().expect("log").is_empty()))?;
             thread::sleep(Duration::from_millis(150));
             let mut safe = side.wallet.0.lock().expect("wallet");
@@ -440,7 +498,7 @@ fn same_unlock() -> Result<()> {
         ensure!(a == b, "step {i}\n{a:#?}\n{b:#?}");
     }
     let last = ours.last().and_then(|o| o.0.clone()).context("no question")?;
-    ensure!(last["kept"] == false && last["password"] == "" && !ours[29].2.is_empty(), "{last}");
+    ensure!(last["kept"] == false && last["fields"][0]["text"] == "" && !ours[29].2.is_empty(), "{last}");
     println!("{} questions, 0 differ", ours.len());
     Ok(())
 }

@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::mime::data_folders;
 use crate::service::{self, Place};
 use anyhow::{Context, Result};
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use futures_lite::{StreamExt, future};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
@@ -50,47 +50,52 @@ pub async fn ask(bus: &Connection, event: &Event, words: Words) -> Result<Answer
 /// A message on the screen
 pub struct Shown {
     bus: Connection,
-    /// What the panel said when it got the message
-    reply: zbus::Message,
     id: u32,
-    signals: MessageStream,
-    endings: fdo::NameOwnerChangedStream,
-    token: Option<String>,
+    answers: Receiver<Answer>,
+    /// Ends the task that listens
+    _here: Sender<()>,
 }
 
-impl Shown {
-    /// Nothing if people don't want to see it.
-    pub async fn new(bus: &Connection, event: &Event, words: Words) -> Result<Option<Self>> {
-        let Some(message) = event.message(words) else { return Ok(None) };
+/// What the panel says about its messages
+struct Signals {
+    messages: MessageStream,
+    endings: fdo::NameOwnerChangedStream,
+}
+
+impl Signals {
+    async fn new(bus: &Connection) -> Result<Self> {
         let [name, path, interface] = PLACE;
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
-        let signals = MessageStream::for_match_rule(rule, bus, None).await?;
+        let messages = MessageStream::for_match_rule(rule, bus, None).await?;
         let endings = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, name), (2, "")]).await?;
-        let reply = service::ask(bus, PLACE, "Notify", &message).await.context("nobody shows messages")?;
-        let id = reply.body().deserialize()?;
-        Ok(Some(Self { bus: bus.clone(), reply, id, signals, endings, token: None }))
+        Ok(Self { messages, endings })
     }
 
-    /// Something else can be waited for at the same time.
-    pub async fn answer(&mut self) -> Answer {
-        let Self { reply, id, signals, endings, token, .. } = self;
-        let answer = async {
-            while let Some(Ok(signal)) = signals.next().await {
+    /// Passes on what is about the message that `reply` has given a number, until it's closed.
+    async fn listen(self, reply: zbus::Message, id: u32, answers: Sender<Answer>) {
+        let Self { mut messages, mut endings } = self;
+        let mut token = None;
+        let listen = async {
+            while let Some(Ok(signal)) = messages.next().await {
                 let (header, body) = (signal.header(), signal.body());
                 // After a restart, somebody else's message can have this number.
                 if header.sender() != reply.header().sender() {
                     continue;
                 }
-                match header.member().map(|m| m.as_str()) {
-                    Some("ActivationToken") => *token = body.deserialize().ok().filter(|(i, _)| i == id).map(|(_, t): (u32, String)| t).or(token.take()),
+                let answer = match header.member().map(|m| m.as_str()) {
+                    Some("ActivationToken") => {
+                        token = body.deserialize().ok().filter(|(i, _)| *i == id).map(|(_, t): (u32, String)| t).or(token.take());
+                        continue;
+                    }
                     Some("ActionInvoked") => match body.deserialize::<(u32, &str)>() {
-                        Ok((i, CLICK)) if i == *id => return Answer::Click(token.take()),
-                        Ok((i, number)) if i == *id && number.parse::<usize>().is_ok() => return Answer::Button(number.parse().unwrap_or_default(), token.take()),
-                        _ => {}
+                        Ok((i, CLICK)) if i == id => Answer::Click(token.take()),
+                        Ok((i, number)) if i == id && number.parse::<usize>().is_ok() => Answer::Button(number.parse().unwrap_or_default(), token.take()),
+                        _ => continue,
                     },
-                    Some("NotificationClosed") if body.deserialize::<(u32, u32)>().is_ok_and(|(i, _)| i == *id) => return Answer::Closed,
-                    _ => {}
-                }
+                    Some("NotificationClosed") if body.deserialize::<(u32, u32)>().is_ok_and(|(i, _)| i == id) => return Answer::Closed,
+                    _ => continue,
+                };
+                let _ = answers.try_send(answer);
             }
             Answer::Gone
         };
@@ -98,8 +103,32 @@ impl Shown {
             endings.next().await;
             Answer::Gone
         };
-        future::or(answer, gone).await
+        let last = future::or(listen, gone).await;
+        let _ = answers.try_send(last);
     }
+}
+
+impl Shown {
+    /// Nothing if people don't want to see it.
+    pub async fn new(bus: &Connection, event: &Event, words: Words) -> Result<Option<Self>> {
+        let Some(message) = event.message(words) else { return Ok(None) };
+        let signals = Signals::new(bus).await?;
+        let reply = service::ask(bus, PLACE, "Notify", &message).await.context("nobody shows messages")?;
+        let id = reply.body().deserialize()?;
+        let (sender, answers) = async_channel::unbounded();
+        let (here, over) = async_channel::bounded::<()>(1);
+        // Signals that nobody takes would soon hold up everything else on this bus. So this doesn't wait for `answer`.
+        bus.executor().spawn(future::or(signals.listen(reply, id, sender), async move {
+            let _ = over.recv().await;
+        }), "answers to a message").detach();
+        Ok(Some(Self { bus: bus.clone(), id, answers, _here: here }))
+    }
+
+    /// Something else can be waited for at the same time.
+    pub async fn answer(&mut self) -> Answer { self.answers.recv().await.unwrap_or(Answer::Gone) }
+
+    /// Whether nobody has closed it, or clicked on something
+    pub fn is_open(&self) -> bool { self.answers.is_empty() && !self.answers.is_closed() }
 
     /// Shows other words in the same place.
     pub async fn change(&self, event: &Event, words: Words) -> Result<()> {

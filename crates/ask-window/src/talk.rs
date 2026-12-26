@@ -26,9 +26,9 @@ pub mod qobject {
         #[qproperty(QString, ask, READ, CONSTANT)]
         type Talk = super::TalkRust;
 
-        /// That's all. The program ends.
+        /// That's all: a list of texts, as JSON. The program ends.
         #[qinvokable]
-        fn reply(&self, password: &QString, kept: bool);
+        fn reply(&self, texts: &QString, kept: bool);
         #[qinvokable]
         fn cancel(&self);
 
@@ -84,9 +84,10 @@ impl cxx_qt::Initialize for qobject::Talk {
 }
 
 impl qobject::Talk {
-    fn reply(&self, password: &QString, kept: bool) {
+    fn reply(&self, texts: &QString, kept: bool) {
         if let Some(s) = SERVICE.get()
-            && let Ok(mut line) = serde_json::to_vec(&Reply { password: password.to_string(), kept })
+            && let Ok(texts) = serde_json::from_str(&texts.to_string())
+            && let Ok(mut line) = serde_json::to_vec(&Reply { texts, kept })
         {
             line.push(b'\n');
             let _ = (&s.stream).write_all(&line);

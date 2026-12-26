@@ -3,7 +3,7 @@
 
 //! Bluetooth without any: adapters, devices, their questions, files and the user are made up. The switch for the radio is
 //! a pipe, in which each program hears what it says itself.
-use super::disks::{OURS, prepare};
+use super::disks::{OURS, asked, prepare, say};
 use super::questions::{MESSAGES, Panel, answer};
 use super::{Log, PROGRAMS, begin_with, settled, world_with};
 use anyhow::{Context, Result, ensure};
@@ -135,6 +135,8 @@ struct Side {
     radio: File,
     /// Messages on the screen
     open: Vec<(String, u32)>,
+    /// How many questions we know already
+    asked: usize,
 }
 
 /// Writes down what a program wants, and answers.
@@ -213,7 +215,7 @@ fn side(program: &str, start: &Objects, settings: &str, off: bool) -> Result<Sid
     let obex = pretend(&world.session, "org.bluez.obex", &calls, all)?;
     let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.name("org.kde.JobViewServer")?.name("org.kde.kuiserver")?.serve_at(MESSAGES, Panel { log: messages.clone(), next: 0 })?.serve_at("/JobViewServer", JobServer(jobs.clone()))?.serve_at("/JobViewServer", Shows)?.build()?;
     let bus = begin_with(&mut world, &format!("{APART} {program}"), &ONLY)?;
-    Ok(Side { world, bluez, obex, bus, panel, messages, calls, jobs, radio, open: Vec::new() })
+    Ok(Side { world, bluez, obex, bus, panel, messages, calls, jobs, radio, open: Vec::new(), asked: 0 })
 }
 
 impl Side {
@@ -232,12 +234,8 @@ impl Side {
                 all.push(text.into());
             }
         }
-        if let Some(asked) = self.world.read("home/asked") {
-            fs::remove_file(self.world.folder.join("home/asked"))?;
-            for line in asked.lines() {
-                let one: serde_json::Value = serde_json::from_str(line)?;
-                all.push(format!("asks {} {}", one["title"], one["text"]));
-            }
+        for one in asked(&self.world, &mut self.asked)? {
+            all.push(format!("asks {} {} {}", one["title"], one["text"], one["fields"]));
         }
         all.sort();
         self.open.sort();
@@ -451,12 +449,9 @@ fn story(seed: u64, settings: &str, off: bool, steps: usize) -> Result<BTreeMap<
             let asks = all[1].iter().filter(|l| l.starts_with("asks")).count() > all[1].iter().filter(|l| l.contains("answer to RequestP")).count();
             if asks && asking {
                 let reply = r.one(&["1234", "", "007", "x y"]);
-                let reply = if reply.is_empty() { json!({}) } else { json!({"password": reply, "kept": false}) };
-                // Ours says no to letters before it closes, KDE's doesn't take them.
-                let reply = if reply["password"] == "x y" { json!({}) } else { reply };
+                let reply = if reply.is_empty() { json!({}) } else { json!({"texts": [reply], "kept": false}) };
                 for side in &sides {
-                    side.world.write("home/say.new", &reply.to_string())?;
-                    fs::rename(side.world.folder.join("home/say.new"), side.world.folder.join("home/say"))?;
+                    say(&side.world, &reply)?;
                 }
                 done.push(format!("says {reply}"));
                 thread::sleep(Duration::from_millis(100));
