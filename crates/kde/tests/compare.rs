@@ -11,6 +11,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, thread};
 
+#[path = "compare/progress.rs"]
+mod progress;
+
 const GROUPS: [&str; 7] = ["General", "Colors:Window", "Eins][Zwei", "Eins", "$x", "Grün", "With space"];
 const KEYS: [&str; 7] = ["Name", "Key", "key", "With space", "Ä", "x-y", "a.b"];
 

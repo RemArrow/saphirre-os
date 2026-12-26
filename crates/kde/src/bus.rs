@@ -8,7 +8,7 @@ use async_io::Timer;
 use futures_lite::{StreamExt, future, stream};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zbus::fdo::DBusProxy;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::names::{BusName, OwnedUniqueName};
@@ -88,6 +88,10 @@ impl Changes {
     }
 }
 
+/// Before a service is asked again that didn't answer
+const SHORT: Duration = Duration::from_secs(1);
+const LONG: Duration = Duration::from_mins(1);
+
 #[derive(Default)]
 pub struct Known {
     /// Whether the service runs, and has said what it has
@@ -104,6 +108,8 @@ pub struct Tree {
     pause: Duration,
     owner: Option<OwnedUniqueName>,
     is_new: bool,
+    /// It didn't say what it has. When to ask again, and how long to wait after that.
+    again: Option<(Instant, Duration)>,
     owners: service::Owners,
     signals: stream::Boxed<zbus::Result<Message>>,
     known: Arc<Mutex<Known>>,
@@ -119,7 +125,7 @@ impl Tree {
         let properties = rule()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
         let signals = stream::or(objects, service::listen(bus, properties).await?).boxed();
         let owner = daemon.get_name_owner(BusName::try_from(service)?).await.ok();
-        Ok(Self { bus: bus.clone(), service, root, pause, owner, is_new: true, owners, signals, known: Arc::default() })
+        Ok(Self { bus: bus.clone(), service, root, pause, owner, is_new: true, again: None, owners, signals, known: Arc::default() })
     }
 
     pub fn known(&self) -> Arc<Mutex<Known>> { self.known.clone() }
@@ -130,23 +136,37 @@ impl Tree {
     pub async fn next(&mut self) -> Result<()> {
         loop {
             if self.is_new {
-                let new = if self.owner.is_some() {
+                let mut new = Known::default();
+                let wait = self.again.map_or(SHORT, |(_, wait)| wait);
+                if self.owner.is_some() {
                     Timer::after(self.pause).await;
-                    let objects = objects(&self.bus, self.service, self.root).await;
-                    objects.inspect_err(|e| eprintln!("{} doesn't say what it has: {e:#}", self.service)).map_or_else(|_| Known::default(), |objects| Known { is_there: true, objects })
-                } else {
-                    Known::default()
-                };
+                    match objects(&self.bus, self.service, self.root).await {
+                        Ok(objects) => (new, self.again) = (Known { is_there: true, objects }, None),
+                        Err(e) => {
+                            eprintln!("{} doesn't say what it has: {e:#}", self.service);
+                            self.again = Some((Instant::now() + wait, (wait * 2).min(LONG)));
+                        }
+                    }
+                }
                 self.is_new = false;
                 *self.change() = new;
                 return Ok(());
             }
             let owner = async { self.owners.next().await.map(Ok) };
             let signal = async { self.signals.next().await.map(Err) };
-            match future::or(owner, signal).await.context("the bus is gone")? {
+            let news = async { future::or(owner, signal).await.context("the bus is gone").map(Some) };
+            let late = async {
+                _ = self.again.map_or_else(Timer::never, |(at, _)| Timer::at(at)).await;
+                Ok(None)
+            };
+            let Some(news) = future::or(news, late).await? else {
+                self.is_new = true;
+                continue;
+            };
+            match news {
                 Ok(change) => {
                     self.owner = change.args()?.new_owner().as_ref().map(|o| o.to_owned().into());
-                    self.is_new = true;
+                    (self.is_new, self.again) = (true, None);
                 }
                 Err(message) => {
                     let message = message?;
