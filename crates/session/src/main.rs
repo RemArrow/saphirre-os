@@ -37,10 +37,13 @@ Used by the login screen:
 
 Used by the desktop:
   compositor       start the compositor, and start it again if it crashes
-  sound            play the sound for a new session, if there is one";
+  sound            play the sound for a new session, if there is one
+  wait NAME        wait until somebody has this name on the bus, which keeps messages for them meanwhile";
 
 /// Steam gets this long to close by itself, for example to finish a cloud save.
 const STEAM_CLOSES: Duration = Duration::from_secs(25);
+/// The bus doesn't keep messages for longer than this.
+const PATIENCE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(500);
 
 pub enum News {
@@ -64,6 +67,7 @@ fn main() -> Result<()> {
         },
         ["ask"] => switch::ask(),
         ["compositor", ref more @ ..] => compositor::run(more),
+        ["wait", name] => wait(name),
         ["sound"] => {
             // Until it's over: systemd ends what is left of a unit.
             if let Some(over) = Event::new("plasma_workspace", "startkde").sound() {
@@ -137,6 +141,20 @@ impl Program {
 
 /// KDE can start the desktop without systemd. We can't.
 fn wants_kde() -> bool { Config::without_globals("startkderc").get("General", "systemdBoot", "true".to_owned()).eq_ignore_ascii_case("false") }
+
+fn wait(name: &str) -> Result<()> {
+    let bus = zbus::blocking::Connection::session()?;
+    let names = zbus::blocking::fdo::DBusProxy::new(&bus)?;
+    let mut news = names.receive_name_owner_changed_with_args(&[(0, name)])?;
+    if names.name_has_owner(name.try_into()?)? {
+        return Ok(());
+    }
+    thread::spawn(|| {
+        thread::sleep(PATIENCE);
+        std::process::exit(1);
+    });
+    news.find(|n| n.args().is_ok_and(|a| a.new_owner().is_some())).map(drop).context("the bus is gone")
+}
 
 /// Starts it, and says when it's over.
 fn start(mode: Mode, tx: &Sender<News>) -> Result<Program> {

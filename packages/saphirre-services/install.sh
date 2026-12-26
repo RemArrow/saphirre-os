@@ -23,6 +23,11 @@ mkdir -p "$dest/usr/local/share/dbus-1/services"
 on_bus() { printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/%s\n' "$1" "$2" > "$dest/usr/local/share/dbus-1/services/$1.service"; }
 install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
 on_bus org.kde.Shutdown shutdown
+# In place of KDE's splash screen. The compositor knows it by this name, and the settings start it by this name.
+install -Dm755 "$programs/saphirre-splash" "$dest/usr/lib/saphirre/ksplashqml"
+mkdir -p "$dest/usr/lib/systemd/user/plasma-ksplash.service.d" "$dest/usr/local/bin"
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/ksplashqml\n' > "$dest/usr/lib/systemd/user/plasma-ksplash.service.d/saphirre.conf"
+ln -sf /usr/lib/saphirre/ksplashqml "$dest/usr/local/bin/ksplashqml"
 # In place of kiod6. KDE's module for phones needs a library in C, so it stays.
 install -Dm755 "$programs/saphirre-kiod" "$dest/usr/lib/saphirre/kiod"
 for name in org.kde.{kpasswdserver6,kssld6,kioexecd6}; do on_bus "$name" kiod; done

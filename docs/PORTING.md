@@ -254,6 +254,8 @@ Different on purpose:
 
 **The keeper of the compositor** is the same program again, `saphirre-session compositor`, in place of `kwin_wayland_wrapper`. It opens the sockets for programs, starts the compositor, and starts it again after a crash; programs that know how wait for the next one. KDE's gives up after the eleventh crash of a session, ours only if they come within ten minutes of each other. A drop-in for `plasma-kwin_wayland.service` in `saphirre-shell` switches it on. `saphirre-session sound` plays the sound at login if somebody wants one.
 
+**The splash screen** (`crates/splash`) has windows, so it needs as much as KDE's. It must be called `ksplashqml`: the compositor lets a program with this name fade away at the end. It counts how many parts of the desktop have said that they are ready. The starter is one of them, long before the splash screen is there; for this, the bus starts `saphirre-session wait org.kde.KSplash`, and keeps the message until that has found the name. `tests/shell/splash.sh` compares the pictures with KDE's.
+
 | | KDE's | ours |
 |---|---|---|
 | until the desktop is asked to start | 42 ms | 7 ms |
