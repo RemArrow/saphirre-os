@@ -154,7 +154,7 @@ impl Here {
         self.last = network.id;
         let mut state = Config::state(FILE);
         state.set("Network", "LastConnectionUuid", &self.last);
-        if let Err(e) = state.save() {
+        if let Err(e) = state.saved().await {
             eprintln!("{e:#}");
         }
     }

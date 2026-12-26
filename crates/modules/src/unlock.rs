@@ -55,18 +55,14 @@ pub async fn ask(bus: &Connection, all: &Objects, id: &str, again: Option<&Recei
 
 async fn read(bus: &Connection, key: &str) -> Result<Option<String>> {
     let Some(wallet) = Wallet::open(bus, PROGRAM).await? else { return Ok(None) };
-    let password = wallet.read(FOLDER, key).await;
-    wallet.close().await?;
-    password
+    wallet.read(FOLDER, key).await
 }
 
 /// If they want that
 pub async fn remember(bus: &Connection, key: &str, reply: &Reply) {
     let work = async {
         if let Some(wallet) = Wallet::open(bus, PROGRAM).await? {
-            let done = wallet.write(FOLDER, key, reply.text()).await;
-            wallet.close().await?;
-            done?;
+            wallet.write(FOLDER, key, reply.text()).await?;
         }
         anyhow::Ok(())
     };

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, process};
 use zbus::message::Type;
 use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, MessageStream, Task};
+use zbus::{Connection, MatchRule, Task};
 
 const INTERFACE: &str = "com.canonical.dbusmenu";
 /// The whole menu
@@ -117,7 +117,7 @@ impl<F: Fn(ToWindow)> Work<F> {
         self.turns += 1;
         let turn = self.turns;
         let rule = MatchRule::builder().msg_type(Type::Signal).path(place.path.clone())?.interface(INTERFACE)?.sender(place.service.clone())?.build();
-        let mut signals = MessageStream::for_match_rule(rule, &self.bus, None).await?;
+        let mut signals = service::listen(&self.bus, rule).await?;
         let inputs = self.inputs.clone();
         let news = self.bus.executor().spawn(async move {
             while let Some(Ok(signal)) = signals.next().await {

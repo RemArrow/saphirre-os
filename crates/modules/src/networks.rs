@@ -17,14 +17,14 @@ use async_io::Timer;
 use futures_lite::{Stream, StreamExt, future, stream};
 use saphirre_kde::bus::{self, Known, Properties, Tree};
 use saphirre_kde::config::Config;
-use saphirre_kde::notify::{Answer, Event, Shown, Words};
+use saphirre_kde::notify::{Answer, Event, PLACE, Shown, Words};
 use saphirre_kde::service::{self, Offer, Place};
 use saphirre_kde::text::{Texts, fill, html};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::message::Type;
-use zbus::{Connection, MatchRule, Message, MessageStream, fdo, interface};
+use zbus::{Connection, MatchRule, Message, fdo, interface};
 
 pub const NETWORKS: &str = "org.freedesktop.NetworkManager";
 pub const MODULE: &str = "/modules/networkmanagement";
@@ -40,6 +40,8 @@ const LOGIN: &str = "org.freedesktop.login1.Manager";
 const PROGRAM: &str = "networkmanagement";
 /// After the start, after waking up, and before something is wrong with the internet
 const A_WHILE: Duration = Duration::from_secs(10);
+/// So often we offer NetworkManager to ask for passwords, with longer and longer breaks.
+const TRIES: u32 = 10;
 
 /// Whether the internet can be reached
 const PORTAL: u32 = 2;
@@ -189,6 +191,12 @@ struct Networks {
     /// Names of devices and connections, also of those that have just gone
     names: BTreeMap<String, String>,
     is_there: bool,
+    /// Whether it can take us on already
+    has_agents: bool,
+    /// When to offer that we ask for passwords
+    sign_up: Option<Instant>,
+    /// How often that has failed
+    tries: u32,
     falls_asleep: bool,
     /// What was on before
     before: BTreeSet<String>,
@@ -294,22 +302,36 @@ impl Networks {
         self.web = Some(here);
         let bus = self.session.clone();
         crate::begin(&self.session, "a message about the internet", async move {
-            let Some(mut shown) = Shown::new(&bus, &Event::new(PROGRAM, event), words).await? else { return Ok(()) };
-            let answer = future::or(async { Some(shown.answer().await) }, async {
-                let _ = over.recv().await;
-                None
-            });
-            match answer.await {
-                Some(Answer::Button(1, token)) => crate::start("kde-open", &[&address], token),
-                None => shown.close().await,
-                _ => Ok(()),
+            let mut panels = service::owners(&bus, &[(0, PLACE[0])]).await?;
+            loop {
+                match Shown::new(&bus, &Event::new(PROGRAM, event), words.clone()).await {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(mut shown)) => {
+                        let answer = future::or(async { Some(shown.answer().await) }, async { _ = over.recv().await; None });
+                        match answer.await {
+                            Some(Answer::Button(1, token)) => return crate::start("kde-open", &[&address], token),
+                            Some(Answer::Gone) => {}
+                            Some(_) => return Ok(()),
+                            None => return shown.close().await,
+                        }
+                    }
+                    Err(e) => eprintln!("no message about the internet: {e:#}"),
+                }
+                // It's still true when the panel is back.
+                let back = async {
+                    while panels.next().await.context("the bus is gone")?.args()?.new_owner().is_none() {}
+                    Ok(true)
+                };
+                if !future::or(back, async { _ = over.recv().await; anyhow::Ok(false) }).await? {
+                    return Ok(());
+                }
             }
         });
     }
 
     /// NetworkManager has something new.
     async fn changed(&mut self) -> Result<()> {
-        let (is_there, internet, active) = {
+        let (is_there, has_agents, internet, active) = {
             let known = locked(&self.known);
             for (path, object) in &known.objects {
                 let name = object.get(ACTIVE).map(|a| bus::text(a, "Id")).or_else(|| object.get(DEVICE).map(title));
@@ -321,17 +343,22 @@ impl Networks {
             }
             let internet = known.objects.get(ROOT).and_then(|o| o.get(NETWORKS)).map(|m| bus::number(m, "Connectivity") as u32);
             let active: BTreeMap<_, _> = known.objects.iter().filter_map(|(path, o)| Some((path.clone(), Active::from(o.get(ACTIVE)?)))).collect();
-            (known.is_there, internet, active)
+            (known.is_there, known.objects.get(AGENTS[1]).is_some_and(|o| o.contains_key(AGENTS[2])), internet, active)
         };
         if std::mem::replace(&mut self.is_there, is_there) != is_there {
+            (self.sign_up, self.tries) = (is_there.then(Instant::now), 0);
             if is_there {
-                let signed_up = service::ask(&self.system, AGENTS, "RegisterWithCapabilities", &("org.kde.plasma.networkmanagement", 1u32)).await;
-                let _ = signed_up.inspect_err(|e| eprintln!("NetworkManager won't ask us for passwords: {e:#}"));
                 // What it finds out comes as a change.
                 service::tell(&self.system, [NETWORKS, ROOT, NETWORKS], "CheckConnectivity", &()).await?;
             } else {
                 self.agent.end();
+                // The next one tells us everything anew.
+                (self.internet, self.limited, self.web) = (None, None, None);
             }
+        }
+        if std::mem::replace(&mut self.has_agents, has_agents) != has_agents && has_agents && self.tries > 0 && is_there {
+            // It wasn't there when we came.
+            (self.sign_up, self.tries) = (Some(Instant::now()), 0);
         }
         let before = std::mem::replace(&mut self.active, active);
         let switched: Vec<_> = self.active.iter().filter(|(path, now)| !now.is_vpn && !is_quiet(&now.kind) && before.get(*path).is_some_and(|b| b.state != now.state)).map(|(path, _)| path.clone()).collect();
@@ -346,6 +373,19 @@ impl Networks {
             self.reached(internet.unwrap_or_default());
         }
         Ok(())
+    }
+
+    /// From then on, NetworkManager asks us for passwords.
+    async fn sign_up(&mut self) {
+        self.sign_up = None;
+        match service::ask(&self.system, AGENTS, "RegisterWithCapabilities", &("org.kde.plasma.networkmanagement", 1u32)).await {
+            Ok(_) => self.tries = 0,
+            Err(e) => {
+                eprintln!("NetworkManager won't ask us for passwords: {e:#}");
+                self.tries += 1;
+                self.sign_up = (self.tries < TRIES).then(|| Instant::now() + Duration::from_secs(1 << self.tries.min(6)));
+            }
+        }
     }
 
     /// Something that isn't in the properties
@@ -407,17 +447,23 @@ impl Networks {
             Signal(Message),
             Awake,
             Limited,
+            SignUp,
         }
         loop {
-            let (awake, limited) = (self.awake, self.limited);
+            let (awake, limited, sign_up) = (self.awake, self.limited, self.sign_up);
             let objects = async { tree.next().await.map(|()| New::Objects) };
             let signal = async { anyhow::Ok(New::Signal(signals.next().await.context("the bus is gone")??)) };
             let clocks = future::or(async { wait(awake).await; Ok(New::Awake) }, async { wait(limited).await; Ok(New::Limited) });
+            let clocks = future::or(clocks, async { wait(sign_up).await; Ok(New::SignUp) });
             // What is said about an object comes after the object.
             let done = match future::or(objects, future::or(signal, clocks)).await? {
                 New::Objects => self.changed().await,
                 New::Signal(message) => self.heard(&message).await,
                 New::Awake => self.look().await,
+                New::SignUp => {
+                    self.sign_up().await;
+                    Ok(())
+                }
                 New::Limited => {
                     self.limited = None;
                     let say = |text: &str| self.texts.get("", text);
@@ -475,7 +521,7 @@ impl Shop {
 async fn work(session: &Connection, system: &Connection, ready: Ready) -> Result<()> {
     let tree = Tree::new(system, NETWORKS, "/org/freedesktop", Duration::ZERO).await?;
     let rule = |interface, member| anyhow::Ok(MatchRule::builder().msg_type(Type::Signal).interface(interface)?.member(member)?);
-    let listen = |rule| MessageStream::for_match_rule(rule, system, None);
+    let listen = |rule| service::listen(system, rule);
     let devices = listen(rule(DEVICE, "StateChanged")?.sender(NETWORKS)?.build()).await?;
     let vpns = listen(rule(VPN, "VpnStateChanged")?.sender(NETWORKS)?.build()).await?;
     let sleep = listen(rule(LOGIN, "PrepareForSleep")?.sender("org.freedesktop.login1")?.build()).await?;
@@ -499,6 +545,9 @@ async fn work(session: &Connection, system: &Connection, ready: Ready) -> Result
         active: BTreeMap::new(),
         names: BTreeMap::new(),
         is_there: false,
+        has_agents: false,
+        sign_up: None,
+        tries: 0,
         falls_asleep: false,
         before: BTreeSet::new(),
         awake: None,

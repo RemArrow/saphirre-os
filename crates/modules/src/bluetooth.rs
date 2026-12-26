@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zbus::message::Type;
 use zbus::zvariant::{ObjectPath, Value};
-use zbus::{Connection, DBusError, MatchRule, MessageStream, interface};
+use zbus::{Connection, DBusError, MatchRule, interface};
 
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
@@ -69,21 +69,17 @@ impl Default for End {
 impl End {
     pub fn now(&self) { *locked(&self.0) = async_channel::bounded(1); }
 
-    /// What `work` gives, unless the end comes first
-    pub async fn before<T>(&self, work: impl Future<Output = Option<T>>) -> Option<T> {
-        let end = locked(&self.0).1.clone();
-        let end = async {
-            let _ = end.recv().await;
-            None
-        };
-        future::or(work, end).await
-    }
+    /// Closes when the next one comes.
+    pub fn next(&self) -> Receiver<()> { locked(&self.0).1.clone() }
 }
 
+/// What `work` gives, unless the end comes first
+async fn before<T>(end: Receiver<()>, work: impl Future<Output = Option<T>>) -> Option<T> { future::or(work, async { _ = end.recv().await; None }).await }
+
 /// Which button somebody clicks on, and what our window needs to come to the front. Nothing if the message is closed.
-pub async fn question(bus: &Connection, end: &End, event: &str, words: Words) -> Option<(usize, Option<String>)> {
+pub async fn question(bus: &Connection, end: Receiver<()>, event: &str, words: Words) -> Option<(usize, Option<String>)> {
     let mut shown = Shown::new(bus, &Event::new("bluedevil", event), words).await.ok()??;
-    let answer = end.before(async {
+    let answer = before(end, async {
         Some(match shown.answer().await {
             Answer::Button(which, token) => Some((which, token)),
             _ => None,
@@ -164,7 +160,7 @@ impl Bluetooth {
         }
     }
 
-    fn save(&self) -> Result<()> {
+    fn save(&self) -> Receiver<Result<()>> {
         let mut config = Config::open(SETTINGS);
         let off = self.off.load(Ordering::Relaxed);
         config.set_unless("General", "bluetoothBlocked", &off, false);
@@ -179,7 +175,7 @@ impl Bluetooth {
         }
         let connected: Vec<_> = self.devices().iter().filter(|(_, d)| bus::yes(d, "Connected")).map(|(_, d)| bus::text(d, "Address")).collect();
         config.set_unless("Devices", "connectedDevices", &connected, Vec::new());
-        config.save()
+        config.save_soon()
     }
 
     async fn restore(&self) {
@@ -228,7 +224,7 @@ impl Bluetooth {
         if off {
             self.switch(true).await;
         }
-        config.save()
+        config.saved().await
     }
 
     /// Whoever answers for the user has to say so each time that bluez starts.
@@ -310,9 +306,9 @@ impl Bluetooth {
 
     async fn sleep(&self) -> Result<()> {
         let rule = MatchRule::builder().msg_type(Type::Signal).sender("org.freedesktop.login1")?.interface("org.freedesktop.login1.Manager")?.member("PrepareForSleep")?.build();
-        let mut signals = MessageStream::for_match_rule(rule, &self.system, None).await?;
+        let mut signals = service::listen(&self.system, rule).await?;
         while let Some(message) = signals.next().await {
-            if message?.body().deserialize::<bool>()? { self.save()? } else { self.restore().await }
+            if message?.body().deserialize::<bool>()? { self.save().recv().await?? } else { self.restore().await }
         }
         anyhow::bail!("the bus is gone")
     }
@@ -328,7 +324,7 @@ struct Agent(Bluetooth);
 impl Agent {
     /// Always about the device with this name
     async fn question(&self, event: &str, title: String, text: String, buttons: Vec<String>) -> Option<(usize, Option<String>)> {
-        question(&self.0.session, &self.0.end, event, Words { title, text, buttons, stays: true, ..Words::default() }).await
+        question(&self.0.session, self.0.end.next(), event, Words { title, text, buttons, stays: true, ..Words::default() }).await
     }
 
     async fn authorize(&self, device: &ObjectPath<'_>) -> Result<(), No> {
@@ -369,8 +365,9 @@ impl Agent {
             fields: vec![Field { label: texts.get("", "PIN:"), open: true, pattern: pattern.into(), ..Field::default() }],
             ..Ask::default()
         };
+        let end = self.0.end.next();
         let window = Window::open(&ask, token.as_deref()).await.inspect_err(|e| eprintln!("nobody can enter a PIN: {e:#}")).map_err(|_| rejected())?;
-        Ok(self.0.end.before(window.reply()).await.ok_or_else(rejected)?.text().to_owned())
+        Ok(before(end, window.reply()).await.ok_or_else(rejected)?.text().to_owned())
     }
 }
 
@@ -478,7 +475,7 @@ pub fn preferred_target(bluetooth: &Bluetooth, address: &str) -> &'static str {
 struct Memory(Bluetooth);
 
 impl Drop for Memory {
-    fn drop(&mut self) { self.0.save().unwrap_or_else(|e| eprintln!("can't remember how Bluetooth was: {e:#}")); }
+    fn drop(&mut self) { drop(self.0.save()); }
 }
 
 async fn work(session: &Connection, system: &Connection, ready: Ready) -> Result<()> {

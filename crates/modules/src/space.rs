@@ -172,6 +172,11 @@ fn lost(told: Result<()>) {
 }
 
 async fn watch(teller: Teller, there: Receiver<()>) -> Result<()> {
+    // Those that say so are full of things that can be made again. See https://bford.info/cachedir
+    let tag = Path::new(&teller.place).join("CACHEDIR.TAG");
+    if blocking::unblock(move || tag.exists()).await {
+        return Ok(());
+    }
     let event = Event::new(NAME, "freespacenotif");
     let (mut space, mut shown, mut next) = (Space::default(), None::<Shown>, Instant::now());
     let mut said = String::new();
@@ -264,8 +269,7 @@ pub async fn run(bus: Connection) -> Result<()> {
                     let places = places(&all, &names, &fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
                     watched.retain(|place, _| places.contains_key(place));
                     for (place, name) in places {
-                        // Those that say so are full of things that can be made again. See https://bford.info/cachedir
-                        if watched.contains_key(&place) || Path::new(&place).join("CACHEDIR.TAG").exists() {
+                        if watched.contains_key(&place) {
                             continue;
                         }
                         let (here, there) = async_channel::bounded(1);

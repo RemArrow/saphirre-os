@@ -551,14 +551,15 @@ pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Resul
 }
 
 /// Saves the settings, and tells the programs that run.
-pub async fn save(bus: &Connection, settings: &mut Config) -> Result<()> {
+pub async fn save(bus: &Connection, settings: Config) -> Result<()> {
     let mut news = HashMap::<_, Vec<_>>::new();
     // Programs read the colours again when they hear about the palette.
     for (group, key) in settings.changed().into_iter().filter(|(group, key)| !group.starts_with("Colors:") && key != "ColorSchemeHash") {
         news.entry(group).or_default().push(key.into_bytes());
     }
-    settings.save()?;
-    bus.emit_signal(None::<&str>, settings.bus_path(), "org.kde.kconfig.notify", "ConfigChanged", &news).await?;
+    let path = settings.bus_path();
+    settings.saved().await?;
+    bus.emit_signal(None::<&str>, path, "org.kde.kconfig.notify", "ConfigChanged", &news).await?;
     // 0 is the palette.
     Ok(bus.emit_signal(None::<&str>, "/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", &(0i32, 0i32)).await?)
 }

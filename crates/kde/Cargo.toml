@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-channel = "2"
+async-lock = "3"
 async-io.workspace = true
 futures-lite.workspace = true
 jiff.workspace = true

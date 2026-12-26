@@ -37,6 +37,11 @@ These are whole programs that others only reach over D-Bus, so they are replaced
 2. Write `crates/NAME`, program `saphirre-NAME`. Texts come from KDE's own translation files with `saphirre-kde`'s `text`; we don't make new ones.
 3. KDE's package stays installed: it has the translations, the D-Bus description and often helper programs. `packages/saphirre-services/install.sh` adds one line that makes KDE's unit start ours. Removing our package brings KDE's back.
 
+## Things that go wrong
+- zbus reads nothing more from the bus while 64 messages wait for somebody who listens, not even the answer that this somebody waits for. Use `service::listen`, `owners` and `flow`, which have room for all of them, and never a stream of zbus itself.
+- Everything in one program shares one thread. Whatever can take long, like looking at a disk or saving settings (`Config::saved`), goes on another one.
+- Something that is dropped halfway, because somebody gave up, must not leave anything open: a message, a session, a connection.
+
 ## Checks, all of them
 - Unit tests, clippy, and `tests/services/compare.sh NAME`. It starts KDE's program and ours in the finished system on private buses and compares every answer and signal. `saphirre-kde`'s `testing` has a bus, a clock, and pretend versions of services like NetworkManager, UDisks2 and UPower that can be filled at random. Its pretend computers live in `/run`, not in `/tmp`: some services ignore what is there, and then a comparison agrees about nothing.
 - What takes hours in real life can run faster: with `SPEED=60` in its environment, `tests/services/clock.c` makes a minute pass in a second for both programs.
@@ -111,12 +116,17 @@ Different on purpose:
 - Files of GTK that are links stay links, nobody sees half of a file, and files that wouldn't change aren't written. Lines that somebody has commented out stay as they are.
 - Networks: a network that wants somebody to log in always gets its button for that. KDE's leaves it out if there was a message about limited internet before. Reasons that are newer than KDE's list get a text instead of an empty message.
 - Network passwords: whoever forgets a network also forgets its password, and NetworkManager hears that it's done. KDE's leaves some in the wallet and never answers. What isn't supposed to be saved isn't. What belongs in the wallet gets there also if other users may use the network, also for VPNs. A SIM's PIN and the password for its network don't replace each other. A wrong PIN asks again and says why; one may start with 0. OpenConnect's window is the one that comes with NetworkManager's own plugin.
-- Only NetworkManager gets passwords from it.
+- Only NetworkManager gets passwords from it. It is asked for exactly what NetworkManager needs, for example the PIN and not the password. A question that must not disturb anybody doesn't open the wallet. Networks with MACsec or MD5 can be asked about, too, and passwords that aren't text stay what they are.
+- If the wallet doesn't take or forget a password, NetworkManager hears that. Passwords of a VPN with `%SEP%` in them are saved as `VpnSecretsJson`, and passwords that aren't text as `password-raw-base64`, because KDE's way of writing them can't be read again.
+- An OpenVPN server that wants to know two things gets both, KDE's asks for the last one only. For a connection over the modem of a Bluetooth phone, people type in what the provider says. KDE's has a list of countries and providers.
+- The button to log in to a network comes back when the panel or NetworkManager starts anew. A SIM card that takes longer than its modem is asked about as well.
+- Each program has one session with the wallet. KDE's opens one for each question, and the service for the wallet keeps all of them.
 - Bluetooth: a second file of the same name gets a number. KDE's loses it. A name from outside can't say where the file goes. When the other side gives up, the question closes.
 - Disks: the volume inside an encrypted disk is opened once, not twice. A password for a disk without a number of its own isn't saved, because nobody could find it again.
 - Volume: holding the key for mute doesn't switch it on and off all the time, and a new microphone's volume is its own, not the last speaker's.
 - Printers: if it isn't allowed to go on with a paused printer, it opens the printer's settings instead of asking for a password.
 - The time zone by place: an answer that comes late doesn't count for the network that the computer is in now.
 - New programs are noticed in folders inside `applications`, too, and at any time. KDE's doesn't look for 1.5 seconds after the last time.
-- A module that was stopped gives back its names on the bus.
+- A module that was stopped gives back its names on the bus and closes its connections. It can start again at once.
+- Settings are written by a thread of their own. KDE's stands still for as long as another program has the file.
 - Programs may still say which windows they have (`registerWindowId`). None of our modules needs that, and those of other packages don't hear of it.

@@ -75,7 +75,7 @@ impl Disks {
             }
         }
         self.known = now;
-        settings.save()?;
+        settings.saved().await?;
         for id in wanted {
             let (bus, system, opening) = (self.bus.clone(), self.system.clone(), self.opening.clone());
             self.opening().insert(id.clone());

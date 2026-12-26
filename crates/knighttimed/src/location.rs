@@ -47,7 +47,7 @@ pub async fn watch(mut found: impl AsyncFnMut(Place) -> Result<()>) -> Result<()
         client.set_desktop_id("org.kde.knighttimed").await?;
         client.set_requested_accuracy_level(CITY).await?;
         client.set_time_threshold(3600).await?;
-        let mut updates = client.receive_location_updated().await?;
+        let mut updates = service::flow(&bus, client.receive_location_updated().await?);
         client.start().await.context("not allowed to know the location")?;
         while let Some(update) = updates.next().await {
             let location = LocationProxy::new(&bus, update.args()?.new).await?;

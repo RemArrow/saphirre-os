@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use zbus::message::Type;
 use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, MessageStream, fdo};
+use zbus::{Connection, MatchRule};
 
 /// Who shows messages. What `message` gives is for its `Notify`.
 pub const PLACE: Place = ["org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications"];
@@ -58,17 +58,15 @@ pub struct Shown {
 
 /// What the panel says about its messages
 struct Signals {
-    messages: MessageStream,
-    endings: fdo::NameOwnerChangedStream,
+    messages: service::Signals,
+    endings: service::Owners,
 }
 
 impl Signals {
     async fn new(bus: &Connection) -> Result<Self> {
         let [name, path, interface] = PLACE;
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
-        let messages = MessageStream::for_match_rule(rule, bus, None).await?;
-        let endings = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, name), (2, "")]).await?;
-        Ok(Self { messages, endings })
+        Ok(Self { messages: service::listen(bus, rule).await?, endings: service::owners(bus, &[(0, name), (2, "")]).await? })
     }
 
     /// Passes on what is about the message that `reply` has given a number, until it's closed.
@@ -117,7 +115,7 @@ impl Shown {
         let id = reply.body().deserialize()?;
         let (sender, answers) = async_channel::unbounded();
         let (here, over) = async_channel::bounded::<()>(1);
-        // Signals that nobody takes would soon hold up everything else on this bus. So this doesn't wait for `answer`.
+        // This doesn't wait for `answer`: messages can be open for days.
         bus.executor().spawn(future::or(signals.listen(reply, id, sender), async move {
             let _ = over.recv().await;
         }), "answers to a message").detach();
@@ -143,7 +141,7 @@ impl Shown {
 }
 
 /// What a message says, apart from what is in the file.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Words {
     /// If it is empty, the name of the program.
     pub title: String,

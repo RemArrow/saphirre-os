@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Networks without any: NetworkManager, SIM cards, the wallet and the user are made up. The clock goes faster.
-use super::disks::{OURS, Wallet, asked, fresh, prepare, say};
+use super::disks::{Collections, OURS, Wallet, asked, fresh, prepare, say};
 use super::questions::MESSAGES;
-use super::{Log, PROGRAMS, begin_with, settled, world_with};
+use super::{DBusProxy, Log, PROGRAMS, begin_with, settled, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::pretend::{Objects, Pretend, Properties, properties};
 use saphirre_kde::testing::{Random, World};
@@ -91,16 +91,18 @@ fn networks(internet: u32) -> Objects {
     all
 }
 
-/// A panel that changes messages in their place.
+/// A panel that changes messages in their place. The last is how long it takes for that.
 #[derive(Clone, Default)]
-struct Screen(Arc<Mutex<Vec<(u32, String)>>>, Log);
+struct Screen(Arc<Mutex<Vec<(u32, String)>>>, Log, Arc<Mutex<Duration>>);
 
 #[interface(name = "org.freedesktop.Notifications")]
 impl Screen {
     fn get_capabilities(&self) -> Vec<String> { vec!["body".into(), "body-markup".into(), "actions".into()] }
 
     #[expect(clippy::too_many_arguments, reason = "that is how it is")]
-    fn notify(&self, name: String, old: u32, icon: String, title: String, text: String, actions: Vec<String>, hints: HashMap<String, OwnedValue>, time: i32) -> u32 {
+    async fn notify(&self, name: String, old: u32, icon: String, title: String, text: String, actions: Vec<String>, hints: HashMap<String, OwnedValue>, time: i32) -> u32 {
+        let pause = *self.2.lock().expect("pause");
+        async_io::Timer::after(pause).await;
         let hints: BTreeMap<_, _> = hints.into_iter().filter(|(k, _)| k != "desktop-entry").collect();
         let text = format!("{name:?} {icon:?} {title:?} {text:?} {actions:?} {hints:?} {time}");
         let (mut all, mut log) = (self.0.lock().expect("screen"), self.1.lock().expect("log"));
@@ -129,6 +131,14 @@ impl Screen {
     async fn notification_closed(emitter: &SignalEmitter<'_>, id: u32, reason: u32) -> zbus::Result<()>;
 }
 
+/// Who answers NetworkManager's questions
+#[derive(Default)]
+struct Answerer {
+    name: String,
+    /// So many times it can't sign up.
+    refusals: u32,
+}
+
 struct Side {
     world: World,
     nm: Pretend,
@@ -139,8 +149,7 @@ struct Side {
     screen: Screen,
     wallet: Wallet,
     log: Log,
-    /// Who answers for the user
-    agent: Arc<Mutex<String>>,
+    agent: Arc<Mutex<Answerer>>,
     /// How many questions and starts of programs we know already
     seen: Mutex<[usize; 2]>,
 }
@@ -165,13 +174,18 @@ fn shown(all: &BTreeMap<String, BTreeMap<String, OwnedValue>>) -> String {
 }
 
 /// What NetworkManager and the modems do for others
-fn helper(bus: &Connection, log: &Log, agent: &Mutex<String>, message: &Message) -> bool {
+fn helper(bus: &Connection, log: &Log, agent: &Mutex<Answerer>, message: &Message) -> bool {
     let (header, body) = (message.header(), message.body());
     let (member, place) = (header.member().map_or("", |m| m.as_str()), header.path().map_or("", |p| p.as_str()));
     let say = |what: String| log.lock().expect("log").push(what);
     let done = match member {
         "RegisterWithCapabilities" => {
-            *agent.lock().expect("agent") = header.sender().map(ToString::to_string).unwrap_or_default();
+            let mut agent = agent.lock().expect("agent");
+            if agent.refusals > 0 {
+                agent.refusals -= 1;
+                return bus.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &"not yet").is_ok();
+            }
+            agent.name = header.sender().map(ToString::to_string).unwrap_or_default();
             say(format!("agent {:?}", body.deserialize::<(String, u32)>().ok()));
             bus.reply(&header, &())
         }
@@ -189,7 +203,7 @@ fn helper(bus: &Connection, log: &Log, agent: &Mutex<String>, message: &Message)
             let number = all.get("connection").and_then(|c| c.get("uuid")).map(|u| show(u).len());
             // KDE's also writes down what NetworkManager does anyway.
             all.retain(|part, _| ["connection", "bluetooth", "gsm"].contains(&&**part));
-            all.values_mut().for_each(|s| s.retain(|key, _| ["id", "type", "bdaddr", "apn"].contains(&&**key)));
+            all.values_mut().for_each(|s| s.retain(|key, _| ["id", "type", "bdaddr", "apn", "username", "password"].contains(&&**key)));
             say(format!("new connection {number:?} {}", shown(&all)));
             bus.reply(&header, &ObjectPath::try_from(connection(99)).expect("path"))
         }
@@ -203,7 +217,7 @@ fn helper(bus: &Connection, log: &Log, agent: &Mutex<String>, message: &Message)
     done.is_ok()
 }
 
-fn pretend(world: &World, service: &str, root: &str, objects: Objects, log: &Log, agent: &Arc<Mutex<String>>) -> Result<Pretend> {
+fn pretend(world: &World, service: &str, root: &str, objects: Objects, log: &Log, agent: &Arc<Mutex<Answerer>>) -> Result<Pretend> {
     let own = Arc::new(Mutex::new(None::<Connection>));
     let (bus, log, agent) = (own.clone(), log.clone(), agent.clone());
     let all = Pretend::with(&world.system, service, root, &[("CheckConnectivity", "Connectivity")], objects, move |m| {
@@ -237,7 +251,7 @@ impl Side {
         let nm = pretend(&world, NM, "/org/freedesktop", objects, &log, &agent)?;
         let login = Pretend::new(&world.system, LOGIN[0], LOGIN[1], &[], Objects::new())?;
         let modems = pretend(&world, MODEMS, "/org/freedesktop/ModemManager1", Objects::from([("/org/freedesktop/ModemManager1".into(), BTreeMap::from([(MODEMS.into(), properties([("Version", "1.24.2".into())]))]))]), &log, &agent)?;
-        let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.name("org.kde.kwalletd6")?.serve_at(MESSAGES, screen.clone())?.serve_at("/modules/kwalletd6", wallet.clone())?.build()?;
+        let panel = connection::Builder::address(&*world.session.address)?.name("org.freedesktop.Notifications")?.name("org.kde.kwalletd6")?.serve_at(MESSAGES, screen.clone())?.serve_at("/modules/kwalletd6", wallet.clone())?.name("org.freedesktop.secrets")?.serve_at("/org/freedesktop/secrets", Collections)?.serve_at("/collection/network", wallet.collection())?.build()?;
         let ears = world.session.connect()?;
         let errors = super::listen(&ears, MatchRule::builder().interface("org.kde.plasmanetworkmanagement")?.member("secretsError")?.build(), |m| format!("{:?}", m.body().deserialize::<(String, String)>().ok()))?;
         let own = log.clone();
@@ -515,7 +529,7 @@ fn wanted(seed: u64, number: usize) -> (Settings, String) {
 impl Side {
     /// NetworkManager wants a password. The answer comes into the log.
     fn question(&self, method: &'static str, body: impl serde::Serialize + zbus::zvariant::DynamicType + Send + 'static, part: &str) {
-        let (bus, log, agent, part) = (self.nm.bus.clone(), self.log.clone(), self.agent.lock().expect("agent").clone(), part.to_owned());
+        let (bus, log, agent, part) = (self.nm.bus.clone(), self.log.clone(), self.agent.lock().expect("agent").name.clone(), part.to_owned());
         thread::spawn(move || {
             let reply = bus.call_method(Some(&*agent), "/org/freedesktop/NetworkManager/SecretAgent", Some(AGENT), method, &body);
             let text = match reply {
@@ -601,7 +615,7 @@ fn passwords(seed: u64, config: &str, steps: usize) -> Result<BTreeMap<String, u
             for side in &sides {
                 let mut all = copy();
                 all.get_mut(&part).context("no part")?.insert(key.into(), word.clone().into());
-                let (bus, agent, place) = (side.nm.bus.clone(), side.agent.lock().expect("agent").clone(), place.to_owned());
+                let (bus, agent, place) = (side.nm.bus.clone(), side.agent.lock().expect("agent").name.clone(), place.to_owned());
                 // KDE's doesn't answer.
                 thread::spawn(move || bus.call_method(Some(&*agent), "/org/freedesktop/NetworkManager/SecretAgent", Some(AGENT), "SaveSecrets", &(all, place)));
             }
@@ -778,15 +792,15 @@ fn same_cards() -> Result<()> {
     Ok(())
 }
 
-/// Ours, with one connection that has these settings
-struct Own(Side, u32);
+/// Ours, with one connection that has these settings. The last is what NetworkManager gives as hints.
+struct Own(Side, u32, Vec<String>);
 
 impl Own {
     /// Asks like NetworkManager, and answers the window with `reply`. The answer, and what the window said.
     fn ask(&mut self, all: &dyn Fn() -> Settings, part: &str, flags: u32, reply: Option<Json>) -> Result<(String, Option<Json>)> {
         self.1 += 1;
         let place = ObjectPath::try_from(connection(1000 + self.1 as usize))?.to_owned();
-        self.0.question("GetSecrets", (all(), place, part.to_owned(), Vec::<String>::new(), flags), part);
+        self.0.question("GetSecrets", (all(), place, part.to_owned(), self.2.clone(), flags), part);
         let (mut asked, mut lines) = (None, Vec::new());
         for _ in 0..300 {
             thread::sleep(Duration::from_millis(10));
@@ -805,7 +819,7 @@ impl Own {
     }
 
     fn call(&self, method: &str, all: Settings) -> Result<()> {
-        let agent = self.0.agent.lock().expect("agent").clone();
+        let agent = self.0.agent.lock().expect("agent").name.clone();
         self.0.nm.bus.call_method(Some(&*agent), "/org/freedesktop/NetworkManager/SecretAgent", Some(AGENT), method, &(all, ObjectPath::try_from(connection(9))?))?;
         Ok(())
     }
@@ -823,7 +837,7 @@ fn own_networks() -> Result<()> {
         let data = HashMap::from([("password-flags", "1"), ("ipsec-psk-flags", "2"), ("machine-auth-type", "psk")]);
         Settings::from([names("vpn"), ("vpn".into(), properties([("service-type", format!("{NM}.l2tp").into()), ("data", data.into())]))])
     };
-    let mut own = Own(Side::new(OURS, "", 4, SPEED, &[])?, 0);
+    let mut own = Own(Side::new(OURS, "", 4, SPEED, &[])?, 0, Vec::new());
     let entry = |own: &Own, part: &str| own.0.saved().get(&format!("Network Management/{{u-1}};{part}")).cloned();
 
     // A password and a PIN, one after the other. Both stay, although others may use this network, too.
@@ -856,14 +870,15 @@ fn own_networks() -> Result<()> {
     ensure!(answer == "pppoe: {password: \"alt\"}", "{answer}");
 
     // Without a wallet, the user is asked each time.
-    own.0.wallet.0.lock().expect("wallet").refuses = true;
+    own.0.wallet.refuse(true);
     let (answer, asked) = own.ask(&gsm, "gsm", 1, says(&["again"]))?;
     ensure!(answer == "gsm: {password: \"again\"}" && asked.is_some(), "{answer}");
-    own.0.wallet.0.lock().expect("wallet").refuses = false;
+    ensure!(own.call("SaveSecrets", both()).is_err(), "nothing is saved, but nobody says so");
+    own.0.wallet.refuse(false);
 
     // Nobody else gets anything.
     let stranger = own.0.world.system.connect()?;
-    let agent = own.0.agent.lock().expect("agent").clone();
+    let agent = own.0.agent.lock().expect("agent").name.clone();
     let reply = stranger.call_method(Some(&*agent), "/org/freedesktop/NetworkManager/SecretAgent", Some(AGENT), "GetSecrets", &(gsm(), ObjectPath::try_from("/a")?, "gsm", Vec::<String>::new(), 0u32));
     ensure!(matches!(&reply, Err(zbus::Error::MethodError(name, ..)) if name.ends_with(".NotAuthorized")), "{reply:?}");
 
@@ -885,6 +900,21 @@ fn own_networks() -> Result<()> {
     thread::sleep(Duration::from_millis(200));
     let lines = own.0.news()?;
     ensure!(lines.iter().any(|l| l.contains("[\"0123\"]")) && !lines.iter().any(|l| l.starts_with("asks")), "{lines:?}");
+
+    // A connection that dials with a phone: what the provider says about it. Not all of them want a password.
+    for (texts, gsm) in [(["internet", "", ""], "{apn: \"internet\"}"), (["a.b", "me", "secret"], "{apn: \"a.b\", password: \"secret\", username: \"me\"}")] {
+        let (bus, panel) = (own.0.world.session.connect()?, "org.kde.plasmanetworkmanagement");
+        let done = thread::spawn(move || bus.call_method(Some(panel), "/org/kde/plasmanetworkmanagement", Some(panel), "addBluetoothConnection", &("AA:BB:CC:DD:EE:FF", "dun", "Phone")).map(drop));
+        let mut lines = Vec::new();
+        until("the question about the provider", 3, || {
+            lines.extend(own.0.news()?);
+            Ok(lines.iter().any(|l| l.starts_with("asks")))
+        })?;
+        say(&own.0.world, &says(&texts).context("words")?)?;
+        done.join().expect("thread")?;
+        let lines = own.0.news()?;
+        ensure!(lines.iter().any(|l| l.starts_with("new connection") && l.contains(&format!("gsm: {gsm}"))), "{lines:?}");
+    }
 
     // First there is no internet, then there is a page to log in.
     let has = |own: &Own, event: &str| own.0.screen.0.lock().expect("screen").iter().any(|(_, t)| t.contains(event));
@@ -908,5 +938,183 @@ fn own_networks() -> Result<()> {
     let (answer, _) = own.ask(&gsm, "gsm", 1, None)?;
     ensure!(answer == "gsm: {password: \"secret\", pin: \"0123\"}", "{answer}");
     ensure!(own.0.world.running(), "{}", own.0.world.end());
+    Ok(())
+}
+
+/// Waits for something that takes a moment.
+fn until(what: &str, limit: u32, mut done: impl FnMut() -> Result<bool>) -> Result<()> {
+    for _ in 0..limit * 100 {
+        if done()? {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    anyhow::bail!("{what} doesn't happen")
+}
+
+/// What NetworkManager wants to know now, and what the wallet does meanwhile
+#[test]
+#[ignore = "needs KDE's wallet, which is made up"]
+fn own_passwords() -> Result<()> {
+    let names = |kind: &str| ("connection".to_owned(), properties([("id", "Net".into()), ("uuid", "u-1".into()), ("type", kind.to_owned().into())]));
+    let gsm = || Settings::from([names("gsm"), ("gsm".into(), properties([("password-flags", 1u32.into()), ("pin-flags", 1u32.into())]))]);
+    let mut own = Own(Side::new(OURS, "", 4, 1, &[])?, 0, Vec::new());
+    let entry = |own: &Own, part: &str| own.0.saved().get(&format!("Network Management/{{u-1}};{part}")).cloned();
+
+    // The PIN first, and the password isn't in the way.
+    own.2 = vec!["pin".into()];
+    let (answer, asked) = own.ask(&gsm, "gsm", 1, says(&["0123"]))?;
+    ensure!(answer == "gsm: {pin: \"0123\"}" && asked.is_some_and(|a| a["fields"][0]["label"] == "PIN:"), "{answer}");
+    let (answer, _) = own.ask(&gsm, "gsm", 0, None)?;
+    ensure!(answer == "gsm: {pin: \"0123\"}", "{answer}");
+    own.2 = vec!["password".into()];
+    let (answer, _) = own.ask(&gsm, "gsm", 1, says(&["secret"]))?;
+    ensure!(answer == "gsm: {password: \"secret\", pin: \"0123\"}" || answer == "gsm: {password: \"secret\"}", "{answer}");
+    own.2 = Vec::new();
+
+    // Things that KDE's doesn't ask for
+    let one = |part: &'static str, more: Properties| move || Settings::from([names("802-3-ethernet"), (part.into(), more.iter().map(|(k, v)| (k.clone(), v.try_clone().expect("value"))).collect())]);
+    let (answer, asked) = own.ask(&one("macsec", properties([("mode", 0i32.into())])), "macsec", 1, says(&["0123456789abcdef0123456789abcdef"]))?;
+    ensure!(answer == "macsec: {mka-cak: \"0123456789abcdef0123456789abcdef\"}" && asked.is_some(), "{answer}");
+    let (answer, _) = own.ask(&one("802-1x", properties([("eap", vec!["md5".to_owned()].into())])), "802-1x", 1, says(&["five"]))?;
+    ensure!(answer == "802-1x: {password: \"five\"}", "{answer}");
+    own.call("DeleteSecrets", one("802-1x", Properties::new())())?;
+
+    // Not all passwords are texts.
+    let raw = one("802-1x", properties([("eap", vec!["peap".to_owned()].into()), ("password-raw-flags", 1u32.into()), ("password-raw", b"\xffX".to_vec().into())]));
+    own.call("SaveSecrets", raw())?;
+    let (answer, _) = own.ask(&one("802-1x", properties([("eap", vec!["peap".to_owned()].into())])), "802-1x", 1, None)?;
+    ensure!(answer == "802-1x: {password-raw: [byte 0xff, byte 0x58]}", "{answer} {:?}", own.0.saved());
+
+    // Nobody is disturbed for a question that must not disturb. The wallet stays closed.
+    own.0.wallet.refuse(true);
+    let opened = own.0.wallet.safe().opened;
+    let (answer, _) = own.ask(&gsm, "gsm", 0, None)?;
+    ensure!(answer.ends_with(".InternalError") && own.0.wallet.safe().opened == opened, "{answer}");
+    own.0.wallet.refuse(false);
+    own.2 = vec!["password".into()];
+    let (answer, _) = own.ask(&gsm, "gsm", 0, None)?;
+    ensure!(answer == "gsm: {password: \"secret\", pin: \"0123\"}", "{answer}");
+
+    // One that breaks says so. What isn't there anyway is no problem.
+    own.call("DeleteSecrets", Settings::from([names("pppoe"), ("pppoe".into(), Properties::new())]))?;
+    own.0.wallet.safe().is_broken = true;
+    ensure!(own.call("DeleteSecrets", gsm()).is_err() && own.call("SaveSecrets", raw()).is_err(), "nobody hears that it's broken");
+    own.0.wallet.safe().is_broken = false;
+
+    // Who types in a password and forgets the network has forgotten it, however slow the wallet is.
+    own.call("DeleteSecrets", gsm())?;
+    own.0.wallet.safe().pause = Duration::from_millis(300);
+    let (answer, _) = own.ask(&gsm, "gsm", 3, says(&["late"]))?;
+    ensure!(answer == "gsm: {password: \"late\"}", "{answer}");
+    own.call("DeleteSecrets", gsm())?;
+    thread::sleep(Duration::from_millis(700));
+    ensure!(entry(&own, "gsm").is_none(), "{:?}", own.0.saved());
+
+    // Whoever doesn't wait for the wallet doesn't leave anything open.
+    own.0.wallet.refuse(true);
+    own.0.wallet.refuse(false);
+    for i in 0..5 {
+        let place = ObjectPath::try_from(connection(2000 + i))?.to_owned();
+        own.0.question("GetSecrets", (gsm(), place.clone(), "gsm", Vec::<String>::new(), 1u32), "gsm");
+        thread::sleep(Duration::from_millis(30));
+        own.0.question("CancelGetSecrets", (place, "gsm"), "gsm");
+    }
+    thread::sleep(Duration::from_secs(2));
+    ensure!(own.0.wallet.safe().handles.len() == 1, "{:?}", own.0.wallet.safe().handles);
+    ensure!(own.0.world.running(), "{}", own.0.world.end());
+    Ok(())
+}
+
+/// Services that come late, go away, or are slow
+#[test]
+#[ignore = "needs KDE's wallet, which is made up"]
+fn networks_in_trouble() -> Result<()> {
+    let mut own = Side::new(OURS, "", 4, SPEED, &[])?;
+    let shown = |event: &str| own.screen.0.lock().expect("screen").iter().filter(|(_, t)| t.contains(event)).count();
+    let module = |what: &str| -> Result<bool> { Ok(own.bus.call_method(Some("org.kde.kded6"), "/kded", Some("org.kde.kded6"), what, &"networkmanagement")?.body().deserialize()?) };
+    let agent = || own.agent.lock().expect("agent").name.clone();
+    let names = DBusProxy::new(&own.nm.bus)?;
+
+    // NetworkManager is there before it can take on somebody who asks.
+    let anew = |refusals: u32| -> Result<()> {
+        own.nm.bus.release_name(NM)?;
+        *own.agent.lock().expect("agent") = Answerer { name: String::new(), refusals };
+        thread::sleep(Duration::from_millis(100));
+        Ok(own.nm.bus.request_name(NM)?)
+    };
+    anew(2)?;
+    until("signing up after some time", 10, || Ok(!agent().is_empty()))?;
+    let manager = format!("{ROOT}/AgentManager");
+    own.nm.remove(&manager)?;
+    anew(u32::MAX)?;
+    thread::sleep(Duration::from_millis(500));
+    ensure!(agent().is_empty(), "signed up nowhere");
+    own.agent.lock().expect("agent").refusals = 0;
+    own.nm.add(&manager, BTreeMap::from([(format!("{NM}.AgentManager"), Properties::new())]))?;
+    until("signing up as soon as it's possible", 1, || Ok(!agent().is_empty()))?;
+
+    // A module that is over has no connection any more, and leaves nothing behind.
+    let files = || -> Result<usize> { Ok(fs::read_dir(format!("/proc/{}/fd", DBusProxy::new(&own.bus)?.get_connection_unix_process_id("org.kde.kded6".try_into()?)?))?.count()) };
+    let mut before = 0;
+    for round in 0..6 {
+        let old = agent();
+        ensure!(names.name_has_owner(old.as_str().try_into()?)?);
+        ensure!(module("unloadModule")?);
+        until("the end of its connection", 2, || Ok(!names.name_has_owner(old.as_str().try_into()?)?))?;
+        own.agent.lock().expect("agent").name.clear();
+        // The next one is there at once, and others can call it.
+        ensure!(module("loadModule")?);
+        let reply = own.bus.call_method(Some("org.kde.plasmanetworkmanagement"), "/org/kde/plasmanetworkmanagement", Some("org.kde.plasmanetworkmanagement"), "bluetoothConnectionExists", &("AA:BB:CC:DD:EE:FF", "nap"));
+        ensure!(reply.is_ok(), "round {round}: {reply:?}");
+        until("the next one", 2, || Ok(!agent().is_empty()))?;
+        if round == 1 {
+            before = files()?;
+        }
+    }
+    ensure!(files()? <= before + 1, "{before} files were open, and now {}", files()?);
+
+    // The page to log in stays, whatever starts anew.
+    own.nm.set(ROOT, NM, "Connectivity", 2u32)?;
+    until("the page to log in", 2, || Ok(shown("\"CaptivePortal\"") == 1))?;
+    own.nm.bus.release_name(NM)?;
+    until("its end", 2, || Ok(shown("\"CaptivePortal\"") == 0))?;
+    own.nm.bus.request_name(NM)?;
+    until("it again", 2, || Ok(shown("\"CaptivePortal\"") == 1))?;
+    own.panel.release_name("org.freedesktop.Notifications")?;
+    own.screen.0.lock().expect("screen").clear();
+    thread::sleep(Duration::from_millis(100));
+    own.panel.request_name("org.freedesktop.Notifications")?;
+    until("it in the new panel", 2, || Ok(shown("\"CaptivePortal\"") == 1))?;
+    own.nm.set(ROOT, NM, "Connectivity", 4u32)?;
+    until("its end in the new panel", 2, || Ok(shown("\"CaptivePortal\"") == 0))?;
+
+    // The panel is slow, and tells everybody a lot. That doesn't hold up anything else.
+    *own.screen.2.lock().expect("pause") = Duration::from_secs(1);
+    own.nm.set(ROOT, NM, "Connectivity", 2u32)?;
+    thread::sleep(Duration::from_millis(100));
+    for i in 0..300u32 {
+        own.panel.emit_signal(None::<&str>, MESSAGES, "org.freedesktop.Notifications", "ActionInvoked", &(i, "1"))?;
+    }
+    let start = std::time::Instant::now();
+    own.wake()?;
+    ensure!(start.elapsed() < Duration::from_millis(500) && shown("\"CaptivePortal\"") == 0, "{:?}", start.elapsed());
+    until("the message of the slow panel", 3, || Ok(shown("\"CaptivePortal\"") == 1))?;
+    ensure!(!own.news()?.iter().any(|l| l.starts_with("starts")), "that was about other messages");
+    *own.screen.2.lock().expect("pause") = Duration::ZERO;
+
+    // A card that comes after its modem
+    let mut late = new_modem(1, 2);
+    late.get_mut(MODEM).context("no modem")?.insert("Sim".into(), path("/"));
+    own.modems.add(&modem(1), late)?;
+    thread::sleep(Duration::from_millis(200));
+    ensure!(!own.news()?.iter().any(|l| l.starts_with("asks")), "nobody has a card");
+    own.modems.set(&modem(1), MODEM, "Sim", path("/org/freedesktop/ModemManager1/SIM/1"))?;
+    let mut lines = Vec::new();
+    until("the question about the card", 3, || {
+        lines.extend(own.news()?);
+        Ok(lines.iter().any(|l| l.starts_with("asks")))
+    })?;
+    ensure!(own.world.running(), "{}", own.world.end());
     Ok(())
 }

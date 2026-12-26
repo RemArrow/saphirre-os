@@ -8,12 +8,14 @@
 //! Saving reads the user's file again and changes only what was set here, so nobody's changes get lost.
 use crate::text::languages;
 use anyhow::{Context, Result, bail};
+use async_channel::{Receiver, Sender};
 use rustix::fs::FlockOperation;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -297,9 +299,38 @@ impl Config {
         Ok(())
     }
 
+    /// The same, while everything else goes on: another program can have the file for a long time.
+    pub async fn saved(self) -> Result<()> { self.save_soon().recv().await? }
+
+    /// Without waiting for it. One file is written after the other.
+    pub fn save_soon(self) -> Receiver<Result<()>> { write(Some(self)) }
+
     /// Where D-Bus says that somebody changed these settings: a signal `ConfigChanged` of `org.kde.kconfig.notify`.
     pub fn bus_path(&self) -> String { format!("/{}", self.name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '/', "_")) }
 }
+
+/// Nothing is only for whoever wants to know when everything before that is done.
+type Job = (Option<Config>, Sender<Result<()>>);
+
+fn write(settings: Option<Config>) -> Receiver<Result<()>> {
+    static WRITER: LazyLock<Sender<Job>> = LazyLock::new(|| {
+        let (sender, jobs) = async_channel::unbounded::<Job>();
+        thread::spawn(move || {
+            while let Ok((settings, done)) = jobs.recv_blocking() {
+                if let Err(e) = done.try_send(settings.map_or(Ok(()), |mut s| s.save())) && let Err(e) = e.into_inner() {
+                    eprintln!("the settings aren't saved: {e:#}");
+                }
+            }
+        });
+        sender
+    });
+    let (sender, done) = async_channel::bounded(1);
+    let _ = WRITER.try_send((settings, sender));
+    done
+}
+
+/// Waits until all settings are written, before the program ends.
+pub async fn written() { let _ = write(None).recv().await; }
 
 /// Nobody ever sees half of the new text. An empty file is removed.
 pub fn replace(file: &Path, text: &[u8]) -> Result<()> {

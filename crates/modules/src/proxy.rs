@@ -68,7 +68,7 @@ async fn tell(bus: &Connection) -> Result<()> {
         Answer::Button(2, _) => {
             let mut settings = Config::without_globals(FILE);
             settings.set(GROUP, WANTED, &false);
-            settings.save()
+            settings.saved().await
         }
         _ => Ok(()),
     }
@@ -79,7 +79,7 @@ pub async fn run(bus: Connection) -> Result<()> {
     service::drive(&system, async {
         let [name, path, interface] = NETWORK;
         let network = fdo::PropertiesProxy::builder(&system).destination(name)?.path(path)?.build().await?;
-        let mut changes = network.receive_properties_changed_with_args(&[(0, interface)]).await?;
+        let mut changes = service::flow(&system, network.receive_properties_changed_with_args(&[(0, interface)]).await?);
         Timer::after(START).await;
         let state = |value: &Value| u32::try_from(value).ok().map(reach);
         let mut now = properties(&system, name, path, interface).await.ok().and_then(|p| state(p.get("State")?));

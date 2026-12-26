@@ -52,6 +52,9 @@ fn prepare() {
     });
 }
 
+/// zbus doesn't say whether there are two numbers, or one thing that has two.
+fn is_point(message: &zbus::Message) -> bool { message.data().windows(4).any(|w| w == b"(ii)") }
+
 struct Side {
     world: World,
     bus: Connection,
@@ -68,7 +71,7 @@ impl Side {
         let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(DAEMON)?.path_namespace("/modules")?.build();
         let heard = listen(&ears, rule, |m| {
             let header = m.header();
-            format!("{} {}.{} {:?}", header.path().map_or("", |p| p.as_str()), header.interface().map_or("", |p| p.as_str()), header.member().map_or("", |p| p.as_str()), m.body().deserialize::<(String, i32)>().ok())
+            format!("{} {}.{} {:?}", header.path().map_or("", |p| p.as_str()), header.interface().map_or("", |p| p.as_str()), header.member().map_or("", |p| p.as_str()), (m.body().deserialize::<(String, i32)>().ok(), m.body().deserialize::<(i32, i32)>().ok(), is_point(m)))
         })?;
         let bus = begin_with(&mut world, program, &ONLY)?;
         let side = Self { world, bus, heard };
@@ -91,6 +94,7 @@ impl Side {
                 let all = HashMap::from([("a", Value::from((1u8, vec!["x", "ü"], HashMap::from([("deep", Value::from(2.5))]))))]);
                 self.bus.call_method(Some(DAEMON), &*path, interface, method, &(all, vec!["b", "c"], -5i64))
             }
+            "middle" => self.bus.call_method(Some(DAEMON), &*path, interface, method, &((10i32, 20i32, 5i32, 7i32),)),
             "say" => self.bus.call_method(Some(DAEMON), &*path, interface, method, &"loud"),
             "word" => self.bus.call_method(Some(DAEMON), format!("{path}/more"), Some("org.freedesktop.DBus.Properties"), "Get", &("org.example.More", "word")),
             "Introspect" => self.bus.call_method(Some(DAEMON), &*path, Some("org.freedesktop.DBus.Introspectable"), method, &()),
@@ -102,7 +106,7 @@ impl Side {
             Ok(reply) if method == "Introspect" => reply.body().deserialize::<String>().map(|t| t.contains("org.example.Guest").to_string()).unwrap_or_default(),
             // A map has no order.
             Ok(reply) if method == "echo" => reply.body().deserialize::<HashMap<String, Value>>().map(|all| format!("{:?}", all.iter().collect::<std::collections::BTreeMap<_, _>>())).unwrap_or_else(|e| e.to_string()),
-            Ok(reply) => format!("{:?}", reply.body().deserialize::<zbus::zvariant::Structure>()),
+            Ok(reply) => format!("{:?} {}", reply.body().deserialize::<zbus::zvariant::Structure>(), is_point(&reply)),
             Err(e) => e.to_string(),
         }
     }
@@ -149,7 +153,7 @@ fn same_guests() -> Result<()> {
                     (format!("{method} {guest} {on}"), [0, 1].map(|i| sides[i].daemon(method, guest, on)))
                 }
                 3..=6 => {
-                    let method = r.one(&["echo", "calls", "nothing", "fail", "say", "word", "Introspect", "without", "missing"]);
+                    let method = r.one(&["echo", "calls", "nothing", "fail", "say", "word", "Introspect", "without", "missing", "middle"]);
                     (format!("{method} of {guest}"), [0, 1].map(|i| sides[i].call(guest, method)))
                 }
                 7 | 8 => {
@@ -216,6 +220,39 @@ fn own_guests() -> Result<()> {
     while count("release/guests")? > 0 {
         ensure!(start.elapsed() < Duration::from_secs(5), "it goes on without ours");
         thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// Without the program for them, whoever calls such a module hears that, and at once.
+#[test]
+#[ignore = "needs KDE's program"]
+fn no_guests() -> Result<()> {
+    fs::create_dir_all("/tmp/alone")?;
+    fs::copy(PROGRAMS[1], "/tmp/alone/modules")?;
+    let mut side = Side::new("/tmp/alone/modules", "")?;
+    let start = Instant::now();
+    let answer = side.call("first", "calls");
+    ensure!(answer.contains("Failed") && start.elapsed() < Duration::from_secs(2), "{answer} after {:?}", start.elapsed());
+    ensure!(side.daemon("loadModule", "first", false) == "false" && side.loaded()? == ["statusnotifierwatcher"] && side.world.running());
+    Ok(())
+}
+
+/// The next one is there as soon as somebody hears that it is.
+#[test]
+#[ignore = "needs KDE's program"]
+fn there_again_at_once() -> Result<()> {
+    let side = Side::new(PROGRAMS[1], "")?;
+    let has = || side.bus.call_method(Some(DAEMON), "/StatusNotifierWatcher", Some("org.freedesktop.DBus.Properties"), "Get", &("org.kde.StatusNotifierWatcher", "ProtocolVersion"));
+    for round in 0..50 {
+        ensure!(side.daemon("unloadModule", "statusnotifierwatcher", false) == "true", "{round}");
+        if round % 2 == 0 {
+            ensure!(has().is_err() && !DBusProxy::new(&side.bus)?.name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?, "{round}: it's still there");
+        }
+        ensure!(side.daemon("loadModule", "statusnotifierwatcher", false) == "true", "{round}");
+        for _ in 0..3 {
+            ensure!(has().is_ok() && DBusProxy::new(&side.bus)?.name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?, "{round}: {:?}", has());
+        }
     }
     Ok(())
 }

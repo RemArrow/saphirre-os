@@ -136,7 +136,13 @@ Kirigami.AbstractApplicationWindow {
                                 root.current = this
                             }
                             // On to the next one, if something is missing
-                            onAccepted: root.fits ? root.accept() : nextItemInFocusChain().forceActiveFocus(Qt.TabFocusReason)
+                            onAccepted: root.fits ? root.accept() : (fields.itemAt(index + 1) ?? fields.itemAt(0)).forceActiveFocus(Qt.TabFocusReason)
+                            // Not to the button that shows the password. Shift and Tab goes there.
+                            Keys.onTabPressed: event => {
+                                const next = fields.itemAt(index + 1);
+                                event.accepted = next !== null;
+                                next?.forceActiveFocus(Qt.TabFocusReason);
+                            }
                         }
                     }
                 }

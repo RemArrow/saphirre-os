@@ -25,7 +25,7 @@ use zbus::fdo::DBusProxy;
 use zbus::message::{Message, Sequence, Type};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream, Task, fdo, interface};
+use zbus::{Connection, MatchRule, Task, fdo, interface};
 
 const NAME: &str = "org.kde.plasma.gmenu_dbusmenu_proxy";
 /// There while a panel or window decoration shows menus.
@@ -190,7 +190,7 @@ impl Follower {
     async fn run(mut self) -> Result<()> {
         let shown = self.shown.clone();
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(&*shown.program.service)?.member("Changed")?.build();
-        let mut signals = MessageStream::for_match_rule(rule, &shown.bus, Some(1024)).await?;
+        let mut signals = service::listen(&shown.bus, rule).await?;
         let mut since = [None; 3];
         for (i, path) in shown.program.actions.iter().enumerate() {
             let Some(path) = path else { continue };
@@ -378,7 +378,7 @@ async fn work(bus: &Connection) -> Result<()> {
         return Ok(());
     }
     let names = DBusProxy::new(bus).await?;
-    let mut owners = names.receive_name_owner_changed_with_args(&[(0, REGISTRAR)]).await?;
+    let mut owners = service::owners(bus, &[(0, REGISTRAR)]).await?;
     let on = Cell::new(names.name_has_owner(REGISTRAR.try_into()?).await?);
     // Other programs write GTK's settings anew, a few lines at a time.
     let watch = Watch::new(&[gtk::old_file()])?;

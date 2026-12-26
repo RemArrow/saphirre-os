@@ -12,7 +12,7 @@ use async_io::Timer;
 use blocking::Unblock;
 use futures_lite::io::{AsyncBufReadExt, BufReader};
 use futures_lite::{StreamExt, future, stream};
-use saphirre_kde::service::Offer;
+use saphirre_kde::service::{self, Offer};
 use std::collections::BTreeMap;
 use std::env;
 use std::io::Write;
@@ -28,7 +28,7 @@ use zbus::message::{Header, Type};
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
-use zbus::{Connection, MatchRule, MessageStream, interface};
+use zbus::{Connection, MatchRule, interface};
 
 const NAME: &str = "org.kde.kappmenu";
 const PATH: &str = "/KAppMenu";
@@ -215,14 +215,14 @@ enum News {
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let (menus, registrar) = (Menus::default(), Registrar::default());
     let names = DBusProxy::new(&bus).await?;
-    let views = names.receive_name_owner_changed_with_args(&[(0, VIEW)]).await?;
-    let endings = names.receive_name_owner_changed_with_args(&[(2, "")]).await?;
+    let views = service::owners(&bus, &[(0, VIEW)]).await?;
+    let endings = service::owners(&bus, &[(2, "")]).await?;
     let owners = stream::or(views, endings).filter_map(|change| {
         let change = change.args().ok()?;
         Some(News::Owner(change.name().to_string(), change.new_owner().is_some()))
     });
     let rule = MatchRule::builder().msg_type(Type::Signal).interface("com.canonical.dbusmenu")?.member("ItemActivationRequested")?.build();
-    let wishes = MessageStream::for_match_rule(rule, &bus, None).await?.filter_map(|message| {
+    let wishes = service::listen(&bus, rule).await?.filter_map(|message| {
         let message = message.ok()?;
         let (id, _): (i32, u32) = message.body().deserialize().ok()?;
         let header = message.header();

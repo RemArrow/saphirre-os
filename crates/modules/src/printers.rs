@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use zbus::message::Type;
-use zbus::{Connection, MatchRule, MessageStream, interface};
+use zbus::{Connection, MatchRule, interface};
 
 /// Until then, the printing system tells us what happens. A bit earlier, we say that we still want to know.
 const LEASE: i32 = 3600;
@@ -249,7 +249,7 @@ type Job = (String, String, String, u32, String, bool, u32, u32, String, String,
 
 async fn listen(bus: &Connection, system: &Connection) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).path("/org/cups/cupsd/Notifier")?.interface("org.cups.cupsd.Notifier")?.build();
-    let mut news = MessageStream::for_match_rule(rule, system, Some(256)).await?;
+    let mut news = service::listen(system, rule).await?;
     let (watcher, mut told) = (Watcher { bus: bus.clone(), open: Arc::default() }, BTreeSet::new());
     let wish = async {
         let mut wish = Wish(None);

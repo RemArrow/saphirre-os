@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use zbus::message::Type;
-use zbus::{Connection, MatchRule, Message, MessageStream};
+use zbus::{Connection, MatchRule, Message};
 
 const GROUP: &str = "KDE";
 const ON: &str = "AutomaticLookAndFeel";
@@ -92,12 +92,11 @@ enum Change {
 }
 
 /// Until the user wants something else.
-async fn switch(bus: &Connection, news: &mut MessageStream) -> Result<()> {
+async fn switch(bus: &Connection, news: &mut service::Signals) -> Result<()> {
     let clock = Clock::new()?;
-    let mut state = Config::state(STATE[0]);
     let mut service = Subscription::new(bus).await?;
     // Until the service answers, the last one is the best guess.
-    let mut schedule = state.text(STATE[1], STATE[2]).and_then(|t| Schedule::read(&t)).unwrap_or_else(|| Times::default().schedule(Timestamp::now(), &TimeZone::system()));
+    let mut schedule = Config::state(STATE[0]).text(STATE[1], STATE[2]).and_then(|t| Schedule::read(&t)).unwrap_or_else(|| Times::default().schedule(Timestamp::now(), &TimeZone::system()));
     let mut change = Change::Now;
     loop {
         let settings = Settings::read();
@@ -137,8 +136,9 @@ async fn switch(bus: &Connection, news: &mut MessageStream) -> Result<()> {
             Event::Schedule(new) if new == schedule => {}
             Event::Schedule(new) => {
                 schedule = new;
+                let mut state = Config::state(STATE[0]);
                 state.set(STATE[1], STATE[2], &schedule.text());
-                state.save().unwrap_or_else(|e| eprintln!("can't remember when it gets dark: {e:#}"));
+                state.saved().await.unwrap_or_else(|e| eprintln!("can't remember when it gets dark: {e:#}"));
                 change = Change::Soon;
             }
         }
@@ -146,7 +146,7 @@ async fn switch(bus: &Connection, news: &mut MessageStream) -> Result<()> {
 }
 
 /// Wait until something about us is different in the settings.
-async fn changed(news: &mut MessageStream) -> Result<()> {
+async fn changed(news: &mut service::Signals) -> Result<()> {
     let is_ours = |message: &Message| {
         let body = message.body();
         let all: HashMap<String, Vec<Vec<u8>>> = body.deserialize().unwrap_or_default();
@@ -158,7 +158,7 @@ async fn changed(news: &mut MessageStream) -> Result<()> {
 
 pub async fn run(bus: Connection) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).path(Config::open("kdeglobals").bus_path())?.interface("org.kde.kconfig.notify")?.member("ConfigChanged")?.build();
-    let mut news = MessageStream::for_match_rule(rule, &bus, None).await?;
+    let mut news = service::listen(&bus, rule).await?;
     loop {
         if Settings::read().on {
             switch(&bus, &mut news).await?;

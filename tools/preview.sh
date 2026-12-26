@@ -30,7 +30,13 @@ SIZE="${SIZE:-1600x900}" "$ROOT/tools/ns.sh" bash -euc '
   [[ ! -e $R/dev/rfkill ]] || mount --bind /dev/null $R/dev/rfkill
   mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp
   mkdir -p $R/src; mount --rbind /src $R/src
-  shopt -s nullglob; for i in /src/packages/*/install.sh; do bash "$i" $R; done
+  shopt -s nullglob
+  for i in /src/packages/*/install.sh; do
+    # Files of the version in the last image go first, like in an update.
+    one=${i%/install.sh}; one=${one##*/}
+    for list in $R/var/lib/pacman/local/$one-[0-9]*/files; do sed -n "1d; /^\$/q; /[^\/]\$/p" "$list" | (cd $R; xargs -d "\n" rm -f); done
+    bash "$i" $R
+  done
   [[ -z "${OWN_FACET:-}" ]] || cp -a /work/facet-root/usr/. $R/usr/
   chroot $R bash /src/tests/shell/session.sh "$size" "$script" "$@"
 ' preview "$name" "${SIZE:-1600x900}" "$script" "$lower" "$@"

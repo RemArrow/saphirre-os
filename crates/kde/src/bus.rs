@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Objects of other services, with their properties.
+use crate::service;
 use anyhow::{Context, Result};
 use async_io::Timer;
 use futures_lite::{StreamExt, future, stream};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
+use zbus::fdo::DBusProxy;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::names::{BusName, OwnedUniqueName};
-use zbus::{Connection, MatchRule, Message, MessageStream, message};
+use zbus::{Connection, MatchRule, Message, message};
 
 pub type Properties = BTreeMap<String, OwnedValue>;
 /// By path and interface.
@@ -68,10 +69,10 @@ impl Changes {
             rules.push(rule()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.arg(0, *i)?.build());
         }
         // After a new start, everything can be different.
-        let owners = DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, service)]).await?;
+        let owners = service::owners(bus, &[(0, service)]).await?;
         let mut all = owners.filter_map(|c| c.args().is_ok_and(|a| a.new_owner().is_some()).then_some(())).boxed();
         for rule in rules {
-            all = stream::or(all, MessageStream::for_match_rule(rule, bus, None).await?.map(|_| ())).boxed();
+            all = stream::or(all, service::listen(bus, rule).await?.map(|_| ())).boxed();
         }
         Ok(Self(all))
     }
@@ -103,23 +104,20 @@ pub struct Tree {
     pause: Duration,
     owner: Option<OwnedUniqueName>,
     is_new: bool,
-    owners: NameOwnerChangedStream,
+    owners: service::Owners,
     signals: stream::Boxed<zbus::Result<Message>>,
     known: Arc<Mutex<Known>>,
 }
-
-/// So many messages can come while we wait for the first answer.
-const MANY: usize = 4096;
 
 impl Tree {
     /// Knows nothing before the first `next`.
     pub async fn new(bus: &Connection, service: &'static str, root: &'static str, pause: Duration) -> Result<Self> {
         let rule = || MatchRule::builder().msg_type(message::Type::Signal).sender(service);
         let daemon = DBusProxy::new(bus).await?;
-        let owners = daemon.receive_name_owner_changed_with_args(&[(0, service)]).await?;
-        let objects = MessageStream::for_match_rule(rule()?.path(root)?.interface("org.freedesktop.DBus.ObjectManager")?.build(), bus, Some(MANY)).await?;
+        let owners = service::owners(bus, &[(0, service)]).await?;
+        let objects = service::listen(bus, rule()?.path(root)?.interface("org.freedesktop.DBus.ObjectManager")?.build()).await?;
         let properties = rule()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
-        let signals = stream::or(objects, MessageStream::for_match_rule(properties, bus, Some(MANY)).await?).boxed();
+        let signals = stream::or(objects, service::listen(bus, properties).await?).boxed();
         let owner = daemon.get_name_owner(BusName::try_from(service)?).await.ok();
         Ok(Self { bus: bus.clone(), service, root, pause, owner, is_new: true, owners, signals, known: Arc::default() })
     }

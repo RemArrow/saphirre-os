@@ -58,17 +58,21 @@ pub async fn add(system: &Connection, turn: &Turn, phone: &str, service: &str, n
     ]);
     if service == MODEM {
         let texts = Texts::load("plasmanetworkmanagement-libs");
+        let field = |label: &str, pattern: &str| Field { label: texts.get("", label), pattern: pattern.into(), ..Field::default() };
+        // Few providers want a name and a password.
+        let fields = vec![Field { open: true, ..field("APN:", "[A-Za-z0-9._-]{1,64}") }, Field { open: true, ..field("Username:", "") }, field("Password:", "")];
         let ask = Ask {
             title: texts.get("Mobile Connection Wizard", "New Mobile Broadband Connection"),
             text: name.into(),
             icon: "smartphone".into(),
-            fields: vec![Field { label: texts.get("", "APN:"), open: true, pattern: "[A-Za-z0-9._-]{1,64}".into(), ..Field::default() }],
+            fields,
             ..Ask::default()
         };
         let _turn = turn.lock().await;
         let Some(reply) = Window::open(&ask, None).await?.reply().await else { return Ok(()) };
         ensure!(!reply.text().is_empty(), "no access point");
-        all.insert("gsm", BTreeMap::from([("apn", reply.text().to_owned().into())]));
+        let words = ["apn", "username", "password"].into_iter().zip(reply.texts).filter(|(_, text)| !text.is_empty());
+        all.insert("gsm", words.map(|(key, text)| (key, text.into())).collect());
     }
     service::ask(system, ALL, "AddConnection", &all).await?;
     Ok(())

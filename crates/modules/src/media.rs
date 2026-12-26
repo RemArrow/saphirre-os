@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use zbus::fdo::DBusProxy;
 use zbus::message::{Sequence, Type};
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, MatchRule, Message, MessageStream};
+use zbus::{Connection, MatchRule, Message};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -373,12 +373,12 @@ async fn register(bus: &Connection, first_time: bool) {
 async fn news(bus: &Connection, own: async_channel::Receiver<News>) -> Result<impl Stream<Item = News>> {
     let bus_itself = "org.freedesktop.DBus";
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(bus_itself)?.interface(bus_itself)?.member("NameOwnerChanged")?.arg0ns(ROOT)?.build();
-    let players = MessageStream::for_match_rule(rule, bus, None).await?.filter_map(|m| {
+    let players = service::listen(bus, rule).await?.filter_map(|m| {
         let (name, _, new): (String, String, String) = m.ok()?.body().deserialize().ok()?;
         name.starts_with(PREFIX).then(|| News::Owner(name, Some(new).filter(|n| !n.is_empty())))
     });
     let rule = MatchRule::builder().msg_type(Type::Signal).path(PATH)?.interface(PROPERTIES)?.member("PropertiesChanged")?.build();
-    let changes = MessageStream::for_match_rule(rule, bus, Some(1024)).await?;
+    let changes = service::listen(bus, rule).await?;
     let keys = keys::pressed(bus, COMPONENT).await?;
     let forgotten = keys::forgotten(bus).await?.map(|()| News::Forgotten);
     let changes = changes.filter_map(|m| Some(News::Changed(m.ok()?)));

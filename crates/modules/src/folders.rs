@@ -6,6 +6,7 @@
 //! Tells file managers when something else changed the trash or the list of network folders. They show both under names
 //! of their own, `trash:/` and `remote:/`, so they can't watch them like other folders.
 use anyhow::{Context, Result, bail};
+use async_channel::Receiver;
 use async_io::Timer;
 use futures_lite::future;
 use rustix::event::{PollFd, PollFlags, poll};
@@ -17,6 +18,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -117,21 +119,26 @@ async fn tell(bus: &Connection, what: What) -> zbus::Result<()> {
     }
 }
 
-/// Something every time a disk comes or goes.
-fn disks() -> io::Result<async_channel::Receiver<()>> {
+/// Something every time a disk comes or goes. It ends without the other thing.
+fn disks() -> io::Result<(Receiver<()>, UnixStream)> {
     let file = File::open(MOUNTS)?;
-    let (sender, changes) = async_channel::bounded(1);
+    let ((sender, changes), (here, there)) = (async_channel::bounded(1), UnixStream::pair()?);
     thread::Builder::new().name("disks".into()).stack_size(64 * 1024).spawn(move || {
-        // Linux says it as something urgent about this file.
-        while poll(&mut [PollFd::new(&file, PollFlags::PRI)], None).is_ok() && !sender.is_closed() {
-            let _ = sender.try_send(());
+        loop {
+            // Linux says it as something urgent about this file.
+            let mut both = [PollFd::new(&file, PollFlags::PRI), PollFd::new(&there, PollFlags::IN)];
+            match poll(&mut both, None) {
+                Err(rustix::io::Errno::INTR) => {}
+                Ok(_) if both[1].revents().is_empty() => _ = sender.try_send(()),
+                _ => return,
+            }
         }
     })?;
-    Ok(changes)
+    Ok((changes, here))
 }
 
 async fn report(bus: Connection, what: What) -> Result<()> {
-    let disks = disks()?;
+    let (disks, _here) = disks()?;
     let mut folders = Folders::new(what)?;
     folders.look();
     if what == What::Trash {

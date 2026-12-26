@@ -36,7 +36,7 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::message::Type;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream, fdo, interface};
+use zbus::{Connection, MatchRule, fdo, interface};
 
 const SECOND: Duration = Duration::from_secs(1);
 const HALF_A_DAY: Duration = Duration::from_secs(12 * 60 * 60);
@@ -486,7 +486,7 @@ async fn settings(state: &State) -> Result<()> {
     let bus = &state.shortcuts.bus;
     let path = Config::open("kactivitymanagerd-pluginsrc").bus_path();
     let rule = MatchRule::builder().msg_type(Type::Signal).path(path)?.interface("org.kde.kconfig.notify")?.member("ConfigChanged")?.build();
-    let mut changes = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut changes = service::listen(bus, rule).await?;
     while changes.next().await.is_some() {
         state.change(|d| d.history.read_rules()).await;
     }
@@ -497,7 +497,7 @@ async fn settings(state: &State) -> Result<()> {
 async fn pressed(state: &State, known: Vec<(String, String)>) -> Result<()> {
     let bus = &state.shortcuts.bus;
     let rule = MatchRule::builder().msg_type(Type::Signal).path("/component/ActivityManager")?.interface("org.kde.kglobalaccel.Component")?.member("globalShortcutPressed")?.build();
-    let keys = MessageStream::for_match_rule(rule, bus, None).await?;
+    let keys = service::listen(bus, rule).await?;
     let mut both = pin!(stream::or(keys::forgotten(bus).await?.map(|()| None), keys.map(Some)));
     for (id, name) in known {
         state.shortcuts.add(&id, &name).await;

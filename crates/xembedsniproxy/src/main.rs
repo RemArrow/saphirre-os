@@ -22,7 +22,6 @@ use tray::{Button, Icon, Tray};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{ConfigWindow, Window};
-use zbus::fdo::DBusProxy;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, Task, interface};
 
@@ -35,7 +34,7 @@ const CLICK: Duration = Duration::from_millis(300);
 struct Entry {
     icon: Icon,
     /// The panel only notices that an icon is gone when its connection ends. So each has its own.
-    bus: Connection,
+    bus: service::Own,
     _served: Task<()>,
     picture: Picture,
     look: Option<Instant>,
@@ -162,7 +161,7 @@ async fn dock(state: &Arc<State>, window: Window) -> Result<()> {
         return Ok(());
     }
     let icon = state.tray.embed(window)?;
-    let bus = service::session().await?;
+    let bus = service::own_session().await?;
     bus.object_server().at(PATH, Item { state: state.clone(), window }).await?;
     let mine = bus.clone();
     let served = state.session.executor().spawn(async move { service::drive(&mine, register(&mine)).await }, "icon");
@@ -172,7 +171,7 @@ async fn dock(state: &Arc<State>, window: Window) -> Result<()> {
 
 /// Tell the panel, and again whenever it was started anew.
 async fn register(bus: &Connection) {
-    let owners = async { DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, WATCHER)]).await }.await;
+    let owners = service::owners(bus, &[(0, WATCHER)]).await;
     announce(bus).await;
     if let Ok(mut owners) = owners {
         while let Some(change) = owners.next().await {
@@ -185,9 +184,11 @@ async fn register(bus: &Connection) {
 }
 
 async fn undock(state: &State, window: Window) -> Result<()> {
-    let Some(Entry { icon, bus, .. }) = state.entries().remove(&window) else { return Ok(()) };
+    let entry = state.entries().remove(&window);
+    let Some(Entry { icon, bus, .. }) = entry else { return Ok(()) };
     state.tray.release(&icon)?;
-    Ok(bus.close().await?)
+    drop(bus);
+    Ok(())
 }
 
 async fn handle(state: &Arc<State>, event: Event) -> Result<()> {

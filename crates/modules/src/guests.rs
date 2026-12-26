@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 use zbus::message::{Body, Message, Type};
-use zbus::zvariant::{self, DynamicType, Signature, Structure};
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::zvariant::{self, DynamicType, Signature, Structure, StructureBuilder};
+use zbus::{Connection, MatchRule};
 
 const PROGRAM: &str = "guests";
 const PATH: &str = "/guests";
@@ -40,7 +40,46 @@ pub enum Words<'a> {
 }
 
 impl<'a> Words<'a> {
-    pub fn of(body: &'a Body) -> zbus::Result<Self> { Ok(if *body.signature() == Signature::Unit { Self::None } else { Self::Some(body.deserialize()?) }) }
+    /// `body` is that of `message`.
+    pub fn of(message: &Message, body: &'a Body) -> zbus::Result<Self> {
+        if *body.signature() == Signature::Unit {
+            return Ok(Self::None);
+        }
+        let all: Structure = body.deserialize()?;
+        // zbus makes no difference between two things, and one thing that has two parts.
+        let is_one = written(message.data()).is_some_and(|s| s != body.signature().to_string_no_parens().as_bytes());
+        Ok(Self::Some(if is_one { StructureBuilder::new().append_field(all.into()).build()? } else { all }))
+    }
+}
+
+/// The signature of what is in a message, as it stands there
+fn written(message: &[u8]) -> Option<&[u8]> {
+    const FIELDS: usize = 16;
+    const SIGNATURE: u8 = 8;
+    let number = |at: usize| {
+        let four = *message.get(at..)?.first_chunk()?;
+        Some(if message.first() == Some(&b'l') { u32::from_le_bytes(four) } else { u32::from_be_bytes(four) } as usize)
+    };
+    let (mut at, end) = (FIELDS, FIELDS + number(FIELDS - 4)?);
+    while at < end {
+        // Its number, and what kind of thing it is: a text, a signature or a number
+        let [field, 1, kind, 0] = *message.get(at..)?.first_chunk()? else { return None };
+        at += 4;
+        at += match kind {
+            b'g' => {
+                let len = usize::from(*message.get(at)?);
+                if field == SIGNATURE {
+                    return message.get(at + 1..at + 1 + len);
+                }
+                len + 2
+            }
+            b'u' => 4,
+            b's' | b'o' => number(at)? + 5,
+            _ => return None,
+        };
+        at = at.next_multiple_of(8);
+    }
+    None
 }
 
 impl Serialize for Words<'_> {
@@ -65,12 +104,12 @@ impl DynamicType for Words<'_> {
 pub async fn pass_on(bus: &Connection, call: &Message, to: &str) -> Result<()> {
     let (header, body) = (call.header(), call.body());
     let (path, member) = (header.path().context("no path")?, header.member().context("no name")?);
-    let reply = bus.call_method(Some(to), path, header.interface(), member, &Words::of(&body)?).await;
+    let reply = bus.call_method(Some(to), path, header.interface(), member, &Words::of(call, &body)?).await;
     if call.primary_header().flags().contains(zbus::message::Flags::NoReplyExpected) {
         return Ok(());
     }
     match reply {
-        Ok(reply) => bus.reply(&header, &Words::of(&reply.body())?).await?,
+        Ok(reply) => bus.reply(&header, &Words::of(&reply, &reply.body())?).await?,
         Err(zbus::Error::MethodError(name, text, _)) => bus.reply_error(&header, name, &text.unwrap_or_default()).await?,
         Err(e) => bus.reply_error(&header, "org.freedesktop.DBus.Error.Failed", &e.to_string()).await?,
     }
@@ -157,7 +196,7 @@ impl Guests {
         ensure!(name.starts_with(':'), "it says {name}");
         // What they tell everybody, they tell in our name.
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(name.clone())?.path_namespace("/modules")?.build();
-        let mut signals = MessageStream::for_match_rule(rule, &self.bus, None).await?;
+        let mut signals = service::listen(&self.bus, rule).await?;
         let (bus, ended) = (self.bus.clone(), over.clone());
         begin(&self.bus, "what guests say", async move {
             let tell = async {
@@ -165,7 +204,7 @@ impl Guests {
                     let signal = signal?;
                     let (header, body) = (signal.header(), signal.body());
                     if let (Some(path), Some(interface), Some(member)) = (header.path(), header.interface(), header.member()) {
-                        bus.emit_signal(None::<&str>, path, interface, member, &Words::of(&body)?).await?;
+                        bus.emit_signal(None::<&str>, path, interface, member, &Words::of(&signal, &body)?).await?;
                     }
                 }
                 Ok(())
@@ -238,10 +277,16 @@ mod tests {
     fn words_stay_the_same() {
         let call = |body: &Words| Message::method_call("/a", "b").unwrap().build(body).unwrap();
         let first = Message::method_call("/a", "b").unwrap().build(&(1u32, "x", vec![(true, zvariant::Value::from("y"))])).unwrap();
-        let (first, empty) = (first.body(), Message::method_call("/a", "b").unwrap().build(&()).unwrap().body());
-        for body in [&first, &empty] {
-            let second = call(&Words::of(body).unwrap()).body();
-            assert_eq!((body.signature(), body.data().bytes()), (second.signature(), second.data().bytes()));
+        let new = || Message::method_call("/a/bc", "b").unwrap().destination("org.a").unwrap();
+        // One thing with two parts isn't the same as two things.
+        let all = [first, new().build(&()).unwrap(), new().build(&((1u32, 2u32),)).unwrap(), new().build(&(1u32, 2u32)).unwrap(), new().build(&"x").unwrap(), new().build(&(("x",),)).unwrap(), new().build(&(("x",), 1u8)).unwrap()];
+        let texts = all.each_ref().map(|m| written(m.data()).map(|s| String::from_utf8_lossy(s).into_owned()));
+        assert_eq!(texts.each_ref().map(|t| t.as_deref()), [Some("usa(bv)"), None, Some("(uu)"), Some("uu"), Some("s"), Some("(s)"), Some("(s)y")]);
+        for (message, text) in all.iter().zip(texts) {
+            let body = message.body();
+            let second = call(&Words::of(message, &body).unwrap());
+            assert_eq!(written(second.data()).map(|s| String::from_utf8_lossy(s).into_owned()), text);
+            assert_eq!((body.signature(), body.data().bytes()), (second.body().signature(), second.body().data().bytes()));
         }
     }
 }

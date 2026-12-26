@@ -10,7 +10,7 @@ use crate::host::Ready;
 use crate::locked;
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
-use futures_lite::{StreamExt, future};
+use futures_lite::{StreamExt, future, stream};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 use saphirre_kde::bus::{self, Properties, Tree};
@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::message::Type;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
-use zbus::{DBusError, MatchRule, MessageStream, interface};
+use zbus::{DBusError, MatchRule, Message, interface};
 
 const OBEX: &str = "org.bluez.obex";
 const PLACE: &str = "/org/bluez/obex";
@@ -179,7 +179,7 @@ enum Outcome {
 }
 
 impl File {
-    async fn is_welcome(&self, end: &End, news: &mut MessageStream) -> bool {
+    async fn is_welcome(&self, end: Receiver<()>, news: &mut News) -> bool {
         let is_next = |address| locked(&self.last).get(address).is_some_and(|t| t.elapsed() < TOGETHER);
         let all = Config::open("bluedevilreceiverrc").get("General", "autoAccept", 0i32);
         // What we don't know at all always needs a yes.
@@ -198,12 +198,14 @@ impl File {
             ..Words::default()
         };
         let mine = End::default();
-        let answer = async { end.before(async { Some(question(&self.bluetooth.session, &mine, "IncomingFile", words).await) }).await.flatten() };
+        let answer = question(&self.bluetooth.session, mine.next(), "IncomingFile", words);
         // The other one may not want to any more.
         let gone = async {
-            while status(news).await.is_some_and(|(s, _)| s.as_deref() != Some("error")) {}
+            let over = async { while status(news).await.is_some_and(|(s, _)| s.as_deref() != Some("error")) {} };
+            future::or(over, async { _ = end.recv().await }).await;
+            // The question goes away, and then it has an answer.
             mine.now();
-            None
+            future::pending().await
         };
         future::or(answer, gone).await.is_some_and(|(which, _)| which == 1)
     }
@@ -223,10 +225,10 @@ impl File {
     }
 
     /// Until it is here, or won't come any more
-    async fn follow(&self, view: &mut Progress, news: &mut MessageStream) -> Result<Outcome> {
+    async fn follow(&self, view: &mut Progress, news: &mut News) -> Result<Outcome> {
         let mut speed = Speed { since: Instant::now(), bytes: 0 };
         loop {
-            let step = async { anyhow::Ok(status(news).await) };
+            let step = async { status(news).await.context("the service is gone").map(Some) };
             let stopped = async { view.stopped().await.map(|()| None) };
             let Some((status, bytes)) = future::or(step, stopped).await? else {
                 let _ = service::ask(&self.bluetooth.session, [OBEX, &self.path, TRANSFER], "Cancel", &()).await;
@@ -250,8 +252,8 @@ impl File {
     }
 
     /// `answer` tells obexd where to put it, or if nobody wants it, nothing.
-    async fn receive(self, end: End, mut news: MessageStream, answer: Sender<String>) -> Result<()> {
-        if !self.is_welcome(&end, &mut news).await {
+    async fn receive(self, end: Receiver<()>, mut news: News, answer: Sender<String>) -> Result<()> {
+        if !self.is_welcome(end, &mut news).await {
             return Ok(());
         }
         let (config, name) = (Config::open("bluedevilreceiverrc"), plain(&self.name));
@@ -295,8 +297,11 @@ impl File {
     }
 }
 
+/// What obexd says about it. An error means that obexd has gone.
+type News = stream::Boxed<zbus::Result<Message>>;
+
 /// What it says about itself next: its status, and how much is there
-async fn status(news: &mut MessageStream) -> Option<(Option<String>, Option<u64>)> {
+async fn status(news: &mut News) -> Option<(Option<String>, Option<u64>)> {
     loop {
         let Ok((_, changes, _)) = news.next().await?.ok()?.body().deserialize::<(String, Properties, Vec<String>)>() else { continue };
         let status = Some(bus::text(&changes, "Status")).filter(|s| !s.is_empty());
@@ -317,7 +322,8 @@ impl Agent {
     async fn authorize_push(&self, transfer: OwnedObjectPath) -> Result<String, No> {
         let (session, path) = (&self.bluetooth.session, transfer.as_str().to_owned());
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(OBEX)?.path(path.clone())?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.arg(0, TRANSFER)?.build();
-        let news = MessageStream::for_match_rule(rule, session, Some(1024)).await?;
+        let end = service::owners(session, &[(0, OBEX), (2, "")]).await?.map(|_| Err(zbus::Error::Failure("obexd is gone".into())));
+        let news = stream::or(service::listen(session, rule).await?, end).boxed();
         let about = bus::properties(session, OBEX, &path, TRANSFER).await.map_err(|_| canceled())?;
         let parent = path.rsplit_once('/').map_or("/", |(parent, _)| parent);
         let ends = bus::properties(session, OBEX, parent, SESSION).await.map_err(|_| canceled())?;
@@ -334,7 +340,7 @@ impl Agent {
             path,
         };
         let (sender, answer) = async_channel::bounded(1);
-        crate::begin(session, "receiving a file", file.receive(self.end.clone(), news, sender));
+        crate::begin(session, "receiving a file", file.receive(self.end.next(), news, sender));
         answer.recv().await.map_err(|_| No::Rejected("Rejected".into()))
     }
 

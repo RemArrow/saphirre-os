@@ -6,6 +6,7 @@
 #include <KPluginFactory>
 #include <QDBusConnection>
 #include <QDBusContext>
+#include <QRect>
 #include <QVariantMap>
 #include <cstdlib>
 
@@ -45,11 +46,18 @@ public Q_SLOTS:
         Q_EMIT said(word, m_calls);
         Q_EMIT silent();
     }
+    // Each of these is one thing with parts, which isn't the same as several things.
+    Q_SCRIPTABLE QPoint middle(const QRect &place)
+    {
+        Q_EMIT moved(place.topLeft());
+        return place.center();
+    }
     Q_SCRIPTABLE void crash() { std::abort(); }
 
 Q_SIGNALS:
     Q_SCRIPTABLE void said(const QString &word, int calls);
     Q_SCRIPTABLE void silent();
+    Q_SCRIPTABLE void moved(const QPoint &to);
 
 private:
     int m_calls = 0;

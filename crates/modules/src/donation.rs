@@ -33,7 +33,7 @@ pub async fn run(bus: Connection) -> Result<()> {
     let since: String = state.get(SINCE[0], SINCE[1], String::new());
     if since.is_empty() {
         state.set(SINCE[0], SINCE[1], &today.to_string());
-        return state.save();
+        return state.saved().await;
     }
     if !is_time(today, Some(&since), Some(state.get(LAST[0], LAST[1], 0))) {
         return Ok(());
@@ -57,7 +57,7 @@ pub async fn run(bus: Connection) -> Result<()> {
         Answer::Button(..) | Answer::Closed => {}
     }
     state.set(LAST[0], LAST[1], &i32::from(Zoned::now().year()));
-    state.save()
+    state.saved().await
 }
 
 #[cfg(test)]

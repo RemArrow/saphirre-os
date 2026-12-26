@@ -9,10 +9,9 @@ use async_io::Timer;
 use futures_lite::{StreamExt, future};
 use std::collections::BTreeMap;
 use std::time::Duration;
-use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
 use zbus::message::Type;
 use zbus::zvariant::{OwnedObjectPath, Value};
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{Connection, MatchRule};
 
 const SERVER: &str = "org.kde.JobViewServer";
 const VIEW: &str = "org.kde.JobViewV3";
@@ -33,8 +32,8 @@ pub struct Progress {
     view: Option<OwnedObjectPath>,
     /// The panel has started since then.
     is_new: bool,
-    servers: NameOwnerChangedStream,
-    signals: MessageStream,
+    servers: service::Owners,
+    signals: service::Signals,
     /// The computer may sleep again when this is gone.
     _awake: Sender<()>,
 }
@@ -69,9 +68,9 @@ fn copy(state: &State) -> Result<State> { state.iter().map(|(k, v)| Ok((*k, v.tr
 impl Progress {
     /// `program` is the name of a desktop file.
     pub async fn new(bus: &Connection, program: &str, state: State) -> Result<Self> {
-        let servers = DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, SERVER)]).await?;
+        let servers = service::owners(bus, &[(0, SERVER)]).await?;
         let rule = MatchRule::builder().msg_type(Type::Signal).interface(VIEW)?.member("cancelRequested")?.build();
-        let signals = MessageStream::for_match_rule(rule, bus, None).await?;
+        let signals = service::listen(bus, rule).await?;
         let title = state.get("title").and_then(|t| t.downcast_ref::<&str>().ok()).unwrap_or(program).to_owned();
         let awake = stay_awake(bus, program.into(), title);
         let mut new = Self { bus: bus.clone(), program: program.into(), state, view: None, is_new: false, servers, signals, _awake: awake };

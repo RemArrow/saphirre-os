@@ -330,7 +330,7 @@ async fn work(session: &Connection, system: &Connection) -> Result<()> {
         }
     }
     system.object_server().at(PATH, Agent { state: state.clone(), bus: system.clone(), words: Texts::load(KDE) }).await?;
-    let mut polkit = zbus::fdo::DBusProxy::new(system).await?.receive_name_owner_changed_with_args(&[(0, POLKIT)]).await?;
+    let mut polkit = service::owners(system, &[(0, POLKIT)]).await?;
     enroll(system).await.context("polkit doesn't want us")?;
     // It forgets us when it starts again.
     while let Some(change) = polkit.next().await {

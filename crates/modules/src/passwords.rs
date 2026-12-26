@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: (LGPL-2.1-only OR LGPL-3.0-only) AND GPL-3.0-or-later
 
 //! Which passwords the settings of a network have, and which ones it needs.
+use saphirre_kde::base64;
 use saphirre_kde::bus::{self, Properties};
 use std::collections::{BTreeMap, HashMap};
 use zbus::zvariant::{OwnedValue, Value};
@@ -20,9 +21,14 @@ const PEERS: &str = "peers";
 const PRIVATE: &str = "private-key";
 const SHARED: &str = "preshared-key";
 const PUBLIC: &str = "public-key";
-/// How several passwords of a VPN are kept in one text
+/// How KDE keeps several passwords of a VPN in one text
 const ALL: &str = "VpnSecrets";
 const BETWEEN: &str = "%SEP%";
+/// The same as JSON, for those that have `BETWEEN` in them
+const EXACT: &str = "VpnSecretsJson";
+const RAW: &str = "password-raw";
+/// For those that aren't text
+const RAW_64: &str = "password-raw-base64";
 
 pub const OURS: u32 = 1;
 pub const NOT_SAVED: u32 = 2;
@@ -32,7 +38,7 @@ pub const NOT_NEEDED: u32 = 4;
 fn keys(part: &str) -> &'static [&'static str] {
     match part {
         WIFI_SECURITY => &["wep-key0", "wep-key1", "wep-key2", "wep-key3", "psk", "leap-password"],
-        COMPANY => &["password", "password-raw", "private-key-password", "phase2-private-key-password", "pin"],
+        COMPANY => &["password", RAW, "private-key-password", "phase2-private-key-password", "pin"],
         "gsm" => &["password", "pin"],
         "cdma" | "pppoe" | "adsl" => &["password"],
         "macsec" => &["mka-cak"],
@@ -43,11 +49,12 @@ fn keys(part: &str) -> &'static [&'static str] {
 pub fn text(value: &Value) -> String {
     match value {
         Value::Str(t) => t.as_str().into(),
-        // Some passwords are only bytes.
-        Value::Array(_) => value.try_clone().ok().and_then(|v| Vec::<u8>::try_from(v).ok()).map(|b| String::from_utf8_lossy(&b).into()).unwrap_or_default(),
-        _ => String::new(),
+        _ => raw(value).map(|b| String::from_utf8_lossy(&b).into()).unwrap_or_default(),
     }
 }
+
+/// Some passwords are only bytes.
+fn raw(value: &Value) -> Option<Vec<u8>> { if let Value::Array(_) = value { Vec::try_from(value.try_clone().ok()?).ok() } else { None } }
 
 pub fn copy(all: &Properties) -> Properties { all.iter().filter_map(|(k, v)| Some((k.clone(), v.try_clone().ok()?))).collect() }
 
@@ -100,6 +107,13 @@ pub fn secrets(part: &str, settings: &Properties) -> Properties {
     }
 }
 
+/// The way KDE has them in the wallet
+fn from_kde(text: &str) -> Words {
+    let parts: Vec<_> = text.split(BETWEEN).collect();
+    let (pairs, rest) = parts.as_chunks::<2>();
+    if rest.is_empty() { pairs.iter().map(|[k, v]| ((*k).to_owned(), (*v).to_owned())).collect() } else { Words::new() }
+}
+
 /// The same as texts, for the wallet
 pub fn to_words(part: &str, settings: &Properties) -> Words {
     let secrets = secrets(part, settings);
@@ -107,14 +121,33 @@ pub fn to_words(part: &str, settings: &Properties) -> Words {
         VPN => {
             let words = words(&secrets, "secrets");
             // Without any password, there is nothing to keep.
-            if words.is_empty() { Words::new() } else { Words::from([(ALL.into(), words.into_iter().flat_map(|(k, v)| [k, v]).collect::<Vec<_>>().join(BETWEEN))]) }
+            if words.is_empty() {
+                return Words::new();
+            }
+            let text = words.iter().flat_map(|(k, v)| [&**k, v]).collect::<Vec<_>>().join(BETWEEN);
+            if from_kde(&text) == words { Words::from([(ALL.into(), text)]) } else { serde_json::to_string(&words).map(|t| Words::from([(EXACT.into(), t)])).unwrap_or_default() }
         }
         WIREGUARD => {
             let key = secrets.get(PRIVATE).map(|k| (PRIVATE.into(), text(k)));
             key.into_iter().chain(peers(&secrets).iter().map(|p| (format!("{PEERS}.{}.{SHARED}", bus::text(p, PUBLIC)), bus::text(p, SHARED)))).collect()
         }
-        _ => secrets.iter().map(|(k, v)| (k.clone(), text(v))).collect(),
+        _ => secrets.iter().map(|(k, v)| match raw(v) {
+            Some(data) if str::from_utf8(&data).is_err() => (RAW_64.into(), base64::encode(&data)),
+            _ => (k.clone(), text(v)),
+        }).collect(),
     }
+}
+
+/// What the wallet has, with something new
+pub fn merge(part: &str, old: &Words, new: &Words) -> Words {
+    let mut all = Properties::new();
+    add_words(part, &mut all, old);
+    // They are two ways to say the same thing.
+    if part == COMPANY && ["password", RAW, RAW_64].iter().any(|k| new.contains_key(*k)) {
+        all.retain(|k, _| !["password", RAW].contains(&&**k));
+    }
+    add_words(part, &mut all, new);
+    to_words(part, &all)
 }
 
 /// Puts back what the wallet has.
@@ -122,11 +155,7 @@ pub fn add_words(part: &str, settings: &mut Properties, words: &Words) {
     match part {
         VPN => {
             let mut all = self::words(settings, "secrets");
-            let parts: Vec<_> = words.get(ALL).map(|t| t.split(BETWEEN).collect()).unwrap_or_default();
-            let (pairs, rest) = parts.as_chunks::<2>();
-            if rest.is_empty() {
-                all.extend(pairs.iter().map(|[k, v]| ((*k).to_owned(), (*v).to_owned())));
-            }
+            all.extend(words.get(EXACT).and_then(|t| serde_json::from_str::<Words>(t).ok()).or_else(|| words.get(ALL).map(|t| from_kde(t))).unwrap_or_default());
             settings.extend(vpn(&all));
         }
         WIREGUARD => {
@@ -146,7 +175,10 @@ pub fn add_words(part: &str, settings: &mut Properties, words: &Words) {
         }
         _ => {
             for (key, value) in words.iter().filter(|(k, _)| keys(part).contains(&&***k)) {
-                put(settings, key, if key == "password-raw" { value.clone().into_bytes().into() } else { value.as_str().into() });
+                put(settings, key, if key == RAW { value.clone().into_bytes().into() } else { value.as_str().into() });
+            }
+            if let Some(data) = words.get(RAW_64).filter(|_| part == COMPANY) {
+                put(settings, RAW, base64::decode(data).into());
             }
         }
     }
@@ -166,9 +198,27 @@ pub fn can_be_secret(part: &str) -> bool { [VPN, WIREGUARD].contains(&part) || !
 
 pub fn is_kept(settings: &Properties, key: &str) -> bool { flags(settings, key) & (NOT_SAVED | NOT_NEEDED) == 0 }
 
-/// What a network can't do without. If `again`, what it has is wrong.
-pub fn needed(part: &str, settings: &Properties, again: bool) -> Vec<&'static str> {
-    let is_needed = |key: &str| flags(settings, key) & NOT_NEEDED == 0 && (again || settings.get(key).is_none_or(|v| text(v).is_empty()));
+/// What a network can't do without. If `again`, what it has is wrong. NetworkManager says in `hints` what it's about.
+pub fn needed(part: &str, settings: &Properties, hints: &[String], again: bool) -> Vec<&'static str> {
+    let mut all = usual(part, settings, again);
+    let hinted: Vec<_> = keys(part).iter().copied().filter(|k| hints.iter().any(|h| h == k)).collect();
+    if hinted.is_empty() {
+        return all;
+    }
+    all.retain(|k| hinted.contains(k));
+    if all.is_empty() { hinted.into_iter().filter(|k| is_missing(settings, k, again)).collect() } else { all }
+}
+
+fn is_missing(settings: &Properties, key: &str, again: bool) -> bool {
+    let is_empty = |key: &str| settings.get(key).is_none_or(|v| text(v).is_empty());
+    // One of these is enough.
+    let is_there = if ["password", RAW].contains(&key) { !is_empty("password") || !is_empty(RAW) } else { !is_empty(key) };
+    flags(settings, key) & NOT_NEEDED == 0 && (again || !is_there)
+}
+
+/// The same without hints
+fn usual(part: &str, settings: &Properties, again: bool) -> Vec<&'static str> {
+    let is_needed = |key: &str| is_missing(settings, key, again);
     let is = |key: &str, one: &str| bus::text(settings, key) == one;
     match part {
         WIFI_SECURITY => match &*bus::text(settings, "key-mgmt") {
@@ -185,7 +235,7 @@ pub fn needed(part: &str, settings: &Properties, again: bool) -> Vec<&'static st
             let has = |all: &[&str]| methods.iter().any(|m| all.contains(&&**m));
             let mut all = match () {
                 () if has(&["tls"]) && is_needed("private-key-password") => vec!["private-key-password"],
-                () if has(&["ttls", "peap", "leap", "fast", "pwd"]) && is_needed("password") => vec!["password", "password-raw"],
+                () if has(&["ttls", "peap", "leap", "fast", "pwd", "md5"]) && is_needed("password") => vec!["password", RAW],
                 () if has(&["sim"]) && is_needed("pin") => vec!["pin"],
                 () => Vec::new(),
             };
@@ -195,6 +245,8 @@ pub fn needed(part: &str, settings: &Properties, again: bool) -> Vec<&'static st
             all
         }
         "gsm" => ["password", "pin"].into_iter().filter(|k| is_needed(k)).collect(),
+        // Otherwise it gets its keys from somewhere else.
+        "macsec" if bus::number(settings, "mode") as u32 == 0 => ["mka-cak"].into_iter().filter(|k| is_needed(k)).collect(),
         "cdma" if bus::text(settings, "username").is_empty() => Vec::new(),
         "cdma" | "pppoe" | "adsl" => ["password"].into_iter().filter(|k| is_needed(k)).collect(),
         _ => Vec::new(),
@@ -207,6 +259,7 @@ pub fn pattern(part: &str, settings: &Properties) -> &'static str {
         (WIFI_SECURITY, "wpa-psk", _) => r"[\s\S]{8,63}|[0-9a-fA-F]{64}",
         (WIFI_SECURITY, "none", 1) => r"[0-9a-fA-F]{10}|[0-9a-fA-F]{26}|[ -~]{5}|[ -~]{13}",
         (WIFI_SECURITY, "none", _) => r"[\s\S]{1,64}",
+        ("macsec", ..) => "[0-9a-fA-F]{32}",
         _ => "",
     }
 }
@@ -224,15 +277,45 @@ mod tests {
             all.extend(more.map(|(k, v)| (k.into(), owned(v).unwrap())));
             all
         };
-        assert_eq!(needed(WIFI_SECURITY, &wpa(None), false), ["psk"]);
-        assert_eq!(needed(WIFI_SECURITY, &wpa(Some(("psk", "12345678".into()))), false), [""; 0]);
-        assert_eq!(needed(WIFI_SECURITY, &wpa(Some(("psk", "12345678".into()))), true), ["psk"]);
-        assert_eq!(needed(WIFI_SECURITY, &wpa(Some(("psk-flags", NOT_NEEDED.into()))), true), [""; 0]);
+        assert_eq!(needed(WIFI_SECURITY, &wpa(None), &[], false), ["psk"]);
+        assert_eq!(needed(WIFI_SECURITY, &wpa(Some(("psk", "12345678".into()))), &[], false), [""; 0]);
+        assert_eq!(needed(WIFI_SECURITY, &wpa(Some(("psk", "12345678".into()))), &[], true), ["psk"]);
+        assert_eq!(needed(WIFI_SECURITY, &wpa(Some(("psk-flags", NOT_NEEDED.into()))), &[], true), [""; 0]);
         let wep = part([("key-mgmt", "none".into()), ("wep-tx-keyidx", 2u32.into()), ("wep-key0", "abcde".into())]);
-        assert_eq!(needed(WIFI_SECURITY, &wep, false), ["wep-key2"]);
-        assert_eq!(needed(WIFI_SECURITY, &part([("key-mgmt", "owe".into())]), true), [""; 0]);
+        assert_eq!(needed(WIFI_SECURITY, &wep, &[], false), ["wep-key2"]);
+        assert_eq!(needed(WIFI_SECURITY, &part([("key-mgmt", "owe".into())]), &[], true), [""; 0]);
         let company = part([("eap", vec!["peap"].into()), ("phase2-autheap", "tls".into())]);
-        assert_eq!(needed(COMPANY, &company, false), ["password", "password-raw", "phase2-private-key-password"]);
+        assert_eq!(needed(COMPANY, &company, &[], false), ["password", RAW, "phase2-private-key-password"]);
+    }
+
+    #[test]
+    fn hints_say_what_it_is_about() {
+        let hinted = |name: &str, all: &Properties, hint: &str, again: bool| needed(name, all, &[hint.to_owned()], again);
+        let company = part([("eap", vec!["peap"].into()), ("phase2-autheap", "tls".into())]);
+        assert_eq!(hinted(COMPANY, &company, "phase2-private-key-password", false), ["phase2-private-key-password"]);
+        let card = part([("password", "p".into())]);
+        assert_eq!(hinted("gsm", &card, "password", false), [""; 0]);
+        assert_eq!(hinted("gsm", &card, "pin", false), ["pin"]);
+        assert_eq!(hinted("gsm", &card, "pin", true), ["pin"]);
+        assert_eq!(hinted("gsm", &card, "something else", false), ["pin"]);
+        for method in ["peap", "pwd", "fast", "ttls", "leap", "md5"] {
+            let mut company = part([("eap", vec![method].into())]);
+            assert_eq!(needed(COMPANY, &company, &[], false), ["password", RAW], "{method}");
+            put(&mut company, RAW, b"\xffX".to_vec().into());
+            assert_eq!(needed(COMPANY, &company, &[], false), [""; 0], "{method}");
+        }
+        assert_eq!(needed("macsec", &part([("mode", 0i32.into())]), &[], false), ["mka-cak"]);
+        assert_eq!(needed("macsec", &part([("mode", 1i32.into())]), &[], false), [""; 0]);
+    }
+
+    #[test]
+    fn something_new_for_the_wallet() {
+        let words = |all: &[(&str, &str)]| -> Words { all.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
+        assert_eq!(merge("gsm", &words(&[("pin", "1"), ("password", "a")]), &words(&[("password", "b")])), words(&[("pin", "1"), ("password", "b")]));
+        assert_eq!(merge(COMPANY, &words(&[("pin", "1"), (RAW_64, "/1g=")]), &words(&[("password", "b")])), words(&[("pin", "1"), ("password", "b")]));
+        assert_eq!(merge(VPN, &words(&[(ALL, "password%SEP%p")]), &words(&[(EXACT, r#"{"x":"%SEP%"}"#)])), words(&[(EXACT, r#"{"password":"p","x":"%SEP%"}"#)]));
+        // What nobody can take apart is no password.
+        assert_eq!(merge(VPN, &words(&[(ALL, "a%SEP%b%SEP%c")]), &words(&[(ALL, "a%SEP%b")])), words(&[(ALL, "a%SEP%b")]));
     }
 
     #[test]
@@ -245,6 +328,8 @@ mod tests {
         let all = [
             (WIFI_SECURITY, part([("psk", "ä %SEP% ".into()), ("key-mgmt", "sae".into()), ("leap-password", "".into())])),
             (COMPANY, part([("password-raw", b"xyz".to_vec().into()), ("pin", "1234".into()), ("identity", "me".into())])),
+            (COMPANY, part([(RAW, b"\xffX".to_vec().into())])),
+            (VPN, part([("secrets", HashMap::from([("password", "a%SEP%b"), ("x", "%SEP")]).into())])),
             (VPN, part([("data", HashMap::from([("a", "b")]).into()), ("secrets", HashMap::from([("password", "p"), ("x", "")]).into())])),
             (WIREGUARD, part([(PRIVATE, "k=".into()), (PEERS, vec![peer("A.b=", true), peer("C=", false)].into())])),
         ];
@@ -256,8 +341,8 @@ mod tests {
             add_words(name, &mut rest, &words);
             assert_eq!(super::secrets(name, &rest), secrets, "{name}");
         }
-        assert_eq!(to_words(VPN, &all[2].1), Words::from([(ALL.into(), "password%SEP%p%SEP%x%SEP%".into())]));
-        assert_eq!(to_words(WIREGUARD, &all[3].1).keys().collect::<Vec<_>>(), ["peers.A.b=.preshared-key", PRIVATE]);
+        assert_eq!(to_words(VPN, &all[4].1), Words::from([(ALL.into(), "password%SEP%p%SEP%x%SEP%".into())]));
+        assert_eq!(to_words(WIREGUARD, &all[5].1).keys().collect::<Vec<_>>(), ["peers.A.b=.preshared-key", PRIVATE]);
         assert!(to_words(VPN, &part([("data", HashMap::from([("a", "b")]).into())])).is_empty() && to_words("ipv4", &all[0].1).is_empty());
     }
 }

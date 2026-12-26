@@ -6,7 +6,7 @@
 use crate::host::Ready;
 use anyhow::{Context, Result, bail};
 use futures_lite::StreamExt;
-use saphirre_kde::service::Offer;
+use saphirre_kde::service::{self, Offer};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zbus::fdo::DBusProxy;
 use zbus::message::Header;
@@ -98,7 +98,7 @@ impl Tray {
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let tray = Tray::default();
     // Whoever loses a name and has no other owner for it. The bus says that for every program that ends.
-    let mut endings = DBusProxy::new(&bus).await?.receive_name_owner_changed_with_args(&[(2, "")]).await?;
+    let mut endings = service::owners(&bus, &[(2, "")]).await?;
     let mut own = Offer::new(&bus, PATH, tray.clone()).await?;
     own.name(NAME).await.context("somebody else has the tray")?;
     drop(ready);

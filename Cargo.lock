@@ -1451,6 +1451,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-io",
+ "async-lock",
  "futures-lite",
  "jiff",
  "rustix",

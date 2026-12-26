@@ -18,7 +18,7 @@ use rustix::process::{Pid, Signal, getuid, kill_process};
 use saphirre_kde::colors::{Color, State, shades};
 use saphirre_kde::config::{Config, replace, user_folder};
 use saphirre_kde::mime::data_folders;
-use saphirre_kde::service::Offer;
+use saphirre_kde::service::{self, Offer};
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ use std::time::Duration;
 use std::{env, fs, thread};
 use zbus::message::Type;
 use zbus::object_server::SignalEmitter;
-use zbus::{Connection, MatchRule, Message, MessageStream, interface};
+use zbus::{Connection, MatchRule, Message, interface};
 
 const FILES: [&str; 4] = ["kdeglobals", "kwinrc", "kcminputrc", "breezerc"];
 const THEME: &str = "gtk-theme-name";
@@ -549,7 +549,7 @@ fn is_ours(message: &Message) -> Option<bool> {
 
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).interface("org.kde.kconfig.notify")?.member("ConfigChanged")?.build();
-    let mut news = MessageStream::for_match_rule(rule, &bus, None).await?;
+    let mut news = service::listen(&bus, rule).await?;
     let (changed, themes) = async_channel::bounded(1);
     let mut own = Offer::new(&bus, "/GtkConfig", Themes { changed, preview: None }).await?;
     own.name("org.kde.GtkConfig").await?;

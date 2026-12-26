@@ -59,7 +59,9 @@ impl Side {
         self.log.lock().expect("log").clear();
         let name = "org.kde.plasmashell.accentColor";
         self.bus.call_method(Some(name), "/AccentColor", Some(name), "setAccentColor", &color)?;
-        let heard = settled(|| Ok(self.log.lock().expect("log").iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>()), None)?;
+        // At the start, both also bring the settings of other programs up to date.
+        let is_about_us = |l: &&String| !l.is_empty() && (!l.contains("ConfigChanged") || l.contains("/kdeglobals"));
+        let heard = settled(|| Ok(self.log.lock().expect("log").iter().filter(is_about_us).cloned().collect::<Vec<_>>()), None)?;
         let (mut group, mut all) = (String::new(), BTreeMap::new());
         for line in self.world.read("config/kdeglobals").unwrap_or_default().lines().filter(|l| !l.is_empty()) {
             if line.starts_with('[') {

@@ -9,7 +9,7 @@
 use crate::locked;
 use crate::networks::SETTINGS;
 use crate::secrets::Turn;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use futures_lite::future;
 use saphirre_kde::ask::{Ask, Field, Window};
@@ -51,8 +51,8 @@ fn question(name: &str, lock: u32, error: &str) -> Ask {
 }
 
 /// Until the card is satisfied, or the user doesn't want to any more
-async fn unlock(system: Connection, turn: Turn, modem: Properties, lock: u32) -> Result<()> {
-    let (_turn, sim, name) = (turn.lock().await, bus::path(&modem, "Sim").context("a modem without a card")?, name(&modem));
+async fn unlock(system: Connection, turn: Turn, name: String, Card { lock, sim }: Card) -> Result<()> {
+    let _turn = turn.lock().await;
     let mut error = String::new();
     loop {
         let Some(reply) = Window::open(&question(&name, lock, &error), None).await?.reply().await else { return Ok(()) };
@@ -69,9 +69,16 @@ async fn unlock(system: Connection, turn: Turn, modem: Properties, lock: u32) ->
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct Card {
+    lock: u32,
+    sim: String,
+}
+
 #[derive(Default)]
 struct Modem {
-    lock: u32,
+    /// If it wants something from the user
+    card: Option<Card>,
     /// It closes without this.
     window: Option<Sender<()>>,
     /// The user wants to be asked whenever it needs something.
@@ -92,18 +99,21 @@ pub async fn run(session: &Connection, system: &Connection, turn: &Turn, wanted:
         modems.retain(|m, _| now.iter().any(|(path, _)| path == m));
         for (path, modem) in now {
             let (lock, is_asked) = (bus::number(&modem, "UnlockRequired") as u32, wanted.as_ref() == Some(&path));
+            // The modem can be there a while before its card.
+            let card = bus::path(&modem, "Sim").filter(|_| [PIN, PUK].contains(&lock)).map(|sim| Card { lock, sim });
             let mine = modems.entry(path).or_default();
             mine.is_wanted |= is_on || is_asked;
-            if std::mem::replace(&mut mine.lock, lock) != lock {
+            if mine.card != card {
                 mine.window = None;
+                mine.card.clone_from(&card);
             } else if !is_asked {
                 continue;
             }
             let is_open = mine.window.as_ref().is_some_and(|w| !w.is_closed());
-            if [PIN, PUK].contains(&lock) && !is_open && mine.is_wanted {
+            if let Some(card) = card && !is_open && mine.is_wanted {
                 let (here, over) = async_channel::bounded::<()>(1);
                 mine.window = Some(here);
-                let work = unlock(system.clone(), turn.clone(), modem, lock);
+                let work = unlock(system.clone(), turn.clone(), name(&modem), card);
                 crate::begin(session, "unlocking a SIM card", future::or(work, async move {
                     let _ = over.recv().await;
                     Ok(())

@@ -41,7 +41,7 @@ async fn take(bus: &Connection, color: Color) -> Result<()> {
     let _ = service::ask(bus, COMPOSITOR, "start", &FADE).await;
     colors::apply(&file, &mut settings, Some(color))?;
     if color == Color::CLEAR { settings.delete("General", "AccentColor") } else { settings.set("General", "AccentColor", &color) }
-    colors::save(bus, &mut settings).await
+    colors::save(bus, settings).await
 }
 
 pub async fn run(bus: Connection, ready: Ready) -> Result<()> {

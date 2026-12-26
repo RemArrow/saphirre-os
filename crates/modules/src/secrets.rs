@@ -16,7 +16,7 @@ use saphirre_kde::ask::{Ask, Field, Reply, Window};
 use saphirre_kde::bus::{self, Properties};
 use saphirre_kde::config::Config;
 use saphirre_kde::text::{Texts, fill};
-use saphirre_kde::wallet::Wallet;
+use saphirre_kde::wallet::{self, Wallet};
 use std::collections::HashMap;
 use std::env;
 use std::sync::{Arc, Mutex};
@@ -59,8 +59,49 @@ pub struct Agent {
     system: Connection,
     asked: Arc<Mutex<Asked>>,
     turn: Turn,
-    /// What has to be written into the wallet, one after the other
-    storage: Arc<async_lock::Mutex<()>>,
+    jobs: Sender<Job>,
+}
+
+/// Something with the wallet. One is done after the other, in the order in which they come, even if nobody waits any more.
+enum Job {
+    Find(String, Sender<Result<Words>>),
+    /// Without any words, there is nothing with this key afterwards.
+    Save(Vec<(String, Words)>, Sender<Result<()>>),
+    /// Something new for a part. The rest stays.
+    Add(String, String, Words),
+}
+
+impl Job {
+    async fn work(self, session: &Connection) -> Result<()> {
+        let wallet = Wallet::open_for_networks(session, FOLDER).await;
+        match self {
+            Self::Find(key, answer) => {
+                let find = async { Ok(match wallet? { Some(wallet) => wallet.pairs(FOLDER, &key).await?, None => Words::new() }) };
+                let _ = answer.try_send(find.await);
+            }
+            Self::Save(all, answer) => {
+                let save = async {
+                    let Some(wallet) = wallet? else { return Ok(()) };
+                    let mut done = Ok(());
+                    for (key, words) in &all {
+                        done = done.and(put(&wallet, key, words).await);
+                    }
+                    done
+                };
+                let _ = answer.try_send(save.await);
+            }
+            Self::Add(key, part, words) => {
+                let Some(wallet) = wallet? else { return Ok(()) };
+                let old = wallet.pairs(FOLDER, &key).await.inspect_err(|e| eprintln!("nobody can read the old password for a network: {e:#}")).unwrap_or_default();
+                put(&wallet, &key, &passwords::merge(&part, &old, &words)).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn put(wallet: &Wallet, key: &str, words: &Words) -> Result<()> {
+    if words.is_empty() { wallet.remove(FOLDER, key).await } else { wallet.write(FOLDER, key, &serde_json::to_string(words)?).await }
 }
 
 /// A question about a part of a connection
@@ -96,7 +137,16 @@ fn kind(all: &Settings) -> String {
 
 impl Agent {
     pub fn new(session: &Connection, system: &Connection, turn: Turn) -> Self {
-        Self { session: session.clone(), system: system.clone(), asked: Arc::default(), turn, storage: Arc::default() }
+        let (jobs, all) = async_channel::unbounded::<Job>();
+        let bus = session.clone();
+        // What has begun gets done, even without the module.
+        crate::begin(session, "the wallet for networks", async move {
+            while let Ok(job) = all.recv().await {
+                job.work(&bus).await.unwrap_or_else(|e| eprintln!("the password for a network isn't saved: {e:#}"));
+            }
+            Ok(())
+        });
+        Self { session: session.clone(), system: system.clone(), asked: Arc::default(), turn, jobs }
     }
 
     /// Nobody waits for an answer any more.
@@ -109,27 +159,20 @@ impl Agent {
         if is_theirs { Ok(()) } else { Err(Refusal::NotAuthorized("only NetworkManager can ask".into())) }
     }
 
-    async fn wallet(&self) -> Result<Option<Wallet>> { Wallet::open_for_networks(&self.session, FOLDER).await }
-
-    async fn saved(&self, key: &str) -> Result<Words> {
-        let _turn = self.storage.lock().await;
-        let Some(wallet) = self.wallet().await? else { return Ok(Words::new()) };
-        let found = wallet.pairs(FOLDER, key).await;
-        wallet.close().await?;
-        found
+    /// If it's `quiet`, the user doesn't get asked to unlock the wallet.
+    async fn saved(&self, key: String, quiet: bool) -> Result<Words> {
+        if quiet && !wallet::is_ready_for_networks(&self.session, FOLDER).await? {
+            return Ok(Words::new());
+        }
+        let (sender, answer) = async_channel::bounded(1);
+        self.jobs.try_send(Job::Find(key, sender))?;
+        answer.recv().await?
     }
 
-    /// Without any words, there is nothing with this key afterwards.
-    async fn save(&self, all: &[(String, Words)]) -> Result<()> {
-        let _turn = self.storage.lock().await;
-        let Some(wallet) = self.wallet().await? else { return Ok(()) };
-        let mut done = Ok(());
-        for (key, words) in all {
-            let now = async { if words.is_empty() { wallet.remove(FOLDER, key).await } else { wallet.write(FOLDER, key, &serde_json::to_string(words)?).await } };
-            done = done.and(now.await);
-        }
-        wallet.close().await?;
-        done
+    async fn save(&self, all: Vec<(String, Words)>) -> Result<()> {
+        let (sender, answer) = async_channel::bounded(1);
+        self.jobs.try_send(Job::Save(all, sender))?;
+        answer.recv().await?
     }
 
     async fn find(&self, path: &str, all: &Settings, part: &str, hints: &[String], flags: u32) -> Result<Properties, Refusal> {
@@ -142,10 +185,10 @@ impl Agent {
         }
         let is_tunnel = [VPN, WIREGUARD].contains(&part);
         if !again {
-            let saved = self.saved(&key(all, part)).await.inspect_err(|e| eprintln!("no saved password for a network: {e:#}")).unwrap_or_default();
+            let saved = self.saved(key(all, part), flags & (WINDOWS | AGAIN | USER) == 0).await.inspect_err(|e| eprintln!("no saved password for a network: {e:#}")).unwrap_or_default();
             if !saved.is_empty() {
                 passwords::add_words(part, &mut question.settings, &saved);
-                if !is_tunnel && passwords::needed(part, &question.settings, false).is_empty() {
+                if !is_tunnel && passwords::needed(part, &question.settings, hints, false).is_empty() {
                     return Ok(passwords::secrets(part, &question.settings));
                 }
             }
@@ -158,12 +201,12 @@ impl Agent {
         let known = passwords::secrets(part, &question.settings);
         // After an answer without anything in it, NetworkManager wouldn't ask again with a window.
         let known_or_none = |known: Properties| if known.is_empty() { passwords::vpn(&Words::new()) } else { known };
-        let is_missing = || !passwords::needed(part, &question.settings, again).is_empty();
+        let is_missing = || !passwords::needed(part, &question.settings, hints, again).is_empty();
         match () {
             () if part == WIREGUARD => Ok(known_or_none(known)),
             () if again || windows && (part == VPN || by_user || is_missing()) => self.ask(&question).await,
             () if part == VPN && by_user => Ok(known_or_none(known)),
-            () if passwords::needed(part, &question.settings, false).is_empty() => Ok(known),
+            () if passwords::needed(part, &question.settings, hints, false).is_empty() => Ok(known),
             () => Err(Refusal::InternalError("a password is missing, but no window is allowed".into())),
         }
     }
@@ -178,9 +221,9 @@ impl Agent {
         if question.part == VPN {
             return self.ask_for_vpn(question).await;
         }
-        let Question { all, part, settings, again, .. } = question;
+        let Question { all, part, settings, hints, again } = question;
         let texts = Texts::load("plasmanetworkmanagement-kded");
-        let Some(key) = passwords::needed(part, settings, *again).first().copied() else { return Err(Refusal::InternalError("No secrets were requested".into())) };
+        let Some(key) = passwords::needed(part, settings, hints, *again).first().copied() else { return Err(Refusal::InternalError("No secrets were requested".into())) };
         let wifi = all.get(WIFI).filter(|_| [WIFI_SECURITY, COMPANY].contains(part)).map(|w| bus::bytes(&bus::list::<u8>(w, "ssid")));
         let text = match (&wifi, again) {
             (Some(_), true) => "Incorrect password for the Wi-Fi network \"%1\". Please try again.",
@@ -242,17 +285,9 @@ impl Agent {
 
     /// Adds something to what the wallet has for this. NetworkManager doesn't have to wait for that.
     fn keep(&self, all: &Settings, part: &str, words: Words) {
-        if words.is_empty() {
-            return;
+        if !words.is_empty() {
+            let _ = self.jobs.try_send(Job::Add(key(all, part), part.to_owned(), words));
         }
-        let (me, key, part) = (self.clone(), key(all, part), part.to_owned());
-        crate::begin(&self.session, "saving the password for a network", async move {
-            let mut all = Properties::new();
-            for some in [me.saved(&key).await.unwrap_or_default(), words] {
-                passwords::add_words(&part, &mut all, &some);
-            }
-            me.save(&[(key, passwords::to_words(&part, &all))]).await
-        });
     }
 }
 
@@ -289,12 +324,14 @@ impl Agent {
         } else {
             all.retain(|(key, _)| key.split_once(';').is_some_and(|(_, part)| passwords::can_be_secret(part)));
         }
-        self.save(&all).await.map_err(|e| Refusal::InternalError(format!("Could not store secrets in secure storage. {e:#}")))
+        self.save(all).await.map_err(|e| Refusal::InternalError(format!("Could not store secrets in secure storage. {e:#}")))
     }
 
-    async fn delete_secrets(&self, connection: Settings, _connection_path: OwnedObjectPath, #[zbus(header)] header: Header<'_>) -> Result<(), Refusal> {
+    async fn delete_secrets(&self, connection: Settings, connection_path: OwnedObjectPath, #[zbus(header)] header: Header<'_>) -> Result<(), Refusal> {
         self.check(&header).await?;
+        // An answer from now on would come back into the wallet.
+        locked(&self.asked).retain(|(path, _), _| *path != connection_path.as_str());
         let all: Vec<_> = connection.keys().filter(|part| passwords::can_be_secret(part)).map(|part| (key(&connection, part), Words::new())).collect();
-        self.save(&all).await.map_err(|e| Refusal::InternalError(format!("{e:#}")))
+        self.save(all).await.map_err(|e| Refusal::InternalError(format!("{e:#}")))
     }
 }

@@ -8,10 +8,10 @@
 
 //! What each kind of VPN wants to know. Those that we don't know bring a window of their own.
 use crate::passwords::{NOT_NEEDED, NOT_SAVED, Words};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use saphirre_kde::ask::Field;
 use saphirre_kde::text::Texts;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -56,10 +56,11 @@ pub fn form(service: &str, data: &Words, secrets: &Words, hints: &[String]) -> O
     let get = |key: &str| data.get(key).map_or("", |t| t);
     let flags = |key: &str| get(&format!("{key}-flags")).parse::<u32>().unwrap_or(0);
     let wants = |key: &str| flags(key) & NOT_NEEDED == 0;
+    let asked = Asked::new(hints);
     let mut form = Form::default();
     let mut add = |key: &str, label: String| form.fields.push((vec![key.into()], Field { label, text: secrets.get(key).cloned().unwrap_or_default(), ..Field::default() }));
     match name {
-        "openvpn" if !hints.is_empty() => return Some(Form { fields: vec![challenge(&texts, hints)], text: String::new() }),
+        "openvpn" if !asked.keys.is_empty() => return Some(asked.form(&texts)),
         "openvpn" => {
             let kind = get("connection-type");
             if kind == "password" || kind == "password-tls" && wants("password") {
@@ -71,6 +72,7 @@ pub fn form(service: &str, data: &Words, secrets: &Words, hints: &[String]) -> O
             if data.contains_key("proxy-server") && wants("http-proxy-password") {
                 add("http-proxy-password", say("Proxy Password:"));
             }
+            form.text = asked.message.unwrap_or_default().into();
         }
         "vpnc" => {
             let mut about = Vec::new();
@@ -120,7 +122,8 @@ pub fn form(service: &str, data: &Words, secrets: &Words, hints: &[String]) -> O
         "fortisslvpn" => {
             let once = |label: String| {
                 // It has two names for the same thing. Nobody can use it a second time, so it may be seen.
-                let keys = [("otp", flags("otp") == NOT_SAVED), ("2fa", data.contains_key("2fa-flags"))].into_iter().filter(|(_, has)| *has).map(|(k, _)| k.to_owned());
+                let is_there = [flags("otp") == NOT_SAVED, data.contains_key("2fa-flags")];
+                let keys = ["otp", "2fa"].into_iter().zip(is_there).filter(|(_, has)| *has || is_there == [false; 2]).map(|(k, _)| k.to_owned());
                 (keys.collect(), Field { label, open: true, ..Field::default() })
             };
             if let [label, message] = hints {
@@ -140,35 +143,37 @@ pub fn form(service: &str, data: &Words, secrets: &Words, hints: &[String]) -> O
     Some(form)
 }
 
-/// The server has a question of its own.
-fn challenge(texts: &Texts, hints: &[String]) -> (Vec<String>, Field) {
-    let say = |text: &str| texts.get("", text);
-    let (mut label, mut key, mut open) = (String::new(), String::new(), None);
-    for hint in hints {
-        if let Some(message) = hint.strip_prefix(MESSAGE) {
-            label = message.into();
-            continue;
-        }
-        if hint.starts_with(HIDDEN) || hint.starts_with(OPEN) {
-            open = Some(hint.starts_with(OPEN));
-        }
-        key.clone_from(hint);
+/// What an OpenVPN server wants to know now
+struct Asked<'a> {
+    message: Option<&'a str>,
+    keys: Vec<&'a str>,
+}
+
+impl<'a> Asked<'a> {
+    fn new(hints: &'a [String]) -> Self {
+        let (messages, keys): (Vec<&str>, _) = hints.iter().map(|h| &**h).filter(|h| !h.is_empty()).partition(|h| h.starts_with(MESSAGE));
+        Self { message: messages.last().and_then(|m| m.strip_prefix(MESSAGE)).filter(|m| !m.is_empty()), keys }
     }
-    if label.is_empty() {
-        label = say(match &*key {
-            "cert-pass" => "Key Password:",
-            "http-proxy-password" => "Proxy Password:",
-            _ => "Password:",
-        });
-    } else if let Some(start) = label.strip_suffix('.') {
-        label = format!("{start}:");
-    } else if !label.ends_with(':') {
-        label.push(':');
+
+    fn form(&self, texts: &Texts) -> Form {
+        let say = |text: &str| texts.get("", text);
+        // The message is about the only one.
+        let own = self.message.filter(|_| self.keys.len() == 1).map(|m| if m.ends_with(':') { m.to_owned() } else { format!("{}:", m.strip_suffix('.').unwrap_or(m)) });
+        let field = |key: &&str| {
+            let label = own.clone().unwrap_or_else(|| {
+                say(match *key {
+                    "cert-pass" => "Key Password:",
+                    "http-proxy-password" => "Proxy Password:",
+                    _ => "Password:",
+                })
+            });
+            // Something that is only good for once needs no secrecy.
+            let is_once = || ["OTP", "authenticator", "code", "token", "one-time password"].iter().any(|t| label.to_lowercase().contains(&say(t).to_lowercase()));
+            let open = key.starts_with(OPEN) || !key.starts_with(HIDDEN) && is_once();
+            (vec![(*key).to_owned()], Field { label, open, ..Field::default() })
+        };
+        Form { fields: self.keys.iter().map(field).collect(), text: self.message.filter(|_| own.is_none()).unwrap_or_default().into() }
     }
-    // Something that is only good for once needs no secrecy.
-    let is_once = || ["OTP", "authenticator", "code", "token", "one-time password"].iter().any(|t| label.to_lowercase().contains(&say(t).to_lowercase()));
-    let open = open.unwrap_or_else(is_once);
-    (vec![key], Field { label, open, ..Field::default() })
 }
 
 /// What stands behind `key` in a part of a file like those for programs
@@ -232,7 +237,7 @@ pub async fn ask(own: &Own, about: &About<'_>) -> Result<Option<Words>> {
         command.args(about.hints.iter().flat_map(|h| ["-t", h]));
     }
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().with_context(|| own.program.display().to_string())?;
-    let (mut to, mut from) = (child.stdin.take().context("no way in")?, child.stdout.take().context("no way out")?);
+    let (mut to, mut from) = (child.stdin.take().context("no way in")?, BufReader::new(child.stdout.take().context("no way out")?));
     let running = Running(Arc::new(Mutex::new(child)));
     let mut text = String::new();
     for (kind, all) in [("DATA", about.data), ("SECRET", about.secrets)] {
@@ -244,30 +249,36 @@ pub async fn ask(own: &Own, about: &About<'_>) -> Result<Option<Words>> {
     text += "DONE\n\n";
     let (sender, answer) = async_channel::bounded(1);
     thread::spawn(move || {
-        let mut read = || -> Result<Vec<u8>> {
+        let mut read = || {
             to.write_all(text.as_bytes())?;
             to.flush()?;
-            let (mut all, mut some) = (Vec::new(), [0; 4096]);
-            loop {
-                let count = from.read(&mut some)?;
-                all.extend(&some[..count]);
-                if count == 0 || all.ends_with(b"\n\n") {
-                    break;
-                }
-            }
+            let all = pairs(&mut from)?;
             let _ = to.write_all(b"QUIT\n\n");
-            Ok(all)
+            anyhow::Ok(all)
         };
         let _ = sender.send_blocking(read());
     });
-    let all = String::from_utf8(answer.recv().await??)?;
+    let all = answer.recv().await?;
     drop(running);
-    // Without an answer, there isn't even an empty line.
-    let Some(all) = all.strip_suffix("\n\n").or_else(|| all.strip_suffix('\n').filter(|a| a.is_empty())) else { return Ok(None) };
-    let lines: Vec<_> = all.lines().collect();
-    let (pairs, rest) = lines.as_chunks::<2>();
-    ensure!(rest.is_empty(), "half an answer");
-    Ok(Some(pairs.iter().map(|[k, v]| ((*k).to_owned(), (*v).to_owned())).collect()))
+    all
+}
+
+/// A line for each name and one for what it is, which can be empty. An empty name is the end. Without an answer, there isn't
+/// even that.
+fn pairs(from: &mut impl BufRead) -> Result<Option<Words>> {
+    let mut line = || -> Result<Option<String>> {
+        let mut line = String::new();
+        from.read_line(&mut line)?;
+        Ok(line.strip_suffix('\n').map(ToOwned::to_owned))
+    };
+    let mut all = Words::new();
+    while let Some(key) = line()? {
+        if key.is_empty() {
+            return Ok(Some(all));
+        }
+        all.insert(key, line()?.context("half an answer")?);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -289,6 +300,11 @@ mod tests {
         assert_eq!(asks("openvpn", &words([("connection-type", "static-key")]), &[]), [""; 0]);
         assert_eq!(asks("openvpn", &Words::new(), &["x-vpn-message:Enter your code.", "x-dynamic-challenge-echo:abc"]), ["x-dynamic-challenge-echo:abc Enter your code: open"]);
         assert_eq!(asks("openvpn", &Words::new(), &["cert-pass"]), ["cert-pass Key Password:"]);
+        assert_eq!(asks("openvpn", &Words::new(), &["password", "cert-pass"]), ["password Password:", "cert-pass Key Password:"]);
+        assert_eq!(asks("openvpn", &words([("connection-type", "password")]), &["x-vpn-message:Wrong."]), ["password Password:old"]);
+        assert_eq!(form("org.freedesktop.NetworkManager.openvpn", &Words::new(), &Words::new(), &["x-vpn-message:Wrong.".into()]).unwrap().text, "Wrong.");
+        assert_eq!(asks("fortisslvpn", &Words::new(), &["Token", "a:b:c"]), ["otp+2fa Token open"]);
+        assert_eq!(asks("fortisslvpn", &words([("2fa-flags", "0")]), &["Token", "a:b:c"]), ["2fa Token open"]);
         assert_eq!(asks("l2tp", &words([("machine-auth-type", "psk")]), &[]), ["password User Password:old", "ipsec-psk Pre-shared Key:"]);
         assert_eq!(asks("strongswan", &words([("method", "agent")]), &[]), [""; 0]);
         assert_eq!(asks("fortisslvpn", &words([("otp-flags", "2"), ("2fa-flags", "0")]), &[]), ["otp+2fa Token: open"]);
@@ -313,6 +329,13 @@ mod tests {
         let about = About { id: "My VPN", uuid: "u", service: "org.x.a", data: &data, secrets: &secrets, hints: &["h".into()], again: true };
         let reply = async_io::block_on(ask(&own, &about)).unwrap().unwrap();
         assert_eq!(reply, words([("cookie", "DATA_KEY=gateway,DATA_VAL=a,=b,,SECRET_KEY=old,SECRET_VAL=1,,"), ("form:a b", "")]));
+        // In pieces, with one of them ending like the whole answer
+        write("printf 'a\\n\\n'; sleep 0.1; printf 'b'; sleep 0.1; printf '\\nc\\n\\n\\n'; read -r l");
+        assert_eq!(async_io::block_on(ask(&own, &about)).unwrap(), Some(words([("a", ""), ("b", "c")])));
+        write("printf '\\n\\n'");
+        assert_eq!(async_io::block_on(ask(&own, &about)).unwrap(), Some(Words::new()));
+        write("printf 'a\\n'");
+        assert!(async_io::block_on(ask(&own, &about)).is_err());
         write("exit 1");
         assert_eq!(async_io::block_on(ask(&own, &about)).unwrap(), None);
     }

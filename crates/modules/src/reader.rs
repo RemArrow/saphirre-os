@@ -51,7 +51,7 @@ pub async fn run(bus: Connection, ready: Ready) -> Result<()> {
         let is_on = settings.get(group, "Enabled", false);
         settings.set(group, "SystemdManaged", &true);
         settings.delete(group, "Enabled");
-        settings.save()?;
+        settings.saved().await?;
         if is_on {
             switch(&bus, true).await;
         }

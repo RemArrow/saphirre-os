@@ -5,14 +5,70 @@
 
 //! Passwords that the user wants to have remembered. KDE's service keeps them in an encrypted file.
 use crate::config::Config;
-use std::collections::BTreeMap;
 use crate::service::{Place, ask};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use zbus::Connection;
-use zbus::zvariant::{DynamicType, Type};
+use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type};
 
 const PLACE: Place = ["org.kde.kwalletd6", "/modules/kwalletd6", "org.kde.KWallet"];
+const NETWORKS: &str = "networkWallet";
+/// Who really keeps everything. KDE's wallets are collections there.
+const SAFE: [&str; 2] = ["org.freedesktop.secrets", "/org/freedesktop/secrets"];
+
+/// What we have open, by wallet and program. KDE's service remembers everybody who opens something until the user locks
+/// it, even after `close`. So there's only one of each, and it stays.
+static OPEN: Mutex<BTreeMap<(String, &str), i32>> = Mutex::new(BTreeMap::new());
+/// Two questions for the same password would be one too many.
+static OPENING: async_lock::Mutex<()> = async_lock::Mutex::new(());
+
+fn known() -> MutexGuard<'static, BTreeMap<(String, &'static str), i32>> { OPEN.lock().unwrap_or_else(PoisonError::into_inner) }
+
+/// The one that we have already. Nothing if somebody has locked it since then.
+async fn opened(bus: &Connection, wallet: &str, program: &'static str) -> Result<Option<i32>> {
+    let Some(handle) = known().get(&(wallet.to_owned(), program)).copied() else { return Ok(None) };
+    let is_open: bool = ask(bus, PLACE, "isOpen", &handle).await?.body().deserialize()?;
+    Ok(is_open.then_some(handle))
+}
+
+async fn name(bus: &Connection, which: &str) -> Result<String> { Ok(ask(bus, PLACE, which, &()).await?.body().deserialize()?) }
+
+async fn begin(bus: &Connection, which: &str, program: &'static str) -> Result<i32> {
+    let _turn = OPENING.lock().await;
+    let name = name(bus, which).await?;
+    if let Some(handle) = opened(bus, &name, program).await? {
+        return Ok(handle);
+    }
+    let handle = bus.call_method(Some(PLACE[0]), PLACE[1], Some(PLACE[2]), "open", &(&name, 0i64, program)).await?.body().deserialize()?;
+    ensure!(handle >= 0, "the wallet stays closed");
+    known().insert((name, program), handle);
+    Ok(handle)
+}
+
+fn is_on() -> bool { Config::open("kwalletrc").get("Wallet", "Enabled", true) }
+
+/// Whether the wallet for networks opens without a question to the user
+pub async fn is_ready_for_networks(bus: &Connection, program: &'static str) -> Result<bool> {
+    if !is_on() {
+        return Ok(false);
+    }
+    let name = name(bus, NETWORKS).await?;
+    if opened(bus, &name, program).await?.is_some() {
+        return Ok(true);
+    }
+    let [service, root] = SAFE;
+    let get = async |path: &str, interface: &str, key: &str| -> Result<OwnedValue> { Ok(ask(bus, [service, path, "org.freedesktop.DBus.Properties"], "Get", &(interface, key)).await?.body().deserialize()?) };
+    let all = get(root, "org.freedesktop.Secret.Service", "Collections").await?;
+    for path in Vec::<OwnedObjectPath>::try_from(all)? {
+        const ONE: &str = "org.freedesktop.Secret.Collection";
+        if String::try_from(get(&path, ONE, "Label").await?).is_ok_and(|label| label == name) {
+            return Ok(!bool::try_from(get(&path, ONE, "Locked").await?)?);
+        }
+    }
+    Ok(false)
+}
 
 pub struct Wallet {
     bus: Connection,
@@ -22,19 +78,21 @@ pub struct Wallet {
 }
 
 impl Wallet {
-    /// Waits for as long as the user needs to unlock it. Nothing if they don't want to, or don't have one.
+    /// Waits for as long as the user needs to unlock it. Nothing if they have switched wallets off.
     pub async fn open(bus: &Connection, program: &'static str) -> Result<Option<Self>> { Self::open_the(bus, "localWallet", program).await }
 
     /// People can have two, one of them for what is about networks.
-    pub async fn open_for_networks(bus: &Connection, program: &'static str) -> Result<Option<Self>> { Self::open_the(bus, "networkWallet", program).await }
+    pub async fn open_for_networks(bus: &Connection, program: &'static str) -> Result<Option<Self>> { Self::open_the(bus, NETWORKS, program).await }
 
-    async fn open_the(bus: &Connection, which: &str, program: &'static str) -> Result<Option<Self>> {
-        if !Config::open("kwalletrc").get("Wallet", "Enabled", true) {
+    async fn open_the(bus: &Connection, which: &'static str, program: &'static str) -> Result<Option<Self>> {
+        if !is_on() {
             return Ok(None);
         }
-        let name: String = ask(bus, PLACE, which, &()).await?.body().deserialize()?;
-        let handle = bus.call_method(Some(PLACE[0]), PLACE[1], Some(PLACE[2]), "open", &(name, 0i64, program)).await?.body().deserialize()?;
-        Ok((handle >= 0).then(|| Self { bus: bus.clone(), handle, program }))
+        let (sender, handle) = async_channel::bounded(1);
+        let own = bus.clone();
+        // It goes on without us. Otherwise it could be open at the end, and nobody would know that.
+        bus.executor().spawn(async move { _ = sender.try_send(begin(&own, which, program).await) }, "opening the wallet").detach();
+        Ok(Some(Self { bus: bus.clone(), handle: handle.recv().await??, program }))
     }
 
     async fn call<T: Type + for<'a> Deserialize<'a>>(&self, method: &str, what: &(impl Serialize + DynamicType)) -> Result<T> {
@@ -72,10 +130,13 @@ impl Wallet {
     }
 
     /// It may not be there.
-    pub async fn remove(&self, folder: &str, key: &str) -> Result<()> { self.call::<i32>("removeEntry", &(self.handle, folder, key, self.program)).await.map(drop) }
-
-    /// It stays open for other programs.
-    pub async fn close(self) -> Result<()> { self.call::<i32>("close", &(self.handle, false, self.program)).await.map(|_| ()) }
+    pub async fn remove(&self, folder: &str, key: &str) -> Result<()> {
+        let what = &(self.handle, folder, key, self.program);
+        if self.call::<bool>("hasEntry", what).await? {
+            ensure!(self.call::<i32>("removeEntry", what).await? == 0, "the wallet doesn't forget the password");
+        }
+        Ok(())
+    }
 }
 
 fn number(rest: &mut &[u8]) -> Option<usize> {

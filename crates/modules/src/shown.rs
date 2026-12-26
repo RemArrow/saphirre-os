@@ -4,9 +4,10 @@
 //! Which folders file managers show right now. They say so for those who watch what isn't on a disk of this computer.
 use anyhow::{Context, Result};
 use futures_lite::{StreamExt, stream};
+use saphirre_kde::service;
 use std::collections::HashSet;
 use zbus::message::Type;
-use zbus::{Connection, MatchRule, MessageStream, fdo};
+use zbus::{Connection, MatchRule};
 
 pub const INTERFACE: &str = "org.kde.KDirNotify";
 
@@ -55,8 +56,8 @@ impl Shown {
     /// Only those that are `wanted`
     pub async fn new(bus: &Connection, wanted: fn(&str) -> bool) -> Result<Self> {
         let rule = MatchRule::builder().msg_type(Type::Signal).interface(INTERFACE)?.build();
-        let opened = MessageStream::for_match_rule(rule, bus, Some(1024)).await?.filter_map(|m| news(&m.ok()?));
-        let ended = fdo::DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(2, "")]).await?;
+        let opened = service::listen(bus, rule).await?.filter_map(|m| news(&m.ok()?));
+        let ended = service::owners(bus, &[(2, "")]).await?;
         let ended = ended.filter_map(|s| Some(News::Ended(s.args().ok()?.name().to_string())));
         Ok(Self { news: stream::or(opened, ended).boxed(), wanted, folders: Vec::new() })
     }

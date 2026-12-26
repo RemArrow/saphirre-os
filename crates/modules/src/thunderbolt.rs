@@ -15,7 +15,7 @@ use saphirre_kde::text::{Texts, fill};
 use std::time::Duration;
 use zbus::message::Type;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
-use zbus::{Connection, MatchRule, MessageStream, fdo};
+use zbus::{Connection, MatchRule, fdo};
 
 const BOLT: Place = ["org.freedesktop.bolt", "/org/freedesktop/bolt", "org.freedesktop.bolt1.Manager"];
 const DEVICE: &str = "org.freedesktop.bolt1.Device";
@@ -130,9 +130,9 @@ pub async fn run(session: Connection) -> Result<()> {
     service::drive(&system, async {
         let [name, path, interface] = BOLT;
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.path(path)?.interface(interface)?.build();
-        let signals = MessageStream::for_match_rule(rule, &system, Some(1024)).await?.filter_map(|m| news(&m.ok()?));
+        let signals = service::listen(&system, rule).await?.filter_map(|m| news(&m.ok()?));
         let dbus = fdo::DBusProxy::new(&system).await?;
-        let starts = dbus.receive_name_owner_changed_with_args(&[(0, name)]).await?.filter_map(|s| s.args().ok()?.new_owner().is_some().then_some(News::Come(None)));
+        let starts = service::owners(&system, &[(0, name)]).await?.filter_map(|s| s.args().ok()?.new_owner().is_some().then_some(News::Come(None)));
         let mut all = stream::or(signals, starts);
         // Computers without Thunderbolt don't need the service, so nobody starts it here.
         let mut next = dbus.name_has_owner(name.try_into()?).await?.then_some(News::Come(None));

@@ -12,7 +12,7 @@ use saphirre_kde::{menu, service};
 use std::collections::HashMap;
 use zbus::message::Type;
 use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, Message, MessageStream};
+use zbus::{Connection, MatchRule, Message};
 
 const NAME: &str = "oom_notifier";
 const AUTOSTART: &str = "@autostart.service";
@@ -131,7 +131,7 @@ fn is_kill(signal: &Message) -> bool {
 pub async fn run(bus: Connection) -> Result<()> {
     let watch = async |kind: &'static str| -> Result<_> {
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(service::SYSTEMD[0])?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.arg(0, kind)?.build();
-        Ok(MessageStream::for_match_rule(rule, &bus, Some(1024)).await?)
+        Ok(service::listen(&bus, rule).await?)
     };
     let mut changes = stream::or(watch("org.freedesktop.systemd1.Scope").await?, watch("org.freedesktop.systemd1.Service").await?);
     // Without that, systemd says nothing.

@@ -26,7 +26,7 @@ use zbus::message::{self, Header};
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream, Task, fdo, interface};
+use zbus::{Connection, MatchRule, Task, fdo, interface};
 
 const PATH: &str = "/org/kde/NightTime/Manager";
 type Data = HashMap<&'static str, Value<'static>>;
@@ -94,7 +94,7 @@ impl Manager {
     async fn gone(&self, bus: &Connection, name: OwnedUniqueName) -> fdo::Result<Task<()>> {
         let rule = MatchRule::builder().msg_type(message::Type::Signal).sender("org.freedesktop.DBus")?.interface("org.freedesktop.DBus")?
             .member("NameOwnerChanged")?.add_arg(name.as_str())?.arg(2, "")?.build();
-        let mut changes = MessageStream::for_match_rule(rule, bus, None).await?;
+        let mut changes = service::listen(bus, rule).await?;
         let state = self.0.clone();
         Ok(bus.executor().spawn(async move {
             changes.next().await;
@@ -194,7 +194,7 @@ async fn work(bus: &Connection) -> Result<()> {
     settings::migrate(&mut config, &mut Config::open("kwinrc")).unwrap_or_else(|e| eprintln!("The old settings of Night Light stay where they are: {e:#}"));
     let path = config.bus_path();
     let rule = MatchRule::builder().msg_type(message::Type::Signal).path(path)?.interface("org.kde.kconfig.notify")?.member("ConfigChanged")?.build();
-    let mut changes = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut changes = service::listen(bus, rule).await?;
     config.reload();
     let daemon = Daemon { bus: bus.clone(), state, clock: Clock::new()?, known: RefCell::new(Known::load()) };
     daemon.refresh(daemon.first(Settings::read(&config))).await?;

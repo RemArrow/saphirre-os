@@ -19,7 +19,7 @@ use saphirre_kde::text::Texts;
 use std::collections::BTreeMap;
 use zbus::message::Type;
 use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{Connection, MatchRule};
 
 #[derive(Clone, Debug)]
 pub enum Say {
@@ -182,7 +182,7 @@ impl Speaker {
 /// Says one after the other, and tells the main loop what the user thinks of it.
 pub async fn speak(bus: Connection, inbox: Receiver<Say>, orders: Sender<Order>) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(PLACE[0])?.path(PLACE[1])?.interface(PLACE[2])?.build();
-    let mut signals = MessageStream::for_match_rule(rule, &bus, Some(64)).await?;
+    let mut signals = service::listen(&bus, rule).await?;
     let mut speaker = Speaker { bus: bus.clone(), texts: Texts::load("powerdevil"), shown: BTreeMap::new() };
     loop {
         let say = async { inbox.recv().await.ok().map(Ok) };

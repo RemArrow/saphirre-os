@@ -9,13 +9,13 @@ use saphirre_kde::config::{Config, INSIDE};
 use saphirre_kde::testing::pretend::{Objects, Pretend, Properties, properties};
 use saphirre_kde::testing::{Random, World};
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator, connection};
@@ -104,14 +104,56 @@ pub struct Safe {
     /// Pairs of texts, the way that older programs have written them
     pub pairs: BTreeMap<String, Vec<u8>>,
     pub folders: Vec<String>,
-    /// Those that have it open
-    open: i32,
+    /// Those that have it open. KDE's service only forgets them when somebody locks it.
+    pub handles: BTreeSet<i32>,
+    /// How often somebody has opened it
+    pub opened: i32,
+    pub is_locked: bool,
     pub refuses: bool,
+    /// The disk is full, or something like that.
+    pub is_broken: bool,
+    /// How long it takes to look something up
+    pub pause: Duration,
 }
 
 /// Everything in it, and who has opened it
 #[derive(Clone, Default)]
 pub struct Wallet(pub Arc<Mutex<Safe>>);
+
+impl Wallet {
+    pub fn safe(&self) -> MutexGuard<'_, Safe> { self.0.lock().expect("wallet") }
+
+    /// Somebody locks it, and nobody says the password.
+    pub fn refuse(&self, on: bool) {
+        let mut safe = self.safe();
+        (safe.refuses, safe.is_locked) = (on, on);
+        if on {
+            safe.handles.clear();
+        }
+    }
+
+    /// Where KDE's service really has everything
+    pub fn collection(&self) -> Collection { Collection(self.clone()) }
+}
+
+pub struct Collection(Wallet);
+
+#[interface(name = "org.freedesktop.Secret.Collection")]
+impl Collection {
+    #[zbus(property)]
+    fn label(&self) -> &str { "network" }
+
+    #[zbus(property)]
+    fn locked(&self) -> bool { self.0.safe().is_locked }
+}
+
+pub struct Collections;
+
+#[interface(name = "org.freedesktop.Secret.Service")]
+impl Collections {
+    #[zbus(property)]
+    fn collections(&self) -> Vec<ObjectPath<'_>> { vec![ObjectPath::from_static_str("/collection/network").expect("path")] }
+}
 
 #[interface(name = "org.kde.KWallet")]
 impl Wallet {
@@ -121,8 +163,16 @@ impl Wallet {
     #[zbus(name = "networkWallet")]
     fn network_wallet(&self) -> &str { "network" }
 
+    #[zbus(name = "hasEntry")]
+    fn has_entry(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> bool {
+        let (safe, key) = (self.safe(), format!("{folder}/{key}"));
+        safe.passwords.contains_key(&key) || safe.pairs.contains_key(&key)
+    }
+
     #[zbus(name = "entryType")]
-    fn entry_type(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> i32 {
+    async fn entry_type(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> i32 {
+        let pause = self.safe().pause;
+        async_io::Timer::after(pause).await;
         let (safe, key) = (self.0.lock().expect("wallet"), format!("{folder}/{key}"));
         if safe.passwords.contains_key(&key) { 1 } else if safe.pairs.contains_key(&key) { 3 } else { 0 }
     }
@@ -133,6 +183,9 @@ impl Wallet {
     #[zbus(name = "removeEntry")]
     fn remove_entry(&self, _handle: i32, folder: &str, key: &str, _program: &str) -> i32 {
         let (mut safe, key) = (self.0.lock().expect("wallet"), format!("{folder}/{key}"));
+        if safe.is_broken {
+            return -1;
+        }
         if safe.passwords.remove(&key).is_some() || safe.pairs.remove(&key).is_some() { 0 } else { -1 }
     }
 
@@ -142,12 +195,15 @@ impl Wallet {
         if safe.refuses || ![("private", "kded6"), ("network", "Network Management")].contains(&(name, program)) {
             return -1;
         }
-        safe.open += 1;
-        7
+        safe.opened += 1;
+        let handle = 6 + safe.opened;
+        safe.handles.insert(handle);
+        safe.is_locked = false;
+        handle
     }
 
     #[zbus(name = "isOpen")]
-    fn is_open(&self, _what: OwnedValue) -> bool { true }
+    fn is_open(&self, handle: i32) -> bool { self.safe().handles.contains(&handle) }
 
     #[zbus(name = "hasFolder")]
     fn has_folder(&self, _handle: i32, folder: String, _program: &str) -> bool { self.0.lock().expect("wallet").folders.contains(&folder) }
@@ -163,16 +219,17 @@ impl Wallet {
 
     #[zbus(name = "writePassword")]
     fn write_password(&self, _handle: i32, folder: &str, key: &str, value: &str, _program: &str) -> i32 {
-        self.0.lock().expect("wallet").passwords.insert(format!("{folder}/{key}"), value.into());
+        let mut safe = self.safe();
+        if safe.is_broken {
+            return -1;
+        }
+        safe.passwords.insert(format!("{folder}/{key}"), value.into());
         0
     }
 
     /// KDE's also calls it with the name of the wallet, and doesn't mind an error.
     #[zbus(name = "close")]
-    fn close(&self, _handle: i32, _force: bool, _program: &str) -> i32 {
-        self.0.lock().expect("wallet").open -= 1;
-        0
-    }
+    fn close(&self, handle: i32, force: bool, _program: &str) -> i32 { if force && self.safe().handles.remove(&handle) { 0 } else { 1 } }
 }
 
 struct Side {
@@ -466,7 +523,7 @@ fn same_unlock() -> Result<()> {
         for step in 0..30 {
             let asker = Asker::new(&side.world, r.below(4) > 0)?;
             let id = path(r.one(&[2, 6, 10]));
-            side.wallet.0.lock().expect("wallet").refuses = r.below(6) == 0;
+            side.wallet.refuse(r.below(6) == 0);
             if program == PROGRAMS[1] && step == 29 {
                 // KDE's only looks once.
                 side.world.write("config/kwalletrc", "[Wallet]\nEnabled=false\n")?;
@@ -485,7 +542,8 @@ fn same_unlock() -> Result<()> {
             let mut safe = side.wallet.0.lock().expect("wallet");
             // KDE's saves one without a name, but never finds it again.
             safe.passwords.remove("SolidLuks/");
-            ensure!(safe.open == 0, "step {step}: the wallet stays open: {} {:?}", safe.open, side.world.read("log"));
+            // KDE's opens it anew for each question.
+            ensure!(program == PROGRAMS[0] || safe.handles.len() < 2, "step {step}: {:?} {:?}", safe.handles, side.world.read("log"));
             let got = asker.got.lock().expect("log").clone();
             seen.push((side.asked()?.pop(), got, safe.passwords.clone()));
         }

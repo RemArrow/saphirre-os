@@ -10,6 +10,7 @@ use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::future::{self, Boxed};
 use saphirre_kde::config::Config;
+use saphirre_kde::service;
 use std::collections::BTreeMap;
 use std::process;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -120,7 +121,14 @@ impl Host {
     pub async fn answer(self, calls: Receiver<Message>) {
         while let Ok(call) = calls.recv().await {
             let me = self.clone();
-            crate::begin(&self.bus, "a call for a module", async move { me.answer_one(&call).await });
+            crate::begin(&self.bus, "a call for a module", async move {
+                if let Err(e) = me.answer_one(&call).await {
+                    // Whoever has called must not wait for nothing.
+                    me.bus.reply_error(&call.header(), "org.freedesktop.DBus.Error.Failed", &format!("{e:#}")).await?;
+                    return Err(e);
+                }
+                Ok(())
+            });
         }
     }
 
@@ -147,6 +155,8 @@ impl Host {
         let Some(module) = self.running().remove(name) else { return false };
         drop(module.stop);
         let _ = module.over.recv().await;
+        // What others can call goes a bit later.
+        service::gone(&self.bus).await;
         true
     }
 
@@ -247,11 +257,11 @@ impl Host {
     }
 
     #[zbus(name = "setModuleAutoloading")]
-    fn set_module_autoloading(&self, module: String, autoload: bool) {
+    async fn set_module_autoloading(&self, module: String, autoload: bool) {
         if self.find(&module).is_some() || self.guests.has(&module) {
             let mut settings = Config::open(FILE);
             settings.set(&group(&module), "autoload", &autoload);
-            if let Err(e) = settings.save() {
+            if let Err(e) = settings.saved().await {
                 eprintln!("the settings for {module}: {e:#}");
             }
         }

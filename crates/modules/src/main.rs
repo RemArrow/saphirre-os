@@ -51,18 +51,22 @@ mod zone;
 
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::Receiver;
+use async_io::Timer;
 use async_signal::{Signal, Signals};
 use futures_lite::{StreamExt, future};
 use gate::Open;
 use guests::Guests;
 use host::{Host, Module};
-use saphirre_kde::service;
+use saphirre_kde::{config, service};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 use zbus::{Connection, Message};
 use zbus::fdo::DBusProxy;
 
+/// For settings that still have to be written at the end
+const PATIENCE: Duration = Duration::from_secs(5);
 /// KDE's daemon. We are there in its place.
 const DAEMON: &str = "org.kde.kded6";
 
@@ -123,7 +127,7 @@ fn start(program: &str, args: &[&str], token: Option<String>) -> Result<()> {
 }
 
 async fn work(bus: Connection, open: Open, calls: Receiver<Message>) -> Result<()> {
-    let mut lost = DBusProxy::new(&bus).await?.receive_name_lost().await?;
+    let mut lost = service::flow(&bus, DBusProxy::new(&bus).await?.receive_name_lost().await?);
     let (guests, crashes) = Guests::new(bus.clone(), MODULES.iter().map(|m| m.name).collect());
     let host = Host::new(bus.clone(), MODULES, open, guests);
     for path in ["/kded", "/kbuildsycoca"] {
@@ -158,6 +162,7 @@ async fn work(bus: Connection, open: Open, calls: Receiver<Message>) -> Result<(
     };
     let result = future::or(lost, over).await;
     host.end_all().await;
+    future::or(config::written(), async { _ = Timer::after(PATIENCE).await }).await;
     result
 }
 

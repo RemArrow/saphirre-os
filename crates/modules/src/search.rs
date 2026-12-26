@@ -6,8 +6,9 @@
 use crate::shown::{self, Shown};
 use anyhow::{Context, Result};
 use futures_lite::{StreamExt, future, stream};
+use saphirre_kde::service;
 use zbus::message::Type;
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{Connection, MatchRule};
 
 fn is_search(folder: &str) -> bool { ["baloosearch:", "timeline:", "tags:"].iter().any(|kind| folder.starts_with(kind)) }
 
@@ -15,7 +16,7 @@ pub async fn run(bus: Connection) -> Result<()> {
     let mut shown = Shown::new(&bus, is_search).await?;
     let watch = async |interface: &'static str, member: &'static str| -> Result<_> {
         let rule = MatchRule::builder().msg_type(Type::Signal).path("/files")?.interface(interface)?.member(member)?.build();
-        Ok(MessageStream::for_match_rule(rule, &bus, Some(1024)).await?)
+        Ok(service::listen(&bus, rule).await?)
     };
     let mut changes = stream::or(watch("org.kde", "changed").await?, watch("org.kde.baloo", "updated").await?);
     loop {

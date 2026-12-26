@@ -88,10 +88,10 @@ impl Muting {
         (self.devices.len() != before).then_some(false)
     }
 
-    fn save(mut self, on: bool) {
+    async fn save(mut self, on: bool) {
         self.settings.set_unless("General", self.list, &self.devices, Vec::new());
         self.settings.set_unless("General", self.on, &on, false);
-        if let Err(e) = self.settings.save() {
+        if let Err(e) = self.settings.saved().await {
             eprintln!("which devices are muted: {e:#}");
         }
     }
@@ -236,17 +236,17 @@ impl Volume {
     }
 
     /// Mutes everything, or brings back what was muted that way.
-    fn mute_all(&mut self, kind: Kind, on: bool) {
+    async fn mute_all(&mut self, kind: Kind, on: bool) {
         let mut muting = Muting::new(kind);
         let changes: Vec<_> = self.all(kind).filter_map(|d| Some((d.number, muting.apply(d, on)?))).collect();
         for (number, muted) in changes {
             self.sound.set_muted(kind, number, muted);
         }
-        muting.save(on);
+        muting.save(on).await;
     }
 
     async fn mute(&mut self, kind: Kind, on: bool) {
-        self.mute_all(kind, on);
+        self.mute_all(kind, on).await;
         let percent = if on { Some(0) } else { self.default(kind).map(Device::percent) };
         let Some(percent) = percent else { return };
         if kind == Kind::Source {
@@ -283,7 +283,7 @@ impl Volume {
     }
 
     async fn talk(&mut self, on: bool) {
-        self.mute_all(Kind::Source, !on);
+        self.mute_all(Kind::Source, !on).await;
         if !setting("PushToTalkOsd", true) {
             return;
         }
@@ -363,7 +363,7 @@ impl Volume {
             let on = muting.is_on();
             if let Some(muted) = muting.apply(&device, on) {
                 self.sound.set_muted(kind, device.number, muted);
-                muting.save(on);
+                muting.save(on).await;
             }
         }
         self.look_at_default().await;

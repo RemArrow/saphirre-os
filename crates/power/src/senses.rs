@@ -27,7 +27,7 @@ use zbus::fdo::DBusProxy;
 use zbus::message::Type;
 use zbus::names::BusName;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue};
-use zbus::{Connection, MatchRule, Message, MessageStream};
+use zbus::{Connection, MatchRule, Message};
 
 const UPOWER: Place = ["org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower"];
 const DEVICE: &str = "org.freedesktop.UPower.Device";
@@ -71,7 +71,7 @@ pub fn follow(bus: &Connection, what: &'static str, work: impl Future<Output = R
 /// update, it doesn't know us any more, and nobody has told us what has changed. Without the service, this waits for it.
 pub async fn with_service<F: Future<Output = Result<()>>>(system: Connection, service: &'static str, mut work: impl FnMut() -> F) -> Result<()> {
     let bus = DBusProxy::new(&system).await?;
-    let mut owners = bus.receive_name_owner_changed_with_args(&[(0, service)]).await?;
+    let mut owners = service::owners(&system, &[(0, service)]).await?;
     loop {
         // If that fails, `work` says what is missing.
         _ = bus.start_service_by_name(service.try_into()?, 0).await;
@@ -94,7 +94,7 @@ pub async fn with_service<F: Future<Output = Result<()>>>(system: Connection, se
     }
 }
 
-async fn signals(bus: &Connection, service: &str, path: Option<&str>, interface: &str, member: Option<&str>) -> Result<MessageStream> {
+async fn signals(bus: &Connection, service: &str, path: Option<&str>, interface: &str, member: Option<&str>) -> Result<service::Signals> {
     let mut rule = MatchRule::builder().msg_type(Type::Signal).sender(service.to_owned())?.interface(interface.to_owned())?;
     if let Some(path) = path {
         rule = rule.path(path.to_owned())?;
@@ -102,7 +102,7 @@ async fn signals(bus: &Connection, service: &str, path: Option<&str>, interface:
     if let Some(member) = member {
         rule = rule.member(member.to_owned())?;
     }
-    Ok(MessageStream::for_match_rule(rule.build(), bus, Some(256)).await?)
+    Ok(service::listen(bus, rule.build()).await?)
 }
 
 /// The interface, and what has changed there
@@ -429,8 +429,7 @@ pub async fn tablet(session: Connection, orders: Orders) -> Result<()> {
 
 /// After it, there's somebody who shows messages.
 pub async fn messages(session: Connection, orders: Orders) -> Result<()> {
-    let bus = DBusProxy::new(&session).await?;
-    let mut comes = bus.receive_name_owner_changed_with_args(&[(0, saphirre_kde::notify::PLACE[0])]).await?;
+    let mut comes = service::owners(&session, &[(0, saphirre_kde::notify::PLACE[0])]).await?;
     if !world::is_there(&session, saphirre_kde::notify::PLACE[0]).await {
         let late = async {
             async_io::Timer::after(std::time::Duration::from_secs(30)).await;
@@ -445,7 +444,7 @@ pub async fn messages(session: Connection, orders: Orders) -> Result<()> {
 /// Somebody who holds something. Their program may crash.
 pub async fn owner(bus: Connection, name: String, orders: Orders) -> Result<()> {
     let proxy = DBusProxy::new(&bus).await?;
-    let mut ends = proxy.receive_name_owner_changed_with_args(&[(0, &name), (2, "")]).await?;
+    let mut ends = service::owners(&bus, &[(0, &name), (2, "")]).await?;
     if proxy.name_has_owner(BusName::try_from(&*name)?).await? {
         ends.next().await;
     }

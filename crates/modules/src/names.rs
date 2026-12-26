@@ -6,8 +6,9 @@
 use crate::shown::{self, Shown};
 use anyhow::{Context, Result};
 use futures_lite::{StreamExt, future};
+use saphirre_kde::service;
 use zbus::message::Type;
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{Connection, MatchRule};
 
 fn is_search(folder: &str) -> bool { folder.starts_with("filenamesearch:") }
 
@@ -38,7 +39,7 @@ fn covers(search: &str, folder: &str) -> bool {
 pub async fn run(bus: Connection) -> Result<()> {
     let mut shown = Shown::new(&bus, is_search).await?;
     let rule = MatchRule::builder().msg_type(Type::Signal).interface(shown::INTERFACE)?.member("FilesAdded")?.build();
-    let mut new = MessageStream::for_match_rule(rule, &bus, Some(1024)).await?;
+    let mut new = service::listen(&bus, rule).await?;
     loop {
         let folders = async { shown.next().await.map(|_| None) };
         let files = async { new.next().await.context("the bus is gone").map(Some) };

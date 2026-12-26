@@ -13,10 +13,9 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ToSpan, Zoned};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
 use zbus::message::Type;
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{Connection, MatchRule};
 
 const PLACE: Place = ["org.kde.NightTime", "/org/kde/NightTime/Manager", "org.kde.NightTime.Manager"];
 /// Yesterday and this many days
@@ -199,8 +198,8 @@ const PAUSE: Duration = Duration::from_secs(5);
 /// The service only runs while somebody wants to know.
 pub struct Subscription {
     bus: Connection,
-    news: MessageStream,
-    owners: NameOwnerChangedStream,
+    news: service::Signals,
+    owners: service::Owners,
     cookie: Option<u32>,
     /// When to ask for the next one
     ask: Option<Instant>,
@@ -209,8 +208,8 @@ pub struct Subscription {
 impl Subscription {
     pub async fn new(bus: &Connection) -> Result<Self> {
         let rule = MatchRule::builder().msg_type(Type::Signal).sender(PLACE[0])?.path(PLACE[1])?.interface(PLACE[2])?.member("Refreshed")?.build();
-        let news = MessageStream::for_match_rule(rule, bus, None).await?;
-        let owners = DBusProxy::new(bus).await?.receive_name_owner_changed_with_args(&[(0, PLACE[0])]).await?;
+        let news = service::listen(bus, rule).await?;
+        let owners = service::owners(bus, &[(0, PLACE[0])]).await?;
         Ok(Self { bus: bus.clone(), news, owners, cookie: None, ask: Some(Instant::now()) })
     }
 

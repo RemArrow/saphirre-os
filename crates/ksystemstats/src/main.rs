@@ -42,7 +42,7 @@ use zbus::message::{self, Header};
 use zbus::names::{BusName, UniqueName};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant;
-use zbus::{Connection, MatchRule, MessageStream, Task, interface};
+use zbus::{Connection, MatchRule, Task, interface};
 
 const NAME: &str = "org.kde.ksystemstats1";
 const PATH: &str = "/org/kde/ksystemstats1";
@@ -126,7 +126,7 @@ impl Stats {
     async fn gone(&self, bus: &Connection, name: String) -> zbus::fdo::Result<Task<()>> {
         let rule = MatchRule::builder().msg_type(message::Type::Signal).sender("org.freedesktop.DBus")?.interface("org.freedesktop.DBus")?
             .member("NameOwnerChanged")?.add_arg(name.as_str())?.arg(2, "")?.build();
-        let mut changes = MessageStream::for_match_rule(rule, bus, None).await?;
+        let mut changes = service::listen(bus, rule).await?;
         let state = self.0.clone();
         Ok(bus.executor().spawn(async move {
             changes.next().await;
@@ -284,7 +284,7 @@ impl<'a, F: Future + 'a> BoxedHere<'a> for F {}
 /// Take the name, or wait for it with `replace`. After that, wait until somebody else wants it.
 async fn own(bus: &Connection, replace: bool) -> Result<impl Future<Output = ()> + use<>> {
     let rule = MatchRule::builder().msg_type(message::Type::Signal).sender("org.freedesktop.DBus")?.interface("org.freedesktop.DBus")?.member("NameLost")?.add_arg(NAME)?.build();
-    let mut lost = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut lost = service::listen(bus, rule).await?;
     let mut flags = RequestNameFlags::DoNotQueue | RequestNameFlags::AllowReplacement;
     if replace {
         flags |= RequestNameFlags::ReplaceExisting;
