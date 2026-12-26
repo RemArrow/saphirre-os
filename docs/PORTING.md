@@ -265,3 +265,10 @@ Different on purpose:
 | memory of the keeper | 2.1 MB | 0.4 MB |
 
 The comparison (`tests/services/compare.sh session`) has a made-up systemd. It compares the calls, what was given to systemd and to the bus, what programs find that the bus starts, and every file in the settings: for each theme that we have, for random ones, by day and by night, with scripts, languages and old folders. The keeper runs with a made-up compositor, which writes down what it gets and then ends in all kinds of ways.
+
+## Which screens to use
+`crates/screens-window` is the panel that comes with the key for screens (or Meta+P), in place of KScreen's `kscreen_osd_service`. The bus starts it. `displays.rs` knows the screens, plans the change and sends it to the compositor with KDE's own protocol. `tests/shell/displays.sh` compares every choice with KDE's.
+
+Different on purpose:
+- With three screens or more, every choice works. KDE's does nothing then. The others keep their order next to each other.
+- With only one screen, what needs another one is greyed out. That changes when somebody plugs one in while the panel is open.

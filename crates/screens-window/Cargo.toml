@@ -1,0 +1,21 @@
+[package]
+name = "saphirre-screens-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Asks which screens to use"
+
+[dependencies]
+anyhow.workspace = true
+bitflags = "2"
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+zbus.workspace = true
+
+[build-dependencies]
+cxx-qt-build = "0.10"

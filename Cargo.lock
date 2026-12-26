@@ -1811,6 +1811,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-screens-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-search"
 version = "0.1.0"
 dependencies = [

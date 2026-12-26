@@ -26,6 +26,9 @@ on_bus org.kde.Shutdown shutdown
 # Asks before that. The compositor knows it by this name.
 install -Dm755 "$programs/saphirre-logout-window" "$dest/usr/lib/saphirre/ksmserver-logout-greeter"
 on_bus org.kde.LogoutPrompt ksmserver-logout-greeter
+# Asks which screens to use, in place of KScreen's.
+install -Dm755 "$programs/saphirre-screens-window" "$dest/usr/lib/saphirre/kscreen_osd_service"
+on_bus org.kde.kscreen.osdService kscreen_osd_service
 # In place of KDE's splash screen. The compositor knows it by this name, and the settings start it by this name.
 install -Dm755 "$programs/saphirre-splash" "$dest/usr/lib/saphirre/ksplashqml"
 mkdir -p "$dest/usr/lib/systemd/user/plasma-ksplash.service.d" "$dest/usr/local/bin"
