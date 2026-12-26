@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::{env, str};
 
 const UNKNOWN: &str = "application/octet-stream";
+/// What isn't a plain letter in a pattern
+const WILD: [char; 3] = ['*', '?', '['];
 /// Qt looks at so many bytes.
 const LOOK: u64 = 16384;
 
@@ -25,6 +27,11 @@ struct Glob {
     kind: String,
     pattern: String,
     exact_case: bool,
+}
+
+impl Glob {
+    /// Most are a star and an ending.
+    fn ending(&self) -> Option<&[u8]> { self.pattern.strip_prefix('*').filter(|end| !end.contains(WILD)).map(str::as_bytes) }
 }
 
 struct Rule {
@@ -53,6 +60,9 @@ struct Magic {
 #[derive(Default)]
 pub struct Types {
     globs: Vec<Glob>,
+    /// Those with an ending, sorted by it, from its last letter to its first
+    endings: Vec<u32>,
+    others: Vec<u32>,
     magic: Vec<Magic>,
     aliases: HashMap<String, String>,
     parents: HashMap<String, Vec<String>>,
@@ -237,6 +247,9 @@ impl Types {
         }
         // Qt looks at those above the usual weight first, then at simple endings, then at the rest.
         types.globs.sort_by_key(|g| if g.weight > 50 { 0 } else if g.weight == 50 && !g.exact_case && g.pattern.strip_prefix("*.").is_some_and(|e| !e.contains(['.', '*', '?', '['])) { 1 } else { 2 });
+        let ending = |i: &u32| types.globs[*i as usize].ending();
+        (types.endings, types.others) = (0..types.globs.len() as u32).partition(|i| ending(i).is_some());
+        types.endings.sort_by(|a, b| ending(a).into_iter().flatten().rev().cmp(ending(b).into_iter().flatten().rev()));
         types.magic.sort_by_key(|m| -m.priority);
         types
     }
@@ -272,20 +285,50 @@ impl Types {
         false
     }
 
-    fn by_name(&self, name: &str) -> Names<'_> {
-        let (exact, lower): (Vec<char>, Vec<char>) = (name.chars().collect(), name.to_lowercase().chars().collect());
-        let mut names = Names::default();
-        for glob in &self.globs {
-            // Most are a star and an ending.
-            let text = if glob.exact_case { &exact } else { &lower };
-            let fits = match glob.pattern.strip_prefix('*') {
-                Some(end) if !end.contains(['*', '?', '[']) => if glob.exact_case { name.ends_with(end) } else { ends(text, end) },
-                _ => fits(&glob.pattern.chars().collect::<Vec<_>>(), text),
-            };
-            if fits {
-                names.add(glob);
-            }
+    /// Adds the patterns whose ending this name has.
+    fn by_ending(&self, name: &str, all: &mut Vec<u32>) {
+        let glob = |i: &u32| &self.globs[*i as usize];
+        let mut left = &self.endings[..];
+        let mut letters = name.bytes().rev();
+        for count in 0.. {
+            // The short ones come first.
+            let done = left.partition_point(|i| glob(i).ending().is_some_and(|e| e.len() == count));
+            all.extend(&left[..done]);
+            left = &left[done..];
+            let Some(letter) = letters.next().filter(|_| !left.is_empty()) else { return };
+            let next = |i: &u32| glob(i).ending().map(|e| e[e.len() - 1 - count]);
+            left = &left[left.partition_point(|i| next(i) < Some(letter))..];
+            left = &left[..left.partition_point(|i| next(i) == Some(letter))];
         }
+    }
+
+    fn by_name(&self, name: &str) -> Names<'_> {
+        let lower = name.to_lowercase();
+        let mut all = Vec::new();
+        self.by_ending(&lower, &mut all);
+        if lower != name {
+            all.retain(|&i| !self.globs[i as usize].exact_case);
+            let start = all.len();
+            self.by_ending(name, &mut all);
+            let mut at = 0;
+            all.retain(|&i| {
+                at += 1;
+                at <= start || self.globs[i as usize].exact_case
+            });
+        }
+        all.extend(self.others.iter().filter(|&&i| {
+            let glob = &self.globs[i as usize];
+            let text = if glob.exact_case { name } else { &*lower };
+            if !glob.pattern.contains(WILD) {
+                return glob.pattern == text;
+            }
+            let first = glob.pattern.chars().next();
+            (first.is_some_and(|c| WILD.contains(&c)) || first == text.chars().next()) && fits(&glob.pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>())
+        }));
+        // They come in the order in which Qt looks at them.
+        all.sort_unstable();
+        let mut names = Names::default();
+        all.iter().for_each(|&i| names.add(&self.globs[i as usize]));
         names
     }
 
@@ -339,11 +382,6 @@ impl Types {
     }
 }
 
-fn ends(text: &[char], end: &str) -> bool {
-    let mut from_the_end = text.iter().rev();
-    end.chars().rev().all(|c| from_the_end.next() == Some(&c))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +391,7 @@ mod tests {
         let folder = env::temp_dir().join(format!("saphirre-mime-{}-{:?}", std::process::id(), std::thread::current().id()));
         fs::create_dir_all(folder.join("mime")).unwrap();
         let write = |name: &str, text: &[u8]| fs::write(folder.join("mime").join(name), text).unwrap();
-        write("globs2", b"# list\n80:text/x-make:makefile.*\n50:application/gzip:*.gz\n50:application/x-tar-gz:*.tar.gz\n50:text/x-c++src:*.C:cs\n50:text/x-c++src:*.C\n50:text/x-csrc:*.c:cs\n50:text/x-csrc:*.c\n50:text/one:*.x\n50:text/two:*.x\n40:text/low:*.gz\n");
+        write("globs2", b"# list\n80:text/x-make:makefile.*\n50:application/gzip:*.gz\n50:application/x-tar-gz:*.tar.gz\n50:text/x-c++src:*.C:cs\n50:text/x-c++src:*.C\n50:text/x-csrc:*.c:cs\n50:text/x-csrc:*.c\n50:text/one:*.x\n50:text/two:*.x\n40:text/low:*.gz\n50:text/old:*~\n50:text/read:readme\n50:text/page:*.[1-9]\n");
         write("subclasses", b"application/x-tar-gz application/gzip\ntext/two application/special\n");
         write("aliases", b"text/c text/x-csrc\n");
         write("magic", b"MIME-Magic\0\n[60:application/gzip]\n>0=\0\x02\x1f\x8b\n[50:application/special]\n>4=\0\x02AB+3\n1>0=\0\x01X\n1>0=\0\x01Y&\xdf\n[40:application/word]\n>0=\0\x02\x01\x02~2\n");
@@ -369,7 +407,8 @@ mod tests {
         assert_eq!(t.of_name(Path::new("B.GZ")), "application/gzip");
         assert_eq!((&*t.of_name(Path::new("a.C")), &*t.of_name(Path::new("a.c"))), ("text/x-c++src", "text/x-csrc"));
         assert_eq!(t.of_name(Path::new("Makefile.gz")), "text/x-make");
-        assert_eq!(t.of_name(Path::new("nothing")), UNKNOWN);
+        assert_eq!((&*t.of_name(Path::new("a.c~")), &*t.of_name(Path::new("ReadMe")), &*t.of_name(Path::new("ls.1"))), ("text/old", "text/read", "text/page"));
+        assert!(["nothing", "gz", "", "readme.", "z"].iter().all(|n| t.of_name(Path::new(n)) == UNKNOWN));
     }
 
     #[test]
