@@ -9,7 +9,6 @@ mod cache;
 mod passwords;
 mod rules;
 mod uploads;
-mod words;
 
 use anyhow::{Result, bail, ensure};
 use async_io::Timer;

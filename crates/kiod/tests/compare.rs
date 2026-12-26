@@ -5,15 +5,14 @@
 //! everything up.
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::config::Config;
-use saphirre_kde::testing::{Random, World};
+use saphirre_kde::testing::{Random, WINDOWS, World, windows};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator, connection, fdo::DBusProxy};
@@ -25,49 +24,6 @@ const PROGRAMS: [&str; 2] = ["/usr/lib/kf6/kiod6", "/tmp/ours/kiod"];
 const PASSWORDS: [&str; 3] = ["org.kde.kpasswdserver6", "/modules/kpasswdserver", "org.kde.KPasswdServer"];
 const RULES: [&str; 3] = ["org.kde.kssld6", "/modules/kssld", "org.kde.KSSLD"];
 const UPLOADS: [&str; 3] = ["org.kde.kioexecd6", "/modules/kioexecd", "org.kde.KIOExecd"];
-
-fn prepare() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let flags = Command::new("pkg-config").args(["--cflags", "--libs", "Qt6Widgets"]).output().expect("pkg-config");
-        let flags = String::from_utf8_lossy(&flags.stdout).into_owned();
-        let kde = ["-I/usr/include/KF6/KWidgetsAddons", "-lKF6WidgetsAddons"];
-        assert!(Command::new("g++").args(["-O1", "-shared", "-fPIC", "-o", "/tmp/ask.so", "/src/tests/services/ask.cpp"]).args(flags.split_whitespace()).args(kde).status().expect("g++").success());
-        let _ = Command::new("localedef").args(["-i", "de_DE", "-f", "UTF-8", "de_DE.UTF-8"]).output();
-        fs::create_dir_all("/tmp/ours").expect("folder");
-        fs::copy("/work/target/release/saphirre-kiod", PROGRAMS[1]).expect("ours");
-        // In place of our window. Answers are only for the fields that people can change, like those for KDE's.
-        let script = r#"#!/usr/bin/python3 -I
-import json, os, select, sys
-home = os.environ["HOME"]
-line = b""
-while not line.endswith(b"\n"):
-    line += os.read(0, 1) or sys.exit()
-with open(home + "/asked", "ab") as f:
-    f.write(line)
-fields = json.loads(line)["fields"]
-mine = f"{home}/say"
-while True:
-    # The service closes the window.
-    if select.select([0], [], [], 0.01)[0] and not os.read(0, 100):
-        open(home + "/closed", "a").write("x")
-        sys.exit()
-    try:
-        os.rename(mine, f"{home}/said-{os.getpid()}")
-        break
-    except FileNotFoundError:
-        pass
-with open(f"{home}/said-{os.getpid()}") as f:
-    says = json.load(f)
-if says:
-    texts = says.get("texts", [])
-    says["texts"] = [f["text"] if f["fixed"] or not texts else texts.pop(0) for f in fields]
-    os.write(0, json.dumps(says).encode() + b"\n")
-"#;
-        fs::write("/tmp/ours/ask-window", script).expect("script");
-        fs::set_permissions("/tmp/ours/ask-window", fs::Permissions::from_mode(0o755)).expect("script");
-    });
-}
 
 #[derive(Default)]
 struct Safe {
@@ -235,11 +191,11 @@ struct Side {
 
 impl Side {
     fn new(program: &str) -> Result<Self> {
-        prepare();
+        windows("kiod")?;
         let mut world = World::new("")?;
         world.variables = [("QT_QPA_PLATFORM", "offscreen"), ("XDG_DATA_DIRS", "/usr/share"), ("LANG", "de_DE.UTF-8"), ("TZ", "Europe/Berlin")].map(|(k, v)| (k.into(), v.into())).into();
         if program == PROGRAMS[0] {
-            world.variables.push(("LD_PRELOAD".into(), "/tmp/ask.so".into()));
+            world.variables.push(("LD_PRELOAD".into(), WINDOWS.into()));
         }
         let wallet = Wallet::default();
         let safe = connection::Builder::address(&*world.session.address)?.name("org.kde.kwalletd6")?.name("org.freedesktop.secrets")?

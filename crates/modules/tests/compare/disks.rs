@@ -7,15 +7,13 @@ use super::{DBusProxy, Log, PROGRAMS, begin_with, listen, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::config::{Config, INSIDE};
 use saphirre_kde::testing::pretend::{Objects, Pretend, Properties, properties};
-use saphirre_kde::testing::{Random, World};
+use saphirre_kde::testing::{Random, World, windows};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator, connection};
@@ -29,47 +27,6 @@ const ROOT: &str = "/org/freedesktop/UDisks2";
 const FILE: &str = "kded_device_automounterrc";
 pub const OURS: &str = "/tmp/ours/modules";
 const COUNT: usize = 12;
-
-pub fn prepare() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let flags = Command::new("pkg-config").args(["--cflags", "--libs", "Qt6Widgets"]).output().expect("pkg-config");
-        let flags = String::from_utf8_lossy(&flags.stdout).into_owned();
-        let kde = ["-I/usr/include/KF6/KWidgetsAddons", "-lKF6WidgetsAddons"];
-        assert!(Command::new("g++").args(["-O1", "-shared", "-fPIC", "-o", "/tmp/ask.so", "/src/tests/services/ask.cpp"]).args(flags.split_whitespace()).args(kde).status().expect("g++").success());
-        fs::create_dir_all("/tmp/ours").expect("folder");
-        fs::copy(PROGRAMS[1], "/tmp/ours/modules").expect("ours");
-        let script = r#"#!/usr/bin/python3 -I
-import json, os, re, select, sys
-home = os.environ["HOME"]
-line = b""
-while not line.endswith(b"\n"):
-    line += os.read(0, 1) or sys.exit()
-with open(home + "/asked", "ab") as f:
-    f.write(line)
-fields = json.loads(line)["fields"]
-while True:
-    # The service closes the window.
-    if select.select([0], [], [], 0.01)[0] and not os.read(0, 100):
-        sys.exit()
-    try:
-        os.rename(home + "/say", home + "/said")
-    except FileNotFoundError:
-        continue
-    break
-with open(home + "/said") as f:
-    says = json.load(f)
-texts = says.get("texts", [])
-if len(texts) > len(fields):
-    texts = says["texts"] = texts[:len(fields)]
-fits = all(re.fullmatch(f["pattern"] or "(?s:.*)", t) and (not f["again"] or t == texts[i - 1]) for i, (f, t) in enumerate(zip(fields, texts)))
-if says and fits:
-    os.write(0, json.dumps(says).encode() + b"\n")
-"#;
-        fs::write("/tmp/ours/ask-window", script).expect("script");
-        fs::set_permissions("/tmp/ours/ask-window", fs::Permissions::from_mode(0o755)).expect("script");
-    });
-}
 
 /// The lines in a file that weren't there the last time. Nobody loses any that come just now.
 pub fn fresh(world: &World, file: &str, seen: &mut usize) -> Vec<String> {
@@ -89,6 +46,10 @@ pub fn asked(world: &World, seen: &mut usize) -> Result<Vec<Json>> {
         question.retain(|k, v| !["yes", "no", "without"].contains(&&**k) || v != "");
         for field in all["fields"].as_array_mut().context("no fields")? {
             let field = field.as_object_mut().context("no field")?;
+            // KDE's says it in another way when two aren't the same.
+            if field.get("again").is_some_and(|a| *a == true) {
+                field.remove("hint");
+            }
             field.retain(|k, v| !["pattern", "again"].contains(&&**k) && (k != "hint" || v != "") && (k != "choices" || *v != json!([])));
         }
         Ok(all)
@@ -302,7 +263,7 @@ type State = (Vec<String>, Vec<Vec<String>>, BTreeMap<String, String>);
 
 impl Side {
     fn new(program: &str, settings: &str, objects: Objects) -> Result<Self> {
-        prepare();
+        windows("modules")?;
         let is_theirs = program == PROGRAMS[0];
         let mut world = world_with(program, &ONLY)?;
         world.variables.push(("LD_PRELOAD".into(), if is_theirs { "/tmp/clock.so:/tmp/ask.so" } else { "/tmp/clock.so" }.into()));

@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use std::thread;
@@ -40,6 +41,63 @@ impl Drop for Bus {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
     }
+}
+
+/// What KDE's programs need so that nobody has to look at their windows (`LD_PRELOAD`)
+pub const WINDOWS: &str = "/tmp/ask.so";
+/// Programs of ours look for the one that shows windows next to themselves.
+pub const OURS: &str = "/tmp/ours";
+
+/// In place of our window. Answers are only for the fields that people can change, like those for KDE's.
+const WINDOW: &str = r#"#!/usr/bin/python3 -I
+import json, os, re, select, sys
+home = os.environ["HOME"]
+line = b""
+while not line.endswith(b"\n"):
+    line += os.read(0, 1) or sys.exit()
+with open(home + "/asked", "ab") as f:
+    f.write(line)
+fields = json.loads(line)["fields"]
+mine = f"{home}/say"
+while True:
+    # The service closes the window.
+    if select.select([0], [], [], 0.01)[0] and not os.read(0, 100):
+        open(home + "/closed", "a").write("x")
+        sys.exit()
+    try:
+        os.rename(mine, f"{home}/said-{os.getpid()}")
+        break
+    except FileNotFoundError:
+        pass
+with open(f"{home}/said-{os.getpid()}") as f:
+    says = json.load(f)
+if says:
+    texts = says.get("texts", [])
+    says["texts"] = texts = [f["text"] if f["fixed"] or not texts else texts.pop(0) for f in fields]
+    if all(re.fullmatch(f["pattern"] or "(?s:.*)", t) and (not f["again"] or t == texts[i - 1]) for i, (f, t) in enumerate(zip(fields, texts))):
+        os.write(0, json.dumps(says).encode() + b"\n")
+"#;
+
+/// Both kinds of windows write their questions into `home/asked`, and take the answer from `home/say`. This program of
+/// ours comes to a place where it finds the window.
+pub fn windows(program: &str) -> Result<()> {
+    static ONCE: OnceLock<bool> = OnceLock::new();
+    let is_done = *ONCE.get_or_init(|| {
+        let flags = Command::new("pkg-config").args(["--cflags", "--libs", "Qt6Widgets"]).output().expect("pkg-config");
+        let flags = String::from_utf8_lossy(&flags.stdout).into_owned();
+        let kde = ["-I/usr/include/KF6/KWidgetsAddons", "-lKF6WidgetsAddons"];
+        let built = Command::new("g++").args(["-O1", "-shared", "-fPIC", "-o", WINDOWS, "/src/tests/services/ask.cpp"]).args(flags.split_whitespace()).args(kde).status();
+        // The texts of both are German.
+        let _ = Command::new("localedef").args(["-i", "de_DE", "-f", "UTF-8", "de_DE.UTF-8"]).output();
+        fs::create_dir_all(OURS).expect("folder");
+        fs::write(format!("{OURS}/script"), WINDOW).expect("script");
+        // Not by ourselves: what another thread starts meanwhile would hold them open, and they'd be busy.
+        let copy = |from: &str, to: &str| Command::new("install").args([from, &format!("{OURS}/{to}")]).status().is_ok_and(|s| s.success());
+        let is_copied = copy(&format!("{OURS}/script"), "ask-window") && copy(&format!("/work/target/release/saphirre-{program}"), program);
+        built.is_ok_and(|b| b.success()) && is_copied
+    });
+    ensure!(is_done, "no windows");
+    Ok(())
 }
 
 pub struct World {

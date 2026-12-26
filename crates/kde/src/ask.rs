@@ -30,7 +30,7 @@ pub struct Field {
     pub fixed: bool,
     /// What people can pick here, and what belongs in the last field then
     pub choices: Vec<(String, String)>,
-    /// Shown when the mouse is there
+    /// Shown when the mouse is there. With `again`, it's below the field as long as it isn't the same.
     pub hint: String,
 }
 

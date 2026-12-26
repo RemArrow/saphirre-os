@@ -14,6 +14,7 @@ pub mod keys;
 pub mod menu;
 pub mod mime;
 pub mod notify;
+pub mod plain;
 pub mod plural;
 pub mod progress;
 pub mod qt;

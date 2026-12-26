@@ -3,13 +3,13 @@
 
 //! Bluetooth without any: adapters, devices, their questions, files and the user are made up. The switch for the radio is
 //! a pipe, in which each program hears what it says itself.
-use super::disks::{OURS, asked, prepare, say};
+use super::disks::{OURS, asked, say};
 use super::questions::{MESSAGES, Panel, answer};
 use super::{Log, PROGRAMS, begin_with, settled, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::config::Config;
 use saphirre_kde::testing::pretend::{Objects, Pretend, Properties, properties};
-use saphirre_kde::testing::{Random, World};
+use saphirre_kde::testing::{Random, World, windows};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
@@ -179,7 +179,7 @@ const EMPTY: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xbel>
 
 fn side(program: &str, start: &Objects, settings: &str, off: bool) -> Result<Side> {
     static ONCE: Once = Once::new();
-    prepare();
+    windows("modules")?;
     ONCE.call_once(|| {
         fs::write("/tmp/radio", "#!/bin/sh\nmount --bind \"$HOME/radio\" /dev/rfkill && exec \"$@\"\n").expect("script");
         fs::set_permissions("/tmp/radio", fs::Permissions::from_mode(0o755)).expect("script");

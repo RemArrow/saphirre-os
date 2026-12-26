@@ -8,7 +8,7 @@
 //! doesn't work or there is none, they have the user asked for it (`query`).
 use crate::address::with_user;
 use crate::cache::{Cache, Login};
-use crate::words::plain;
+use saphirre_kde::plain::plain;
 use anyhow::{Result, anyhow, ensure};
 use async_io::Timer;
 use event_listener::Event;

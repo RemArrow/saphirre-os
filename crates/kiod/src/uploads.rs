@@ -4,7 +4,7 @@
 
 //! Files from the network that are open in a program that only knows local ones. KDE's `kioexec` has made a copy. When the
 //! program saves that, it goes back to where it came from, if the user wants that.
-use crate::words::plain;
+use saphirre_kde::plain::plain;
 use anyhow::{Result, ensure};
 use async_io::Timer;
 use futures_lite::future;

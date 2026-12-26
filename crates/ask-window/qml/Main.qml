@@ -25,6 +25,12 @@ Kirigami.AbstractApplicationWindow {
         return next < 0 ? null : fields.itemAt(next)
     }
 
+    // What is in it goes when somebody types.
+    function goTo(field: Item) {
+        field.forceActiveFocus(Qt.TabFocusReason)
+        field.selectAll()
+    }
+
     function accept() {
         if (fits) {
             Talk.reply(JSON.stringify(texts), keep.visible && keep.checked, without.checked)
@@ -134,6 +140,27 @@ Kirigami.AbstractApplicationWindow {
                     }
 
                     Repeater {
+                        model: root.ask.fields.map((f, i) => ({f, i})).filter(({f}) => f.again && f.hint)
+
+                        // It has its place from the start, so that nothing moves.
+                        QQC2.Label {
+                            required property var modelData
+                            readonly property string wanted: root.texts[modelData.i - 1] ?? ""
+                            readonly property bool differs: !wanted.startsWith(root.texts[modelData.i] ?? "")
+
+                            Layout.row: root.ask.fields.length
+                            Layout.column: 1
+                            Layout.fillWidth: true
+                            text: modelData.f.hint
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Kirigami.Theme.negativeTextColor
+                            opacity: differs ? 1 : 0
+                            Accessible.ignored: !differs
+                        }
+                    }
+
+                    Repeater {
                         id: fields
 
                         model: root.ask.fields
@@ -162,7 +189,7 @@ Kirigami.AbstractApplicationWindow {
                                 rightActions = modelData.choices.length > 0 ? [pick] : []
                             }
                             QQC2.ToolTip.text: modelData.hint
-                            QQC2.ToolTip.visible: modelData.hint.length > 0 && hovered
+                            QQC2.ToolTip.visible: modelData.hint.length > 0 && !modelData.again && hovered
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             validator: RegularExpressionValidator {
                                 regularExpression: new RegExp(modelData.pattern || "[\\s\\S]*")
@@ -171,12 +198,14 @@ Kirigami.AbstractApplicationWindow {
                                 root.current = this
                             }
                             // On to the next one, if something is missing
-                            onAccepted: root.fits ? root.accept() : (root.after(index) ?? root.after(-1)).forceActiveFocus(Qt.TabFocusReason)
+                            onAccepted: root.fits ? root.accept() : root.goTo(root.after(index) ?? root.after(-1))
                             // Not to the button that shows the password. Shift and Tab goes there.
                             Keys.onTabPressed: event => {
                                 const next = root.after(index);
                                 event.accepted = next !== null;
-                                next?.forceActiveFocus(Qt.TabFocusReason);
+                                if (next) {
+                                    root.goTo(next);
+                                }
                             }
 
                             QQC2.Menu {

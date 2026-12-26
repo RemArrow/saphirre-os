@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Networks without any: NetworkManager, SIM cards, the wallet and the user are made up. The clock goes faster.
-use super::disks::{Collections, OURS, Wallet, asked, fresh, prepare, say};
+use super::disks::{Collections, OURS, Wallet, asked, fresh, say};
 use super::questions::MESSAGES;
 use super::{DBusProxy, Log, PROGRAMS, begin_with, settled, world_with};
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::testing::pretend::{Objects, Pretend, Properties, properties};
-use saphirre_kde::testing::{Random, World};
+use saphirre_kde::testing::{Random, World, windows};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -231,7 +231,7 @@ fn pretend(world: &World, service: &str, root: &str, objects: Objects, log: &Log
 impl Side {
     /// `more` are numbers of connections that have passwords.
     fn new(program: &str, config: &str, internet: u32, speed: u64, more: &[usize]) -> Result<Self> {
-        prepare();
+        windows("modules")?;
         let mut world = world_with(program, &ONLY)?;
         let library = if program == PROGRAMS[0] { "/tmp/clock.so:/tmp/ask.so" } else { "/tmp/clock.so" };
         world.variables.extend([("LD_PRELOAD", library.to_owned()), ("SPEED", speed.to_string()), ("SSH_AUTH_SOCK", "/run/ssh".into()), ("KDE_SESSION_VERSION", "6".into())].map(|(k, v)| (k.into(), v)));

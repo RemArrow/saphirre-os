@@ -43,7 +43,8 @@ fn question(name: &str, lock: u32, error: &str) -> Ask {
     let field = |label: String, pattern: &str| Field { label, pattern: pattern.into(), ..Field::default() };
     let mut fields = vec![field(fill(&say("%1 code:"), &[&what]), if lock == PUK { PUKS } else { PINS })];
     if lock == PUK {
-        fields.extend([field(say("New PIN code:"), PINS), Field { again: true, ..field(say("Re-enter new PIN code:"), "") }]);
+        let hint = say("The two PIN codes do not match");
+        fields.extend([field(say("New PIN code:"), PINS), Field { again: true, hint, ..field(say("Re-enter new PIN code:"), "") }]);
     }
     let text = fill(&say("The mobile broadband device '%1' requires a %2 code before it can be used."), &[name, &what]);
     let error = if error.is_empty() { String::new() } else { format!("{}\n\n", fill(&texts.get("Text in GSM PIN/PUK unlock error dialog", "Error unlocking modem: %1"), &[error])) };
