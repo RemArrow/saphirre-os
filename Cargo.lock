@@ -1992,6 +1992,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "saphirre-kde",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-wallet"
 version = "0.1.0"
 dependencies = [

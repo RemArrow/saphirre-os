@@ -36,7 +36,8 @@ fn files_add_up() {
     f.write("user/testrc", "[A]\nfixed=user\ngone[$d]\nown=1\n[Locked]\nkey=user\n");
     let c = f.open(true);
     let text = |key| c.get("A", key, String::from("-"));
-    assert_eq!(["from", "both", "fixed", "gone", "own", "global", "mine"].map(text), ["vendor", "system", "vendor", "-", "1", "system", "yes"]);
+    // What the user has chosen for all programs wins against the system's settings of a single one.
+    assert_eq!(["from", "both", "fixed", "gone", "own", "global", "mine"].map(text), ["vendor", "mine", "vendor", "-", "1", "system", "yes"]);
     assert_eq!(c.get("Locked", "key", String::new()), "vendor");
     assert!(c.get("A", "mine", false) && f.open(false).text("A", "mine").is_none());
 }
@@ -150,11 +151,13 @@ fn one_at_a_time() {
     drop(mine);
     assert!(!lock.exists());
     // Left by a program that isn't there any more, by one from before a restart, and by nobody knows whom.
-    let [machine, boot] = this_start();
+    let ([machine, boot], me) = (this_start(), program_name(&env::current_exe().unwrap()));
     for (text, old, free) in [
         (format!("4194999\nkate\nhere\n{machine}\n{boot}\n"), false, true),
         (format!("{}\nkate\nhere\n{machine}\nother\n", std::process::id()), false, true),
-        (format!("{}\nkate\nhere\n{machine}\n{boot}\n", std::process::id()), false, false),
+        (format!("{}\n{me}\nhere\n{machine}\n{boot}\n", std::process::id()), false, false),
+        // Another program has got its number.
+        (format!("{}\nkate\nhere\n{machine}\n{boot}\n", std::process::id()), false, true),
         (format!("4194999\nkate\nthere\nother\n{boot}\n"), false, false),
         (String::new(), false, false),
         (String::new(), true, true),
@@ -192,8 +195,44 @@ fn text_survives() {
             assert_eq!(String::from_utf8(unescape(&out)).unwrap(), text);
         }
     }
-    assert_eq!(unescape(b"\\x41\\xzz\\,\\q"), b"\\x41\\xzz\\,\\q", "one mistake, and it stays as it is");
-    assert_eq!(unescape(b"\\x41\\,"), b"A\\,");
+    assert_eq!([b"a\\tb\\qz" as &[u8], b"\\x41\\,", b"\\xg1z", b"end\\"].map(unescape), [b"a\tb\\\\qz" as &[u8], b"A\\,", b"xz", b"end"]);
+}
+
+#[test]
+fn halves_of_letters() {
+    let shown = |text: &[u8], kind| {
+        let mut out = Vec::new();
+        escape(text, kind, &mut out);
+        out
+    };
+    assert_eq!(shown(b"\xe4x\xffGr\xc3\xbcn\xe2\x82", Kind::Value), b"\\xe4x\\xffGr\xc3\xbcn\\xe2\\x82");
+    assert_eq!(shown(b"\xe4x\xff", Kind::Key), b"\\xe4x\xff");
+}
+
+#[test]
+fn places() {
+    for (name, expected) in [("de_AT.UTF-8", "de_AT"), ("de", "de_DE"), ("sr_RS@latin", "sr_RS"), ("no", "nb_NO"), ("zh-tw", "zh_TW"), ("de_US", "de_DE"), ("C.UTF-8", "C"), ("english", "C"), ("", "C")] {
+        assert_eq!(place(name), expected);
+    }
+}
+
+#[test]
+fn general_names() {
+    for (short, long, expected) in [("de", "de_AT.UTF-8", true), ("de_AT", "de_AT", true), ("no", "nb_NO", true), ("de_YY", "de_AT", true), ("de_DE", "de_AT", false), ("de_US", "de", false), ("fr", "de_AT", false)] {
+        assert_eq!(is_said_by(short, long), expected, "{short} {long}");
+    }
+}
+
+#[test]
+fn odd_lines() {
+    let mut map = Map::default();
+    map.parse(b"[A\n[]\nx=1\n[A][$i][B]\ny=\n[$i][$i]\nz=1\n[A]\nx[$di]\nw[$id]\nv[de][$d]\n[unclosed=1\nu]=1\nt[=1\ns[$ie]\nr[a][b]=1\n=1\nq", false);
+    let names: Vec<_> = map.groups.iter().map(|(g, all)| (g.replace(INSIDE, "/"), all.entries.iter().map(|(n, e)| (str::from_utf8(&n.key).unwrap(), e.value.is_some(), e.immutable)).collect::<Vec<_>>())).collect();
+    let a = vec![("u]", true, false), ("v[de]", false, false), ("w", false, true), ("x", false, false)];
+    assert_eq!(names, [("".into(), vec![("x", true, false)]), ("$i".into(), vec![("z", true, true)]), ("A".into(), a), ("A/$i/B".into(), vec![("y", true, false)])]);
+    assert!(!map.immutable);
+    map.parse(b"[$i]\nx=2", false);
+    assert!(map.immutable && !map.groups["A"].immutable);
 }
 
 #[test]

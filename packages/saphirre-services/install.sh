@@ -49,6 +49,11 @@ mkdir -p "$dest/usr/lib/systemd/user/plasma-krunner.service.d"
 printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/krunner --daemon\n' > "$dest/usr/lib/systemd/user/plasma-krunner.service.d/saphirre.conf"
 printf '[D-BUS Service]\nName=org.kde.krunner\nExec=/usr/lib/saphirre/krunner --daemon\nSystemdService=plasma-krunner.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.krunner.service"
 ln -sf /usr/lib/saphirre/krunner "$dest/usr/local/bin/krunner"
+# KDE's small tools. It is one program, which looks at the name it is called by.
+install -Dm755 "$programs/saphirre-tools" "$dest/usr/lib/saphirre/tools"
+for name in kquitapp6 kreadconfig6 kwriteconfig6 plasma-apply-{colorscheme,cursortheme,desktoptheme,wallpaperimage} plasma_waitforname; do
+  ln -sf /usr/lib/saphirre/tools "$dest/usr/local/bin/$name"
+done
 # In place of kiod6. KDE's module for phones needs a library in C, so it stays.
 install -Dm755 "$programs/saphirre-kiod" "$dest/usr/lib/saphirre/kiod"
 for name in org.kde.{kpasswdserver6,kssld6,kioexecd6}; do on_bus "$name" kiod; done

@@ -6,6 +6,7 @@
 
 //! KDE's settings files. The system's files give the defaults, the user's file overrides them, `[$i]` forbids that.
 //! Saving reads the user's file again and changes only what was set here, so nobody's changes get lost.
+use crate::qt;
 use crate::text::languages;
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
@@ -24,6 +25,12 @@ pub const INSIDE: char = '\x1d';
 const NO_GROUP: &str = "<default>";
 /// What all programs share. The system has two files for that, the second wins.
 const SHARED: [&str; 2] = ["system.kdeglobals", "kdeglobals"];
+/// Only knows what has been read and written with it.
+const VERSION: &str = "$Version";
+/// The languages that Qt knows, each with its countries, the most usual one first
+const PLACES: &str = include_str!("config/places");
+/// Old names of languages
+const OLD: [(&str, &str); 7] = [("in", "id"), ("iw", "he"), ("ji", "yi"), ("mo", "ro"), ("no", "nb"), ("sh", "sr"), ("tl", "fil")];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Entry {
@@ -31,6 +38,8 @@ struct Entry {
     value: Option<Vec<u8>>,
     immutable: bool,
     expand: bool,
+    /// For one country, not for everybody with that language
+    country: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -39,21 +48,39 @@ struct Group {
     entries: BTreeMap<Name, Entry>,
 }
 
-/// Translations have the same key, and a language.
+/// In this order in a file, if the key is the same
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Language {
+    /// The user's
+    Own,
+    /// It is a part of the key then, as in `Name[fr]`.
+    Other,
+    #[default]
+    None,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Name {
     key: Vec<u8>,
-    language: Vec<u8>,
+    language: Language,
+}
+
+impl Name {
+    fn own(key: &str) -> Self { Self { key: key.into(), language: Language::Own } }
 }
 
 impl From<&str> for Name {
-    fn from(key: &str) -> Self { Self { key: key.into(), language: Vec::new() } }
+    fn from(key: &str) -> Self { Self { key: key.into(), language: Language::None } }
 }
 
 #[derive(Clone, Debug, Default)]
 struct Map {
     immutable: bool,
     groups: BTreeMap<String, Group>,
+    /// Whether it is what counts without the user's changes, and also knows what the system takes away
+    usual: bool,
+    /// What the system takes away for good without having had it. Its own files can't bring it back, but the user can.
+    gone: BTreeSet<(String, Name)>,
 }
 
 /// Text that a program can write into a settings file and read back.
@@ -125,6 +152,7 @@ impl Value for Vec<String> {
 pub struct Config {
     name: String,
     file: PathBuf,
+    user: PathBuf,
     system: Vec<PathBuf>,
     globals: bool,
     defaults: Map,
@@ -143,8 +171,55 @@ pub fn user_folder() -> PathBuf { folder("XDG_CONFIG_HOME", ".config") }
 
 /// Where the system keeps what holds for everyone, first the most important.
 pub fn system_folders() -> Vec<PathBuf> {
-    let list = env::var_os("XDG_CONFIG_DIRS").filter(|l| !l.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
-    env::split_paths(&list).filter(|p| p.is_absolute()).collect()
+    let list = env::var_os("XDG_CONFIG_DIRS").unwrap_or_default();
+    let all: Vec<_> = env::split_paths(&list).filter(|p| p.is_absolute()).collect();
+    if all.is_empty() { vec!["/etc/xdg".into()] } else { all }
+}
+
+/// The language and the country of the settings, as in `Name[de_DE]`. Not always those from the variables: Qt takes the
+/// usual country if it doesn't know this one, and calls everything unknown "C".
+pub fn place(name: &str) -> String {
+    let (language, others) = parts(name);
+    let Some(countries) = PLACES.lines().find_map(|l| l.strip_prefix(&*language)?.strip_prefix(' ')) else { return "C".into() };
+    let wanted = others.iter().find(|p| countries.split(' ').any(|c| c == **p));
+    format!("{language}_{}", wanted.map(|w| &**w).or(countries.split(' ').next()).unwrap_or_default())
+}
+
+/// The language by its present name, and everything else, like the country
+fn parts(name: &str) -> (String, Vec<String>) {
+    let mut parts = name.split(['.', '@']).next().unwrap_or_default().split(['_', '-']);
+    let language = parts.next().unwrap_or_default().to_lowercase();
+    let language = OLD.iter().find(|(old, _)| *old == language).map_or(language, |(_, new)| (*new).into());
+    (language, parts.map(str::to_uppercase).collect())
+}
+
+/// Whether the second name says all that the first one does, like `de_AT` and `de`
+fn is_said_by(short: &str, long: &str) -> bool {
+    let ((language, wanted), (other, there)) = (parts(short), parts(long));
+    let is_country = |p: &&String| PLACES.lines().any(|l| l.split(' ').skip(1).any(|c| c == **p));
+    language == other && wanted.iter().filter(is_country).all(|p| there.contains(p))
+}
+
+/// The user's language and country, as in `Name[de_DE]`, or "C" for none
+pub fn own_place() -> &'static str {
+    static PLACE: LazyLock<String> = LazyLock::new(|| {
+        let set = |name| env::var(name).ok().filter(|v| !v.is_empty());
+        match ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(set) {
+            // With `LANGUAGE=de`, somebody in Austria stays there.
+            Some(first) if !["C", "POSIX"].contains(&&*first) => {
+                let list = set("LANGUAGE").unwrap_or_default();
+                place(list.split(':').next().filter(|l| !l.is_empty() && !is_said_by(l, &first)).unwrap_or(&first))
+            }
+            _ => "C".into(),
+        }
+    });
+    &PLACE
+}
+
+/// Whether what is for this language is for the user. "C" means American English there.
+fn is_own(language: &[u8]) -> bool {
+    let own = own_place();
+    language == own.as_bytes() || own.split('_').next().is_some_and(|l| l.as_bytes() == language) || own == "en_US" && language.starts_with(b"C")
 }
 
 impl Config {
@@ -156,13 +231,14 @@ impl Config {
     /// What a program wants to remember and nobody sets.
     pub fn state(name: &str) -> Self { Self::at(name, folder("XDG_STATE_HOME", ".local/state"), Vec::new(), false) }
 
-    /// Folders that somebody else chose. The first of the system's wins.
+    /// Folders that somebody else chose. The first of the system's wins. With a whole path as its name, only this file counts.
     pub fn at(name: &str, user: PathBuf, system: Vec<PathBuf>, globals: bool) -> Self {
         let mut config = Self {
             name: name.into(),
             file: user.join(name),
+            user,
             system,
-            globals: globals && name != SHARED[1],
+            globals,
             defaults: Map::default(),
             global: Map::default(),
             now: Map::default(),
@@ -176,7 +252,7 @@ impl Config {
     /// What these files say together. The last one wins.
     pub fn of(files: &[PathBuf]) -> Self {
         let mut config = Self::at("", PathBuf::new(), Vec::new(), false);
-        files.iter().for_each(|f| config.now.read(f));
+        files.iter().for_each(|f| config.now.read(f, false));
         config
     }
 
@@ -184,33 +260,48 @@ impl Config {
     pub fn reload(&mut self) {
         self.changes.clear();
         self.reverted.clear();
-        self.defaults = Map::default();
-        let mut map = Map::default();
-        if self.globals {
-            for name in SHARED {
-                self.system.iter().rev().for_each(|d| map.read(&d.join(name)));
-            }
-            self.defaults = map.clone();
-            map.read(&self.file.with_file_name(SHARED[1]));
-            self.global = map.clone();
-            (map.immutable, self.defaults.immutable) = (false, false);
+        self.global = Map::default();
+        let mut maps = [Map::default(), Map { usual: true, ..Map::default() }];
+        let read = |maps: &mut [Map; 2], file: PathBuf| maps.iter_mut().for_each(|m| m.read(&file, true));
+        let system = |maps: &mut [Map; 2], name: &str| self.system.iter().rev().for_each(|d| read(maps, d.join(name)));
+        let unlock = |maps: &mut [Map; 2]| maps.each_mut().map(|m| std::mem::take(&mut m.immutable))[0];
+
+        let is_whole = Path::new(&self.name).is_absolute();
+        let file = if is_whole { fs::canonicalize(&self.file).ok() } else { None };
+        let is_shared = file.as_ref().unwrap_or(&self.file).as_os_str() == self.user.join(SHARED[1]).as_os_str();
+        if is_shared || self.globals {
+            SHARED.iter().for_each(|name| system(&mut maps, name));
         }
-        let names = if self.name == SHARED[1] { SHARED.to_vec() } else { vec![&*self.name] };
-        for name in names {
-            for file in self.system.iter().rev().map(|d| d.join(name)) {
-                self.defaults.read(&file);
-                map.read(&file);
+        // Who locks what all programs share doesn't lock the settings of each one.
+        let are_globals_locked = !is_shared && unlock(&mut maps);
+        if !is_shared && !is_whole {
+            system(&mut maps, &self.name);
+        }
+        let mut is_locked = unlock(&mut maps);
+        if (is_shared && !is_locked) || (self.globals && !is_shared && !are_globals_locked) {
+            read(&mut maps, self.user.join(SHARED[0]));
+            if is_shared {
+                is_locked = unlock(&mut maps);
+            } else {
+                let theirs = self.user.join(SHARED[1]);
+                self.global.read(&theirs, false);
+                maps[0].read(&theirs, false);
+                unlock(&mut maps);
             }
         }
-        map.read(&self.file);
-        self.now = map;
+        [self.now, self.defaults] = maps;
+        self.now.immutable = is_locked;
+        self.now.read(&self.file, false);
     }
 
     pub fn text(&self, group: &str, key: &str) -> Option<String> { self.now.text(group, &key.into()) }
 
     /// For people to read: in their language, if the file has it.
     pub fn translated(&self, group: &str, key: &str) -> Option<String> {
-        let one = |language: String| self.now.text(group, &Name { key: key.into(), language: language.into() });
+        let one = |language: String| {
+            let other = || Name { key: format!("{key}[{language}]").into(), language: Language::Other };
+            self.now.text(group, &if is_own(language.as_bytes()) { Name::own(key) } else { other() })
+        };
         languages().into_iter().find_map(one).or_else(|| self.text(group, key))
     }
 
@@ -225,7 +316,7 @@ impl Config {
     /// All keys of a group that have a value, without translations.
     pub fn keys(&self, group: &str) -> Vec<String> {
         let entries = self.now.groups.get(group).into_iter().flat_map(|g| &g.entries);
-        entries.filter(|(n, e)| n.language.is_empty() && e.value.is_some()).map(|(n, _)| String::from_utf8_lossy(&n.key).into_owned()).collect()
+        entries.filter(|(n, e)| n.language == Language::None && e.value.is_some()).map(|(n, _)| String::from_utf8_lossy(&n.key).into_owned()).collect()
     }
 
     /// The value, or `other` if there is none or it makes no sense.
@@ -239,6 +330,9 @@ impl Config {
         let paths: Vec<_> = paths.iter().map(|p| below_home(p, &home)).collect();
         self.change(group, key, Some(paths.text()), true);
     }
+
+    /// As it is in the file, maybe with variables like `$HOME`.
+    pub fn set_raw(&mut self, group: &str, key: &str, value: String, has_variables: bool) { self.change(group, key, Some(value), has_variables); }
 
     /// Like `set`, but writes nothing where the program would come to the same value anyway.
     pub fn set_unless<T: Value + PartialEq + Clone>(&mut self, group: &str, key: &str, value: &T, built_in: T) {
@@ -267,24 +361,78 @@ impl Config {
     pub fn delete(&mut self, group: &str, key: &str) { self.change(group, key, None, false); }
 
     fn change(&mut self, group: &str, key: &str, value: Option<String>, expand: bool) {
-        let value = value.map(String::into_bytes);
-        let (key, map) = (Name::from(key), &mut self.now);
-        let entry = map.groups.get(group).and_then(|g| g.entries.get(&key));
-        // Who locks a group also means those that somebody adds inside. Existing ones have a lock of their own.
-        let outer = group.match_indices(INSIDE).map(|(at, _)| &group[..at]).filter_map(|g| map.groups.get(g));
-        let exists = |g: &Group| g.entries.iter().any(|(n, e)| n.language.is_empty() && e.value.is_some());
-        let locked = match map.groups.get(group) {
-            Some(g) if g.immutable || exists(g) => g.immutable,
-            _ => outer.rev().find(|g| exists(g)).is_some_and(|g| g.immutable),
-        };
-        let fixed = map.immutable || locked || entry.is_some_and(|e| e.immutable);
-        if fixed || entry.is_none_or(|e| e.value == value && e.expand == expand) && (entry.is_some() || value.is_none()) {
+        if key.is_empty() || self.is_fixed(group, key) {
+            return;
+        }
+        let (name, value) = (Name::from(key), value.map(String::into_bytes));
+        let place = self.now.groups.get(group);
+        let old = place.and_then(|g| g.entries.get(&name));
+        let is_same = old.map_or(value.is_none(), |e| e.value == value && e.expand == expand);
+        // Without anything in it, a locked group only doesn't say no aloud.
+        if is_same || old.is_none() && place.is_some_and(|g| g.immutable) {
             return;
         }
         let entry = Entry { value, expand, ..Entry::default() };
-        map.groups.entry(group.into()).or_default().entries.insert(key.clone(), entry.clone());
-        self.reverted.remove(&(group.into(), key.clone()));
-        self.changes.insert((group.into(), key), entry);
+        self.now.put(group, name.clone(), entry.clone(), false);
+        self.reverted.remove(&(group.into(), name.clone()));
+        self.changes.insert((group.into(), name), entry);
+    }
+
+    /// Whether nobody may change this key, or add it
+    pub fn is_fixed(&self, group: &str, key: &str) -> bool {
+        let (all, mut is_locked) = (&self.now, self.now.immutable);
+        let marked = |group: &str| all.groups.get(group).is_some_and(|g| g.immutable);
+        // Who locks a group also means those that somebody adds inside. Existing ones have a lock of their own.
+        for end in group.match_indices(INSIDE).map(|(at, _)| at).chain([group.len()]) {
+            if all.is_there(&group[..end]) {
+                is_locked = all.immutable || marked(&group[..end]);
+            }
+        }
+        let entry = all.groups.get(group).and_then(|g| g.find(key));
+        is_locked || if key.is_empty() { marked(group) } else { entry.is_some_and(|e| e.immutable) }
+    }
+
+    /// Whether the user's file can be written, or made if there is none
+    pub fn is_writable(&self) -> bool {
+        let may_write = |path: &Path| rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok();
+        match fs::metadata(&self.file) {
+            // A folder with this name isn't looked at, unless somebody has said that it is this one.
+            Ok(about) => may_write(&self.file) && if about.is_file() { File::open(&self.file).is_ok() } else { !about.is_dir() || Path::new(&self.name).is_relative() },
+            Err(_) => self.file.ancestors().skip(1).find(|p| p.exists()).is_some_and(|p| p.is_dir() && may_write(p)),
+        }
+    }
+
+    /// What KDE's programs read: for the user's language if there is something, and as it is in the file. Whether it has
+    /// variables in it comes along.
+    pub fn raw(&self, group: &str, key: &str) -> Option<(&[u8], bool)> { self.now.groups.get(group)?.find(key)?.raw() }
+
+    /// The same as text
+    pub fn local(&self, group: &str, key: &str) -> Option<String> { self.now.groups.get(group)?.find(key)?.text() }
+
+    /// Groups with all that is in them, for people. Only the outer ones, as in KDE's. With `usual`, only what the system has,
+    /// and its value.
+    pub fn list(&self, usual: bool) -> Vec<(String, Vec<(String, String)>)> {
+        let mut all = BTreeMap::<Vec<u16>, (String, Vec<_>)>::new();
+        for (name, group) in self.now.groups.iter().chain(&self.defaults.groups) {
+            let outer = name.split(INSIDE).next().unwrap_or_default();
+            if group.entries.iter().any(|(n, e)| n.language != Language::Other && e.value.is_some()) && !["", NO_GROUP, VERSION].contains(&&**name) {
+                all.entry(outer.encode_utf16().collect()).or_insert_with(|| (outer.into(), self.pairs(outer, usual)));
+            }
+        }
+        all.into_values().collect()
+    }
+
+    fn pairs(&self, group: &str, usual: bool) -> Vec<(String, String)> {
+        let entries = self.now.groups.get(group).into_iter().flat_map(|g| &g.entries);
+        let keys: BTreeSet<Vec<u16>> = entries.filter(|(n, e)| n.language != Language::Other && e.value.is_some()).map(|(n, _)| qt::text(&n.key).encode_utf16().collect()).collect();
+        let from = if usual { &self.defaults } else { &self.now };
+        let value = |key: &str| from.groups.get(group)?.find(key)?.text();
+        keys.iter().filter_map(|k| {
+            let key = String::from_utf16_lossy(k);
+            // What isn't text in the file is another key as text, and that one has no value.
+            let text = value(&key).or_else(|| (!usual).then(String::new))?;
+            Some((key, text))
+        }).collect()
     }
 
     /// Groups and keys that have got another value here, or none, and were not saved yet.
@@ -296,14 +444,19 @@ impl Config {
         if self.changes.is_empty() && self.reverted.is_empty() {
             return Ok(());
         }
+        // Some people take the right to write away from their own files, so that no program changes them.
+        if !self.is_writable() {
+            bail!("{} may not be changed", self.file.display());
+        }
         let file = fs::canonicalize(&self.file).unwrap_or_else(|_| self.file.clone());
-        if let Some(folder) = file.parent() {
+        // A name can end with a slash. KDE makes this folder too, before it finds out that nothing fits in there.
+        if let Some((folder, _)) = file.to_string_lossy().rsplit_once('/') {
             fs::create_dir_all(folder)?;
         }
         let _lock = Lock::new(&file, Duration::from_secs(45))?;
         let mut map = Map::default();
         match fs::read(&file) {
-            Ok(bytes) => map.parse(&bytes),
+            Ok(bytes) => map.parse(&bytes, false),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             // It would lose everything that is in there.
             Err(e) => return Err(e).with_context(|| format!("can't read {}", file.display())),
@@ -337,7 +490,10 @@ impl Config {
     pub fn save_soon(mut self) -> Receiver<Result<()>> { soon(move || self.save()) }
 
     /// Where D-Bus says that somebody changed these settings: a signal `ConfigChanged` of `org.kde.kconfig.notify`.
-    pub fn bus_path(&self) -> String { format!("/{}", self.name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '/', "_")) }
+    pub fn bus_path(&self) -> String {
+        let letter = |c: u16| char::from_u32(c.into()).filter(|c| c.is_ascii_alphanumeric() || *c == '/').unwrap_or('_');
+        format!("/{}", self.name.encode_utf16().map(letter).collect::<String>())
+    }
 }
 
 type Job = (Box<dyn FnOnce() -> Result<()> + Send>, Sender<Result<()>>);
@@ -373,8 +529,8 @@ fn end_of(file: &Path) -> PathBuf {
     file
 }
 
-/// Nobody ever sees half of the new text. An empty file is removed. A link stays, because some people keep their settings
-/// somewhere else.
+/// Nobody ever sees half of the new text. If there is neither a file nor a text, it stays that way. A link stays, because
+/// some people keep their settings somewhere else.
 pub fn replace(file: &Path, text: &[u8]) -> Result<()> {
     let is_link = file.is_symlink();
     let file = &end_of(file);
@@ -386,13 +542,13 @@ pub fn replace(file: &Path, text: &[u8]) -> Result<()> {
     if !mine {
         return Ok(fs::write(file, text)?);
     }
-    let mode = old.map_or(0o600, |m| m.permissions().mode() & 0o7777);
-    if text.is_empty() && mode == 0o600 && !is_link {
-        return match fs::remove_file(file) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        };
+    let is_for_all = file.starts_with("/etc/xdg");
+    if text.is_empty() && old.is_none() && !is_for_all {
+        return Ok(());
     }
+    // The administrator may write everywhere, and Qt takes that for a right of the owner.
+    let always = if rustix::process::getuid().is_root() { 0o600 } else { 0 };
+    let mode = old.map_or(if is_for_all { 0o644 } else { 0o600 }, |m| m.permissions().mode() & 0o777 | always);
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".{}", std::process::id()));
     let new = PathBuf::from(name);
@@ -442,7 +598,7 @@ impl Lock {
     }
 
     fn sign(&self) -> std::io::Result<()> {
-        let program = env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+        let program = env::current_exe().map(|p| program_name(&p)).unwrap_or_default();
         let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
         let [machine, boot] = this_start();
         (&self.1).write_all(format!("{}\n{program}\n{host}\n{machine}\n{boot}\n", std::process::id()).as_bytes())
@@ -460,19 +616,24 @@ fn is_at(open: &File, path: &Path) -> bool {
     open.metadata().and_then(|a| Ok(same(a, fs::metadata(path)?))).unwrap_or(false)
 }
 
+/// Also after an update has replaced its file
+fn program_name(exe: &Path) -> String { exe.file_name().unwrap_or_default().to_string_lossy().trim_end_matches(" (deleted)").into() }
+
 /// Nobody needs it for long. Who does has crashed, or the computer has.
 fn remove_if_left(lock: &Path) {
     let Ok(open) = File::open(lock) else { return };
     let age = open.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_else(|e| e.duration()));
     let text = fs::read_to_string(lock).unwrap_or_default();
     let is_gone = match text.lines().collect::<Vec<_>>()[..] {
-        [owner, _, _, machine, boot, ..] => {
-            let now = this_start();
-            machine == now[0] && (boot != now[1] || !Path::new("/proc").join(owner).exists())
+        [owner, program, _, machine, boot, ..] => {
+            let (now, process) = (this_start(), Path::new("/proc").join(owner));
+            // Another program can have got its number.
+            let is_other = fs::read_link(process.join("exe")).is_ok_and(|exe| program_name(&exe) != program);
+            machine == now[0] && (boot != now[1] || !process.exists() || is_other)
         }
         _ => false,
     };
-    if (is_gone || age.is_ok_and(|a| a > Duration::from_secs(30))) && is_free(&open) && is_at(&open, lock) {
+    if (is_gone || age.is_ok_and(|a| a > Duration::from_secs(20))) && is_free(&open) && is_at(&open, lock) {
         let _ = fs::remove_file(lock);
     }
 }
@@ -481,66 +642,136 @@ impl Drop for Lock {
     fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
 }
 
+impl Entry {
+    fn raw(&self) -> Option<(&[u8], bool)> { Some((self.value.as_ref()?, self.expand)) }
+
+    fn text(&self) -> Option<String> {
+        let (value, has_variables) = self.raw()?;
+        Some(if has_variables { expanded(&qt::text(value)) } else { qt::text(value) })
+    }
+}
+
+impl Group {
+    /// For the user's language if there is something
+    fn find(&self, key: &str) -> Option<&Entry> { self.entries.get(&Name::own(key)).or_else(|| self.entries.get(&key.into())) }
+}
+
 impl Map {
-    fn read(&mut self, file: &Path) {
+    /// `system` if it isn't the user's file. Then the system's other files may still change what it locks.
+    fn read(&mut self, file: &Path, system: bool) {
         if self.immutable {
             return;
         }
         if let Ok(bytes) = fs::read(file) {
-            self.parse(&bytes);
+            self.parse(&bytes, system);
         }
     }
 
-    fn text(&self, group: &str, key: &Name) -> Option<String> {
-        let entry = self.groups.get(group)?.entries.get(key)?;
-        let text = String::from_utf8_lossy(entry.value.as_ref()?).into_owned();
-        Some(if entry.expand { expand(&text, |v| env::var(v).ok()) } else { text })
+    fn text(&self, group: &str, key: &Name) -> Option<String> { self.groups.get(group)?.entries.get(key)?.text() }
+
+    /// Whether a group, or one inside, has something in it
+    fn is_there(&self, name: &str) -> bool {
+        let inside = |n: &str| n.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(INSIDE));
+        let has_some = |g: &Group| g.entries.iter().any(|(n, e)| n.language != Language::Other && e.value.is_some());
+        self.groups.range(name.to_owned()..).take_while(|(n, _)| n.starts_with(name)).any(|(n, g)| inside(n) && has_some(g))
+    }
+
+    fn put(&mut self, group: &str, name: Name, entry: Entry, system: bool) {
+        if system && self.gone.contains(&(group.into(), name.clone())) {
+            return;
+        }
+        let place = group;
+        let group = self.groups.entry(group.into()).or_default();
+        let Some(old) = group.entries.get_mut(&name) else {
+            // What the system takes away without having it doesn't count, not even with a lock.
+            if !group.immutable && (!system || self.usual || entry.value.is_some()) {
+                group.entries.insert(name, entry);
+            } else if entry.immutable && entry.value.is_none() {
+                self.gone.insert((place.into(), name));
+            }
+            return;
+        };
+        if old.immutable || name.language != Language::None && old.country && !entry.country {
+            return;
+        }
+        *old = entry;
+        // It was the translation of another value. A key can also be called like a translation, `Name[fr]`: KDE confuses the two.
+        if name.language == Language::None {
+            for language in [Language::Own, Language::Other] {
+                group.entries.remove(&Name { language, ..name.clone() });
+            }
+        }
     }
 
     /// Add what a file says to what is already known.
-    fn parse(&mut self, bytes: &[u8]) {
+    fn parse(&mut self, bytes: &[u8], system: bool) {
         let (mut file_fixed, mut fixed, mut skip) = (false, false, false);
         let (mut group, mut closed) = (NO_GROUP.to_owned(), Vec::new());
-        for line in bytes.split(|&b| b == b'\n').map(<[u8]>::trim_ascii) {
+        'lines: for line in bytes.split(|&b| b == b'\n').map(trim) {
             if line.is_empty() || line[0] == b'#' {
                 continue;
             }
             if line[0] == b'[' {
-                let Some((name, header)) = header(line) else { continue };
-                match (name, header) {
-                    (None, all) => file_fixed |= all,
-                    (Some(name), only) => {
-                        group = name;
-                        fixed = file_fixed || only;
-                        skip = self.groups.get(&group).is_some_and(|g| g.immutable);
-                        if fixed && !skip {
-                            closed.push(group.clone());
-                        }
-                    }
+                fixed = file_fixed;
+                let Some((name, is_fixed)) = header(line) else { continue };
+                // Without a name it is about the whole file.
+                file_fixed |= is_fixed && name.is_empty();
+                fixed |= is_fixed && !name.is_empty();
+                group = name;
+                skip = !system && self.groups.get(&group).is_some_and(|g| g.immutable);
+                if fixed && !skip {
+                    closed.push(group.clone());
                 }
                 continue;
             }
             if skip {
                 continue;
             }
-            let (key, value) = match line.iter().position(|&b| b == b'=') {
-                Some(at) => (line[..at].trim_ascii(), Some(line[at + 1..].trim_ascii())),
+            let (mut key, value) = match line.iter().position(|&b| b == b'=') {
+                Some(at) => (trim(&line[..at]), Some(trim(&line[at + 1..]))),
                 None => (line, None),
             };
-            let Some((name, options)) = key_name(key) else { continue };
-            let deleted = options.contains(&b'd');
-            if name.key.is_empty() || (value.is_none() && !deleted) {
+            let (mut entry, mut language) = (Entry { immutable: fixed, ..Entry::default() }, None);
+            // `key[language][$options]`
+            while let Some(start) = key.iter().rposition(|&b| b == b'[') {
+                let Some(end) = key[start..].iter().position(|&b| b == b']') else { continue 'lines };
+                let inside = &key[start + 1..start + end];
+                key = &key[..start];
+                if let Some(options) = inside.strip_prefix(b"$") {
+                    for option in options {
+                        match option {
+                            b'i' => entry.immutable = true,
+                            b'e' => entry.expand = true,
+                            // Nothing after it counts any more, and nothing before it: a language belongs to the key.
+                            b'd' => {
+                                let name = Name { key: unescape(key), language: Language::None };
+                                if !name.key.is_empty() {
+                                    self.put(&group, name, Entry { expand: false, ..entry }, system);
+                                }
+                                continue 'lines;
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if language.replace(inside).is_some() {
+                    continue 'lines;
+                }
+            }
+            let (Some(value), mut key) = (value, unescape(key)) else { continue };
+            if key.is_empty() {
                 continue;
             }
-            let entry = Entry {
-                value: if deleted { None } else { value.map(unescape) },
-                immutable: fixed || options.contains(&b'i'),
-                expand: !deleted && options.contains(&b'e'),
+            entry.value = Some(unescape(value));
+            entry.country = language.is_some_and(|l| l.contains(&b'_'));
+            let language = match language {
+                None => Language::None,
+                Some(l) if l.is_empty() || is_own(l) => Language::Own,
+                Some(l) => {
+                    key.extend([b"[", l, b"]"].concat());
+                    Language::Other
+                }
             };
-            let old = self.groups.entry(group.clone()).or_default().entries.entry(name).or_default();
-            if !old.immutable {
-                *old = entry;
-            }
+            self.put(&group, Name { key, language }, entry, system);
         }
         for group in closed {
             self.groups.entry(group).or_default().immutable = true;
@@ -550,12 +781,11 @@ impl Map {
 
     fn write(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        let first = self.groups.get_key_value(NO_GROUP);
-        for (name, group) in first.into_iter().chain(self.groups.iter().filter(|(n, _)| *n != NO_GROUP)) {
-            if group.entries.is_empty() {
-                continue;
-            }
-            if name != NO_GROUP {
+        let mut groups: Vec<_> = self.groups.iter().filter(|(_, g)| !g.entries.is_empty()).collect();
+        groups.sort_by_cached_key(|(name, _)| (*name != NO_GROUP, name.encode_utf16().collect::<Vec<_>>()));
+        for (name, group) in groups {
+            // KDE loses `[]` as well.
+            if name != NO_GROUP && !name.is_empty() {
                 if !out.is_empty() {
                     out.push(b'\n');
                 }
@@ -571,9 +801,12 @@ impl Map {
                 out.extend(if group.immutable { b"[$i]\n" as &[u8] } else { b"\n" });
             }
             for (Name { key, language }, entry) in &group.entries {
-                escape(key, Kind::Key, &mut out);
-                if !language.is_empty() {
-                    out.extend([b"[", &**language, b"]"].concat());
+                // Where the language begins
+                let end = key.iter().rposition(|&b| b == b'[').filter(|_| *language == Language::Other).unwrap_or(key.len());
+                escape(&key[..end], Kind::Key, &mut out);
+                out.extend(&key[end..]);
+                if *language == Language::Own && own_place() != "C" {
+                    out.extend(format!("[{}]", own_place()).bytes());
                 }
                 let flag = |on, letter: &'static str| if on { letter } else { "" };
                 let options = [flag(entry.value.is_none(), "d"), flag(entry.immutable, "i"), flag(entry.expand, "e")].concat();
@@ -591,41 +824,36 @@ impl Map {
     }
 }
 
-/// `[group][inside][$i]`: the name, and whether it may be changed. Without a name it is about the whole file.
-fn header(line: &[u8]) -> Option<(Option<String>, bool)> {
-    let (mut name, mut fixed, mut rest) = (None::<Vec<u8>>, false, line);
+/// Without space at the ends. For KDE more counts as space than for Rust.
+fn trim(text: &[u8]) -> &[u8] {
+    let is_ink = |b: &u8| !b.is_ascii_whitespace() && *b != 0x0b;
+    let start = text.iter().position(is_ink).unwrap_or(text.len());
+    &text[start..text.iter().rposition(is_ink).map_or(start, |end| end + 1)]
+}
+
+/// `[group][inside][$i]`: the name, and whether it may be changed
+fn header(line: &[u8]) -> Option<(String, bool)> {
+    let (mut name, mut fixed, mut rest) = (Vec::new(), false, line);
     while let Some(part) = rest.strip_prefix(b"[") {
         let end = part.iter().position(|&b| b == b']')?;
         rest = &part[end + 1..];
         if &part[..end] == b"$i" && rest.is_empty() {
             fixed = true;
-        } else if let Some(name) = &mut name {
-            name.push(INSIDE as u8);
-            name.extend(unescape(&part[..end]));
         } else {
-            name = Some(unescape(&part[..end]));
+            if !name.is_empty() {
+                name.push(INSIDE as u8);
+            }
+            name.extend(unescape(&part[..end]));
         }
     }
-    Some((name.map(|n| String::from_utf8_lossy(&n).into_owned()), fixed))
-}
-
-/// `key[language][$options]`
-fn key_name(mut key: &[u8]) -> Option<(Name, Vec<u8>)> {
-    let (mut options, mut language) = (Vec::new(), None);
-    while let Some(start) = key.iter().rposition(|&b| b == b'[') {
-        let inside = &key[start + 1..];
-        let inside = &inside[..inside.iter().position(|&b| b == b']')?];
-        if let Some(o) = inside.strip_prefix(b"$") {
-            options.extend(o);
-        } else if language.replace(inside).is_some() {
-            return None;
-        }
-        key = &key[..start];
-    }
-    Some((Name { key: unescape(key), language: language.unwrap_or_default().into() }, options))
+    Some((qt::text(&name), fixed))
 }
 
 fn unescape(text: &[u8]) -> Vec<u8> {
+    if !text.contains(&b'\\') {
+        return text.into();
+    }
+    let text = trim(text);
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text.iter().copied();
     while let Some(b) = rest.next() {
@@ -638,7 +866,7 @@ fn unescape(text: &[u8]) -> Vec<u8> {
             Some(b't') => out.push(b'\t'),
             Some(b'n') => out.push(b'\n'),
             Some(b'r') => out.push(b'\r'),
-            Some(b'\\') | None => out.push(b'\\'),
+            Some(b'\\') => out.push(b'\\'),
             // Lists separate their parts with these.
             Some(c @ (b';' | b',')) => out.extend([b'\\', c]),
             Some(b'x') => {
@@ -650,9 +878,12 @@ fn unescape(text: &[u8]) -> Vec<u8> {
                 out.push((high * 16 + low) as u8);
             }
             Some(_) => {
-                // KDE gives up here as well, and keeps the rest.
-                return text.into();
+                // KDE gives up here, and what is already done has moved to the front. Its programs all see this.
+                out.push(b'\\');
+                out.extend(&text[out.len()..]);
+                break;
             }
+            None => {}
         }
     }
     out
@@ -665,24 +896,42 @@ enum Kind {
     Value,
 }
 
+/// How many bytes the first letter has, and whether it is one. The halves of letters from other encodings count.
+fn letter(text: &[u8]) -> (usize, bool) {
+    let first = text[0];
+    let len = match first {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return (1, first < 0x80),
+    };
+    let fits = |at: usize, b: u8| b & 0xc0 == 0x80 && (at > 1 || !matches!((first, b), (0xe0, ..0xa0) | (0xf0, ..0x90) | (0xf4, 0x90..)));
+    let count = 1 + text.iter().enumerate().skip(1).take(len - 1).take_while(|(at, b)| fits(*at, **b)).count();
+    (count, count == len)
+}
+
 fn escape(text: &[u8], kind: Kind, out: &mut Vec<u8>) {
-    let start = out.len();
-    let hex = |out: &mut Vec<u8>, b: u8| out.extend(format!("\\x{b:02x}").bytes());
-    for chunk in text.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            match c {
-                '\n' => out.extend(b"\\n"),
-                '\t' => out.extend(b"\\t"),
-                '\r' => out.extend(b"\\r"),
-                '\\' => out.extend(b"\\\\"),
-                '=' if kind == Kind::Key => hex(out, b'='),
-                '[' | ']' if kind != Kind::Value => hex(out, c as u8),
-                '\x7f' if kind == Kind::Value => hex(out, 0x7f),
-                '\0'..' ' => hex(out, c as u8),
-                _ => out.extend(c.encode_utf8(&mut [0; 4]).bytes()),
-            }
+    let (start, mut rest) = (out.len(), text);
+    while let Some(&first) = rest.first() {
+        let (count, is_letter) = letter(rest);
+        let (now, later) = rest.split_at(count);
+        rest = later;
+        let is_hidden = match first {
+            b'=' => kind == Kind::Key,
+            b'[' | b']' => kind != Kind::Value,
+            0x7f => kind == Kind::Value,
+            // Only values can be something else than text.
+            0x80..=0xc1 | 0xf5.. => kind == Kind::Value,
+            _ => !is_letter || first < b' ',
+        };
+        match first {
+            b'\n' => out.extend(b"\\n"),
+            b'\t' => out.extend(b"\\t"),
+            b'\r' => out.extend(b"\\r"),
+            b'\\' => out.extend(b"\\\\"),
+            _ if is_hidden => out.extend(now.iter().flat_map(|b| format!("\\x{b:02x}").into_bytes())),
+            _ => out.extend(now),
         }
-        chunk.invalid().iter().for_each(|&b| hex(out, b));
     }
     if kind != Kind::Group {
         // Spaces at the ends would be lost.
@@ -696,14 +945,21 @@ fn escape(text: &[u8], kind: Kind, out: &mut Vec<u8>) {
     }
 }
 
+/// With the variables in it
+pub fn expanded(text: &str) -> String { expand(text, |v| env::var_os(v).map(|v| qt::text(v.as_encoded_bytes()))) }
+
 /// What `expand` turns into this path.
-fn below_home(path: &str, home: &str) -> String {
-    let path = path.replace('$', "$$");
+fn below_home(path: &str, home: &str) -> String { with_home(&path.replace('$', "$$"), home) }
+
+fn with_home(path: &str, home: &str) -> String {
     match path.strip_prefix(home) {
         Some(rest) if home.starts_with('/') && (rest.is_empty() || rest.starts_with('/')) => format!("$HOME{rest}"),
-        _ => path,
+        _ => path.into(),
     }
 }
+
+/// With `$HOME` in place of the user's folder, for `set_raw`
+pub fn from_home(path: &str) -> String { with_home(path, &env::var("HOME").unwrap_or_default()) }
 
 /// `$HOME` and `${HOME}` in values with `[$e]`. Two dollar signs are one.
 fn expand(text: &str, find: impl Fn(&str) -> Option<String>) -> String {
@@ -722,7 +978,7 @@ fn expand(text: &str, find: impl Fn(&str) -> Option<String>) -> String {
                 rest = braces.get(end + 1..).unwrap_or_default();
                 &braces[..end]
             } else {
-                let end = after.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(after.len());
+                let end = after.find(|c: char| !(c.is_alphanumeric() && c <= '\u{ffff}' || c == '_')).unwrap_or(after.len());
                 rest = &after[end..];
                 &after[..end]
             };

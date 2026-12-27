@@ -46,6 +46,9 @@ impl Color {
 
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self { Self([r as u16 * 0x101, g as u16 * 0x101, b as u16 * 0x101, 0xffff]) }
 
+    /// Red, green, blue and how opaque it is, with 16 bits each
+    pub const fn deep(all: [u16; 4]) -> Self { Self(all) }
+
     /// As in Qt's `QRgb`
     pub fn argb(all: u32) -> Self {
         let [a, r, g, b] = all.to_be_bytes().map(|p| u16::from(p) * 0x101);
@@ -481,11 +484,35 @@ pub fn mark(file: &[u8]) -> String { format!("{:x}", Sha1::digest(file)) }
 /// Puts a scheme's colours into the settings that all programs read (kdeglobals), with an accent colour if there is one.
 /// The caller saves them.
 pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Result<()> {
-    let accent = accent.or_else(|| Color::read(&settings.text("General", "AccentColor")?)).filter(|a| *a != Color::CLEAR);
     let bytes = fs::read(file).with_context(|| format!("can't read {}", file.display()))?;
-    // At the next login KDE looks at this to see whether the scheme has changed.
-    settings.set("General", "ColorSchemeHash", &mark(&bytes));
     let name = file.to_str().context("odd name")?;
+    apply_from(name, Some(&bytes), settings, accent);
+    Ok(())
+}
+
+/// The same for a scheme that may not be there. Then it is all as Breeze Light has it. Returns the groups and keys that KDE's
+/// own program tells the others about.
+pub fn apply_if_there(file: Option<&Path>, settings: &mut Config, accent: Option<Color>) -> Vec<(String, String)> {
+    let bytes = file.and_then(|f| fs::read(f).ok());
+    apply_from(&file.unwrap_or(Path::new("/dev/null")).to_string_lossy(), bytes.as_deref(), settings, accent)
+}
+
+fn apply_from(name: &str, bytes: Option<&[u8]>, settings: &mut Config, accent: Option<Color>) -> Vec<(String, String)> {
+    let is_accent_only = accent.is_some();
+    let mut news = Vec::new();
+    // Only what is different counts. What has been taken away before that is.
+    let mut tell = |settings: &mut Config, group: &str, key: &str, value: &str, is_told: bool| {
+        let old = settings.text(group, key);
+        settings.set(group, key, &value.to_owned());
+        if is_told && settings.text(group, key) != old {
+            news.push((group.to_owned(), key.to_owned()));
+        }
+    };
+    let accent = accent.or_else(|| Color::read(&settings.text("General", "AccentColor")?)).filter(|a| *a != Color::CLEAR);
+    // At the next login KDE looks at this to see whether the scheme has changed.
+    if let Some(bytes) = bytes {
+        settings.set("General", "ColorSchemeHash", &mark(bytes));
+    }
     let from = Scheme(Config::at(name, PathBuf::new(), Vec::new(), false));
     let is_title_accented = from.0.get("General", "TitlebarIsAccentColored", from.0.get("General", "accentActiveTitlebar", false));
     let tints = from.0.text("General", "TintFactor").is_some();
@@ -527,10 +554,11 @@ pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Resul
         }
         if is_there {
             for key in COLORS {
-                if let Some(accent) = accent.filter(|_| tints) {
-                    settings.set(&inactive, key, &from.color(&inactive, key, BLACK).hue_of(accent, part));
-                } else {
-                    copy(&from.0, if set == "Header" { "Colors:Window" } else { &inactive }, settings, &inactive, key);
+                // Also without an accent color: black takes a part of the color away then.
+                if tints {
+                    settings.set(&inactive, key, &from.color(&inactive, key, BLACK).hue_of(accent.unwrap_or(BLACK), part));
+                } else if let Some(text) = from.0.text(if set == "Header" { "Colors:Window" } else { &inactive }, key) {
+                    tell(settings, &inactive, key, &text, is_accent_only);
                 }
             }
         }
@@ -547,26 +575,28 @@ pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Resul
     for (state, back, text) in title {
         for (what, color) in [("Background", back), ("Foreground", text), ("Blend", back)] {
             let key = format!("{state}{what}");
-            settings.set("WM", &key, &from.color("WM", &key, color));
+            tell(settings, "WM", &key, &from.color("WM", &key, color).text(), is_accent_only);
         }
     }
-    settings.set("KDE", "frameContrast", &from.0.get("KDE", "frameContrast", 0.2f64));
-    settings.set("KDE", "contrast", &from.0.get("KDE", "contrast", 7));
+    tell(settings, "KDE", "frameContrast", &from.0.get("KDE", "frameContrast", 0.2f64).text(), true);
+    tell(settings, "KDE", "contrast", &from.0.get("KDE", "contrast", 7).text(), true);
     if let Some(accent) = accent {
         let tinted = window.hue_of(accent, part);
         let title = if is_title_accented { Some(accent.background(window)) } else { tints.then_some(tinted) };
         for (state, back) in [("active", title), ("inactive", tints.then_some(tinted))] {
             if let Some(back) = back {
-                settings.set("WM", &format!("{state}Background"), &back);
-                settings.set("WM", &format!("{state}Foreground"), &back.writing(state == "active"));
+                tell(settings, "WM", &format!("{state}Background"), &back.text(), true);
+                tell(settings, "WM", &format!("{state}Foreground"), &back.writing(state == "active").text(), true);
             }
         }
     }
     for state in ["Inactive", "Disabled"] {
         let group = format!("ColorEffects:{state}");
-        EFFECTS.iter().for_each(|key| settings.set(&group, key, &from.0.text(&group, key).unwrap_or_default()));
+        EFFECTS.iter().for_each(|key| tell(settings, &group, key, &from.0.text(&group, key).unwrap_or_default(), true));
     }
-    Ok(())
+    news.sort();
+    news.dedup();
+    news
 }
 
 /// Saves the settings, and tells the programs that run.

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The bytes that Qt makes of a `QVariantMap`. KDE's programs send these to helpers with root's rights, and expect them
-//! back. Only simple values are read: nobody may send us anything to unpack that we don't need.
+//! back. Only simple values are read: nobody may send us anything to unpack that we don't need. And what Qt reads in bytes
+//! that aren't text.
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,9 +103,29 @@ pub fn write(to: &mut Vec<u8>, map: &Map) {
     }
 }
 
+/// Qt puts one sign in place of every byte that makes no sense. Rust often has a single one for several.
+pub fn text(bytes: &[u8]) -> String {
+    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut out = String::new();
+    while let Err(e) = str::from_utf8(rest) {
+        let (good, bad) = rest.split_at(e.valid_up_to());
+        out += str::from_utf8(good).unwrap_or_default();
+        out.push(char::REPLACEMENT_CHARACTER);
+        rest = &bad[1..];
+    }
+    out + str::from_utf8(rest).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_bytes() {
+        for (bytes, expected) in [(b"\xef\xbb\xbfGr\xc3\xbcn" as &[u8], "Grün"), (b"a\xe2\x82b\xff", "a\u{fffd}\u{fffd}b\u{fffd}"), (b"\xe2\x82", "\u{fffd}\u{fffd}"), (b"", "")] {
+            assert_eq!(text(bytes), expected);
+        }
+    }
 
     #[test]
     fn there_and_back() {

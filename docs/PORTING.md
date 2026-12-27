@@ -386,3 +386,33 @@ Different on purpose:
 It opens as fast as KDE's (about 50 ms for the first time, 6 after that), and a second start takes half as long. It takes about 3 MB more memory of its own, 75 instead of 72 in the comparison: that's the program's own code, much of it for the bus. KDE's uses Qt's, which has to be there for the runners anyway.
 
 `tests/services/compare.sh krunner` has both next to each other on an X server that nobody sees, with a made-up runner that writes down what it is asked. After every step, the windows, the pictures, the searches and the history have to be the same. `tests/shell/krunner.sh` shows both in the compositor.
+
+## In place of KDE's small tools
+Scripts, other programs and the window for new themes call these by their names. `crates/tools` is one program for all of them: it looks at the name it is called by. Each alone would bring its own copy of the code for options, settings and the bus. The links are in `/usr/local/bin`, which comes before `/usr/bin`, where KDE's stay.
+
+| Name | File | What it does |
+|---|---|---|
+| kreadconfig6, kwriteconfig6 | `settings.rs` | reads and writes settings files, and tells programs about it |
+| plasma-apply-colorscheme, plasma-apply-cursortheme, plasma-apply-desktoptheme | `themes.rs` | lists themes and changes to one |
+| plasma-apply-wallpaperimage | `themes.rs` | asks the desktop to show a picture |
+| kquitapp6 | `programs.rs` | asks a program to end |
+| plasma_waitforname | `programs.rs` | waits until a program is on the bus, or gone |
+
+`options.rs` reads options, complains and explains like Qt's QCommandLineParser. What the files mean is in `crates/kde/src/config.rs`, which all of our programs use, so that it is the same everywhere. That includes what is odd in KDE's: a wrong escape sequence spoils the rest of its value, `[$i]` alone also moves the keys after it into a group without a name, and `Name[de]` becomes `Name[de_DE]` when a German program writes the file.
+
+Different on purpose:
+- Everybody hears about a change. KDE's `kwriteconfig6 --notify` often ends before the bus has read its message.
+- `plasma-apply-colorscheme --accent-color` writes first and tells the programs then. With KDE's, they can still read the old colors.
+- They say on the error output why a file was not written, and end with the same code as KDE's. Remarks for developers are left out, and so is the window that KDE's opens when the settings can't be written.
+- A file with a hundred or more broken lines stays whole. KDE's stops reading there, and loses the rest when it writes.
+- Carriage returns inside the first line of a file stay. KDE's loses them, only there.
+- A group that the system locks isn't locked in the user's file as well, where nobody would unlock it.
+- If the file is a link to one that isn't there yet, that one is made. KDE's writes nothing and doesn't say so.
+- The help is in English like all that these tools say. In KDE's, Qt translates its own part of it. In lists of themes, letters like ä come where most languages have them, also in Swedish.
+- The tools for themes don't need a screen. A path without a name in it, like `/`, and names that can't be on the bus get an answer. KDE's crash.
+
+A call takes 3 to 6 ms instead of 15 to 78, those that talk to another program about 12 instead of 20 to 25. The memory is 3 to 5 MB instead of 14 to 29, and 0.2 to 0.4 MB of it their own instead of 1.3 to 3.7. All of them together are one file of 3 MB.
+
+`tests/services/compare.sh tools` calls both with random options, files, languages and rights in the same folder, and compares the output, the exit code, every byte of the files afterwards and all that was said on the bus. It makes each case that differs as small as it can.
+
+KDE's `plasma-apply-lookandfeel` stays: nearly all of it is a library that the settings use, too.

@@ -1,0 +1,17 @@
+[package]
+name = "saphirre-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "KDE's small command-line tools in one program, which looks at the name it is called by"
+
+[dependencies]
+anyhow.workspace = true
+saphirre-kde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
