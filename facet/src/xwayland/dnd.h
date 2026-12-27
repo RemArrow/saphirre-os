@@ -38,11 +38,11 @@ public:
     explicit Dnd(xcb_atom_t atom, QObject *parent);
     ~Dnd() override;
 
-    static uint32_t version();
+    // Says that a window understands the protocol.
+    static void makeAware(xcb_window_t window);
     XwlDropHandler *dropHandler() const;
 
-    void selectionDisowned() override;
-    void selectionClaimed(xcb_xfixes_selection_notify_event_t *event) override;
+    void selectionClaimed() override;
     bool handleClientMessage(xcb_client_message_event_t *event) override;
 
     bool dragMoveFilter(Window *target, const QPointF &position);

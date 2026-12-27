@@ -71,6 +71,10 @@ public:
     void disable();
     bool start();
     void stop();
+    /**
+     * Stops Xwayland after the X11 connection broke. If the reason is that it has crashed, that counts as a crash.
+     */
+    void handleBrokenConnection();
 
     QString displayName() const;
     QString xauthority() const;

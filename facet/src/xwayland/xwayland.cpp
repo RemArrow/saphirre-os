@@ -14,6 +14,7 @@
 
 #include "databridge.h"
 #include "dnd.h"
+#include "facet/bridge.h"
 #include "window.h"
 #include "xwaylandlauncher.h"
 #include "xwldrophandler.h"
@@ -111,129 +112,8 @@ public:
 
     void setMode(XwaylandEavesdropsMode mode, bool eavesdropsMouse)
     {
-        static const Qt::KeyboardModifiers modifierKeys = {
-            Qt::ControlModifier,
-            Qt::AltModifier,
-            Qt::MetaModifier,
-        };
-
-        static const auto isSpecialKey = [](quint32 key) {
-            // All keys prior to 0x01000000 (Qt::Key_Escape) are considered as character keys.
-            if (key < 0x01000000) {
-                return false;
-            }
-
-            static const QSet<quint32> excludedKeys = {
-                Qt::Key_Multi_key,
-                Qt::Key_Codeinput,
-                Qt::Key_SingleCandidate,
-                Qt::Key_MultipleCandidate,
-                Qt::Key_PreviousCandidate,
-                Qt::Key_Mode_switch,
-                Qt::Key_Kanji,
-                Qt::Key_Muhenkan,
-                Qt::Key_Henkan,
-                Qt::Key_Romaji,
-                Qt::Key_Hiragana,
-                Qt::Key_Katakana,
-                Qt::Key_Hiragana_Katakana,
-                Qt::Key_Zenkaku,
-                Qt::Key_Hankaku,
-                Qt::Key_Zenkaku_Hankaku,
-                Qt::Key_Touroku,
-                Qt::Key_Massyo,
-                Qt::Key_Kana_Lock,
-                Qt::Key_Kana_Shift,
-                Qt::Key_Eisu_Shift,
-                Qt::Key_Eisu_toggle,
-                Qt::Key_Hangul,
-                Qt::Key_Hangul_Start,
-                Qt::Key_Hangul_End,
-                Qt::Key_Hangul_Hanja,
-                Qt::Key_Hangul_Jamo,
-                Qt::Key_Hangul_Romaja,
-                Qt::Key_Hangul_Jeonja,
-                Qt::Key_Hangul_Banja,
-                Qt::Key_Hangul_PreHanja,
-                Qt::Key_Hangul_PostHanja,
-                Qt::Key_Hangul_Special,
-                Qt::Key_Dead_Grave,
-                Qt::Key_Dead_Acute,
-                Qt::Key_Dead_Circumflex,
-                Qt::Key_Dead_Tilde,
-                Qt::Key_Dead_Macron,
-                Qt::Key_Dead_Breve,
-                Qt::Key_Dead_Abovedot,
-                Qt::Key_Dead_Diaeresis,
-                Qt::Key_Dead_Abovering,
-                Qt::Key_Dead_Doubleacute,
-                Qt::Key_Dead_Caron,
-                Qt::Key_Dead_Cedilla,
-                Qt::Key_Dead_Ogonek,
-                Qt::Key_Dead_Iota,
-                Qt::Key_Dead_Voiced_Sound,
-                Qt::Key_Dead_Semivoiced_Sound,
-                Qt::Key_Dead_Belowdot,
-                Qt::Key_Dead_Hook,
-                Qt::Key_Dead_Horn,
-                Qt::Key_Dead_Stroke,
-                Qt::Key_Dead_Abovecomma,
-                Qt::Key_Dead_Abovereversedcomma,
-                Qt::Key_Dead_Doublegrave,
-                Qt::Key_Dead_Belowring,
-                Qt::Key_Dead_Belowmacron,
-                Qt::Key_Dead_Belowcircumflex,
-                Qt::Key_Dead_Belowtilde,
-                Qt::Key_Dead_Belowbreve,
-                Qt::Key_Dead_Belowdiaeresis,
-                Qt::Key_Dead_Invertedbreve,
-                Qt::Key_Dead_Belowcomma,
-                Qt::Key_Dead_Currency,
-                Qt::Key_Dead_a,
-                Qt::Key_Dead_A,
-                Qt::Key_Dead_e,
-                Qt::Key_Dead_E,
-                Qt::Key_Dead_i,
-                Qt::Key_Dead_I,
-                Qt::Key_Dead_o,
-                Qt::Key_Dead_O,
-                Qt::Key_Dead_u,
-                Qt::Key_Dead_U,
-                Qt::Key_Dead_Small_Schwa,
-                Qt::Key_Dead_Capital_Schwa,
-                Qt::Key_Dead_Greek,
-                Qt::Key_Dead_Lowline,
-                Qt::Key_Dead_Aboveverticalline,
-                Qt::Key_Dead_Belowverticalline,
-            };
-
-            return !excludedKeys.contains(key);
-        };
-
-        switch (mode) {
-        case None:
-            m_filterKey = {};
-            m_filterMouse = false;
-            break;
-        case NonCharacterKeys:
-            m_filterKey = [](int key, Qt::KeyboardModifiers) {
-                return isSpecialKey(key);
-            };
-            m_filterMouse = eavesdropsMouse;
-            break;
-        case AllKeysWithModifier:
-            m_filterKey = [](int key, Qt::KeyboardModifiers m) {
-                return m.testAnyFlags(modifierKeys) || isSpecialKey(key);
-            };
-            m_filterMouse = eavesdropsMouse;
-            break;
-        case All:
-            m_filterKey = [](int, Qt::KeyboardModifiers) {
-                return true;
-            };
-            m_filterMouse = eavesdropsMouse;
-            break;
-        }
+        m_mode = mode;
+        m_filterMouse = mode != None && eavesdropsMouse;
     }
 
     bool keyboardKey(KWin::KeyboardKeyEvent *event) override
@@ -247,7 +127,7 @@ public:
         }
 
         // If there's an active keystroke, keep sending events regardless what the key filter says.
-        if (!m_pressedKeys.contains(event->nativeScanCode) && (!m_filterKey || !m_filterKey(event->key, event->modifiers))) {
+        if (!m_pressedKeys.contains(event->nativeScanCode) && !Facet::facet_xwayland_may_hear(m_mode, event->key, event->modifiers.toInt())) {
             return false;
         }
 
@@ -260,11 +140,8 @@ public:
         auto keyboard = waylandServer()->seat()->keyboard();
         auto surface = keyboard->focusedSurface();
 
-        if (surface) {
-            ClientConnection *client = surface->client();
-            if (xwaylandClient == client) {
-                return false;
-            }
+        if (surface && surface->client() == xwaylandClient) {
+            return false;
         }
 
         if (event->state == KeyboardKeyState::Pressed) {
@@ -278,32 +155,16 @@ public:
 
         keyboard->sendKey(event->nativeScanCode, event->state, xwaylandClient, event->serial);
 
-        bool changed = false;
-        if (m_modifiers.depressed != xkb->modifierState().depressed) {
-            m_modifiers.depressed = xkb->modifierState().depressed;
-            changed = true;
+        const Modifiers modifiers{
+            .depressed = xkb->modifierState().depressed,
+            .latched = xkb->modifierState().latched,
+            .locked = xkb->modifierState().locked,
+            .group = xkb->currentLayout(),
+        };
+        if (m_modifiers != modifiers) {
+            m_modifiers = modifiers;
+            keyboard->sendModifiers(modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group, xwaylandClient);
         }
-        if (m_modifiers.latched != xkb->modifierState().latched) {
-            m_modifiers.latched = xkb->modifierState().latched;
-            changed = true;
-        }
-        if (m_modifiers.locked != xkb->modifierState().locked) {
-            m_modifiers.locked = xkb->modifierState().locked;
-            changed = true;
-        }
-        if (m_modifiers.group != xkb->currentLayout()) {
-            m_modifiers.group = xkb->currentLayout();
-            changed = true;
-        }
-        if (!changed) {
-            return false;
-        }
-
-        keyboard->sendModifiers(xkb->modifierState().depressed,
-                                xkb->modifierState().latched,
-                                xkb->modifierState().locked,
-                                xkb->currentLayout(),
-                                xwaylandClient);
         return false;
     }
 
@@ -325,11 +186,8 @@ public:
         auto pointer = waylandServer()->seat()->pointer();
         auto surface = pointer->focusedSurface();
 
-        if (surface) {
-            ClientConnection *client = surface->client();
-            if (xwaylandClient && xwaylandClient == client) {
-                return false;
-            }
+        if (surface && surface->client() == xwaylandClient) {
+            return false;
         }
 
         pointer->sendButton(event->nativeButton, event->state, xwaylandClient);
@@ -343,8 +201,9 @@ public:
         quint32 latched = 0;
         quint32 locked = 0;
         quint32 group = 0;
+        bool operator==(const Modifiers &) const = default;
     } m_modifiers;
-    std::function<bool(int key, Qt::KeyboardModifiers)> m_filterKey;
+    XwaylandEavesdropsMode m_mode = None;
     bool m_filterMouse = false;
 };
 
@@ -390,7 +249,7 @@ void Xwayland::dispatchEvents(DispatchEventsMode mode)
     const int connectionError = xcb_connection_has_error(connection);
     if (connectionError) {
         qCWarning(KWIN_XWL, "The X11 connection broke (error %d)", connectionError);
-        m_launcher->stop();
+        m_launcher->handleBrokenConnection();
         return;
     }
 
@@ -501,20 +360,17 @@ void Xwayland::refreshEavesdropping()
         return;
     }
 
-    const bool enabled = options->xwaylandEavesdrops() != None;
-    if (enabled == bool(m_inputFilter)) {
-        if (m_inputFilter) {
-            m_inputFilter->setMode(options->xwaylandEavesdrops(), options->xwaylandEavesdropsMouse());
-        }
+    if (options->xwaylandEavesdrops() == None) {
+        m_inputFilter.reset();
         return;
     }
-
-    if (enabled) {
+    const bool isNew = !m_inputFilter;
+    if (isNew) {
         m_inputFilter = std::make_unique<XwaylandInputFilter>();
-        m_inputFilter->setMode(options->xwaylandEavesdrops(), options->xwaylandEavesdropsMouse());
+    }
+    m_inputFilter->setMode(options->xwaylandEavesdrops(), options->xwaylandEavesdropsMouse());
+    if (isNew) {
         input()->installInputEventFilter(m_inputFilter.get());
-    } else {
-        m_inputFilter.reset();
     }
 }
 

@@ -33,8 +33,6 @@ namespace KWin
 namespace LibInput
 {
 
-static const QRectF s_identityRect = QRectF(0, 0, 1, 1);
-
 TabletTool::TabletTool(libinput_tablet_tool *handle)
     : m_handle(libinput_tablet_tool_ref(handle))
 {
@@ -62,26 +60,7 @@ quint64 TabletTool::uniqueId() const
 
 TabletTool::Type TabletTool::type() const
 {
-    switch (libinput_tablet_tool_get_type(m_handle)) {
-    case LIBINPUT_TABLET_TOOL_TYPE_PEN:
-        return Type::Pen;
-    case LIBINPUT_TABLET_TOOL_TYPE_ERASER:
-        return Type::Eraser;
-    case LIBINPUT_TABLET_TOOL_TYPE_BRUSH:
-        return Type::Brush;
-    case LIBINPUT_TABLET_TOOL_TYPE_PENCIL:
-        return Type::Pencil;
-    case LIBINPUT_TABLET_TOOL_TYPE_AIRBRUSH:
-        return Type::Airbrush;
-    case LIBINPUT_TABLET_TOOL_TYPE_MOUSE:
-        return Type::Mouse;
-    case LIBINPUT_TABLET_TOOL_TYPE_LENS:
-        return Type::Lens;
-    case LIBINPUT_TABLET_TOOL_TYPE_TOTEM:
-        return Type::Totem;
-    default:
-        return Type();
-    }
+    return Type(Facet::facet_device_tool(libinput_tablet_tool_get_type(m_handle)));
 }
 
 QList<TabletTool::Capability> TabletTool::capabilities() const
@@ -108,176 +87,93 @@ QList<TabletTool::Capability> TabletTool::capabilities() const
     return capabilities;
 }
 
-static bool checkAlphaNumericKeyboard(libinput_device *device)
+// How libinput is asked about a setting: whether a device supports it, what it usually has and what it has now. Then how
+// libinput is told, and who hears of a change. Where it knows nothing about something, there is nothing here.
+struct Way
 {
-    for (uint i = KEY_1; i <= KEY_0; i++) {
-        if (libinput_device_keyboard_has_key(device, i) == 0) {
-            return false;
-        }
-    }
-    for (uint i = KEY_Q; i <= KEY_P; i++) {
-        if (libinput_device_keyboard_has_key(device, i) == 0) {
-            return false;
-        }
-    }
-    for (uint i = KEY_A; i <= KEY_L; i++) {
-        if (libinput_device_keyboard_has_key(device, i) == 0) {
-            return false;
-        }
-    }
-    for (uint i = KEY_Z; i <= KEY_M; i++) {
-        if (libinput_device_keyboard_has_key(device, i) == 0) {
-            return false;
-        }
-    }
-    return true;
+    double (*can)(libinput_device *);
+    double (*usual)(libinput_device *);
+    double (*now)(libinput_device *);
+    bool (*tell)(libinput_device *, double);
+    void (Device::*changed)();
+};
+
+template<auto function>
+static double ask(libinput_device *device)
+{
+    return function(device);
 }
 
-enum class ConfigKey {
-    Enabled,
-    DisableEventsOnExternalMouse,
-    LeftHanded,
-    DisableWhileTyping,
-    PointerAcceleration,
-    PointerAccelerationProfile,
-    TapToClick,
-    LmrTapButtonMap,
-    TapAndDrag,
-    TapDragLock,
-    MiddleButtonEmulation,
-    NaturalScroll,
-    ScrollMethod,
-    ScrollButton,
-    ClickMethod,
-    ScrollFactor,
-    Orientation,
-    Calibration,
-    OutputName,
-    OutputArea,
-    MapToWorkspace,
-    TabletToolPressureCurve,
-    TabletToolPressureRangeMin,
-    TabletToolPressureRangeMax,
-    InputArea,
-    TabletToolRelativeMode,
-    Rotation,
-    OutputUuid,
-    ScrollButtonLock,
-};
-
-struct ConfigDataBase
+template<auto function>
+static bool tell(libinput_device *device, double value)
 {
-    ConfigDataBase(const QByteArray &_key)
-        : key(_key)
-    {
-    }
-    virtual ~ConfigDataBase() = default;
+    // All switches of libinput's are 0 or 1 as well
+    const auto call = [device, value]<typename T>(libinput_config_status (*told)(libinput_device *, T)) {
+        return told(device, T(value));
+    };
+    return call(function) == LIBINPUT_CONFIG_STATUS_SUCCESS;
+}
 
-    QByteArray key;
-    virtual void read(Device * /*device*/, const KConfigGroup & /*values*/) const = 0;
-};
-
-template<typename T>
-struct ConfigData : public ConfigDataBase
+static Way way(Facet::Setting setting)
 {
-    using SetterFunction = std::function<void(Device *, const T &)>;
-    using DefaultValueFunction = std::function<T(Device *)>;
-
-    explicit ConfigData(const QByteArray &_key, const SetterFunction &_setter, const DefaultValueFunction &_defaultValue)
-        : ConfigDataBase(_key)
-        , setterFunction(_setter)
-        , defaultValueFunction(_defaultValue)
-    {
+    using enum Facet::Setting;
+#define ASK(name) ask<libinput_device_config_##name>
+#define TELL(name) tell<libinput_device_config_##name>
+    switch (setting) {
+    case Enabled:
+        return {ASK(send_events_get_modes), ASK(send_events_get_default_mode), ASK(send_events_get_mode), TELL(send_events_set_mode), &Device::enabledChanged};
+    case OffWithMouse:
+        return {nullptr, nullptr, nullptr, TELL(send_events_set_mode), &Device::disableEventsOnExternalMouseChanged};
+    case LeftHanded:
+        return {ASK(left_handed_is_available), ASK(left_handed_get_default), ASK(left_handed_get), TELL(left_handed_set), &Device::leftHandedChanged};
+    case DisableWhileTyping:
+        return {ASK(dwt_is_available), ASK(dwt_get_default_enabled), ASK(dwt_get_enabled), TELL(dwt_set_enabled), &Device::disableWhileTypingChanged};
+    case PointerAcceleration:
+        return {ASK(accel_is_available), ASK(accel_get_default_speed), ASK(accel_get_speed), TELL(accel_set_speed), &Device::pointerAccelerationChanged};
+    case AccelerationProfile:
+        return {ASK(accel_get_profiles), ASK(accel_get_default_profile), ASK(accel_get_profile), TELL(accel_set_profile), &Device::pointerAccelerationProfileChanged};
+    case TapToClick:
+        return {ASK(tap_get_finger_count), nullptr, ASK(tap_get_enabled), TELL(tap_set_enabled), &Device::tapToClickChanged};
+    case LmrTapButtonMap:
+        return {nullptr, ASK(tap_get_default_button_map), ASK(tap_get_button_map), TELL(tap_set_button_map), &Device::tapButtonMapChanged};
+    case TapAndDrag:
+        return {nullptr, nullptr, ASK(tap_get_drag_enabled), TELL(tap_set_drag_enabled), &Device::tapAndDragChanged};
+    case TapDragLock:
+        return {nullptr, ASK(tap_get_default_drag_lock_enabled), ASK(tap_get_drag_lock_enabled), TELL(tap_set_drag_lock_enabled), &Device::tapDragLockChanged};
+    case MiddleEmulation:
+        return {ASK(middle_emulation_is_available), ASK(middle_emulation_get_default_enabled), ASK(middle_emulation_get_enabled), TELL(middle_emulation_set_enabled), &Device::middleEmulationChanged};
+    case NaturalScroll:
+        return {ASK(scroll_has_natural_scroll), ASK(scroll_get_default_natural_scroll_enabled), ASK(scroll_get_natural_scroll_enabled), TELL(scroll_set_natural_scroll_enabled), &Device::naturalScrollChanged};
+    case ScrollMethod:
+        return {ASK(scroll_get_methods), ASK(scroll_get_default_method), ASK(scroll_get_method), TELL(scroll_set_method), &Device::scrollMethodChanged};
+    case ScrollButton:
+        return {nullptr, ASK(scroll_get_default_button), ASK(scroll_get_button), TELL(scroll_set_button), &Device::scrollButtonChanged};
+    case ScrollButtonLock:
+        return {nullptr, ASK(scroll_get_default_button_lock), ASK(scroll_get_button_lock), TELL(scroll_set_button_lock), &Device::scrollButtonLockChanged};
+    case ClickMethod:
+        return {ASK(click_get_methods), ASK(click_get_default_method), ASK(click_get_method), TELL(click_set_method), &Device::clickMethodChanged};
+    case Rotation:
+        return {nullptr, ASK(rotation_get_default_angle), ASK(rotation_get_angle), TELL(rotation_set_angle), &Device::rotationChanged};
+    case Orientation:
+        return {ASK(calibration_has_matrix), nullptr, nullptr, nullptr, &Device::orientationChanged};
+    case ScrollFactor:
+        return {.changed = &Device::scrollFactorChanged};
+    case MapToWorkspace:
+        return {.changed = &Device::mapToWorkspaceChanged};
+    case PressureRangeMin:
+        return {.changed = &Device::pressureRangeMinChanged};
+    case PressureRangeMax:
+        return {.changed = &Device::pressureRangeMaxChanged};
+    case TabletToolRelative:
+        return {.changed = &Device::tabletToolRelativeChanged};
+    default:
+        return {};
     }
+#undef ASK
+#undef TELL
+}
 
-    void read(Device *device, const KConfigGroup &values) const override
-    {
-        if (!setterFunction || !defaultValueFunction) {
-            return;
-        }
-
-        setterFunction(device, values.readEntry(key.constData(), defaultValueFunction(device)));
-    }
-
-    SetterFunction setterFunction;
-    DefaultValueFunction defaultValueFunction;
-};
-
-// Template specializations for some specific config types that can't be handled
-// through plain readEntry.
-//
-// This uses tagged types to avoid specialising the general type since we
-// directly call the getters/setters.
-
-using DeviceOrientation = Qt::ScreenOrientation;
-
-template<>
-struct ConfigData<DeviceOrientation> : public ConfigDataBase
-{
-    explicit ConfigData()
-        : ConfigDataBase(QByteArrayLiteral("Orientation"))
-    {
-    }
-
-    void read(Device *device, const KConfigGroup &values) const override
-    {
-        int defaultValue = device->defaultOrientation();
-        device->setOrientation(static_cast<Qt::ScreenOrientation>(values.readEntry(key.constData(), defaultValue)));
-    }
-};
-
-using CalibrationMatrix = QMatrix4x4;
-
-template<>
-struct ConfigData<CalibrationMatrix> : public ConfigDataBase
-{
-    explicit ConfigData()
-        : ConfigDataBase(QByteArrayLiteral("CalibrationMatrix"))
-    {
-    }
-
-    void read(Device *device, const KConfigGroup &values) const override
-    {
-        device->setCalibrationMatrix(values.readEntry(key.constData(), device->defaultCalibrationMatrix()));
-    }
-};
-
-static const QMap<ConfigKey, std::shared_ptr<ConfigDataBase>> s_configData{
-    {ConfigKey::Enabled, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("Enabled"), &Device::setEnabled, &Device::isEnabledByDefault)},
-    {ConfigKey::DisableEventsOnExternalMouse, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("DisableEventsOnExternalMouse"), &Device::setDisableEventsOnExternalMouse, &Device::disableEventsOnExternalMouseEnabledByDefault)},
-    {ConfigKey::LeftHanded, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("LeftHanded"), &Device::setLeftHanded, &Device::leftHandedEnabledByDefault)},
-    {ConfigKey::DisableWhileTyping, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("DisableWhileTyping"), &Device::setDisableWhileTyping, &Device::disableWhileTypingEnabledByDefault)},
-    {ConfigKey::PointerAcceleration, std::make_shared<ConfigData<QString>>(QByteArrayLiteral("PointerAcceleration"), &Device::setPointerAccelerationFromString, &Device::defaultPointerAccelerationToString)},
-    {ConfigKey::PointerAccelerationProfile, std::make_shared<ConfigData<quint32>>(QByteArrayLiteral("PointerAccelerationProfile"), &Device::setPointerAccelerationProfileFromInt, &Device::defaultPointerAccelerationProfileToInt)},
-    {ConfigKey::TapToClick, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TapToClick"), &Device::setTapToClick, &Device::tapToClickEnabledByDefault)},
-    {ConfigKey::TapAndDrag, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TapAndDrag"), &Device::setTapAndDrag, &Device::tapAndDragEnabledByDefault)},
-    {ConfigKey::TapDragLock, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TapDragLock"), &Device::setTapDragLock, &Device::tapDragLockEnabledByDefault)},
-    {ConfigKey::MiddleButtonEmulation, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("MiddleButtonEmulation"), &Device::setMiddleEmulation, &Device::middleEmulationEnabledByDefault)},
-    {ConfigKey::LmrTapButtonMap, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("LmrTapButtonMap"), &Device::setLmrTapButtonMap, &Device::lmrTapButtonMapEnabledByDefault)},
-    {ConfigKey::NaturalScroll, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("NaturalScroll"), &Device::setNaturalScroll, &Device::naturalScrollEnabledByDefault)},
-    {ConfigKey::ScrollMethod, std::make_shared<ConfigData<quint32>>(QByteArrayLiteral("ScrollMethod"), &Device::activateScrollMethodFromInt, &Device::defaultScrollMethodToInt)},
-    {ConfigKey::ScrollButton, std::make_shared<ConfigData<quint32>>(QByteArrayLiteral("ScrollButton"), &Device::setScrollButton, &Device::defaultScrollButton)},
-    {ConfigKey::ScrollButtonLock, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("ScrollButtonLock"), &Device::setScrollButtonLock, &Device::scrollButtonLockEnabledByDefault)},
-    {ConfigKey::ClickMethod, std::make_shared<ConfigData<quint32>>(QByteArrayLiteral("ClickMethod"), &Device::setClickMethodFromInt, &Device::defaultClickMethodToInt)},
-    {ConfigKey::ScrollFactor, std::make_shared<ConfigData<qreal>>(QByteArrayLiteral("ScrollFactor"), &Device::setScrollFactor, &Device::scrollFactorDefault)},
-    {ConfigKey::Orientation, std::make_shared<ConfigData<DeviceOrientation>>()},
-    {ConfigKey::Calibration, std::make_shared<ConfigData<CalibrationMatrix>>()},
-    {ConfigKey::TabletToolPressureCurve, std::make_shared<ConfigData<QString>>(QByteArrayLiteral("TabletToolPressureCurve"), &Device::setPressureCurve, &Device::defaultPressureCurve)},
-    {ConfigKey::OutputUuid, std::make_shared<ConfigData<QString>>(QByteArrayLiteral("OutputUuid"), &Device::setOutputUuid, &Device::defaultOutputUuid)},
-    {ConfigKey::OutputName, std::make_shared<ConfigData<QString>>(QByteArrayLiteral("OutputName"), &Device::setConfigOutputName, &Device::defaultOutputName)},
-    {ConfigKey::OutputArea, std::make_shared<ConfigData<QRectF>>(QByteArrayLiteral("OutputArea"), &Device::setOutputArea, &Device::defaultOutputArea)},
-    {ConfigKey::MapToWorkspace, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("MapToWorkspace"), &Device::setMapToWorkspace, &Device::defaultMapToWorkspace)},
-    {ConfigKey::TabletToolPressureRangeMin, std::make_shared<ConfigData<double>>(QByteArrayLiteral("TabletToolPressureRangeMin"), &Device::setPressureRangeMin, &Device::defaultPressureRangeMin)},
-    {ConfigKey::TabletToolPressureRangeMax, std::make_shared<ConfigData<double>>(QByteArrayLiteral("TabletToolPressureRangeMax"), &Device::setPressureRangeMax, &Device::defaultPressureRangeMax)},
-    {ConfigKey::InputArea, std::make_shared<ConfigData<QRectF>>(QByteArrayLiteral("InputArea"), &Device::setInputArea, &Device::defaultInputArea)},
-    {ConfigKey::TabletToolRelativeMode, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TabletToolRelativeMode"), &Device::setTabletToolRelative, &Device::defaultTabletToolIsRelative)},
-    {ConfigKey::Rotation, std::make_shared<ConfigData<uint32_t>>(QByteArrayLiteral("Rotation"), &Device::setRotation, &Device::defaultRotation)},
-};
-
-namespace
-{
-
-QMatrix4x4 getMatrix(libinput_device *device, std::function<int(libinput_device *, float[6])> getter)
+static QMatrix4x4 getMatrix(libinput_device *device, int (*getter)(libinput_device *, float[6]))
 {
     float matrix[6];
     if (!getter(device, matrix)) {
@@ -290,133 +186,57 @@ QMatrix4x4 getMatrix(libinput_device *device, std::function<int(libinput_device 
         0.0f, 0.0f, 0.0f, 1.0f};
 }
 
-bool setOrientedCalibrationMatrix(libinput_device *device, QMatrix4x4 matrix, Qt::ScreenOrientation orientation)
-{
-    // 90 deg cw
-    static const QMatrix4x4 portraitMatrix{
-        0.0f, -1.0f, 1.0f, 0.0f,
-        1.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f};
-    // 180 deg cw
-    static const QMatrix4x4 invertedLandscapeMatrix{
-        -1.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, -1.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f};
-    // 270 deg cw
-    static const QMatrix4x4 invertedPortraitMatrix{
-        0.0f, 1.0f, 0.0f, 0.0f,
-        -1.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f};
-
-    switch (orientation) {
-    case Qt::PortraitOrientation:
-        matrix *= portraitMatrix;
-        break;
-    case Qt::InvertedLandscapeOrientation:
-        matrix *= invertedLandscapeMatrix;
-        break;
-    case Qt::InvertedPortraitOrientation:
-        matrix *= invertedPortraitMatrix;
-        break;
-    case Qt::PrimaryOrientation:
-    case Qt::LandscapeOrientation:
-    default:
-        break;
-    }
-
-    float data[6]{matrix(0, 0), matrix(0, 1), matrix(0, 2), matrix(1, 0), matrix(1, 1), matrix(1, 2)};
-    return libinput_device_config_calibration_set_matrix(device, data) == LIBINPUT_CONFIG_STATUS_SUCCESS;
-}
-
-}
-
 Device::Device(libinput_device *device, QObject *parent)
     : InputDevice(parent)
     , m_device(device)
-    , m_keyboard(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_KEYBOARD))
-    , m_pointer(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_POINTER))
-    , m_touch(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_TOUCH))
-    , m_tabletTool(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_TABLET_TOOL))
-    , m_tabletPad(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_TABLET_PAD))
-    , m_supportsGesture(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_GESTURE))
-    , m_switch(libinput_device_has_capability(m_device, LIBINPUT_DEVICE_CAP_SWITCH))
-    , m_lidSwitch(m_switch ? libinput_device_switch_has_switch(m_device, LIBINPUT_SWITCH_LID) : false)
-    , m_tabletSwitch(m_switch ? libinput_device_switch_has_switch(m_device, LIBINPUT_SWITCH_TABLET_MODE) : false)
-    , m_touchpad(m_pointer && udev_device_get_property_value(libinput_device_get_udev_device(m_device), "ID_INPUT_TOUCHPAD"))
     , m_name(QString::fromLocal8Bit(libinput_device_get_name(m_device)))
     , m_sysName(QString::fromLocal8Bit(libinput_device_get_sysname(m_device)))
-    , m_sysPath(QString::fromLocal8Bit(udev_device_get_syspath(libinput_device_get_udev_device(m_device))))
     , m_outputName(QString::fromLocal8Bit(libinput_device_get_output_name(m_device)))
     , m_product(libinput_device_get_id_product(m_device))
     , m_vendor(libinput_device_get_id_vendor(m_device))
     , m_busType(libinput_device_get_id_bustype(m_device))
-    , m_tapFingerCount(libinput_device_config_tap_get_finger_count(m_device))
-    , m_defaultTapButtonMap(libinput_device_config_tap_get_default_button_map(m_device))
-    , m_tapButtonMap(libinput_device_config_tap_get_button_map(m_device))
-    , m_tapToClickEnabledByDefault(true)
-    , m_tapToClick(libinput_device_config_tap_get_enabled(m_device))
-    , m_tapAndDragEnabledByDefault(true)
-    , m_tapAndDrag(libinput_device_config_tap_get_drag_enabled(m_device))
-    , m_tapDragLockEnabledByDefault(libinput_device_config_tap_get_default_drag_lock_enabled(m_device))
-    , m_tapDragLock(libinput_device_config_tap_get_drag_lock_enabled(m_device))
-    , m_supportsDisableWhileTyping(libinput_device_config_dwt_is_available(m_device))
-    , m_supportsPointerAcceleration(libinput_device_config_accel_is_available(m_device))
-    , m_supportsLeftHanded(libinput_device_config_left_handed_is_available(m_device))
-    , m_supportsCalibrationMatrix(libinput_device_config_calibration_has_matrix(m_device))
-    , m_supportsDisableEvents(libinput_device_config_send_events_get_modes(m_device) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED)
-    , m_supportsDisableEventsOnExternalMouse(libinput_device_config_send_events_get_modes(m_device) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE)
-    , m_supportsMiddleEmulation(libinput_device_config_middle_emulation_is_available(m_device))
-    , m_supportsNaturalScroll(libinput_device_config_scroll_has_natural_scroll(m_device))
-    , m_supportedScrollMethods(libinput_device_config_scroll_get_methods(m_device))
-    , m_leftHandedEnabledByDefault(libinput_device_config_left_handed_get_default(m_device))
-    , m_middleEmulationEnabledByDefault(libinput_device_config_middle_emulation_get_default_enabled(m_device) == LIBINPUT_CONFIG_MIDDLE_EMULATION_ENABLED)
-    , m_naturalScrollEnabledByDefault(libinput_device_config_scroll_get_default_natural_scroll_enabled(m_device))
-    , m_defaultScrollMethod(libinput_device_config_scroll_get_default_method(m_device))
-    , m_defaultScrollButton(libinput_device_config_scroll_get_default_button(m_device))
-    , m_disableWhileTypingEnabledByDefault(libinput_device_config_dwt_get_default_enabled(m_device))
-    , m_disableWhileTyping(m_supportsDisableWhileTyping ? libinput_device_config_dwt_get_enabled(m_device) == LIBINPUT_CONFIG_DWT_ENABLED : false)
-    , m_middleEmulation(libinput_device_config_middle_emulation_get_enabled(m_device) == LIBINPUT_CONFIG_MIDDLE_EMULATION_ENABLED)
-    , m_leftHanded(m_supportsLeftHanded ? libinput_device_config_left_handed_get(m_device) : false)
-    , m_naturalScroll(m_supportsNaturalScroll ? libinput_device_config_scroll_get_natural_scroll_enabled(m_device) : false)
-    , m_scrollMethod(libinput_device_config_scroll_get_method(m_device))
-    , m_scrollButton(libinput_device_config_scroll_get_button(m_device))
-    , m_defaultScrollButtonLock(libinput_device_config_scroll_get_default_button_lock(m_device))
-    , m_scrollButtonLock(libinput_device_config_scroll_get_button_lock(m_device))
-    , m_defaultPointerAcceleration(libinput_device_config_accel_get_default_speed(m_device))
-    , m_pointerAcceleration(libinput_device_config_accel_get_speed(m_device))
-    , m_scrollFactor(1.0)
-    , m_supportedPointerAccelerationProfiles(libinput_device_config_accel_get_profiles(m_device))
-    , m_defaultPointerAccelerationProfile(libinput_device_config_accel_get_default_profile(m_device))
-    , m_pointerAccelerationProfile(libinput_device_config_accel_get_profile(m_device))
-    , m_enabled(m_supportsDisableEvents ? (libinput_device_config_send_events_get_mode(m_device) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED) == 0 : true)
-    , m_disableEventsOnExternalMouseEnabledByDefault(m_supportsDisableEventsOnExternalMouse && (libinput_device_config_send_events_get_default_mode(m_device) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE))
-    , m_disableEventsOnExternalMouse(m_supportsDisableEventsOnExternalMouse && (libinput_device_config_send_events_get_mode(m_device) & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE))
     , m_defaultCalibrationMatrix(getMatrix(m_device, &libinput_device_config_calibration_get_default_matrix))
     , m_calibrationMatrix(getMatrix(m_device, &libinput_device_config_calibration_get_matrix))
     , m_pressureCurve(deserializePressureCurve(defaultPressureCurve()))
-    , m_supportedClickMethods(libinput_device_config_click_get_methods(m_device))
-    , m_defaultClickMethod(libinput_device_config_click_get_default_method(m_device))
-    , m_clickMethod(libinput_device_config_click_get_method(m_device))
-    , m_outputArea(s_identityRect)
-    , m_supportsPressureRange(false)
-    , m_pressureRangeMin(0.0)
-    , m_pressureRangeMax(1.0)
-    , m_defaultPressureRangeMin(0.0)
-    , m_defaultPressureRangeMax(1.0)
-    , m_inputArea(s_identityRect)
+    , m_outputArea(defaultOutputArea())
+    , m_inputArea(defaultInputArea())
 {
     libinput_device_ref(m_device);
     libinput_device_set_user_data(m_device, this);
+
+    udev_device *const udevDevice = libinput_device_get_udev_device(m_device);
+    m_sysPath = QString::fromLocal8Bit(udev_device_get_syspath(udevDevice));
+
+    Facet::DeviceTraits traits{};
+    for (int i = LIBINPUT_DEVICE_CAP_KEYBOARD; i <= LIBINPUT_DEVICE_CAP_SWITCH; ++i) {
+        traits.capabilities |= quint32(libinput_device_has_capability(m_device, libinput_device_capability(i)) != 0) << i;
+    }
+    if (traits.capabilities & 1 << LIBINPUT_DEVICE_CAP_KEYBOARD) {
+        for (uint key = KEY_1; key <= KEY_M; ++key) {
+            traits.keys |= quint64(libinput_device_keyboard_has_key(m_device, key) != 0) << key;
+        }
+    }
+    if (traits.capabilities & 1 << LIBINPUT_DEVICE_CAP_SWITCH) {
+        traits.lid = libinput_device_switch_has_switch(m_device, LIBINPUT_SWITCH_LID);
+        traits.tabletMode = libinput_device_switch_has_switch(m_device, LIBINPUT_SWITCH_TABLET_MODE);
+    }
+    traits.touchpad = udev_device_get_property_value(udevDevice, "ID_INPUT_TOUCHPAD") != nullptr;
+    m_kinds = Facet::facet_device_kinds(traits);
+
+    for (int i = 0; i < int(Setting::Count); ++i) {
+        const Way way = LibInput::way(Setting(i));
+        m_setup.can[i] = way.can ? way.can(m_device) : 0;
+        m_setup.usual[i] = way.usual ? way.usual(m_device) : 0;
+        m_setup.now[i] = way.now ? way.now(m_device) : 0;
+    }
+    Facet::facet_setup_tidy(m_setup);
 
     qreal width = 0;
     qreal height = 0;
     if (libinput_device_get_size(m_device, &width, &height) == 0) {
         m_size = QSizeF(width, height);
     }
-    if (m_pointer) {
+    if (m_kinds.pointer) {
         // 0x120 is the first joystick Button
         for (int button = BTN_LEFT; button < 0x120; ++button) {
             if (libinput_device_pointer_has_button(m_device, button)) {
@@ -425,12 +245,7 @@ Device::Device(libinput_device *device, QObject *parent)
         }
     }
 
-    if (m_keyboard) {
-        m_alphaNumericKeyboard = checkAlphaNumericKeyboard(m_device);
-    }
-
-    libinput_device_group *group = libinput_device_get_device_group(device);
-    m_deviceGroupId = QCryptographicHash::hash(QString::asprintf("%p", group).toLatin1(), QCryptographicHash::Sha1).toBase64();
+    m_deviceGroupId = QCryptographicHash::hash(QString::asprintf("%p", group()).toLatin1(), QCryptographicHash::Sha1).toBase64();
 
     const int numGroups = libinput_device_tablet_pad_get_num_mode_groups(m_device);
     m_currentModes.reserve(numGroups);
@@ -446,12 +261,10 @@ Device::Device(libinput_device *device, QObject *parent)
         Q_EMIT currentModesChanged();
     });
 
-    const auto udevDevice = libinput_device_get_udev_device(m_device);
-    if (udevDevice != nullptr) {
-        if (const auto devPath = udev_device_get_devpath(udevDevice)) {
-            // In UDev, all virtual uinput devices have a devpath start with /devices/virtual
-            m_isVirtual = strstr(devPath, "/devices/virtual/") != nullptr;
-        }
+    if (udevDevice) {
+        // In UDev, all virtual uinput devices have a devpath start with /devices/virtual
+        const char *devPath = udev_device_get_devpath(udevDevice);
+        m_isVirtual = devPath && strstr(devPath, "/devices/virtual/");
         udev_device_unref(udevDevice);
     }
 
@@ -473,19 +286,71 @@ Device *Device::get(libinput_device *native)
     return static_cast<Device *>(libinput_device_get_user_data(native));
 }
 
-template<typename T>
-void Device::writeEntry(const ConfigKey &key, const T &value)
+void Device::write(Setting setting, const auto &value)
 {
-    if (!m_config.isValid()) {
+    if (m_config.isValid() && !m_loading) {
+        m_config.writeEntry(Facet::facet_setting_entry(setting).name, value);
+        m_config.sync();
+    }
+}
+
+static QString digits(double value)
+{
+    return QString::number(value, 'f', 3);
+}
+
+double Device::usual(Setting setting) const
+{
+    const Facet::SettingEntry entry = Facet::facet_setting_entry(setting);
+    const double own = m_setup.usual[int(setting)];
+    switch (entry.shared) {
+    case Facet::SettingForm::Switch:
+        return defaultValue(entry.name, own == 1);
+    case Facet::SettingForm::Number:
+        return defaultValue(entry.name, quint32(own));
+    case Facet::SettingForm::Fraction:
+        return defaultValue(entry.name, own);
+    default:
+        return own;
+    }
+}
+
+void Device::change(Setting setting, double value, bool wanted)
+{
+    const Facet::DeviceWish wish = Facet::facet_setup_wish(m_setup, setting, value, wanted);
+    if (wish.step == Facet::DeviceWish::Step::Nothing) {
         return;
     }
-    if (m_loading) {
+    const Way way = LibInput::way(setting);
+    if (wish.step == Facet::DeviceWish::Step::Tell && !(way.tell ? way.tell(m_device, wish.tell) : tellMatrix(m_calibrationMatrix, wish.tell))) {
         return;
     }
-    auto it = s_configData.find(key);
-    Q_ASSERT(it != s_configData.end());
-    m_config.writeEntry(it.value()->key.constData(), value);
-    m_config.sync();
+    if (!Facet::facet_setup_keep(m_setup, setting, wish.keep)) {
+        return;
+    }
+    const Facet::SettingEntry entry = Facet::facet_setting_entry(setting);
+    if (entry.toldFirst) {
+        Q_EMIT(this->*way.changed)();
+    }
+    switch (entry.form) {
+    case Facet::SettingForm::Switch:
+        write(setting, wish.keep == 1);
+        break;
+    case Facet::SettingForm::Number:
+        write(setting, quint32(wish.keep));
+        break;
+    case Facet::SettingForm::Signed:
+        write(setting, int(wish.keep));
+        break;
+    case Facet::SettingForm::Digits:
+        write(setting, digits(wish.keep));
+        break;
+    default:
+        write(setting, wish.keep);
+    }
+    if (!entry.toldFirst) {
+        Q_EMIT(this->*way.changed)();
+    }
 }
 
 void Device::loadConfiguration()
@@ -495,147 +360,49 @@ void Device::loadConfiguration()
     }
 
     m_loading = true;
-    for (auto it = s_configData.begin(), end = s_configData.end(); it != end; ++it) {
-        (*it)->read(this, m_config);
-    };
-
+    for (int i = 0; i < int(Setting::Count); ++i) {
+        load(Setting(i));
+    }
     m_loading = false;
 }
 
-void Device::setPointerAcceleration(qreal acceleration)
+void Device::load(Setting setting)
 {
-    if (!m_supportsPointerAcceleration) {
+    const Facet::SettingEntry entry = Facet::facet_setting_entry(setting);
+    const auto read = [&](const auto &usual) {
+        return m_config.readEntry(entry.name, usual);
+    };
+    switch (entry.form) {
+    case Facet::SettingForm::Switch:
+        return change(setting, read(usual(setting) == 1));
+    case Facet::SettingForm::Number:
+        return change(setting, read(quint32(usual(setting))));
+    case Facet::SettingForm::Signed:
+        return change(setting, read(int(quint32(usual(setting)))));
+    case Facet::SettingForm::Fraction:
+        return change(setting, read(usual(setting)));
+    case Facet::SettingForm::Digits:
+        return change(setting, read(digits(m_setup.now[int(setting)])).toDouble());
+    case Facet::SettingForm::Other:
+        break;
+    }
+    switch (setting) {
+    case Setting::CalibrationMatrix:
+        return setCalibrationMatrix(read(defaultCalibrationMatrix()));
+    case Setting::OutputName:
+        // The other name of the screen is the better one, if there is one already
+        if (m_outputUuid.isEmpty()) {
+            setOutputName(read(QString()));
+        }
         return;
-    }
-    acceleration = std::clamp(acceleration, -1.0, 1.0);
-    if (libinput_device_config_accel_set_speed(m_device, acceleration) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_pointerAcceleration != acceleration) {
-            m_pointerAcceleration = acceleration;
-            Q_EMIT pointerAccelerationChanged();
-            writeEntry(ConfigKey::PointerAcceleration, QString::number(acceleration, 'f', 3));
-        }
-    }
-}
-
-void Device::setScrollButton(quint32 button)
-{
-    if (!(m_supportedScrollMethods & LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN)) {
-        return;
-    }
-    if (libinput_device_config_scroll_set_button(m_device, button) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_scrollButton != button) {
-            m_scrollButton = button;
-            writeEntry(ConfigKey::ScrollButton, m_scrollButton);
-            Q_EMIT scrollButtonChanged();
-        }
-    }
-}
-
-void Device::setPointerAccelerationProfile(bool set, enum libinput_config_accel_profile profile)
-{
-    if (!(m_supportedPointerAccelerationProfiles & profile)) {
-        return;
-    }
-    if (!set) {
-        profile = (profile == LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT) ? LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE : LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT;
-        if (!(m_supportedPointerAccelerationProfiles & profile)) {
-            return;
-        }
-    }
-
-    if (libinput_device_config_accel_set_profile(m_device, profile) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_pointerAccelerationProfile != profile) {
-            m_pointerAccelerationProfile = profile;
-            Q_EMIT pointerAccelerationProfileChanged();
-            writeEntry(ConfigKey::PointerAccelerationProfile, (quint32)profile);
-        }
-    }
-}
-
-void Device::setClickMethod(bool set, enum libinput_config_click_method method)
-{
-    if (!(m_supportedClickMethods & method)) {
-        return;
-    }
-    if (!set) {
-        method = (method == LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS) ? LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER : LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS;
-        if (!(m_supportedClickMethods & method)) {
-            return;
-        }
-    }
-
-    if (libinput_device_config_click_set_method(m_device, method) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_clickMethod != method) {
-            m_clickMethod = method;
-            Q_EMIT clickMethodChanged();
-            writeEntry(ConfigKey::ClickMethod, (quint32)method);
-        }
-    }
-}
-
-void Device::setScrollMethod(bool set, enum libinput_config_scroll_method method)
-{
-    if (!(m_supportedScrollMethods & method)) {
-        return;
-    }
-
-    bool isCurrent = m_scrollMethod == method;
-    if (!set) {
-        if (isCurrent) {
-            method = LIBINPUT_CONFIG_SCROLL_NO_SCROLL;
-            isCurrent = false;
-        } else {
-            return;
-        }
-    }
-
-    if (libinput_device_config_scroll_set_method(m_device, method) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (!isCurrent) {
-            m_scrollMethod = method;
-            Q_EMIT scrollMethodChanged();
-            writeEntry(ConfigKey::ScrollMethod, (quint32)method);
-        }
-    }
-}
-
-void Device::setScrollButtonLock(bool set)
-{
-    if (!(m_supportedScrollMethods & LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN)) {
-        return;
-    }
-
-    enum libinput_config_scroll_button_lock_state map = set ? LIBINPUT_CONFIG_SCROLL_BUTTON_LOCK_ENABLED : LIBINPUT_CONFIG_SCROLL_BUTTON_LOCK_DISABLED;
-
-    if (!set) {
-        map = LIBINPUT_CONFIG_SCROLL_BUTTON_LOCK_DISABLED;
-    }
-
-    if (libinput_device_config_scroll_set_button_lock(m_device, map) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_scrollButtonLock != map) {
-            m_scrollButtonLock = map;
-            writeEntry(ConfigKey::ScrollButtonLock, set);
-            Q_EMIT scrollButtonLockChanged();
-        }
-    }
-}
-
-void Device::setLmrTapButtonMap(bool set)
-{
-    enum libinput_config_tap_button_map map = set ? LIBINPUT_CONFIG_TAP_MAP_LMR : LIBINPUT_CONFIG_TAP_MAP_LRM;
-
-    if (m_tapFingerCount < 2) {
-        return;
-    }
-    if (!set) {
-        map = LIBINPUT_CONFIG_TAP_MAP_LRM;
-    }
-
-    if (libinput_device_config_tap_set_button_map(m_device, map) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_tapButtonMap != map) {
-            m_tapButtonMap = map;
-            writeEntry(ConfigKey::LmrTapButtonMap, set);
-            Q_EMIT tapButtonMapChanged();
-        }
+    case Setting::OutputUuid:
+        return setOutputUuid(read(QString()));
+    case Setting::OutputArea:
+        return setOutputArea(read(defaultOutputArea()));
+    case Setting::InputArea:
+        return setInputArea(read(defaultInputArea()));
+    default:
+        return setPressureCurve(read(defaultPressureCurve()));
     }
 }
 
@@ -672,152 +439,50 @@ QList<InputDeviceTabletPadModeGroup> Device::modeGroups() const
 
     for (int groupIndex = 0; groupIndex < numGroups; ++groupIndex) {
         libinput_tablet_pad_mode_group *group = libinput_device_tablet_pad_get_mode_group(m_device, groupIndex);
-        int modeCount = libinput_tablet_pad_mode_group_get_num_modes(group);
-
-        QList<int> buttons;
-        int totalButtons = libinput_device_tablet_pad_get_num_buttons(m_device);
-        for (int buttonIndex = 0; buttonIndex < totalButtons; ++buttonIndex) {
-            if (libinput_tablet_pad_mode_group_has_button(group, buttonIndex)) {
-                buttons << buttonIndex;
+        const auto own = [group](int count, int (*has)(libinput_tablet_pad_mode_group *, unsigned int)) {
+            QList<int> all;
+            for (int i = 0; i < count; ++i) {
+                if (has(group, i)) {
+                    all << i;
+                }
             }
-        }
-
-        QList<int> rings;
-        int totalRings = libinput_device_tablet_pad_get_num_rings(m_device);
-        for (int ringIndex = 0; ringIndex < totalRings; ++ringIndex) {
-            if (libinput_tablet_pad_mode_group_has_ring(group, ringIndex)) {
-                rings << ringIndex;
-            }
-        }
-
-        QList<int> strips;
-        int totalStrips = libinput_device_tablet_pad_get_num_strips(m_device);
-        for (int stripIndex = 0; stripIndex < totalStrips; ++stripIndex) {
-            if (libinput_tablet_pad_mode_group_has_strip(group, stripIndex)) {
-                strips << stripIndex;
-            }
-        }
-
-        QList<int> dials;
-        int totalDials = libinput_device_tablet_pad_get_num_dials(m_device);
-        for (int dialIndex = 0; dialIndex < totalDials; ++dialIndex) {
-            if (libinput_tablet_pad_mode_group_has_dial(group, dialIndex)) {
-                dials << dialIndex;
-            }
-        }
-
+            return all;
+        };
         result << InputDeviceTabletPadModeGroup{
-            .modeCount = modeCount,
-            .buttons = buttons,
-            .rings = rings,
-            .strips = strips,
-            .dials = dials,
+            .modeCount = int(libinput_tablet_pad_mode_group_get_num_modes(group)),
+            .buttons = own(tabletPadButtonCount(), libinput_tablet_pad_mode_group_has_button),
+            .rings = own(tabletPadRingCount(), libinput_tablet_pad_mode_group_has_ring),
+            .strips = own(tabletPadStripCount(), libinput_tablet_pad_mode_group_has_strip),
+            .dials = own(tabletPadDialCount(), libinput_tablet_pad_mode_group_has_dial),
         };
     }
     return result;
 }
 
-#define CONFIG(method, condition, function, variable, key)                                        \
-    void Device::method(bool set)                                                                 \
-    {                                                                                             \
-        if (condition) {                                                                          \
-            return;                                                                               \
-        }                                                                                         \
-        if (libinput_device_config_##function(m_device, set) == LIBINPUT_CONFIG_STATUS_SUCCESS) { \
-            if (m_##variable != set) {                                                            \
-                m_##variable = set;                                                               \
-                writeEntry(ConfigKey::key, m_##variable);                                         \
-                Q_EMIT variable##Changed();                                                       \
-            }                                                                                     \
-        }                                                                                         \
-    }
-
-CONFIG(setLeftHanded, !m_supportsLeftHanded, left_handed_set, leftHanded, LeftHanded)
-CONFIG(setNaturalScroll, !m_supportsNaturalScroll, scroll_set_natural_scroll_enabled, naturalScroll, NaturalScroll)
-
-#undef CONFIG
-
-#define CONFIG(method, condition, function, enum, variable, key)                                                                                                         \
-    void Device::method(bool set)                                                                                                                                        \
-    {                                                                                                                                                                    \
-        if (condition) {                                                                                                                                                 \
-            return;                                                                                                                                                      \
-        }                                                                                                                                                                \
-        if (libinput_device_config_##function(m_device, set ? LIBINPUT_CONFIG_##enum##_ENABLED : LIBINPUT_CONFIG_##enum##_DISABLED) == LIBINPUT_CONFIG_STATUS_SUCCESS) { \
-            if (m_##variable != set) {                                                                                                                                   \
-                m_##variable = set;                                                                                                                                      \
-                writeEntry(ConfigKey::key, m_##variable);                                                                                                                \
-                Q_EMIT variable##Changed();                                                                                                                              \
-            }                                                                                                                                                            \
-        }                                                                                                                                                                \
-    }
-
-CONFIG(setDisableWhileTyping, !m_supportsDisableWhileTyping, dwt_set_enabled, DWT, disableWhileTyping, DisableWhileTyping)
-CONFIG(setTapToClick, m_tapFingerCount == 0, tap_set_enabled, TAP, tapToClick, TapToClick)
-CONFIG(setTapAndDrag, false, tap_set_drag_enabled, DRAG, tapAndDrag, TapAndDrag)
-CONFIG(setTapDragLock, false, tap_set_drag_lock_enabled, DRAG_LOCK, tapDragLock, TapDragLock)
-CONFIG(setMiddleEmulation, m_supportsMiddleEmulation == false, middle_emulation_set_enabled, MIDDLE_EMULATION, middleEmulation, MiddleButtonEmulation)
-
-#undef CONFIG
-
-void Device::setEnabled(bool set)
+bool Device::tellMatrix(const QMatrix4x4 &matrix, int orientation)
 {
-    if (!m_supportsDisableEvents) {
-        return;
-    }
-    const auto enabledMode = (m_supportsDisableEventsOnExternalMouse && m_disableEventsOnExternalMouse) ? LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE : LIBINPUT_CONFIG_SEND_EVENTS_ENABLED;
-    const auto mode = set ? enabledMode : LIBINPUT_CONFIG_SEND_EVENTS_DISABLED;
-
-    if (libinput_device_config_send_events_set_mode(m_device, mode) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_enabled != set) {
-            m_enabled = set;
-            writeEntry(ConfigKey::Enabled, m_enabled);
-            Q_EMIT enabledChanged();
-        }
-    }
+    float turned[6];
+    Facet::facet_device_turned(matrix.constData(), orientation, turned);
+    return libinput_device_config_calibration_set_matrix(m_device, turned) == LIBINPUT_CONFIG_STATUS_SUCCESS;
 }
 
-void Device::setDisableEventsOnExternalMouse(bool set)
+QString Device::defaultCalibrationMatrix() const
 {
-    if (!m_supportsDisableEventsOnExternalMouse) {
-        return;
-    }
-    const auto enabledMode = set ? LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE : LIBINPUT_CONFIG_SEND_EVENTS_ENABLED;
-
-    if (!m_enabled || libinput_device_config_send_events_set_mode(m_device, enabledMode) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        if (m_disableEventsOnExternalMouse != set) {
-            m_disableEventsOnExternalMouse = set;
-            writeEntry(ConfigKey::DisableEventsOnExternalMouse, m_disableEventsOnExternalMouse);
-            Q_EMIT disableEventsOnExternalMouseChanged();
-        }
-    }
-}
-
-void Device::setScrollFactor(qreal factor)
-{
-    if (m_scrollFactor != factor) {
-        m_scrollFactor = factor;
-        writeEntry(ConfigKey::ScrollFactor, m_scrollFactor);
-        Q_EMIT scrollFactorChanged();
-    }
+    const auto list = defaultValue("CalibrationMatrix", QList<float>{});
+    return serializeMatrix(list.size() == 16 ? QMatrix4x4{list.constData()} : m_defaultCalibrationMatrix);
 }
 
 void Device::setCalibrationMatrix(const QString &value)
 {
     const auto matrix = deserializeMatrix(value);
-    if (!m_supportsCalibrationMatrix || m_calibrationMatrix == matrix) {
+    if (!supportsCalibrationMatrix() || m_calibrationMatrix == matrix) {
         return;
     }
 
-    if (setOrientedCalibrationMatrix(m_device, matrix, m_orientation)) {
-        QList<float> list;
-        list.reserve(16);
-        for (uchar row = 0; row < 4; ++row) {
-            for (uchar col = 0; col < 4; ++col) {
-                list << matrix(row, col);
-            }
-        }
-        writeEntry(ConfigKey::Calibration, list);
+    if (tellMatrix(matrix, orientation())) {
+        QList<float> list(16);
+        matrix.copyDataTo(list.data());
+        write(Setting::CalibrationMatrix, list);
         m_calibrationMatrix = matrix;
         Q_EMIT calibrationMatrixChanged();
     }
@@ -830,21 +495,11 @@ QString Device::defaultPressureCurve() const
     return serializePressureCurve(curve);
 }
 
-QEasingCurve Device::pressureCurve() const
-{
-    return m_pressureCurve;
-}
-
-QString Device::serializedPressureCurve() const
-{
-    return serializePressureCurve(m_pressureCurve);
-}
-
 void Device::setPressureCurve(const QString &curve)
 {
     const auto easingCurve = deserializePressureCurve(curve);
     if (m_pressureCurve != easingCurve) {
-        writeEntry(ConfigKey::TabletToolPressureCurve, curve);
+        write(Setting::PressureCurve, curve);
         m_pressureCurve = easingCurve;
         Q_EMIT pressureCurveChanged();
     }
@@ -853,7 +508,8 @@ void Device::setPressureCurve(const QString &curve)
 QString Device::serializePressureCurve(const QEasingCurve &curve)
 {
     // We only care about the first two points. toCubicSpline adds the end point as the third, but to us that's always (1,1).
-    const auto points = curve.toCubicSpline().first(2);
+    // A curve that was read from nonsense has none.
+    const auto points = curve.toCubicSpline().mid(0, 2);
     QString serializedString;
     for (const QPointF &pair : points) {
         serializedString += QString::number(pair.x());
@@ -886,17 +542,17 @@ QEasingCurve Device::deserializePressureCurve(const QString &curve)
     return easingCurve;
 }
 
-void Device::setOrientation(Qt::ScreenOrientation orientation)
+// Takes the first screen that fits, if the desktop is on it, or none.
+BackendOutput *Device::takeOutput(auto &&fits)
 {
-    if (!m_supportsCalibrationMatrix || m_orientation == orientation) {
-        return;
-    }
-
-    if (setOrientedCalibrationMatrix(m_device, m_calibrationMatrix, orientation)) {
-        writeEntry(ConfigKey::Orientation, static_cast<int>(orientation));
-        m_orientation = orientation;
-        Q_EMIT orientationChanged();
-    }
+#ifndef KWIN_BUILD_TESTING
+    const auto outputs = kwinApp()->outputBackend()->outputs();
+    const auto it = std::ranges::find_if(outputs, [&fits](BackendOutput *output) {
+        return fits(output) && workspace()->findOutput(output) != nullptr;
+    });
+    setOutput(it == outputs.end() ? nullptr : *it);
+#endif
+    return m_output;
 }
 
 void Device::setOutputName(const QString &name)
@@ -906,32 +562,12 @@ void Device::setOutputName(const QString &name)
         return;
     }
     m_outputName = name;
-    const auto outputs = kwinApp()->outputBackend()->outputs();
-    const auto it = std::ranges::find_if(outputs, [&name](BackendOutput *output) {
-        return output->name() == name && workspace()->findOutput(output) != nullptr;
+    const BackendOutput *output = takeOutput([&name](BackendOutput *output) {
+        return output->name() == name;
     });
-    if (it == outputs.end()) {
-        setOutput(nullptr);
-        m_outputUuid.clear();
-    } else {
-        auto *output = *it;
-        setOutput(output);
-        m_outputUuid = output->uuid();
-    }
-    writeEntry(ConfigKey::OutputUuid, m_outputUuid);
+    m_outputUuid = output ? output->uuid() : QString();
+    write(Setting::OutputUuid, m_outputUuid);
     Q_EMIT outputNameChanged();
-#endif
-}
-
-void Device::setConfigOutputName(const QString &name)
-{
-#ifndef KWIN_BUILD_TESTING
-    if (name == m_outputName) {
-        return;
-    }
-    if (m_outputUuid.isEmpty()) {
-        setOutputName(name);
-    }
 #endif
 }
 
@@ -942,103 +578,32 @@ void Device::setOutputUuid(const QString &uuid)
         return;
     }
     m_outputUuid = uuid;
-    const auto outputs = kwinApp()->outputBackend()->outputs();
-    const auto it = std::ranges::find_if(outputs, [&uuid](BackendOutput *output) {
-        return output->uuid() == uuid && workspace()->findOutput(output) != nullptr;
+    const BackendOutput *output = takeOutput([&uuid](BackendOutput *output) {
+        return output->uuid() == uuid;
     });
-    if (it == outputs.end()) {
-        setOutput(nullptr);
-        m_outputName.clear();
-    } else {
-        auto *output = *it;
-        setOutput(output);
-        m_outputName = output->name();
-    }
+    m_outputName = output ? output->name() : QString();
     Q_EMIT outputNameChanged();
-    writeEntry(ConfigKey::OutputUuid, uuid);
+    write(Setting::OutputUuid, uuid);
 #endif
-}
-
-BackendOutput *Device::output() const
-{
-    return m_output;
-}
-
-void Device::setOutput(BackendOutput *output)
-{
-    m_output = output;
-}
-
-static libinput_led toLibinputLEDS(LEDs leds)
-{
-    quint32 libinputLeds = 0;
-    if (leds.testFlag(LED::NumLock)) {
-        libinputLeds = libinputLeds | LIBINPUT_LED_NUM_LOCK;
-    }
-    if (leds.testFlag(LED::CapsLock)) {
-        libinputLeds = libinputLeds | LIBINPUT_LED_CAPS_LOCK;
-    }
-    if (leds.testFlag(LED::ScrollLock)) {
-        libinputLeds = libinputLeds | LIBINPUT_LED_SCROLL_LOCK;
-    }
-    if (leds.testFlag(LED::Compose)) {
-        libinputLeds = libinputLeds | LIBINPUT_LED_COMPOSE;
-    }
-    if (leds.testFlag(LED::Kana)) {
-        libinputLeds = libinputLeds | LIBINPUT_LED_KANA;
-    }
-    return libinput_led(libinputLeds);
-}
-
-LEDs Device::leds() const
-{
-    return m_leds;
 }
 
 void Device::setLeds(LEDs leds)
 {
+    static_assert(int(LED::NumLock) == LIBINPUT_LED_NUM_LOCK && int(LED::CapsLock) == LIBINPUT_LED_CAPS_LOCK && int(LED::ScrollLock) == LIBINPUT_LED_SCROLL_LOCK);
+    static_assert(int(LED::Compose) == LIBINPUT_LED_COMPOSE && int(LED::Kana) == LIBINPUT_LED_KANA);
     if (m_leds != leds) {
         m_leds = leds;
-        libinput_device_led_update(m_device, toLibinputLEDS(m_leds));
+        libinput_device_led_update(m_device, libinput_led(m_leds.toInt()));
     }
-}
-
-bool Device::supportsOutputArea() const
-{
-    return m_tabletTool;
-}
-
-QRectF Device::defaultOutputArea() const
-{
-    return s_identityRect;
-}
-
-QRectF Device::outputArea() const
-{
-    return m_outputArea;
 }
 
 void Device::setOutputArea(const QRectF &outputArea)
 {
     if (m_outputArea != outputArea) {
         m_outputArea = outputArea;
-        writeEntry(ConfigKey::OutputArea, m_outputArea);
+        write(Setting::OutputArea, m_outputArea);
         Q_EMIT outputAreaChanged();
     }
-}
-
-void Device::setMapToWorkspace(bool mapToWorkspace)
-{
-    if (m_mapToWorkspace != mapToWorkspace) {
-        m_mapToWorkspace = mapToWorkspace;
-        writeEntry(ConfigKey::MapToWorkspace, m_mapToWorkspace);
-        Q_EMIT mapToWorkspaceChanged();
-    }
-}
-
-bool Device::supportsPressureRange() const
-{
-    return m_supportsPressureRange;
 }
 
 void Device::setSupportsPressureRange(const bool supported)
@@ -1049,52 +614,9 @@ void Device::setSupportsPressureRange(const bool supported)
     }
 }
 
-double Device::pressureRangeMin() const
-{
-    return m_pressureRangeMin;
-}
-
-void Device::setPressureRangeMin(const double value)
-{
-    if (m_pressureRangeMin != value) {
-        m_pressureRangeMin = value;
-        writeEntry(ConfigKey::TabletToolPressureRangeMin, m_pressureRangeMin);
-        Q_EMIT pressureRangeMinChanged();
-    }
-}
-
-double Device::pressureRangeMax() const
-{
-    return m_pressureRangeMax;
-}
-
-void Device::setPressureRangeMax(const double value)
-{
-    if (m_pressureRangeMax != value) {
-        m_pressureRangeMax = value;
-        writeEntry(ConfigKey::TabletToolPressureRangeMax, m_pressureRangeMax);
-        Q_EMIT pressureRangeMaxChanged();
-    }
-}
-
-double Device::defaultPressureRangeMin() const
-{
-    return m_defaultPressureRangeMin;
-}
-
-double Device::defaultPressureRangeMax() const
-{
-    return m_defaultPressureRangeMax;
-}
-
 bool Device::supportsInputArea() const
 {
     return libinput_device_config_area_has_rectangle(m_device);
-}
-
-QRectF Device::inputArea() const
-{
-    return m_inputArea;
 }
 
 void Device::setInputArea(const QRectF &inputArea)
@@ -1110,14 +632,9 @@ void Device::setInputArea(const QRectF &inputArea)
         };
         libinput_device_config_area_set_rectangle(m_device, &rect);
 
-        writeEntry(ConfigKey::InputArea, m_inputArea);
+        write(Setting::InputArea, m_inputArea);
         Q_EMIT inputAreaChanged();
     }
-}
-
-QRectF Device::defaultInputArea() const
-{
-    return s_identityRect;
 }
 
 QString Device::serializeMatrix(const QMatrix4x4 &matrix)
@@ -1139,28 +656,14 @@ QString Device::serializeMatrix(const QMatrix4x4 &matrix)
 QMatrix4x4 Device::deserializeMatrix(const QString &matrix)
 {
     const auto items = QStringView(matrix).split(QLatin1Char(','));
-    if (items.size() == 16) {
-        QList<float> data;
-        data.reserve(16);
-        std::ranges::transform(std::as_const(items), std::back_inserter(data), [](const QStringView &item) {
-            return item.toFloat();
-        });
-
-        return QMatrix4x4{data.constData()};
+    if (items.size() != 16) {
+        return {};
     }
-
-    return QMatrix4x4{};
-}
-
-void Device::setTabletToolRelative(bool relative)
-{
-    if (relative == m_tabletToolIsRelative) {
-        return;
-    }
-
-    m_tabletToolIsRelative = relative;
-    writeEntry(ConfigKey::TabletToolRelativeMode, m_tabletToolIsRelative);
-    Q_EMIT tabletToolRelativeChanged();
+    float data[16];
+    std::ranges::transform(items, data, [](const QStringView &item) {
+        return item.toFloat();
+    });
+    return QMatrix4x4{data};
 }
 
 QList<unsigned int> Device::numModes() const
@@ -1176,37 +679,9 @@ QList<unsigned int> Device::numModes() const
     return numModes;
 }
 
-QList<unsigned int> Device::currentModes() const
-{
-    return m_currentModes;
-}
-
 bool Device::supportsRotation() const
 {
     return libinput_device_config_rotation_is_available(m_device);
-}
-
-quint32 Device::rotation() const
-{
-    return libinput_device_config_rotation_get_angle(m_device);
-}
-
-void Device::setRotation(quint32 degrees_cw)
-{
-    if (rotation() != degrees_cw && libinput_device_config_rotation_set_angle(m_device, degrees_cw) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
-        writeEntry(ConfigKey::Rotation, degrees_cw);
-        Q_EMIT rotationChanged();
-    }
-}
-
-quint32 Device::defaultRotation() const
-{
-    return libinput_device_config_rotation_get_default_angle(m_device);
-}
-
-bool Device::isVirtual() const
-{
-    return m_isVirtual;
 }
 
 }

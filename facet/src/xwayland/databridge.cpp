@@ -9,7 +9,6 @@
 #include "databridge.h"
 #include "clipboard.h"
 #include "dnd.h"
-#include "primary.h"
 #include "xwayland.h"
 
 #include "atoms.h"
@@ -23,15 +22,10 @@ namespace Xwl
 {
 
 DataBridge::DataBridge()
+    : m_clipboard(new Clipboard(atoms->clipboard, false, this))
+    , m_dnd(new Dnd(atoms->xdnd_selection, this))
+    , m_primary(new Clipboard(atoms->primary, true, this))
 {
-    init();
-}
-
-void DataBridge::init()
-{
-    m_clipboard = new Clipboard(atoms->clipboard, this);
-    m_dnd = new Dnd(atoms->xdnd_selection, this);
-    m_primary = new Primary(atoms->primary, this);
 }
 
 bool DataBridge::dispatchEvent(xcb_generic_event_t *event)

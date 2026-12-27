@@ -16,25 +16,27 @@ namespace KWin::Xwl
 
 /**
  * Represents the X clipboard, which is on Wayland side just called
- * @e selection.
+ * @e selection, or the primary selection, for the middle mouse button.
  */
 class Clipboard : public Selection
 {
     Q_OBJECT
 
 public:
-    Clipboard(xcb_atom_t atom, QObject *parent);
+    Clipboard(xcb_atom_t atom, bool primary, QObject *parent);
     ~Clipboard() override;
 
 private:
     void selectionDisowned() override;
-    void selectionClaimed(xcb_xfixes_selection_notify_event_t *event) override;
+    void selectionClaimed() override;
     void targetsReceived(const QStringList &mimeTypes) override;
 
     void onSelectionChanged();
     void onActiveWindowChanged();
+    // Lets X programs read what they may, after a change of the selection or of the active window.
+    void offer(bool changed);
 
-    bool x11ClientsCanAccessSelection() const;
+    const bool m_primary;
 };
 
 } // namespace KWin::Xwl

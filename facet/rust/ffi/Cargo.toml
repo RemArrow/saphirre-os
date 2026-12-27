@@ -13,8 +13,10 @@ test = false
 doctest = false
 
 [dependencies]
+facet-bridge = { path = "../bridge" }
 facet-color = { path = "../color" }
 facet-cursor = { path = "../cursor" }
+facet-devices = { path = "../devices" }
 facet-displays = { path = "../displays" }
 facet-edges = { path = "../edges" }
 facet-effects = { path = "../effects" }

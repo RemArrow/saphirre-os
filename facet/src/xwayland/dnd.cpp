@@ -29,48 +29,25 @@ namespace KWin
 namespace Xwl
 {
 
-// version of DnD support in X
-const static uint32_t s_version = 5;
-uint32_t Dnd::version()
-{
-    return s_version;
-}
-
 XwlDropHandler *Dnd::dropHandler() const
 {
     return m_dropHandler;
 }
 
+// TODO: get current screen size and connect to changes
 Dnd::Dnd(xcb_atom_t atom, QObject *parent)
-    : Selection(atom, parent)
+    : Selection(atom, 8192, parent)
     , m_dropHandler(new XwlDropHandler(this))
 {
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-
-    const uint32_t dndValues[] = {XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE};
-    m_window = xcb_generate_id(kwinApp()->x11Connection());
-    xcb_create_window(xcbConn,
-                      XCB_COPY_FROM_PARENT,
-                      m_window,
-                      kwinApp()->x11RootWindow(),
-                      0, 0,
-                      8192, 8192, // TODO: get current screen size and connect to changes
-                      0,
-                      XCB_WINDOW_CLASS_INPUT_OUTPUT,
-                      XCB_COPY_FROM_PARENT,
-                      XCB_CW_EVENT_MASK,
-                      dndValues);
-    registerXfixes();
-
-    xcb_change_property(xcbConn,
-                        XCB_PROP_MODE_REPLACE,
-                        window(),
-                        atoms->xdnd_aware,
-                        XCB_ATOM_ATOM,
-                        32, 1, &s_version);
+    makeAware(window());
 
     connect(waylandServer()->seat(), &SeatInterface::dragStarted, this, &Dnd::startDrag);
     connect(waylandServer()->seat(), &SeatInterface::dragEnded, this, &Dnd::endDrag);
+}
+
+void Dnd::makeAware(xcb_window_t window)
+{
+    xcb_change_property(kwinApp()->x11Connection(), XCB_PROP_MODE_REPLACE, window, atoms->xdnd_aware, XCB_ATOM_ATOM, 32, 1, &Facet::DragVersion);
 }
 
 Dnd::~Dnd()
@@ -80,13 +57,12 @@ Dnd::~Dnd()
     disconnect(waylandServer()->seat(), &SeatInterface::dragStarted, this, &Dnd::startDrag);
     disconnect(waylandServer()->seat(), &SeatInterface::dragEnded, this, &Dnd::endDrag);
     m_xSource.reset();
+    // A drag that still waits for its X program would do something in two seconds, without a connection to the X server
+    delete m_currentDrag;
+    qDeleteAll(m_oldDrags);
 }
 
-void Dnd::selectionDisowned()
-{
-}
-
-void Dnd::selectionClaimed(xcb_xfixes_selection_notify_event_t *event)
+void Dnd::selectionClaimed()
 {
     if (m_currentDrag) {
         return;
@@ -96,10 +72,7 @@ void Dnd::selectionClaimed(xcb_xfixes_selection_notify_event_t *event)
 
     SeatInterface *seat = waylandServer()->seat();
     auto *originSurface = seat->focusedPointerSurface();
-    if (!originSurface) {
-        return;
-    }
-    if (originSurface->client() != waylandServer()->xWaylandConnection()) {
+    if (!originSurface || originSurface->client() != waylandServer()->xWaylandConnection()) {
         return;
     }
     if (!seat->isPointerButtonPressed(Qt::LeftButton)) {
@@ -114,15 +87,10 @@ void Dnd::selectionClaimed(xcb_xfixes_selection_notify_event_t *event)
 
 bool Dnd::handleClientMessage(xcb_client_message_event_t *event)
 {
-    for (Drag *drag : std::as_const(m_oldDrags)) {
-        if (drag->handleClientMessage(event)) {
-            return true;
-        }
-    }
-    if (m_currentDrag && m_currentDrag->handleClientMessage(event)) {
-        return true;
-    }
-    return false;
+    const auto handles = [event](Drag *drag) {
+        return drag->handleClientMessage(event);
+    };
+    return std::ranges::any_of(std::as_const(m_oldDrags), handles) || (m_currentDrag && handles(m_currentDrag));
 }
 
 bool Dnd::dragMoveFilter(Window *target, const QPointF &position)
@@ -137,12 +105,12 @@ void Dnd::startDrag()
 
     auto dragSource = waylandServer()->seat()->dragSource();
     if (ownsDataSource(dragSource)) {
-        m_currentDrag = new XToWlDrag(x11Source(), this);
+        m_currentDrag = new XToWlDrag(m_xSource.get(), this);
         setWlSource(nullptr);
     } else {
         m_currentDrag = new WlToXDrag(this);
         connect(dragSource, &AbstractDataSource::aboutToBeDestroyed, this, [this, dragSource] {
-            if (dragSource == wlSource()) {
+            if (dragSource == m_waylandSource) {
                 setWlSource(nullptr);
             }
         });
@@ -166,32 +134,17 @@ void Dnd::clearOldDrag(Drag *drag)
     delete drag;
 }
 
+// There is also XdndActionAsk, but we currently do not support it, and need some test client first.
 DnDAction Dnd::atomToClientAction(xcb_atom_t atom)
 {
-    if (atom == atoms->xdnd_action_copy) {
-        return DnDAction::Copy;
-    } else if (atom == atoms->xdnd_action_move) {
-        return DnDAction::Move;
-    } else if (atom == atoms->xdnd_action_ask) {
-        // we currently do not support it - need some test client first
-        return DnDAction::None;
-        //        return DnDAction::Ask;
-    }
-    return DnDAction::None;
+    return atom == atoms->xdnd_action_copy ? DnDAction::Copy : atom == atoms->xdnd_action_move ? DnDAction::Move
+                                                                                               : DnDAction::None;
 }
 
 xcb_atom_t Dnd::clientActionToAtom(DnDAction action)
 {
-    if (action == DnDAction::Copy) {
-        return atoms->xdnd_action_copy;
-    } else if (action == DnDAction::Move) {
-        return atoms->xdnd_action_move;
-    } else if (action == DnDAction::Ask) {
-        // we currently do not support it - need some test client first
-        return XCB_ATOM_NONE;
-        //        return atoms->xdnd_action_ask;
-    }
-    return XCB_ATOM_NONE;
+    return action == DnDAction::Copy ? atoms->xdnd_action_copy : action == DnDAction::Move ? atoms->xdnd_action_move
+                                                                                           : xcb_atom_t(XCB_ATOM_NONE);
 }
 
 } // namespace Xwl

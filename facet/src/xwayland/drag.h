@@ -13,6 +13,8 @@
 
 #include <xcb/xcb.h>
 
+#include <array>
+
 namespace KWin
 {
 
@@ -30,9 +32,8 @@ class Drag : public QObject
 
 public:
     explicit Drag(QObject *parent = nullptr);
-    ~Drag() override;
 
-    static void sendClientMessage(xcb_window_t target, xcb_atom_t type, xcb_client_message_data_t *data);
+    static void sendClientMessage(xcb_window_t target, xcb_atom_t type, const std::array<uint32_t, 5> &numbers);
 
     virtual bool handleClientMessage(xcb_client_message_event_t *event) = 0;
     virtual bool moveFilter(Window *target, const QPointF &position) = 0;

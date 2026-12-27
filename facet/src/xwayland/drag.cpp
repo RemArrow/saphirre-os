@@ -11,6 +11,8 @@
 
 #include "atoms.h"
 
+#include <algorithm>
+
 namespace KWin
 {
 namespace Xwl
@@ -21,24 +23,20 @@ Drag::Drag(QObject *parent)
 {
 }
 
-Drag::~Drag()
-{
-}
-
-void Drag::sendClientMessage(xcb_window_t target, xcb_atom_t type, xcb_client_message_data_t *data)
+void Drag::sendClientMessage(xcb_window_t target, xcb_atom_t type, const std::array<uint32_t, 5> &numbers)
 {
     xcb_client_message_event_t event{
-        XCB_CLIENT_MESSAGE, // response_type
-        32, // format
-        0, // sequence
-        target, // window
-        type, // type
-        *data, // data
+        .response_type = XCB_CLIENT_MESSAGE,
+        .format = 32,
+        .sequence = 0,
+        .window = target,
+        .type = type,
+        .data = {},
     };
     static_assert(sizeof(event) == 32, "Would leak stack data otherwise");
+    std::ranges::copy(numbers, event.data.data32);
 
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-    xcb_send_event(xcbConn,
+    xcb_send_event(kwinApp()->x11Connection(),
                    0,
                    target,
                    XCB_EVENT_MASK_NO_EVENT,

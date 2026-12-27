@@ -9,6 +9,7 @@
 */
 #pragma once
 
+#include "facet/bridge.h"
 #include "utils/filedescriptor.h"
 
 #include <QList>
@@ -52,41 +53,39 @@ class Selection : public QObject
 
 public:
     static void sendSelectionNotify(xcb_selection_request_event_t *event, bool success);
+    // A window of ours that is never shown, or only to get the events for something else.
+    static xcb_window_t createWindow(uint16_t size);
 
     bool filterEvent(xcb_generic_event_t *event);
 
-    xcb_atom_t atom() const
-    {
-        return m_atom;
-    }
     xcb_window_t window() const
     {
-        return m_window;
-    }
-    xcb_timestamp_t timestamp() const
-    {
-        return m_timestamp;
+        return m_state.window;
     }
     void setTimestamp(xcb_timestamp_t timestamp)
     {
-        m_timestamp = timestamp;
+        m_state.since = timestamp;
     }
 
     bool ownsDataSource(AbstractDataSource *dataSource) const;
 
     void startTransferToWayland(const QString &mimeType, FileDescriptor fd);
-    bool startTransferToX(xcb_selection_request_event_t *event);
 
 protected:
-    Selection(xcb_atom_t atom, QObject *parent);
-    void registerXfixes();
+    Selection(xcb_atom_t atom, uint16_t size, QObject *parent);
+
+    static bool x11ClientsCanAccessSelection();
 
     // Called when the selection is claimed or disowned by somebody else, not us.
-    virtual void selectionClaimed(xcb_xfixes_selection_notify_event_t *event);
-    virtual void selectionDisowned();
+    virtual void selectionClaimed() = 0;
+    virtual void selectionDisowned()
+    {
+    }
 
     void requestTargets();
-    virtual void targetsReceived(const QStringList &mimeTypes);
+    virtual void targetsReceived(const QStringList &mimeTypes)
+    {
+    }
 
     virtual bool handleClientMessage(xcb_client_message_event_t *event)
     {
@@ -94,14 +93,13 @@ protected:
     }
     // sets the current provider of the selection
     void setWlSource(AbstractDataSource *source);
-    AbstractDataSource *wlSource() const
-    {
-        return m_waylandSource;
-    }
-    XwlDataSource *x11Source() const
-    {
-        return m_xSource.get();
-    }
+
+    // Active source, if any. Only one of them at max can exist
+    // at the same time.
+    AbstractDataSource *m_waylandSource = nullptr;
+    std::unique_ptr<XwlDataSource> m_xSource;
+
+private:
     // must be called in order to provide data from Wl to X
     void ownSelection(bool own);
 
@@ -111,25 +109,14 @@ protected:
     bool handlePropertyNotify(xcb_property_notify_event_t *event);
     bool handleSelectionTargets(xcb_selection_notify_event_t *event);
 
-    void sendTargets(xcb_selection_request_event_t *event);
-    void sendTimestamp(xcb_selection_request_event_t *event);
-
+    bool startTransferToX(xcb_selection_request_event_t *event);
+    template<typename T>
+    T *follow(QList<T *> &transfers, T *transfer);
     // Timeout transfers, which have become inactive due to client errors.
     void timeoutTransfers();
-    void startTimeoutTransfersTimer();
-    void endTimeoutTransfersTimer();
 
-    xcb_atom_t m_atom = XCB_ATOM_NONE;
-    xcb_window_t m_owner = XCB_WINDOW_NONE;
-    xcb_window_t m_window = XCB_WINDOW_NONE;
-    xcb_timestamp_t m_timestamp = 0;
-
-    std::optional<xcb_timestamp_t> m_requestTargetsTimestamp = std::nullopt;
-
-    // Active source, if any. Only one of them at max can exist
-    // at the same time.
-    AbstractDataSource *m_waylandSource = nullptr;
-    std::unique_ptr<XwlDataSource> m_xSource;
+    const xcb_atom_t m_atom;
+    Facet::SelectionState m_state;
 
     // active transfers
     QList<TransferWltoX *> m_wlToXTransfers;

@@ -1,0 +1,10 @@
+[package]
+name = "facet-bridge"
+description = "What Facet does between X programs and Wayland programs: selections, drag and drop, and starting Xwayland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

@@ -9,42 +9,14 @@
 */
 
 #include "xauthority.h"
+#include "facet/bridge.h"
 
-#include <QDataStream>
-#include <QList>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTemporaryFile>
 
-static void writeXauthorityEntry(QDataStream &stream, quint16 family,
-                                 const QByteArray &address, const QByteArray &display,
-                                 const QByteArray &name, const QByteArray &cookie)
-{
-    stream << quint16(family);
-
-    auto writeArray = [&stream](const QByteArray &str) {
-        stream << quint16(str.size());
-        stream.writeRawData(str.constData(), str.size());
-    };
-
-    writeArray(address);
-    writeArray(display);
-    writeArray(name);
-    writeArray(cookie);
-}
-
-static QByteArray generateXauthorityCookie()
-{
-    QByteArray cookie;
-    cookie.resize(16); // Cookie must be 128bits
-
-    QRandomGenerator *generator = QRandomGenerator::system();
-    for (int i = 0; i < cookie.size(); ++i) {
-        cookie[i] = uint8_t(generator->bounded(256));
-    }
-    return cookie;
-}
+#include <algorithm>
 
 bool generateXauthorityFile(const QList<int> &displays, QTemporaryFile *authorityFile)
 {
@@ -55,22 +27,19 @@ bool generateXauthorityFile(const QList<int> &displays, QTemporaryFile *authorit
         return false;
     }
 
+    // Use the same cookie for every display Xwayland exposes during startup.
+    uint8_t cookie[16];
+    std::ranges::generate(cookie, [] {
+        return uint8_t(QRandomGenerator::system()->bounded(256));
+    });
     const QByteArray hostname = QSysInfo::machineHostName().toUtf8();
-    const QByteArray name = QByteArrayLiteral("MIT-MAGIC-COOKIE-1");
-    const QByteArray cookie = generateXauthorityCookie();
+    const auto entries = [&](char *to, size_t space) {
+        return KWin::Facet::facet_xwayland_authority(displays.constData(), displays.size(), hostname.constData(), hostname.size(), cookie, to, space);
+    };
+    QByteArray content(entries(nullptr, 0), Qt::Uninitialized);
+    entries(content.data(), content.size());
 
-    QDataStream stream(authorityFile);
-    stream.setByteOrder(QDataStream::BigEndian);
-
-    for (const int display : displays) {
-        const QByteArray displayName = QByteArray::number(display);
-
-        // Use the same cookie for every display Xwayland exposes during startup.
-        writeXauthorityEntry(stream, 256 /* FamilyLocal */, hostname, displayName, name, cookie);
-        writeXauthorityEntry(stream, 65535 /* FamilyWild */, QByteArray{}, displayName, name, cookie);
-    }
-
-    if (stream.status() != QDataStream::Ok || !authorityFile->flush()) {
+    if (authorityFile->write(content) != content.size() || !authorityFile->flush()) {
         authorityFile->remove();
         return false;
     }

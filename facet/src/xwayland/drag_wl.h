@@ -9,6 +9,7 @@
 #pragma once
 
 #include "drag.h"
+#include "facet/bridge.h"
 #include "wayland/abstract_data_source.h"
 
 #include <QList>
@@ -54,12 +55,11 @@ public:
     Xvisit(X11Window *target, AbstractDataSource *dataSource, Dnd *dnd, QObject *parent);
 
     bool handleClientMessage(xcb_client_message_event_t *event);
-    bool handleStatus(xcb_client_message_event_t *event);
-    bool handleFinished(xcb_client_message_event_t *event);
 
     void sendPosition(const QPointF &globalPos);
     void enter(const QPointF &globalPos);
     void leave();
+    void drop();
 
     bool isFinished() const
     {
@@ -69,53 +69,21 @@ public:
     {
         return m_target;
     }
-    void drop();
 
 Q_SIGNALS:
     void finished();
 
 private:
+    // Whoever hears that the visit is finished deletes it, so nothing can come after this.
+    void run(const Facet::Steps<Facet::VisitStep> &steps);
+    void send(xcb_atom_t type, uint32_t second = 0, uint32_t third = 0, uint32_t fourth = 0, uint32_t fifth = 0);
     void sendEnter();
-    void sendDrop(uint32_t time);
-    void sendLeave();
-
-    void receiveOffer();
-
     void retrieveSupportedActions();
-    void determineProposedAction();
-    void requestDragAndDropAction();
-    void setProposedAction();
-
-    void doFinish();
 
     Dnd *const m_dnd;
     X11Window *m_target;
     QPointer<AbstractDataSource> m_dataSource;
-    uint32_t m_version = 0;
-
-    struct
-    {
-        bool pending = false;
-        bool cached = false;
-        QPoint cache;
-    } m_pos;
-
-    // supported by the Wl source
-    DnDActions m_supportedActions = DnDAction::None;
-    // preferred by the X client
-    DnDAction m_preferredAction = DnDAction::None;
-    // decided upon by the compositor
-    DnDAction m_proposedAction = DnDAction::None;
-
-    struct
-    {
-        bool entered = false;
-        bool dropRequested = false;
-        bool dropCompleted = false;
-        bool finished = false;
-    } m_state;
-
-    bool m_accepts = false;
+    Facet::Visit m_state;
 
     Q_DISABLE_COPY(Xvisit)
 };

@@ -10,6 +10,7 @@
 
 #include "core/backendoutput.h"
 #include "core/inputdevice.h"
+#include "facet/devices.h"
 
 #include <libinput.h>
 
@@ -31,8 +32,6 @@ class LogicalOutput;
 
 namespace LibInput
 {
-
-enum class ConfigKey;
 
 class TabletTool : public InputDeviceTabletTool
 {
@@ -205,41 +204,54 @@ public:
 
     bool isKeyboard() const override
     {
-        return m_keyboard;
+        return m_kinds.keyboard;
     }
     /**
      * Note that this has a lot of false positives
      */
     bool isAlphaNumericKeyboard() const
     {
-        return m_alphaNumericKeyboard;
+        return m_kinds.alphaNumeric;
     }
     bool isPointer() const override
     {
-        return m_pointer;
+        return m_kinds.pointer;
     }
     bool isTouchpad() const override
     {
-        return m_touchpad &&
-            // ignore all combined devices. E.g. a touchpad on a keyboard we don't want to toggle
-            // as that would result in the keyboard going off as well
-            !(m_keyboard || m_touch || m_tabletPad || m_tabletTool);
+        return m_kinds.touchpad;
     }
     bool isTouch() const override
     {
-        return m_touch;
+        return m_kinds.touch;
     }
     bool isTabletTool() const override
     {
-        return m_tabletTool;
+        return m_kinds.tabletTool;
     }
     bool isTabletPad() const override
     {
-        return m_tabletPad;
+        return m_kinds.tabletPad;
     }
     bool supportsGesture() const
     {
-        return m_supportsGesture;
+        return m_kinds.gestures;
+    }
+    bool isSwitch() const
+    {
+        return m_kinds.switches;
+    }
+    bool isLidSwitch() const override
+    {
+        return m_kinds.lid;
+    }
+    bool isTabletModeSwitch() const override
+    {
+        return m_kinds.tabletMode;
+    }
+    const Facet::DeviceKinds &kinds() const
+    {
+        return m_kinds;
     }
     QString name() const override
     {
@@ -282,233 +294,337 @@ public:
     {
         return m_supportedButtons;
     }
-    int tapFingerCount() const
-    {
-        return m_tapFingerCount;
-    }
-    bool tapToClickEnabledByDefault() const
-    {
-        return defaultValue("TapToClick", m_tapToClickEnabledByDefault);
-    }
-    bool isTapToClick() const
-    {
-        return m_tapToClick;
-    }
-    /**
-     * Set the Device to tap to click if @p set is @c true.
-     */
-    void setTapToClick(bool set);
-    bool tapAndDragEnabledByDefault() const
-    {
-        return defaultValue("TapAndDrag", m_tapAndDragEnabledByDefault);
-    }
-    bool isTapAndDrag() const
-    {
-        return m_tapAndDrag;
-    }
-    void setTapAndDrag(bool set);
-    bool tapDragLockEnabledByDefault() const
-    {
-        return defaultValue("TapDragLock", m_tapDragLockEnabledByDefault);
-    }
-    bool isTapDragLock() const
-    {
-        return m_tapDragLock;
-    }
-    void setTapDragLock(bool set);
-    bool supportsDisableWhileTyping() const
-    {
-        return m_supportsDisableWhileTyping;
-    }
-    bool disableWhileTypingEnabledByDefault() const
-    {
-        return defaultValue("DisableWhileTyping", m_disableWhileTypingEnabledByDefault);
-    }
-    bool supportsPointerAcceleration() const
-    {
-        return m_supportsPointerAcceleration;
-    }
-    bool supportsLeftHanded() const
-    {
-        return m_supportsLeftHanded;
-    }
-    bool supportsCalibrationMatrix() const
-    {
-        return m_supportsCalibrationMatrix;
-    }
+
+    // Setters only do something if the device supports it. libinput has to agree, and then it goes to the settings file.
     bool supportsDisableEvents() const
     {
-        return m_supportsDisableEvents;
+        return can(Setting::Enabled);
+    }
+    bool isEnabledByDefault() const
+    {
+        return usual(Setting::Enabled) == 1;
+    }
+    bool isEnabled() const override
+    {
+        return m_setup.now[int(Setting::Enabled)] == 1;
+    }
+    void setEnabled(bool set) override
+    {
+        change(Setting::Enabled, set);
     }
     bool supportsDisableEventsOnExternalMouse() const
     {
-        return m_supportsDisableEventsOnExternalMouse;
+        return can(Setting::OffWithMouse);
     }
-    bool supportsMiddleEmulation() const
+    bool disableEventsOnExternalMouseEnabledByDefault() const
     {
-        return m_supportsMiddleEmulation;
+        return usual(Setting::OffWithMouse) == 1;
     }
-    bool supportsNaturalScroll() const
+    bool isDisableEventsOnExternalMouse() const
     {
-        return m_supportsNaturalScroll;
+        return m_setup.now[int(Setting::OffWithMouse)] == 1;
     }
-    bool supportsScrollTwoFinger() const
+    void setDisableEventsOnExternalMouse(bool set)
     {
-        return (m_supportedScrollMethods & LIBINPUT_CONFIG_SCROLL_2FG);
+        change(Setting::OffWithMouse, set);
     }
-    bool supportsScrollEdge() const
+    int tapFingerCount() const
     {
-        return (m_supportedScrollMethods & LIBINPUT_CONFIG_SCROLL_EDGE);
+        return can(Setting::TapToClick);
     }
-    bool supportsScrollOnButtonDown() const
+    bool tapToClickEnabledByDefault() const
     {
-        return (m_supportedScrollMethods & LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN);
+        return usual(Setting::TapToClick) == 1;
     }
-    bool leftHandedEnabledByDefault() const
+    bool isTapToClick() const
     {
-        return defaultValue("LeftHanded", m_leftHandedEnabledByDefault);
+        return m_setup.now[int(Setting::TapToClick)] == 1;
     }
-    bool middleEmulationEnabledByDefault() const
+    void setTapToClick(bool set)
     {
-        return defaultValue("MiddleButtonEmulation", m_middleEmulationEnabledByDefault);
+        change(Setting::TapToClick, set);
     }
-    bool naturalScrollEnabledByDefault() const
+    bool tapAndDragEnabledByDefault() const
     {
-        return defaultValue("NaturalScroll", m_naturalScrollEnabledByDefault);
+        return usual(Setting::TapAndDrag) == 1;
     }
-    enum libinput_config_scroll_method defaultScrollMethod() const
+    bool isTapAndDrag() const
     {
-        quint32 defaultScrollMethod = defaultValue("ScrollMethod", static_cast<quint32>(m_defaultScrollMethod));
-        return static_cast<libinput_config_scroll_method>(defaultScrollMethod);
+        return m_setup.now[int(Setting::TapAndDrag)] == 1;
     }
-    quint32 defaultScrollMethodToInt() const
+    void setTapAndDrag(bool set)
     {
-        return static_cast<quint32>(defaultScrollMethod());
+        change(Setting::TapAndDrag, set);
     }
-    bool scrollTwoFingerEnabledByDefault() const
+    bool tapDragLockEnabledByDefault() const
     {
-        return defaultScrollMethod() == LIBINPUT_CONFIG_SCROLL_2FG;
+        return usual(Setting::TapDragLock) == 1;
     }
-    bool scrollEdgeEnabledByDefault() const
+    bool isTapDragLock() const
     {
-        return defaultScrollMethod() == LIBINPUT_CONFIG_SCROLL_EDGE;
+        return m_setup.now[int(Setting::TapDragLock)] == 1;
     }
-    bool scrollOnButtonDownEnabledByDefault() const
+    void setTapDragLock(bool set)
     {
-        return defaultScrollMethod() == LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN;
+        change(Setting::TapDragLock, set);
     }
     bool supportsLmrTapButtonMap() const
     {
-        return m_tapFingerCount > 1;
+        return can(Setting::LmrTapButtonMap);
     }
     bool lmrTapButtonMapEnabledByDefault() const
     {
-        quint32 lmrButtonMap = defaultValue("LmrTapButtonMap", static_cast<quint32>(m_defaultTapButtonMap));
-        return lmrButtonMap == LIBINPUT_CONFIG_TAP_MAP_LMR;
+        return usual(Setting::LmrTapButtonMap) == 1;
     }
-
-    void setLmrTapButtonMap(bool set);
     bool lmrTapButtonMap() const
     {
-        return m_tapButtonMap & LIBINPUT_CONFIG_TAP_MAP_LMR;
+        return m_setup.now[int(Setting::LmrTapButtonMap)] == 1;
     }
-
-    quint32 defaultScrollButton() const
+    void setLmrTapButtonMap(bool set)
     {
-        return m_defaultScrollButton;
+        change(Setting::LmrTapButtonMap, set);
     }
-    bool isMiddleEmulation() const
+    bool supportsDisableWhileTyping() const
     {
-        return m_middleEmulation;
+        return can(Setting::DisableWhileTyping);
     }
-    void setMiddleEmulation(bool set);
-    bool isNaturalScroll() const
+    bool disableWhileTypingEnabledByDefault() const
     {
-        return m_naturalScroll;
+        return usual(Setting::DisableWhileTyping) == 1;
     }
-    void setNaturalScroll(bool set);
-    void setScrollMethod(bool set, enum libinput_config_scroll_method method);
-    bool isScrollTwoFinger() const
-    {
-        return m_scrollMethod & LIBINPUT_CONFIG_SCROLL_2FG;
-    }
-    void setScrollTwoFinger(bool set)
-    {
-        setScrollMethod(set, LIBINPUT_CONFIG_SCROLL_2FG);
-    }
-    bool isScrollEdge() const
-    {
-        return m_scrollMethod & LIBINPUT_CONFIG_SCROLL_EDGE;
-    }
-    void setScrollEdge(bool set)
-    {
-        setScrollMethod(set, LIBINPUT_CONFIG_SCROLL_EDGE);
-    }
-    bool isScrollOnButtonDown() const
-    {
-        return m_scrollMethod & LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN;
-    }
-    void setScrollOnButtonDown(bool set)
-    {
-        setScrollMethod(set, LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN);
-    }
-    void activateScrollMethodFromInt(quint32 method)
-    {
-        setScrollMethod(true, (libinput_config_scroll_method)method);
-    }
-    quint32 scrollButton() const
-    {
-        return m_scrollButton;
-    }
-    void setScrollButton(quint32 button);
-    quint32 defaultScrollButtonLock() const
-    {
-        return m_defaultScrollButtonLock;
-    }
-    bool scrollButtonLockEnabledByDefault() const
-    {
-        return defaultScrollButtonLock() == LIBINPUT_CONFIG_SCROLL_BUTTON_LOCK_ENABLED;
-    }
-    bool isScrollButtonLock() const
-    {
-        return m_scrollButtonLock == LIBINPUT_CONFIG_SCROLL_BUTTON_LOCK_ENABLED;
-    }
-    void setScrollButtonLock(bool set);
-
-    qreal scrollFactorDefault() const
-    {
-        return defaultValue("ScrollFactor", 1.0);
-    }
-    qreal scrollFactor() const
-    {
-        return m_scrollFactor;
-    }
-    void setScrollFactor(qreal factor);
-
-    void setDisableWhileTyping(bool set);
     bool isDisableWhileTyping() const
     {
-        return m_disableWhileTyping;
+        return m_setup.now[int(Setting::DisableWhileTyping)] == 1;
+    }
+    void setDisableWhileTyping(bool set)
+    {
+        change(Setting::DisableWhileTyping, set);
+    }
+    /**
+     * In left handed mode, the left and the right button change places.
+     */
+    bool supportsLeftHanded() const
+    {
+        return can(Setting::LeftHanded);
+    }
+    bool leftHandedEnabledByDefault() const
+    {
+        return usual(Setting::LeftHanded) == 1;
     }
     bool isLeftHanded() const
     {
-        return m_leftHanded;
+        return m_setup.now[int(Setting::LeftHanded)] == 1;
+    }
+    void setLeftHanded(bool set)
+    {
+        change(Setting::LeftHanded, set);
+    }
+    bool supportsMiddleEmulation() const
+    {
+        return can(Setting::MiddleEmulation);
+    }
+    bool middleEmulationEnabledByDefault() const
+    {
+        return usual(Setting::MiddleEmulation) == 1;
+    }
+    bool isMiddleEmulation() const
+    {
+        return m_setup.now[int(Setting::MiddleEmulation)] == 1;
+    }
+    void setMiddleEmulation(bool set)
+    {
+        change(Setting::MiddleEmulation, set);
+    }
+    bool supportsNaturalScroll() const
+    {
+        return can(Setting::NaturalScroll);
+    }
+    bool naturalScrollEnabledByDefault() const
+    {
+        return usual(Setting::NaturalScroll) == 1;
+    }
+    bool isNaturalScroll() const
+    {
+        return m_setup.now[int(Setting::NaturalScroll)] == 1;
+    }
+    void setNaturalScroll(bool set)
+    {
+        change(Setting::NaturalScroll, set);
+    }
+    bool supportsScrollTwoFinger() const
+    {
+        return can(Setting::ScrollMethod) & LIBINPUT_CONFIG_SCROLL_2FG;
+    }
+    bool scrollTwoFingerEnabledByDefault() const
+    {
+        return int(usual(Setting::ScrollMethod)) == LIBINPUT_CONFIG_SCROLL_2FG;
+    }
+    bool isScrollTwoFinger() const
+    {
+        return chosen(Setting::ScrollMethod) & LIBINPUT_CONFIG_SCROLL_2FG;
+    }
+    void setScrollTwoFinger(bool set)
+    {
+        change(Setting::ScrollMethod, LIBINPUT_CONFIG_SCROLL_2FG, set);
+    }
+    bool supportsScrollEdge() const
+    {
+        return can(Setting::ScrollMethod) & LIBINPUT_CONFIG_SCROLL_EDGE;
+    }
+    bool scrollEdgeEnabledByDefault() const
+    {
+        return int(usual(Setting::ScrollMethod)) == LIBINPUT_CONFIG_SCROLL_EDGE;
+    }
+    bool isScrollEdge() const
+    {
+        return chosen(Setting::ScrollMethod) & LIBINPUT_CONFIG_SCROLL_EDGE;
+    }
+    void setScrollEdge(bool set)
+    {
+        change(Setting::ScrollMethod, LIBINPUT_CONFIG_SCROLL_EDGE, set);
+    }
+    bool supportsScrollOnButtonDown() const
+    {
+        return can(Setting::ScrollMethod) & LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN;
+    }
+    bool scrollOnButtonDownEnabledByDefault() const
+    {
+        return int(usual(Setting::ScrollMethod)) == LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN;
+    }
+    bool isScrollOnButtonDown() const
+    {
+        return chosen(Setting::ScrollMethod) & LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN;
+    }
+    void setScrollOnButtonDown(bool set)
+    {
+        change(Setting::ScrollMethod, LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN, set);
+    }
+    quint32 defaultScrollButton() const
+    {
+        return usual(Setting::ScrollButton);
+    }
+    quint32 scrollButton() const
+    {
+        return chosen(Setting::ScrollButton);
+    }
+    void setScrollButton(quint32 button)
+    {
+        change(Setting::ScrollButton, button);
+    }
+    quint32 defaultScrollButtonLock() const
+    {
+        return usual(Setting::ScrollButtonLock);
+    }
+    bool scrollButtonLockEnabledByDefault() const
+    {
+        return usual(Setting::ScrollButtonLock) == 1;
+    }
+    bool isScrollButtonLock() const
+    {
+        return m_setup.now[int(Setting::ScrollButtonLock)] == 1;
+    }
+    void setScrollButtonLock(bool set)
+    {
+        change(Setting::ScrollButtonLock, set);
+    }
+    qreal scrollFactor() const
+    {
+        return m_setup.now[int(Setting::ScrollFactor)];
+    }
+    void setScrollFactor(qreal factor)
+    {
+        change(Setting::ScrollFactor, factor);
+    }
+
+    bool supportsPointerAcceleration() const
+    {
+        return can(Setting::PointerAcceleration);
+    }
+    qreal defaultPointerAcceleration() const
+    {
+        return usual(Setting::PointerAcceleration);
+    }
+    qreal pointerAcceleration() const
+    {
+        return m_setup.now[int(Setting::PointerAcceleration)];
     }
     /**
-     * Sets the Device to left handed mode if @p set is @c true.
-     * If @p set is @c false the device is set to right handed mode
+     * @param acceleration mapped to range [-1,1] with -1 being the slowest, 1 being the fastest supported acceleration.
      */
-    void setLeftHanded(bool set);
-
-    QString defaultCalibrationMatrix() const
+    void setPointerAcceleration(qreal acceleration)
     {
-        auto list = defaultValue("CalibrationMatrix", QList<float>{});
-        if (list.size() == 16) {
-            return serializeMatrix(QMatrix4x4{list.constData()});
-        }
-
-        return serializeMatrix(m_defaultCalibrationMatrix);
+        change(Setting::PointerAcceleration, acceleration);
     }
+    bool supportsPointerAccelerationProfileFlat() const
+    {
+        return can(Setting::AccelerationProfile) & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT;
+    }
+    bool defaultPointerAccelerationProfileFlat() const
+    {
+        return quint32(m_setup.usual[int(Setting::AccelerationProfile)]) & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT;
+    }
+    bool pointerAccelerationProfileFlat() const
+    {
+        return chosen(Setting::AccelerationProfile) & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT;
+    }
+    void setPointerAccelerationProfileFlat(bool set)
+    {
+        change(Setting::AccelerationProfile, LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT, set);
+    }
+    bool supportsPointerAccelerationProfileAdaptive() const
+    {
+        return can(Setting::AccelerationProfile) & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE;
+    }
+    bool defaultPointerAccelerationProfileAdaptive() const
+    {
+        return quint32(m_setup.usual[int(Setting::AccelerationProfile)]) & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE;
+    }
+    bool pointerAccelerationProfileAdaptive() const
+    {
+        return chosen(Setting::AccelerationProfile) & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE;
+    }
+    void setPointerAccelerationProfileAdaptive(bool set)
+    {
+        change(Setting::AccelerationProfile, LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE, set);
+    }
+    bool supportsClickMethodAreas() const
+    {
+        return can(Setting::ClickMethod) & LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS;
+    }
+    bool defaultClickMethodAreas() const
+    {
+        return int(usual(Setting::ClickMethod)) == LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS;
+    }
+    bool isClickMethodAreas() const
+    {
+        return chosen(Setting::ClickMethod) == LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS;
+    }
+    void setClickMethodAreas(bool set)
+    {
+        change(Setting::ClickMethod, LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS, set);
+    }
+    bool supportsClickMethodClickfinger() const
+    {
+        return can(Setting::ClickMethod) & LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER;
+    }
+    bool defaultClickMethodClickfinger() const
+    {
+        return int(usual(Setting::ClickMethod)) == LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER;
+    }
+    bool isClickMethodClickfinger() const
+    {
+        return chosen(Setting::ClickMethod) == LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER;
+    }
+    void setClickMethodClickfinger(bool set)
+    {
+        change(Setting::ClickMethod, LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER, set);
+    }
+
+    bool supportsCalibrationMatrix() const
+    {
+        return can(Setting::Orientation);
+    }
+    QString defaultCalibrationMatrix() const;
     QMatrix4x4 calibrationMatrix() const
     {
         return m_calibrationMatrix;
@@ -518,163 +634,61 @@ public:
     {
         return serializeMatrix(m_calibrationMatrix);
     }
-
     static QString serializeMatrix(const QMatrix4x4 &matrix);
     static QMatrix4x4 deserializeMatrix(const QString &matrix);
-
-    QString defaultPressureCurve() const;
-    QEasingCurve pressureCurve() const;
-    QString serializedPressureCurve() const;
-    void setPressureCurve(const QString &curve);
-
-    static QString serializePressureCurve(const QEasingCurve &curve);
-    static QEasingCurve deserializePressureCurve(const QString &curve);
-
-    Qt::ScreenOrientation defaultOrientation() const
-    {
-        quint32 orientation = defaultValue("Orientation", static_cast<quint32>(Qt::PrimaryOrientation));
-        return static_cast<Qt::ScreenOrientation>(orientation);
-    }
     Qt::ScreenOrientation orientation() const
     {
-        return m_orientation;
+        return Qt::ScreenOrientation(int(m_setup.now[int(Setting::Orientation)]));
     }
-    void setOrientation(Qt::ScreenOrientation orientation);
+    void setOrientation(Qt::ScreenOrientation orientation)
+    {
+        change(Setting::Orientation, int(orientation));
+    }
     void setOrientationDBus(int orientation)
     {
-        setOrientation(Qt::ScreenOrientation(orientation));
+        change(Setting::Orientation, orientation);
     }
 
-    qreal defaultPointerAcceleration() const
+    QString defaultPressureCurve() const;
+    QEasingCurve pressureCurve() const
     {
-        return m_defaultPointerAcceleration;
+        return m_pressureCurve;
     }
-    qreal pointerAcceleration() const
+    QString serializedPressureCurve() const
     {
-        return m_pointerAcceleration;
+        return serializePressureCurve(m_pressureCurve);
     }
-    /**
-     * @param acceleration mapped to range [-1,1] with -1 being the slowest, 1 being the fastest supported acceleration.
-     */
-    void setPointerAcceleration(qreal acceleration);
-    void setPointerAccelerationFromString(const QString &acceleration)
+    void setPressureCurve(const QString &curve);
+    static QString serializePressureCurve(const QEasingCurve &curve);
+    static QEasingCurve deserializePressureCurve(const QString &curve);
+    bool supportsPressureRange() const
     {
-        setPointerAcceleration(acceleration.toDouble());
+        return m_supportsPressureRange;
     }
-    QString defaultPointerAccelerationToString() const
+    void setSupportsPressureRange(bool supported);
+    double defaultPressureRangeMin() const
     {
-        return QString::number(m_pointerAcceleration, 'f', 3);
+        return usual(Setting::PressureRangeMin);
     }
-    bool supportsPointerAccelerationProfileFlat() const
+    double pressureRangeMin() const
     {
-        return (m_supportedPointerAccelerationProfiles & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT);
+        return m_setup.now[int(Setting::PressureRangeMin)];
     }
-    bool supportsPointerAccelerationProfileAdaptive() const
+    void setPressureRangeMin(double value)
     {
-        return (m_supportedPointerAccelerationProfiles & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
+        change(Setting::PressureRangeMin, value);
     }
-    bool defaultPointerAccelerationProfileFlat() const
+    double defaultPressureRangeMax() const
     {
-        return (m_defaultPointerAccelerationProfile & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT);
+        return usual(Setting::PressureRangeMax);
     }
-    bool defaultPointerAccelerationProfileAdaptive() const
+    double pressureRangeMax() const
     {
-        return (m_defaultPointerAccelerationProfile & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
+        return m_setup.now[int(Setting::PressureRangeMax)];
     }
-    bool pointerAccelerationProfileFlat() const
+    void setPressureRangeMax(double value)
     {
-        return (m_pointerAccelerationProfile & LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT);
-    }
-    bool pointerAccelerationProfileAdaptive() const
-    {
-        return (m_pointerAccelerationProfile & LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
-    }
-    void setPointerAccelerationProfile(bool set, enum libinput_config_accel_profile profile);
-    void setPointerAccelerationProfileFlat(bool set)
-    {
-        setPointerAccelerationProfile(set, LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT);
-    }
-    void setPointerAccelerationProfileAdaptive(bool set)
-    {
-        setPointerAccelerationProfile(set, LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
-    }
-    void setPointerAccelerationProfileFromInt(quint32 profile)
-    {
-        setPointerAccelerationProfile(true, (libinput_config_accel_profile)profile);
-    }
-    quint32 defaultPointerAccelerationProfileToInt() const
-    {
-        return defaultValue("PointerAccelerationProfile", static_cast<quint32>(m_defaultPointerAccelerationProfile));
-    }
-    bool supportsClickMethodAreas() const
-    {
-        return (m_supportedClickMethods & LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS);
-    }
-    bool defaultClickMethodAreas() const
-    {
-        return (defaultClickMethod() == LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS);
-    }
-    bool isClickMethodAreas() const
-    {
-        return (m_clickMethod == LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS);
-    }
-    bool supportsClickMethodClickfinger() const
-    {
-        return (m_supportedClickMethods & LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER);
-    }
-    bool defaultClickMethodClickfinger() const
-    {
-        return (defaultClickMethod() == LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER);
-    }
-    bool isClickMethodClickfinger() const
-    {
-        return (m_clickMethod == LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER);
-    }
-    void setClickMethod(bool set, enum libinput_config_click_method method);
-    void setClickMethodAreas(bool set)
-    {
-        setClickMethod(set, LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS);
-    }
-    void setClickMethodClickfinger(bool set)
-    {
-        setClickMethod(set, LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER);
-    }
-    void setClickMethodFromInt(quint32 method)
-    {
-        setClickMethod(true, (libinput_config_click_method)method);
-    }
-    libinput_config_click_method defaultClickMethod() const
-    {
-        return static_cast<libinput_config_click_method>(defaultClickMethodToInt());
-    }
-    quint32 defaultClickMethodToInt() const
-    {
-        return defaultValue("ClickMethod", static_cast<quint32>(m_defaultClickMethod));
-    }
-
-    bool isEnabled() const override
-    {
-        return m_enabled;
-    }
-    void setEnabled(bool enabled) override;
-
-    bool isEnabledByDefault() const
-    {
-        return defaultValue("Enabled", true);
-    }
-    bool disableEventsOnExternalMouseEnabledByDefault() const
-    {
-        return defaultValue("DisableEventsOnExternalMouse", m_disableEventsOnExternalMouseEnabledByDefault);
-    }
-    bool isDisableEventsOnExternalMouse() const
-    {
-        return m_disableEventsOnExternalMouse;
-    }
-    void setDisableEventsOnExternalMouse(bool set);
-
-    libinput_device *device() const
-    {
-        return m_device;
+        change(Setting::PressureRangeMax, value);
     }
 
     /**
@@ -685,50 +699,84 @@ public:
     {
         m_config = config;
     }
-
     void setDefaultConfig(const KConfigGroup &config)
     {
         m_defaultConfig = config;
     }
+    /**
+     * Loads the configuration and applies it to the Device
+     */
+    void loadConfiguration();
 
     /**
      * Sets the output name, and if a matching output is found,
      * also the UUID of that output
      */
     void setOutputName(const QString &name) override;
-    /**
-     * Only sets the output name, for config loading purposes
-     */
-    void setConfigOutputName(const QString &name);
-    QString defaultOutputName() const
-    {
-        return {};
-    }
-
     void setOutputUuid(const QString &uuid);
-    QString defaultOutputUuid() const
+    BackendOutput *output() const
     {
-        return QString();
+        return m_output;
     }
-
-    /**
-     * Loads the configuration and applies it to the Device
-     */
-    void loadConfiguration();
-
-    bool isSwitch() const
+    void setOutput(BackendOutput *output)
     {
-        return m_switch;
+        m_output = output;
     }
-
-    bool isLidSwitch() const override
+    QRectF defaultOutputArea() const
     {
-        return m_lidSwitch;
+        return QRectF(0, 0, 1, 1);
     }
-
-    bool isTabletModeSwitch() const override
+    bool supportsOutputArea() const
     {
-        return m_tabletSwitch;
+        return m_kinds.tabletTool;
+    }
+    QRectF outputArea() const
+    {
+        return m_outputArea;
+    }
+    void setOutputArea(const QRectF &outputArea);
+    bool defaultMapToWorkspace() const
+    {
+        return usual(Setting::MapToWorkspace) == 1;
+    }
+    bool isMapToWorkspace() const
+    {
+        return m_setup.now[int(Setting::MapToWorkspace)] == 1;
+    }
+    void setMapToWorkspace(bool set)
+    {
+        change(Setting::MapToWorkspace, set);
+    }
+    bool supportsInputArea() const;
+    QRectF defaultInputArea() const
+    {
+        return QRectF(0, 0, 1, 1);
+    }
+    QRectF inputArea() const
+    {
+        return m_inputArea;
+    }
+    void setInputArea(const QRectF &inputArea);
+    bool tabletToolIsRelative() const override
+    {
+        return m_setup.now[int(Setting::TabletToolRelative)] == 1;
+    }
+    void setTabletToolRelative(bool set)
+    {
+        change(Setting::TabletToolRelative, set);
+    }
+    bool supportsRotation() const;
+    quint32 defaultRotation() const
+    {
+        return usual(Setting::Rotation);
+    }
+    quint32 rotation() const
+    {
+        return chosen(Setting::Rotation);
+    }
+    void setRotation(quint32 degrees_cw)
+    {
+        change(Setting::Rotation, degrees_cw);
     }
 
     int tabletPadButtonCount() const override;
@@ -736,69 +784,30 @@ public:
     int tabletPadRingCount() const override;
     int tabletPadStripCount() const override;
     QList<InputDeviceTabletPadModeGroup> modeGroups() const override;
+    QList<unsigned int> numModes() const;
+    QList<unsigned int> currentModes() const
+    {
+        return m_currentModes;
+    }
 
-    BackendOutput *output() const;
-    void setOutput(KWin::BackendOutput *output);
-
-    LEDs leds() const override;
+    LEDs leds() const override
+    {
+        return m_leds;
+    }
     void setLeds(LEDs leds) override;
-
-    QRectF defaultOutputArea() const;
-    bool supportsOutputArea() const;
-    QRectF outputArea() const;
-    void setOutputArea(const QRectF &outputArea);
-
-    bool defaultMapToWorkspace() const
-    {
-        return defaultValue("MapToWorkspace", false);
-    }
-
-    bool isMapToWorkspace() const
-    {
-        return m_mapToWorkspace;
-    }
-
-    void setMapToWorkspace(bool mapToWorkspace);
 
     QString deviceGroupId() const
     {
         return m_deviceGroupId;
     }
-
-    bool supportsPressureRange() const;
-    void setSupportsPressureRange(bool supported);
-    double pressureRangeMin() const;
-    void setPressureRangeMin(double value);
-    double pressureRangeMax() const;
-    void setPressureRangeMax(double value);
-    double defaultPressureRangeMin() const;
-    double defaultPressureRangeMax() const;
-
-    bool supportsInputArea() const;
-    QRectF inputArea() const;
-    void setInputArea(const QRectF &inputArea);
-    QRectF defaultInputArea() const;
-
-    bool tabletToolIsRelative() const override
+    bool isVirtual() const
     {
-        return m_tabletToolIsRelative;
+        return m_isVirtual;
     }
-
-    void setTabletToolRelative(bool relative);
-
-    bool defaultTabletToolIsRelative() const
+    libinput_device *device() const
     {
-        return defaultValue("TabletToolRelativeMode", false);
+        return m_device;
     }
-
-    QList<unsigned int> numModes() const;
-    QList<unsigned int> currentModes() const;
-
-    bool supportsRotation() const;
-    quint32 rotation() const;
-    void setRotation(quint32 degrees_cw);
-    quint32 defaultRotation() const;
-    bool isVirtual() const;
 
     /**
      * Gets the Device for @p native. @c null if there is no Device for @p native.
@@ -838,8 +847,23 @@ Q_SIGNALS:
     void currentModesChanged();
 
 private:
-    template<typename T>
-    void writeEntry(const ConfigKey &key, const T &value);
+    using Setting = Facet::Setting;
+
+    quint32 can(Setting setting) const
+    {
+        return m_setup.can[int(setting)];
+    }
+    quint32 chosen(Setting setting) const
+    {
+        return m_setup.now[int(setting)];
+    }
+    // What the device has if the settings file says nothing about it. The file can say something for all devices of a kind.
+    double usual(Setting setting) const;
+    void change(Setting setting, double value, bool wanted = true);
+    void load(Setting setting);
+    void write(Setting setting, const auto &value);
+    bool tellMatrix(const QMatrix4x4 &matrix, int orientation);
+    BackendOutput *takeOutput(auto &&fits);
 
     template<typename T>
     T defaultValue(const char *key, const T &fallback) const
@@ -852,17 +876,8 @@ private:
     }
 
     libinput_device *m_device;
-    bool m_keyboard;
-    bool m_alphaNumericKeyboard = false;
-    bool m_pointer;
-    bool m_touch;
-    bool m_tabletTool;
-    bool m_tabletPad;
-    bool m_supportsGesture;
-    bool m_switch = false;
-    bool m_lidSwitch = false;
-    bool m_tabletSwitch = false;
-    bool m_touchpad = false;
+    Facet::DeviceKinds m_kinds;
+    Facet::DeviceSetup m_setup{};
     QString m_name;
     QString m_sysName;
     QString m_sysPath;
@@ -873,76 +888,21 @@ private:
     quint32 m_vendor;
     quint32 m_busType;
     Qt::MouseButtons m_supportedButtons = Qt::NoButton;
-    int m_tapFingerCount;
-    enum libinput_config_tap_button_map m_defaultTapButtonMap;
-    enum libinput_config_tap_button_map m_tapButtonMap;
-    bool m_tapToClickEnabledByDefault;
-    bool m_tapToClick;
-    bool m_tapAndDragEnabledByDefault;
-    bool m_tapAndDrag;
-    bool m_tapDragLockEnabledByDefault;
-    bool m_tapDragLock;
-    bool m_supportsDisableWhileTyping;
-    bool m_supportsPointerAcceleration;
-    bool m_supportsLeftHanded;
-    bool m_supportsCalibrationMatrix;
-    bool m_supportsDisableEvents;
-    bool m_supportsDisableEventsOnExternalMouse;
-    bool m_supportsMiddleEmulation;
-    bool m_supportsNaturalScroll;
-    quint32 m_supportedScrollMethods;
-    bool m_supportsScrollEdge;
-    bool m_supportsScrollOnButtonDown;
-    bool m_leftHandedEnabledByDefault;
-    bool m_middleEmulationEnabledByDefault;
-    bool m_naturalScrollEnabledByDefault;
-    enum libinput_config_scroll_method m_defaultScrollMethod;
-    quint32 m_defaultScrollButton;
-    bool m_disableWhileTypingEnabledByDefault;
-    bool m_disableWhileTyping;
-    bool m_middleEmulation;
-    bool m_leftHanded;
-    bool m_naturalScroll;
-    enum libinput_config_scroll_method m_scrollMethod;
-    quint32 m_scrollButton;
-    quint32 m_defaultScrollButtonLock;
-    enum libinput_config_scroll_button_lock_state m_scrollButtonLock;
-    qreal m_defaultPointerAcceleration;
-    qreal m_pointerAcceleration;
-    qreal m_scrollFactor;
-    quint32 m_supportedPointerAccelerationProfiles;
-    enum libinput_config_accel_profile m_defaultPointerAccelerationProfile;
-    enum libinput_config_accel_profile m_pointerAccelerationProfile;
-    bool m_enabled;
-    bool m_disableEventsOnExternalMouseEnabledByDefault;
-    bool m_disableEventsOnExternalMouse;
 
     KConfigGroup m_config;
     KConfigGroup m_defaultConfig;
     bool m_loading = false;
 
     QPointer<BackendOutput> m_output;
-    Qt::ScreenOrientation m_orientation = Qt::PrimaryOrientation;
     QMatrix4x4 m_defaultCalibrationMatrix;
     QMatrix4x4 m_calibrationMatrix;
     QEasingCurve m_pressureCurve;
-    quint32 m_supportedClickMethods;
-    enum libinput_config_click_method m_defaultClickMethod;
-    enum libinput_config_click_method m_clickMethod;
+    bool m_supportsPressureRange = false;
+    QRectF m_outputArea;
+    QRectF m_inputArea;
 
     LEDs m_leds;
-    QRectF m_outputArea;
-    bool m_mapToWorkspace = false;
     QString m_deviceGroupId;
-
-    bool m_supportsPressureRange;
-    double m_pressureRangeMin;
-    double m_pressureRangeMax;
-    double m_defaultPressureRangeMin;
-    double m_defaultPressureRangeMax;
-
-    QRectF m_inputArea;
-    bool m_tabletToolIsRelative = false;
     QList<unsigned int> m_currentModes;
     bool m_isVirtual = false;
 };

@@ -30,6 +30,8 @@ echo '#define KWIN_EXPORT' > "$out/kwin_export.h"
 touch "$out/config-kwin.h"
 # The original and our source files that take part.
 old="" new="" here=""
+# What else to do in the build environment before the compiler, for example to add to its flags or to libs
+inside=""
 # The classes from scene/itemgeometry.h without everything that needs OpenGL.
 itemgeometry() {
   mkdir -p "$out/scene"
@@ -200,6 +202,85 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     functions='/^void Window::updateInteractiveMoveResize(/,/^}/p; /^bool Window::performMousePressCommand(/,/^}/p'
     sed -n "$functions" "$out/original/window.cpp" > "$out/steps-old.inc"
     sed -n "$functions" "$ours/window.cpp" > "$out/steps-new.inc" ;;
+  devices)
+    # Whole files, with a libinput that is made up, and stand-ins for everything of KWin's around them.
+    git -C "$ROOT" archive "$original:facet/src" backends/libinput | tar -x -C "$out/original"
+    # The one mistake that ends in a crash, see devices.cpp.
+    sed -i 's/toCubicSpline()\.first(2)/toCubicSpline().mid(0, 2)/' "$out/original/backends/libinput/device.cpp"
+    old="core/inputdevice.cpp mousebuttons.cpp" new="core/inputdevice.cpp mousebuttons.cpp backends/libinput/libinput_logging.cpp"
+    git -C "$ROOT" archive "$original:facet/src" mousebuttons.cpp mousebuttons.h | tar -x -C "$out/original"
+    for file in device connection events; do old+=" backends/libinput/$file.cpp" new+=" backends/libinput/$file.cpp"; done
+    mkdir -p "$out"/{core,utils}
+    for file in workspace window main pointer_input core/output core/outputbackend core/backendoutput utils/realtime utils/udev utils/filedescriptor; do
+      echo '#include "devices-world.h"' > "$out/$file.h"
+    done
+    echo '#include "devices-session.h"' > "$out/core/session.h"
+    printf '#include "core/inputdevice.h"\n#include <chrono>\n' | tee "$out/input.h" > "$out/input_event.h"
+    here="side.cpp moc_devices-session.cpp" old+=" side.cpp moc_devices-session.cpp"
+    for side in Before After; do
+      to="$out" from=backends/libinput; [[ $side == After ]] || to="$out/original" from=original/backends/libinput
+      { for file in connection context device events; do echo "#define SIDE_${file^^} \"$from/$file.h\""; done
+        printf '#define MAKE_SIDE make%s\n#include "devices-side.h"\n' $side; } > "$to/side.cpp"
+    done
+    inside='
+      for side in original/ ""; do
+        from=/src/facet/src; [[ -z $side ]] || from=original
+        moc() { /usr/lib/qt6/moc $([[ -z $side ]] || echo -DKWin=Original) "$@"; }
+        moc /src/tests/facet/devices-session.h -o "${side}moc_devices-session.cpp"
+        moc $from/core/inputdevice.h -o "${side}${side:+core/}moc_inputdevice.cpp"
+        mkdir -p "${side}backends/libinput"
+        for file in device connection; do moc $from/backends/libinput/$file.h -o "${side}${side:+backends/libinput/}moc_$file.cpp"; done
+        moc $from/backends/libinput/connection.cpp -o "${side}${side:+backends/libinput/}connection.moc"
+      done
+      flags+=" $(pkg-config --cflags Qt6DBus libinput) $(printf -- "-I/usr/include/KF6/%s " KConfig KConfigCore)" libs="-lKF6ConfigCore $(pkg-config --libs Qt6DBus)"' ;;
+  bridge)
+    # Whole files again, with an X server, windows and a seat that are made up. Time and pipes wait for bridge.cpp.
+    git -C "$ROOT" archive "$original:facet/src" xwayland | tar -x -C "$out/original"
+    # Mistakes that end in a crash or send memory that nobody wrote to, see bridge.cpp.
+    sed -i 's/m_chunks.first().first.size(),/m_chunks.first().second,/' "$out/original/xwayland/transfer.cpp"
+    sed -i 's/if (m_visit->isEntered() \&\& m_visit/if (m_visit \&\& m_visit->isEntered() \&\& m_visit/' "$out/original/xwayland/drag_x.cpp"
+    [[ $(grep -c 'first().second,\|(m_visit && m_visit->isE' "$out"/original/xwayland/{transfer,drag_x}.cpp | grep -c ':1') == 2 ]] || die "the original is not what it was"
+    echo '#define KWIN_BUILD_X11 1' > "$out/config-kwin.h"
+    mkdir -p "$out"/{wayland,utils,ours,original/utils}
+    for file in atoms main window workspace x11window wayland_server wayland/display wayland/seat wayland/surface utils/xcbutils xwayland_logging; do
+      echo '#include "bridge-world.h"' > "$out/$file.h"
+    done
+    printf '#include <QtCore>\nQ_DECLARE_LOGGING_CATEGORY(KWIN_CORE)\n' > "$out/original/utils/common.h"
+    files="datasource dnd drag drag_wl drag_x selection transfer xwldrophandler databridge clipboard"
+    old="wayland/abstract_data_source.cpp wayland/abstract_drop_handler.cpp utils/filedescriptor.cpp" new="$old"
+    git -C "$ROOT" archive "$original:facet/src" wayland/{abstract_{data_source,drop_handler}.{h,cpp},clientconnection.h} utils/filedescriptor.{h,cpp} | tar -x -C "$out/original"
+    for file in $files primary; do old+=" xwayland/$file.cpp"; done
+    for file in $files; do new+=" xwayland/$file.cpp"; done
+    # The files for a display are in the directory of the comparison here, and there are two functions of the same name.
+    command cp -f "$ours"/xwayland/lib/*.{h,cpp} "$out/ours/"
+    sed -i 's|/tmp/|x/|' "$out"/{ours,original/xwayland/lib}/xwaylandsocket.cpp
+    sed -i 's/generateXauthorityFile/originalXauthorityFile/' "$out"/original/xwayland/lib/xauthority.{h,cpp}
+    old+=" xwayland/lib/xauthority.cpp xwayland/lib/xwaylandsocket.cpp side.cpp moc_bridge-world.cpp"
+    here="ours/xauthority.cpp ours/xwaylandsocket.cpp side.cpp moc_bridge-world.cpp moc_bridge-fake.cpp"
+    for side in Before After; do
+      if [[ $side == After ]]; then to="$out" from=xwayland lib=ours source="$ours"; else to="$out/original" from=original/xwayland lib=original/xwayland/lib source="$out/original"; fi
+      sed -n '/^class XwaylandInputFilter/,/^};/p' "$source/xwayland/xwayland.cpp" > "$to/filter.inc"
+      sed -n '/^void XwaylandLauncher::handleXwaylandFinished/,/^}/p' "$source/xwayland/xwaylandlauncher.cpp" > "$to/crash.inc"
+      { [[ $side == After ]] || printf '#define SIDE_PRIMARY "%s/primary.h"\n' $from
+        printf '#define SIDE_%s "%s"\n' CLIPBOARD $from/clipboard.h DATABRIDGE $from/databridge.h DATASOURCE $from/datasource.h DND $from/dnd.h DRAG $from/drag_x.h DROPHANDLER $from/xwldrophandler.h \
+          AUTHORITY $lib/xauthority.h SOCKET $lib/xwaylandsocket.h FILTER "${to#"$out"}/filter.inc" CRASH "${to#"$out"}/crash.inc" | sed 's|"/|"|'
+        printf '#define AUTHORITY %sXauthorityFile\n#define MAKE_SIDE make%s\n#include "bridge-side.h"\n' $([[ $side == After ]] && echo generate || echo original) $side; } > "$to/side.cpp"
+    done
+    inside='
+      moc() { /usr/lib/qt6/moc "$@"; }
+      moc /src/tests/facet/bridge-fake.h -o moc_bridge-fake.cpp
+      moc /src/tests/facet/bridge-world.h -o moc_bridge-world.cpp
+      moc -DKWin=Original /src/tests/facet/bridge-world.h -o original/moc_bridge-world.cpp
+      for file in abstract_data_source abstract_drop_handler; do
+        moc /src/facet/src/wayland/$file.h -o moc_$file.cpp
+        moc -DKWin=Original original/wayland/$file.h -o original/wayland/moc_$file.cpp
+      done
+      for file in original/xwayland/*.h; do grep -q Q_OBJECT "$file" && moc -DKWin=Original "$file" -o "original/xwayland/moc_$(basename "$file" .h).cpp"; done
+      for file in /src/facet/src/xwayland/*.h; do grep -q Q_OBJECT "$file" && moc "$file" -o "moc_$(basename "$file" .h).cpp"; done
+      flags+=" -include /src/tests/facet/bridge-fake.h"
+      # These are too many to compile them all at once.
+      eval "one_$(declare -f start)"
+      start() { while (($(jobs -rp | wc -l) >= 4)); do sleep 0.1; done; one_start "$@"; }' ;;
   filters)
     new="core/rect.cpp"
     git -C "$ROOT" archive "$original:facet/src" input.cpp popup_input_filter.cpp {keyboard,pointer,tablet,touch}_input.cpp window.cpp | tar -x -C "$out/original"
@@ -540,19 +621,20 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
   *) die "nothing to compare for $name, only for: $pieces" ;;
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet
-"$ROOT/tools/ns.sh" bash -euc 'name="$1" old="$2" new="$3" here="$4"; shift 4; cd "/work/compare/$name"
+"$ROOT/tools/ns.sh" bash -euc 'name="$1" old="$2" new="$3" here="$4" inside="$5" libs=""; shift 5; cd "/work/compare/$name"
   flags="-O2 -fPIC -I. -I/src/tests/facet -I/src/facet/src -I/src/facet/src/core -I/src/facet/rust/ffi/include $(pkg-config --cflags Qt6Gui Qt6Qml libdrm xkbcommon) $(printf -- "-I%s " /usr/include/qt6/Qt{Core,Gui}/6* /usr/include/qt6/QtGui/6*/QtGui)"
   jobs=() count=0
   start() {
     local compiler="g++ -std=c++23"; [[ ${*: -1} == *.c ]] && compiler=gcc
     count=$((count + 1)); $compiler $flags -o "part$count.o" -c "$@" & jobs+=($!)
   }
+  eval "$inside"
   if [[ $name == tree ]]; then for side in old new; do /usr/lib/qt6/moc "tree-$side.h" -o "moc_tree-$side.cpp"; done; fi
   if [[ $name == gestures ]]; then
     /usr/lib/qt6/moc -DKWin=Original original/gestures.h -o original/moc_gestures.cpp
     /usr/lib/qt6/moc gestures.h -o moc_gestures.cpp
   fi
-  libs=; [[ ! -f prepare.sh ]] || . ./prepare.sh
+  [[ ! -f prepare.sh ]] || . ./prepare.sh
   for file in $old; do start -DKWin=Original "original/$file"; done
   for file in $new; do start "/src/facet/src/$file"; done
   for file in $here; do start "$file"; done
@@ -560,4 +642,4 @@ esac
   for job in "${jobs[@]}"; do wait "$job"; done
   [[ ! -f prepare.sh ]] || finish
   g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml libxcvt xkbcommon) $libs -o compare
-  QT_FORCE_STDERR_LOGGING=1 exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"
+  QT_FORCE_STDERR_LOGGING=1 exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$inside" "$@"

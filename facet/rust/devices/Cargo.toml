@@ -1,0 +1,13 @@
+[package]
+name = "facet-devices"
+description = "What input devices are, how they are set up, and which screen they belong to"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+facet-geometry = { path = "../geometry" }
+
+[lints]
+workspace = true

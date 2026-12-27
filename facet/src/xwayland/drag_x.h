@@ -10,6 +10,7 @@
 
 #include "datasource.h"
 #include "drag.h"
+#include "facet/bridge.h"
 #include "wayland/abstract_data_source.h"
 
 #include <QList>
@@ -34,17 +35,13 @@ class XToWlDrag : public Drag
 
 public:
     explicit XToWlDrag(XwlDataSource *source, Dnd *dnd);
-    ~XToWlDrag() override;
 
     bool moveFilter(Window *target, const QPointF &position) override;
     bool handleClientMessage(xcb_client_message_event_t *event) override;
 
-    void setDragAndDropAction(DnDAction action);
-    DnDAction selectedDragAndDropAction();
-
-    Dnd *selection() const
+    XwlDataSource *source() const
     {
-        return m_dnd;
+        return m_source;
     }
 
 private:
@@ -53,12 +50,11 @@ private:
     void tryFinish();
 
     Dnd *const m_dnd;
-    XwlDataSource *m_source;
+    // The next drag deletes it, although this one may still wait for its X program
+    QPointer<XwlDataSource> m_source;
 
     WlVisit *m_visit = nullptr;
     QList<WlVisit *> m_oldVisits;
-
-    DnDAction m_lastSelectedDragAndDropAction = DnDAction::None;
 
     Q_DISABLE_COPY(XToWlDrag)
 };
@@ -72,27 +68,16 @@ public:
     ~WlVisit() override;
 
     bool handleClientMessage(xcb_client_message_event_t *event);
+    // Whether it is over already. Otherwise, the X program still has to say so.
     bool leave();
 
     Window *target() const
     {
         return m_target;
     }
-    xcb_window_t window() const
+    const Facet::Proxy &state() const
     {
-        return m_window;
-    }
-    bool isEntered() const
-    {
-        return m_entered;
-    }
-    bool isDropHandled() const
-    {
-        return m_dropHandled;
-    }
-    bool isFinished() const
-    {
-        return m_finished;
+        return m_state;
     }
     void sendFinished();
 
@@ -101,34 +86,16 @@ Q_SIGNALS:
     void finish(WlVisit *self);
 
 private:
-    bool handleEnter(xcb_client_message_event_t *event);
-    bool handlePosition(xcb_client_message_event_t *event);
-    bool handleDrop(xcb_client_message_event_t *event);
-    bool handleLeave(xcb_client_message_event_t *event);
-
-    void sendStatus();
-
-    bool targetAcceptsAction() const;
-
-    void doFinish();
+    uint32_t chosenAction() const;
+    static QStringList offeredMimeTypes(const uint32_t *data);
     void unmapProxyWindow();
 
-    Dnd *const m_dnd;
     Window *m_target;
-    xcb_window_t m_window;
-
-    xcb_window_t m_srcWindow = XCB_WINDOW_NONE;
-    XToWlDrag *m_drag;
-
-    uint32_t m_version = 0;
-
-    xcb_atom_t m_actionAtom;
-    DnDAction m_action = DnDAction::None;
-
-    bool m_mapped = false;
-    bool m_entered = false;
-    bool m_dropHandled = false;
-    bool m_finished = false;
+    const xcb_window_t m_window;
+    Dnd *const m_dnd;
+    QPointer<XwlDataSource> m_source;
+    Facet::Proxy m_state;
+    bool m_mapped = true;
 
     Q_DISABLE_COPY(WlVisit)
 };

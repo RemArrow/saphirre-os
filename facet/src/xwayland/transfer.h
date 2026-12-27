@@ -9,6 +9,7 @@
 */
 #pragma once
 
+#include "facet/bridge.h"
 #include "utils/filedescriptor.h"
 
 #include <QList>
@@ -35,14 +36,13 @@ class Transfer : public QObject
     Q_OBJECT
 
 public:
-    Transfer(xcb_atom_t selection, FileDescriptor fd, xcb_timestamp_t timestamp, QObject *parent = nullptr);
+    Transfer(FileDescriptor fd, QObject *parent = nullptr);
 
     virtual bool handlePropertyNotify(xcb_property_notify_event_t *event) = 0;
+    /**
+     * Has to be called again and again. When nothing happens between two calls, the transfer ends.
+     */
     void timeout();
-    xcb_timestamp_t timestamp() const
-    {
-        return m_timestamp;
-    }
 
 Q_SIGNALS:
     void finished();
@@ -50,41 +50,8 @@ Q_SIGNALS:
 protected:
     void endTransfer();
 
-    xcb_atom_t atom() const
-    {
-        return m_atom;
-    }
-    qint32 fd() const
-    {
-        return m_fd.get();
-    }
-
-    void setIncr(bool set)
-    {
-        m_incr = set;
-    }
-    bool incr() const
-    {
-        return m_incr;
-    }
-    void resetTimeout()
-    {
-        m_timeout = false;
-    }
-    void createSocketNotifier(QSocketNotifier::Type type);
-    void clearSocketNotifier();
-    QSocketNotifier *socketNotifier() const
-    {
-        return m_notifier.get();
-    }
-
-private:
-    xcb_atom_t m_atom;
-    xcb_timestamp_t m_timestamp = XCB_CURRENT_TIME;
     FileDescriptor m_fd;
-
     std::unique_ptr<QSocketNotifier> m_notifier;
-    bool m_incr = false;
     bool m_timeout = false;
 
     Q_DISABLE_COPY(Transfer)
@@ -104,43 +71,18 @@ public:
     bool handlePropertyNotify(xcb_property_notify_event_t *event) override;
 
 private:
-    void startIncr();
+    void run(const Facet::Steps<Facet::OutgoingStep> &steps);
+    void announce();
     void readWlSource();
-    int flushSourceData();
-    void handlePropertyDelete();
+    void setProperty(xcb_atom_t type, uint8_t format, uint32_t length, const void *data);
 
     xcb_selection_request_event_t m_request;
 
-    /* contains all received data portioned in chunks
-     * TODO: explain second QPair component
-     */
-    QList<QPair<QByteArray, int>> m_chunks;
-
-    bool m_propertyIsSet = false;
-    bool m_flushPropertyOnDelete = false;
+    // Read, but not sent yet. All but the last one are full.
+    QList<QByteArray> m_chunks;
+    Facet::Outgoing m_state;
 
     Q_DISABLE_COPY(TransferWltoX)
-};
-
-/**
- * Helper class for X to Wl transfers.
- */
-class DataReceiver
-{
-public:
-    virtual ~DataReceiver();
-
-    void transferFromProperty(xcb_get_property_reply_t *reply);
-
-    void setData(const char *value, int length);
-    QByteArray data() const;
-
-    void partRead(int length);
-
-private:
-    xcb_get_property_reply_t *m_propertyReply = nullptr;
-    int m_propertyStart = 0;
-    QByteArray m_data;
 };
 
 /**
@@ -158,12 +100,14 @@ public:
     bool handlePropertyNotify(xcb_property_notify_event_t *event) override;
 
 private:
-    void dataSourceWrite();
-    void startTransfer();
-    void getIncrChunk();
+    void run(Facet::IncomingNext next);
+    void fetch(bool first);
+    void write();
 
     xcb_window_t m_window;
-    DataReceiver *m_receiver = nullptr;
+    // The property, for as long as it is not written completely
+    std::unique_ptr<xcb_get_property_reply_t, decltype(&free)> m_property{nullptr, &free};
+    Facet::Incoming m_state;
 
     Q_DISABLE_COPY(TransferXtoWl)
 };

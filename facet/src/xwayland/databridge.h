@@ -24,7 +24,6 @@ namespace Xwl
 
 class Clipboard;
 class Dnd;
-class Primary;
 
 /**
  * Interface class for all data sharing in the context of X selections
@@ -49,11 +48,9 @@ public:
     bool dispatchEvent(xcb_generic_event_t *event);
 
 private:
-    void init();
-
-    Clipboard *m_clipboard = nullptr;
-    Dnd *m_dnd = nullptr;
-    Primary *m_primary = nullptr;
+    Clipboard *m_clipboard;
+    Dnd *m_dnd;
+    Clipboard *m_primary;
 };
 
 } // namespace Xwl

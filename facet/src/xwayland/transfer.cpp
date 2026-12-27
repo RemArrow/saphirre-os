@@ -15,7 +15,6 @@
 #include <xcb/xcb_event.h>
 #include <xcb/xfixes.h>
 
-#include <algorithm>
 #include <unistd.h>
 
 #include <xwayland_logging.h>
@@ -25,25 +24,10 @@ namespace KWin
 namespace Xwl
 {
 
-// in Bytes: equals 64KB
-static const uint32_t s_incrChunkSize = 63 * 1024;
-
-Transfer::Transfer(xcb_atom_t selection, FileDescriptor fd, xcb_timestamp_t timestamp, QObject *parent)
+Transfer::Transfer(FileDescriptor fd, QObject *parent)
     : QObject(parent)
-    , m_atom(selection)
-    , m_timestamp(timestamp)
     , m_fd(std::move(fd))
 {
-}
-
-void Transfer::createSocketNotifier(QSocketNotifier::Type type)
-{
-    m_notifier = std::make_unique<QSocketNotifier>(m_fd.get(), type);
-}
-
-void Transfer::clearSocketNotifier()
-{
-    m_notifier.reset();
 }
 
 void Transfer::timeout()
@@ -56,50 +40,59 @@ void Transfer::timeout()
 
 void Transfer::endTransfer()
 {
-    clearSocketNotifier();
+    m_notifier.reset();
     m_fd.reset();
     Q_EMIT finished();
 }
 
 TransferWltoX::TransferWltoX(const xcb_selection_request_event_t &request, FileDescriptor fd, QObject *parent)
-    : Transfer(request.selection, std::move(fd), 0, parent)
+    : Transfer(std::move(fd), parent)
     , m_request(request)
 {
 }
 
 void TransferWltoX::startTransferFromSource()
 {
-    createSocketNotifier(QSocketNotifier::Read);
-    connect(socketNotifier(), &QSocketNotifier::activated, this, [this](int socket) {
-        readWlSource();
-    });
+    m_notifier = std::make_unique<QSocketNotifier>(m_fd.get(), QSocketNotifier::Read);
+    connect(m_notifier.get(), &QSocketNotifier::activated, this, &TransferWltoX::readWlSource);
 }
 
-int TransferWltoX::flushSourceData()
+void TransferWltoX::setProperty(xcb_atom_t type, uint8_t format, uint32_t length, const void *data)
 {
-    Q_ASSERT(!m_chunks.isEmpty());
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-
-    xcb_change_property(xcbConn,
-                        XCB_PROP_MODE_REPLACE,
-                        m_request.requestor,
-                        m_request.property,
-                        m_request.target,
-                        8,
-                        m_chunks.first().first.size(),
-                        m_chunks.first().first.data());
-
-    m_propertyIsSet = true;
-    resetTimeout();
-
-    const auto rm = m_chunks.takeFirst();
-    return rm.first.size();
+    xcb_change_property(kwinApp()->x11Connection(), XCB_PROP_MODE_REPLACE, m_request.requestor, m_request.property, type, format, length, data);
 }
 
-void TransferWltoX::startIncr()
+void TransferWltoX::run(const Facet::Steps<Facet::OutgoingStep> &steps)
 {
-    Q_ASSERT(m_chunks.size() == 1);
+    for (const Facet::OutgoingStep step : steps) {
+        switch (step) {
+        case Facet::OutgoingStep::Send: {
+            const QByteArray chunk = m_chunks.takeFirst();
+            setProperty(m_request.target, 8, chunk.size(), chunk.constData());
+            m_timeout = false;
+            break;
+        }
+        case Facet::OutgoingStep::Announce:
+            announce();
+            break;
+        case Facet::OutgoingStep::Notify:
+            Selection::sendSelectionNotify(&m_request, true);
+            break;
+        case Facet::OutgoingStep::StopReading:
+            m_notifier.reset();
+            break;
+        case Facet::OutgoingStep::SendEnd:
+            setProperty(m_request.target, 8, 0, nullptr);
+            break;
+        case Facet::OutgoingStep::End:
+            endTransfer();
+            break;
+        }
+    }
+}
 
+void TransferWltoX::announce()
+{
     xcb_connection_t *xcbConn = kwinApp()->x11Connection();
 
     // Note that m_request.requestor can be one of the managed windows. In which case, the event mask
@@ -115,119 +108,40 @@ void TransferWltoX::startIncr()
         free(reply);
     }
 
-    // spec says to make the available space larger
-    const uint32_t chunkSpace = 1024 + s_incrChunkSize;
-    xcb_change_property(xcbConn,
-                        XCB_PROP_MODE_REPLACE,
-                        m_request.requestor,
-                        m_request.property,
-                        atoms->incr,
-                        32, 1, &chunkSpace);
-
-    setIncr(true);
-    // first data will be flushed after the property has been deleted
-    // again by the requestor
-    m_flushPropertyOnDelete = true;
-    m_propertyIsSet = true;
-    Selection::sendSelectionNotify(&m_request, true);
+    setProperty(atoms->incr, 32, 1, &Facet::OutgoingAnnounced);
 }
 
 void TransferWltoX::readWlSource()
 {
-    if (m_chunks.size() == 0 || m_chunks.last().second == s_incrChunkSize) {
-        // append new chunk
-        auto next = QPair<QByteArray, int>();
-        next.first.resize(s_incrChunkSize);
-        next.second = 0;
-        m_chunks.append(next);
+    if (m_chunks.isEmpty() || m_chunks.constLast().size() == Facet::OutgoingChunk) {
+        m_chunks.append(QByteArray());
     }
-
-    const auto oldLen = m_chunks.last().second;
-    const auto avail = s_incrChunkSize - m_chunks.last().second;
-    Q_ASSERT(avail > 0);
-
-    ssize_t readLen = read(fd(), m_chunks.last().first.data() + oldLen, avail);
-    if (readLen == -1) {
-        qCWarning(KWIN_XWL) << "Error reading in Wl data.";
-
+    QByteArray &chunk = m_chunks.last();
+    const qsizetype before = chunk.size();
+    chunk.resize(Facet::OutgoingChunk);
+    const ssize_t length = read(m_fd.get(), chunk.data() + before, Facet::OutgoingChunk - before);
+    chunk.truncate(before + std::max<ssize_t>(length, 0));
+    if (length == -1) {
         // TODO: cleanup X side?
-        endTransfer();
-        return;
+        qCWarning(KWIN_XWL) << "Error reading in Wl data.";
     }
-    m_chunks.last().second = oldLen + readLen;
-
-    if (readLen == 0) {
-        // at the fd end - complete transfer now
-        m_chunks.last().first.resize(m_chunks.last().second);
-
-        if (incr()) {
-            // incremental transfer is to be completed now
-            m_flushPropertyOnDelete = true;
-            if (!m_propertyIsSet) {
-                // flush if target's property is not set at the moment
-                flushSourceData();
-            }
-            clearSocketNotifier();
-        } else {
-            // non incremental transfer is to be completed now,
-            // data can be transferred to X client via a single property set
-            flushSourceData();
-            Selection::sendSelectionNotify(&m_request, true);
-            endTransfer();
-        }
-    } else if (m_chunks.last().second == s_incrChunkSize) {
-        // first chunk full, but not yet at fd end -> go incremental
-        if (incr()) {
-            m_flushPropertyOnDelete = true;
-            if (!m_propertyIsSet) {
-                // flush if target's property is not set at the moment
-                flushSourceData();
-            }
-        } else {
-            // starting incremental transfer
-            startIncr();
-        }
-    }
-    resetTimeout();
+    run(Facet::facet_outgoing_read(m_state, length, chunk.size()));
+    m_timeout = false;
 }
 
 bool TransferWltoX::handlePropertyNotify(xcb_property_notify_event_t *event)
 {
-    if (event->window == m_request.requestor) {
-        if (event->state == XCB_PROPERTY_DELETE && event->atom == m_request.property) {
-            handlePropertyDelete();
-        }
-        return true;
+    if (event->window != m_request.requestor) {
+        return false;
     }
-    return false;
-}
-
-void TransferWltoX::handlePropertyDelete()
-{
-    if (!incr()) {
-        // non-incremental transfer: nothing to do
-        return;
+    if (event->state == XCB_PROPERTY_DELETE && event->atom == m_request.property) {
+        run(Facet::facet_outgoing_taken(m_state, m_notifier != nullptr, !m_chunks.isEmpty()));
     }
-    m_propertyIsSet = false;
-
-    if (m_flushPropertyOnDelete) {
-        if (!socketNotifier() && m_chunks.isEmpty()) {
-            xcb_change_property(kwinApp()->x11Connection(),
-                                XCB_PROP_MODE_REPLACE,
-                                m_request.requestor,
-                                m_request.property,
-                                m_request.target,
-                                8, 0, nullptr);
-            m_flushPropertyOnDelete = false;
-            endTransfer();
-        } else if (!m_chunks.isEmpty()) {
-            flushSourceData();
-        }
-    }
+    return true;
 }
 
 TransferXtoWl::TransferXtoWl(xcb_atom_t selection, xcb_atom_t target, FileDescriptor fd, xcb_timestamp_t timestamp, xcb_window_t parentWindow, QObject *parent)
-    : Transfer(selection, std::move(fd), timestamp, parent)
+    : Transfer(std::move(fd), parent)
 {
     // create transfer window
     xcb_connection_t *xcbConn = kwinApp()->x11Connection();
@@ -257,20 +171,17 @@ TransferXtoWl::~TransferXtoWl()
 {
     xcb_connection_t *xcbConn = kwinApp()->x11Connection();
     xcb_destroy_window(xcbConn, m_window);
-
-    delete m_receiver;
-    m_receiver = nullptr;
 }
 
 bool TransferXtoWl::handlePropertyNotify(xcb_property_notify_event_t *event)
 {
-    if (event->window == m_window) {
-        if (event->state == XCB_PROPERTY_NEW_VALUE && event->atom == atoms->wl_selection) {
-            getIncrChunk();
-        }
-        return true;
+    if (event->window != m_window) {
+        return false;
     }
-    return false;
+    if (event->state == XCB_PROPERTY_NEW_VALUE && event->atom == atoms->wl_selection) {
+        run(Facet::facet_incoming_changed(m_state));
+    }
+    return true;
 }
 
 bool TransferXtoWl::handleSelectionNotify(xcb_selection_notify_event_t *event)
@@ -278,167 +189,84 @@ bool TransferXtoWl::handleSelectionNotify(xcb_selection_notify_event_t *event)
     if (event->requestor != m_window) {
         return false;
     }
-    if (event->property == XCB_ATOM_NONE) {
-        qCWarning(KWIN_XWL) << "Incoming X selection conversion failed";
-        endTransfer();
-        return true;
-    }
-    if (event->target == atoms->targets) {
-        qCWarning(KWIN_XWL) << "Received targets too late";
-        endTransfer();
-        return true;
-    }
-    if (m_receiver) {
-        // second selection notify element - misbehaving source
-        endTransfer();
-        return true;
-    }
-
-    m_receiver = new DataReceiver;
-
-    startTransfer();
+    run(Facet::facet_incoming_answer(m_state, event->property != XCB_ATOM_NONE, event->target == atoms->targets));
     return true;
 }
 
-void TransferXtoWl::startTransfer()
+void TransferXtoWl::run(Facet::IncomingNext next)
 {
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-    auto cookie = xcb_get_property(xcbConn,
-                                   1,
-                                   m_window,
-                                   atoms->wl_selection,
-                                   XCB_GET_PROPERTY_TYPE_ANY,
-                                   0,
-                                   0x1fffffff);
-
-    auto *reply = xcb_get_property_reply(xcbConn, cookie, nullptr);
-    if (reply == nullptr) {
-        qCWarning(KWIN_XWL) << "Can't get selection property.";
+    switch (next) {
+    case Facet::IncomingNext::Nothing:
+        break;
+    case Facet::IncomingNext::Take:
+        fetch(true);
+        break;
+    case Facet::IncomingNext::Look:
+        fetch(false);
+        break;
+    case Facet::IncomingNext::Write:
+        write();
+        break;
+    case Facet::IncomingNext::WriteLater:
+        if (!m_notifier) {
+            m_notifier = std::make_unique<QSocketNotifier>(m_fd.get(), QSocketNotifier::Write);
+            connect(m_notifier.get(), &QSocketNotifier::activated, this, &TransferXtoWl::write);
+        }
+        break;
+    case Facet::IncomingNext::Ask:
+        m_notifier.reset();
+        m_property.reset();
+        xcb_delete_property(kwinApp()->x11Connection(), m_window, atoms->wl_selection);
+        break;
+    case Facet::IncomingNext::Refused:
+        qCWarning(KWIN_XWL) << "Incoming X selection conversion failed";
         endTransfer();
-        return;
-    }
-
-    if (reply->type == atoms->incr) {
-        setIncr(true);
-        free(reply);
-    } else {
-        setIncr(false);
-        // reply's ownership is transferred
-        m_receiver->transferFromProperty(reply);
-        dataSourceWrite();
+        break;
+    case Facet::IncomingNext::TooLate:
+        qCWarning(KWIN_XWL) << "Received targets too late";
+        endTransfer();
+        break;
+    case Facet::IncomingNext::End:
+        endTransfer();
+        break;
     }
 }
 
-void TransferXtoWl::getIncrChunk()
+void TransferXtoWl::fetch(bool first)
 {
-    if (!incr()) {
-        // source tries to sent incrementally, but did not announce it before
-        return;
-    }
-    if (!m_receiver) {
-        // receive mechanism has not yet been setup
-        return;
-    }
     xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-
     auto cookie = xcb_get_property(xcbConn,
-                                   0,
+                                   first,
                                    m_window,
                                    atoms->wl_selection,
                                    XCB_GET_PROPERTY_TYPE_ANY,
                                    0,
                                    0x1fffffff);
 
-    auto *reply = xcb_get_property_reply(xcbConn, cookie, nullptr);
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(xcbConn, cookie, nullptr);
     if (!reply) {
         qCWarning(KWIN_XWL) << "Can't get selection property.";
         endTransfer();
         return;
     }
-
-    if (xcb_get_property_value_length(reply) > 0) {
-        // reply's ownership is transferred
-        m_receiver->transferFromProperty(reply);
-        dataSourceWrite();
+    const Facet::IncomingNext next = Facet::facet_incoming_arrived(m_state, xcb_get_property_value_length(reply), reply->type == atoms->incr, first);
+    if (next == Facet::IncomingNext::Write) {
+        m_property.reset(reply);
     } else {
-        // Transfer complete
         free(reply);
-        endTransfer();
     }
+    run(next);
 }
 
-DataReceiver::~DataReceiver()
+void TransferXtoWl::write()
 {
-    if (m_propertyReply) {
-        free(m_propertyReply);
-        m_propertyReply = nullptr;
+    const char *data = static_cast<const char *>(xcb_get_property_value(m_property.get()));
+    const ssize_t length = ::write(m_fd.get(), data + m_state.written, m_state.length - m_state.written);
+    if (length == -1) {
+        qCWarning(KWIN_XWL) << "X11 to Wayland write error on fd:" << m_fd.get();
     }
-}
-
-void DataReceiver::transferFromProperty(xcb_get_property_reply_t *reply)
-{
-    m_propertyStart = 0;
-    m_propertyReply = reply;
-
-    setData(static_cast<char *>(xcb_get_property_value(reply)),
-            xcb_get_property_value_length(reply));
-}
-
-void DataReceiver::setData(const char *value, int length)
-{
-    // simply set data without copy
-    m_data = QByteArray::fromRawData(value, length);
-}
-
-QByteArray DataReceiver::data() const
-{
-    return QByteArray::fromRawData(m_data.data() + m_propertyStart,
-                                   m_data.size() - m_propertyStart);
-}
-
-void DataReceiver::partRead(int length)
-{
-    m_propertyStart += length;
-    if (m_propertyStart == m_data.size()) {
-        Q_ASSERT(m_propertyReply);
-        free(m_propertyReply);
-        m_propertyReply = nullptr;
-    }
-}
-
-void TransferXtoWl::dataSourceWrite()
-{
-    QByteArray property = m_receiver->data();
-
-    ssize_t len = write(fd(), property.constData(), property.size());
-    if (len == -1) {
-        qCWarning(KWIN_XWL) << "X11 to Wayland write error on fd:" << fd();
-        endTransfer();
-        return;
-    }
-
-    m_receiver->partRead(len);
-    if (len == property.size()) {
-        // property completely transferred
-        if (incr()) {
-            clearSocketNotifier();
-            xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-            xcb_delete_property(xcbConn,
-                                m_window,
-                                atoms->wl_selection);
-        } else {
-            // transfer complete
-            endTransfer();
-        }
-    } else {
-        if (!socketNotifier()) {
-            createSocketNotifier(QSocketNotifier::Write);
-            connect(socketNotifier(), &QSocketNotifier::activated, this, [this](int socket) {
-                dataSourceWrite();
-            });
-        }
-    }
-    resetTimeout();
+    run(Facet::facet_incoming_wrote(m_state, length));
+    m_timeout = false;
 }
 
 } // namespace Xwl

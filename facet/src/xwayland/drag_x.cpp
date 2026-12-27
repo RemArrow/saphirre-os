@@ -22,6 +22,9 @@
 
 #include <QTimer>
 
+#include <algorithm>
+#include <span>
+
 namespace KWin
 {
 namespace Xwl
@@ -39,31 +42,24 @@ XToWlDrag::XToWlDrag(XwlDataSource *source, Dnd *dnd)
 
     connect(source, &XwlDataSource::dropped, this, [this] {
         if (m_visit) {
-            connect(m_visit, &WlVisit::finish, this, [this](WlVisit *visit) {
-                tryFinish();
-            });
+            connect(m_visit, &WlVisit::finish, this, &XToWlDrag::tryFinish);
 
             QTimer::singleShot(2000, this, [this] {
-                if (m_visit->isEntered() && m_visit->isDropHandled()) {
+                // The visit may be over by now
+                if (m_visit && m_visit->state().entered && m_visit->state().dropped) {
                     m_visit->sendFinished();
                 }
                 Q_EMIT finish(this);
             });
         }
     });
-    connect(source, &XwlDataSource::finished, this, [this] {
-        tryFinish();
-    });
+    connect(source, &XwlDataSource::finished, this, &XToWlDrag::tryFinish);
     connect(source, &XwlDataSource::cancelled, this, [this] {
         if (m_visit && !m_visit->leave()) {
             connect(m_visit, &WlVisit::finish, this, &XToWlDrag::tryFinish);
         }
         tryFinish();
     });
-}
-
-XToWlDrag::~XToWlDrag()
-{
 }
 
 bool XToWlDrag::moveFilter(Window *target, const QPointF &position)
@@ -113,30 +109,17 @@ bool XToWlDrag::moveFilter(Window *target, const QPointF &position)
 
 bool XToWlDrag::handleClientMessage(xcb_client_message_event_t *event)
 {
-    for (auto *visit : std::as_const(m_oldVisits)) {
-        if (visit->handleClientMessage(event)) {
-            return true;
-        }
-    }
-    if (m_visit && m_visit->handleClientMessage(event)) {
-        return true;
-    }
-    return false;
-}
-
-void XToWlDrag::setDragAndDropAction(DnDAction action)
-{
-    m_source->setExclusiveAction(action);
-}
-
-DnDAction XToWlDrag::selectedDragAndDropAction()
-{
-    return m_source->selectedDndAction();
+    const auto handles = [event](WlVisit *visit) {
+        return visit->handleClientMessage(event);
+    };
+    return std::ranges::any_of(std::as_const(m_oldVisits), handles) || (m_visit && handles(m_visit));
 }
 
 void XToWlDrag::setMimeTypes(const QStringList &mimeTypes)
 {
-    m_source->setMimeTypes(mimeTypes);
+    if (m_source) {
+        m_source->setMimeTypes(mimeTypes);
+    }
     setDragTarget();
 }
 
@@ -159,74 +142,41 @@ void XToWlDrag::setDragTarget()
 
 void XToWlDrag::tryFinish()
 {
-    if (!m_visit) {
-        // not dropped above Wl native target
+    switch (Facet::facet_drag_close(m_visit ? &m_visit->state() : nullptr, !m_source || m_source->isDndCancelled(), m_source && m_source->isDndFinished())) {
+    case Facet::DragClose::Wait:
+        break;
+    case Facet::DragClose::TellAndEnd:
+        m_visit->sendFinished();
+        [[fallthrough]];
+    case Facet::DragClose::End:
         Q_EMIT finish(this);
-        return;
+        break;
     }
-
-    // Avoid sending XdndFinish if neither XdndDrop nor XdndLeave event has been received yet.
-    if (!m_visit->isFinished()) {
-        return;
-    }
-
-    // Avoid sending XdndFinish if wl_data_offer.finish has not been called yet.
-    if (!m_source->isDndCancelled() && !m_source->isDndFinished()) {
-        return;
-    }
-
-    m_visit->sendFinished();
-    Q_EMIT finish(this);
 }
 
 WlVisit::WlVisit(Window *target, XToWlDrag *drag, Dnd *dnd)
     : QObject(drag)
-    , m_dnd(dnd)
     , m_target(target)
-    , m_drag(drag)
+    , m_window(Selection::createWindow(8192)) // TODO: get current screen size and connect to changes
+    , m_dnd(dnd)
+    , m_source(drag->source())
 {
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
+    Dnd::makeAware(m_window);
 
-    m_window = xcb_generate_id(xcbConn);
-
-    const uint32_t dndValues[] = {XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE};
-    xcb_create_window(xcbConn,
-                      XCB_COPY_FROM_PARENT,
-                      m_window,
-                      kwinApp()->x11RootWindow(),
-                      0, 0,
-                      8192, 8192, // TODO: get current screen size and connect to changes
-                      0,
-                      XCB_WINDOW_CLASS_INPUT_OUTPUT,
-                      XCB_COPY_FROM_PARENT,
-                      XCB_CW_EVENT_MASK,
-                      dndValues);
-
-    uint32_t version = Dnd::version();
-    xcb_change_property(xcbConn,
-                        XCB_PROP_MODE_REPLACE,
-                        m_window,
-                        atoms->xdnd_aware,
-                        XCB_ATOM_ATOM,
-                        32, 1, &version);
-
-    xcb_map_window(xcbConn, m_window);
+    xcb_map_window(kwinApp()->x11Connection(), m_window);
     workspace()->addManualOverlay(m_window);
     workspace()->updateStackingOrder(true);
-
-    m_mapped = true;
 }
 
 WlVisit::~WlVisit()
 {
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-    xcb_destroy_window(xcbConn, m_window);
+    xcb_destroy_window(kwinApp()->x11Connection(), m_window);
 }
 
 bool WlVisit::leave()
 {
     unmapProxyWindow();
-    return m_finished;
+    return m_state.finished;
 }
 
 bool WlVisit::handleClientMessage(xcb_client_message_event_t *event)
@@ -236,159 +186,66 @@ bool WlVisit::handleClientMessage(xcb_client_message_event_t *event)
         return false;
     }
 
+    const uint32_t *data = event->data.data32;
     if (event->type == atoms->xdnd_enter) {
-        return handleEnter(event);
+        if (Facet::facet_proxy_enter(m_state, data[0], data[1])) {
+            Q_EMIT entered(offeredMimeTypes(data));
+        }
     } else if (event->type == atoms->xdnd_position) {
-        return handlePosition(event);
-    } else if (event->type == atoms->xdnd_drop) {
-        return handleDrop(event);
-    } else if (event->type == atoms->xdnd_leave) {
-        return handleLeave(event);
+        if (m_target) {
+            m_dnd->setTimestamp(data[3]);
+        }
+        if (Facet::facet_proxy_moved(m_state, data[0], m_target, uint32_t(Dnd::atomToClientAction(data[4])), data[4], atoms->xdnd_action_copy) && m_source) {
+            m_source->setExclusiveAction(DnDAction(m_state.action));
+        }
+        const Facet::ProxyAnswer answer = Facet::facet_proxy_status(m_state, chosenAction());
+        Drag::sendClientMessage(m_state.source, atoms->xdnd_status, {m_window, uint32_t(answer.accepted) | 1 << 1, 0, 0, answer.atom});
+    } else if (event->type == atoms->xdnd_drop || event->type == atoms->xdnd_leave) {
+        const bool dropped = event->type == atoms->xdnd_drop;
+        if (dropped) {
+            m_dnd->setTimestamp(data[2]);
+        }
+        // we do nothing more here, a drop is being processed
+        // through the XwlDataSource object
+        Facet::facet_proxy_finish(m_state, data[0], dropped);
+        unmapProxyWindow();
+        Q_EMIT finish(this);
+    } else {
+        return false;
     }
-    return false;
+    return true;
 }
 
-static QList<xcb_atom_t> mimeTypeListFromWindow(xcb_window_t window)
+QStringList WlVisit::offeredMimeTypes(const uint32_t *data)
 {
-    const uint32_t length = 0x1fffffff;
-    xcb_get_property_cookie_t cookie = xcb_get_property(kwinApp()->x11Connection(), 0, window, atoms->xdnd_type_list, XCB_ATOM_ATOM, 0, length);
-    xcb_get_property_reply_t *reply = xcb_get_property_reply(kwinApp()->x11Connection(), cookie, nullptr);
-    if (!reply) {
-        return QList<xcb_atom_t>();
-    }
-
-    const xcb_atom_t *mimeAtoms = static_cast<xcb_atom_t *>(xcb_get_property_value(reply));
-    const QList<xcb_atom_t> atoms(mimeAtoms, mimeAtoms + reply->value_len);
-    free(reply);
-
-    return atoms;
-}
-
-bool WlVisit::handleEnter(xcb_client_message_event_t *event)
-{
-    if (m_entered) {
-        return true;
-    }
-    m_entered = true;
-
-    xcb_client_message_data_t *data = &event->data;
-    m_srcWindow = data->data32[0];
-    m_version = data->data32[1] >> 24;
-
-    // Bit 0 in data32[1] indicates whether mime types are stored in the XdndTypeList property or in data32[2..5].
     QStringList mimeTypes;
-    if (data->data32[1] & 1) {
-        const auto atoms = mimeTypeListFromWindow(m_srcWindow);
-        for (const xcb_atom_t &atom : atoms) {
+    // Bit 0 in data[1] indicates whether mime types are stored in the XdndTypeList property or in data[2..5].
+    if (!(data[1] & 1)) {
+        for (int i = 2; i < 5; i++) {
+            mimeTypes += Xcb::atomToMimeTypes(data[i]);
+        }
+        return mimeTypes;
+    }
+    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
+    xcb_get_property_cookie_t cookie = xcb_get_property(xcbConn, 0, data[0], atoms->xdnd_type_list, XCB_ATOM_ATOM, 0, 0x1fffffff);
+    const std::unique_ptr<xcb_get_property_reply_t, decltype(&free)> reply(xcb_get_property_reply(xcbConn, cookie, nullptr), &free);
+    if (reply) {
+        for (const xcb_atom_t atom : std::span(static_cast<xcb_atom_t *>(xcb_get_property_value(reply.get())), reply->value_len)) {
             mimeTypes += Xcb::atomToMimeTypes(atom);
         }
-    } else {
-        for (int i = 2; i < 5; i++) {
-            mimeTypes += Xcb::atomToMimeTypes(data->data32[i]);
-        }
     }
-
-    Q_EMIT entered(mimeTypes);
-    return true;
+    return mimeTypes;
 }
 
-bool WlVisit::handlePosition(xcb_client_message_event_t *event)
+uint32_t WlVisit::chosenAction() const
 {
-    xcb_client_message_data_t *data = &event->data;
-    m_srcWindow = data->data32[0];
-
-    if (!m_target) {
-        // not over Wl window at the moment
-        m_action = DnDAction::None;
-        m_actionAtom = XCB_ATOM_NONE;
-        sendStatus();
-        return true;
-    }
-
-    const xcb_timestamp_t timestamp = data->data32[3];
-    m_drag->selection()->setTimestamp(timestamp);
-
-    xcb_atom_t actionAtom = m_version > 1 ? data->data32[4] : atoms->xdnd_action_copy;
-    auto action = Dnd::atomToClientAction(actionAtom);
-
-    if (action == DnDAction::None) {
-        // copy action is always possible in XDND
-        action = DnDAction::Copy;
-        actionAtom = atoms->xdnd_action_copy;
-    }
-
-    if (m_action != action) {
-        m_action = action;
-        m_actionAtom = actionAtom;
-        m_drag->setDragAndDropAction(m_action);
-    }
-
-    sendStatus();
-    return true;
-}
-
-bool WlVisit::handleDrop(xcb_client_message_event_t *event)
-{
-    m_dropHandled = true;
-
-    xcb_client_message_data_t *data = &event->data;
-    m_srcWindow = data->data32[0];
-    const xcb_timestamp_t timestamp = data->data32[2];
-    m_drag->selection()->setTimestamp(timestamp);
-
-    // we do nothing more here, the drop is being processed
-    // through the XwlDataSource object
-    doFinish();
-    return true;
-}
-
-void WlVisit::doFinish()
-{
-    m_finished = true;
-    unmapProxyWindow();
-    Q_EMIT finish(this);
-}
-
-bool WlVisit::handleLeave(xcb_client_message_event_t *event)
-{
-    m_entered = false;
-    xcb_client_message_data_t *data = &event->data;
-    m_srcWindow = data->data32[0];
-    doFinish();
-    return true;
-}
-
-void WlVisit::sendStatus()
-{
-    uint32_t flags = 1 << 1;
-    if (targetAcceptsAction()) {
-        // accept the drop
-        flags |= (1 << 0);
-    }
-    xcb_client_message_data_t data = {};
-    data.data32[0] = m_window;
-    data.data32[1] = flags;
-    data.data32[4] = flags & (1 << 0) ? m_actionAtom : static_cast<uint32_t>(XCB_ATOM_NONE);
-    Drag::sendClientMessage(m_srcWindow, atoms->xdnd_status, &data);
+    return m_source ? uint32_t(m_source->selectedDndAction()) : 0;
 }
 
 void WlVisit::sendFinished()
 {
-    const bool accepted = m_entered && targetAcceptsAction();
-    xcb_client_message_data_t data = {};
-    data.data32[0] = m_window;
-    data.data32[1] = accepted;
-    data.data32[2] = accepted ? m_actionAtom : static_cast<uint32_t>(XCB_ATOM_NONE);
-    Drag::sendClientMessage(m_srcWindow, atoms->xdnd_finished, &data);
-}
-
-bool WlVisit::targetAcceptsAction() const
-{
-    if (m_action == DnDAction::None) {
-        return false;
-    }
-    const auto selAction = m_drag->selectedDragAndDropAction();
-    return selAction == m_action || selAction == DnDAction::Copy;
+    const Facet::ProxyAnswer answer = Facet::facet_proxy_end(m_state, chosenAction());
+    Drag::sendClientMessage(m_state.source, atoms->xdnd_finished, {m_window, answer.accepted, answer.atom});
 }
 
 void WlVisit::unmapProxyWindow()
@@ -396,8 +253,7 @@ void WlVisit::unmapProxyWindow()
     if (!m_mapped) {
         return;
     }
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-    xcb_unmap_window(xcbConn, m_window);
+    xcb_unmap_window(kwinApp()->x11Connection(), m_window);
     workspace()->removeManualOverlay(m_window);
     workspace()->updateStackingOrder(true);
     m_mapped = false;

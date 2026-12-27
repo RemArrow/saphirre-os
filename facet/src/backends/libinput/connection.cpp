@@ -12,26 +12,21 @@
 #include "device.h"
 #include "events.h"
 
-// TODO: Make it compile also in testing environment
-#ifndef KWIN_BUILD_TESTING
 #include "core/output.h"
 #include "core/outputbackend.h"
-#include "main.h"
-#include "window.h"
-#include "workspace.h"
-#endif
-
 #include "core/session.h"
 #include "input_event.h"
 #include "libinput_logging.h"
+#include "main.h"
 #include "utils/realtime.h"
 #include "utils/udev.h"
+#include "window.h"
+#include "workspace.h"
 
 #include <QDBusConnection>
 #include <QMutexLocker>
 #include <QSocketNotifier>
 
-#include <cmath>
 #include <libinput.h>
 #include <ranges>
 
@@ -197,62 +192,59 @@ void Connection::handleEvent()
     }
 }
 
-#ifndef KWIN_BUILD_TESTING
-QPointF devicePointToGlobalPosition(const QPointF &devicePos, const BackendOutput *output)
+static QPointF devicePointToGlobalPosition(const QPointF &devicePos, const BackendOutput *output)
 {
-    QPointF pos = devicePos;
-    // TODO: Do we need to handle the flipped cases differently?
-    switch (output->transform().kind()) {
-    case OutputTransform::Normal:
-    case OutputTransform::FlipX:
-        break;
-    case OutputTransform::Rotate90:
-    case OutputTransform::FlipX90:
-        pos = QPointF(output->modeSize().height() - devicePos.y(), devicePos.x());
-        break;
-    case OutputTransform::Rotate180:
-    case OutputTransform::FlipX180:
-        pos = QPointF(output->modeSize().width() - devicePos.x(),
-                      output->modeSize().height() - devicePos.y());
-        break;
-    case OutputTransform::Rotate270:
-    case OutputTransform::FlipX270:
-        pos = QPointF(devicePos.y(), output->modeSize().width() - devicePos.x());
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
-    pos -= output->deviceOffset();
-    pos = pos / output->scale();
-
-    auto logicalOutput = workspace()->findOutput(output);
+    const auto logicalOutput = workspace()->findOutput(output);
     if (!logicalOutput) {
         qWarning() << "Could not find logical output for " << output;
         return {};
     }
-    const QRectF geo = logicalOutput->geometryF();
-    pos += geo.topLeft();
-    return QPointF(std::clamp(pos.x(), geo.x(), geo.x() + geo.width() - 1),
-                   std::clamp(pos.y(), geo.y(), geo.y() + geo.height() - 1));
+    // TODO: Do we need to handle the flipped cases differently?
+    const Facet::DeviceGround ground{
+        .turned = output->transform().kind(),
+        .mode = output->modeSize(),
+        .offset = output->deviceOffset(),
+        .scale = output->scale(),
+        .area = logicalOutput->geometryF(),
+    };
+    return Facet::facet_device_place(ground, devicePos);
 }
-#endif
 
 static QPointF tabletToolPosition(TabletToolEvent *event)
 {
-#ifndef KWIN_BUILD_TESTING
     if (event->device()->isMapToWorkspace()) {
         return workspace()->geometry().topLeft() + event->transformedPosition(workspace()->geometry().size());
-    } else {
-        BackendOutput *backendOutput = event->device()->output();
-        if (backendOutput) {
-            return devicePointToGlobalPosition(event->transformedPosition(backendOutput->modeSize()), backendOutput);
-        }
-        BackendOutput *output = workspace()->activeOutput()->backendOutput();
-        return devicePointToGlobalPosition(event->transformedPosition(output->modeSize()), output);
     }
-#else
-    return QPointF();
-#endif
+    const BackendOutput *output = event->device()->output();
+    if (!output) {
+        output = workspace()->activeOutput()->backendOutput();
+    }
+    return devicePointToGlobalPosition(event->transformedPosition(output->modeSize()), output);
+}
+
+static void applyPressureRange(TabletToolEvent *event)
+{
+    if (libinput_tablet_tool_config_pressure_range_is_available(event->tool())) {
+        event->device()->setSupportsPressureRange(true);
+        libinput_tablet_tool_config_pressure_range_set(event->tool(), event->device()->pressureRangeMin(), event->device()->pressureRangeMax());
+    }
+}
+
+static void scroll(const PointerEvent *event, PointerAxisSource source)
+{
+    Device *device = event->device();
+    const auto axes = event->axis();
+    for (const PointerAxis &axis : axes) {
+        Q_EMIT device->pointerAxisChanged(axis,
+                                          event->scrollValue(axis),
+                                          source == PointerAxisSource::Wheel ? event->scrollValueV120(axis) : 0,
+                                          source,
+                                          device->isNaturalScroll(),
+                                          source == PointerAxisSource::Continuous && device->isScrollOnButtonDown(),
+                                          event->time(),
+                                          device);
+    }
+    Q_EMIT device->pointerFrame(device);
 }
 
 TabletTool *Connection::getOrCreateTool(libinput_tablet_tool *handle)
@@ -299,65 +291,26 @@ void Connection::processEvents()
             KeyEvent *ke = static_cast<KeyEvent *>(event.get());
             const int seatKeyCount = libinput_event_keyboard_get_seat_key_count(*ke);
             const int keyState = libinput_event_keyboard_get_key_state(*ke);
-            if ((keyState == LIBINPUT_KEY_STATE_PRESSED && seatKeyCount != 1) || (keyState == LIBINPUT_KEY_STATE_RELEASED && seatKeyCount != 0)) {
+            if (!Facet::facet_device_press_counts(keyState == LIBINPUT_KEY_STATE_PRESSED, seatKeyCount)) {
                 break;
             }
             Q_EMIT ke->device()->keyChanged(ke->key(), ke->state(), ke->time(), ke->device());
             break;
         }
-        case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL: {
-            const PointerEvent *pointerEvent = static_cast<PointerEvent *>(event.get());
-            const auto axes = pointerEvent->axis();
-            for (const PointerAxis &axis : axes) {
-                Q_EMIT pointerEvent->device()->pointerAxisChanged(axis,
-                                                                  pointerEvent->scrollValue(axis),
-                                                                  pointerEvent->scrollValueV120(axis),
-                                                                  PointerAxisSource::Wheel,
-                                                                  pointerEvent->device()->isNaturalScroll(),
-                                                                  false,
-                                                                  pointerEvent->time(),
-                                                                  pointerEvent->device());
-            }
-            Q_EMIT pointerEvent->device()->pointerFrame(pointerEvent->device());
+        case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL:
+            scroll(static_cast<PointerEvent *>(event.get()), PointerAxisSource::Wheel);
             break;
-        }
-        case LIBINPUT_EVENT_POINTER_SCROLL_FINGER: {
-            const PointerEvent *pointerEvent = static_cast<PointerEvent *>(event.get());
-            const auto axes = pointerEvent->axis();
-            for (const PointerAxis &axis : axes) {
-                Q_EMIT pointerEvent->device()->pointerAxisChanged(axis,
-                                                                  pointerEvent->scrollValue(axis),
-                                                                  0,
-                                                                  PointerAxisSource::Finger,
-                                                                  pointerEvent->device()->isNaturalScroll(),
-                                                                  false,
-                                                                  pointerEvent->time(),
-                                                                  pointerEvent->device());
-            }
-            Q_EMIT pointerEvent->device()->pointerFrame(pointerEvent->device());
+        case LIBINPUT_EVENT_POINTER_SCROLL_FINGER:
+            scroll(static_cast<PointerEvent *>(event.get()), PointerAxisSource::Finger);
             break;
-        }
-        case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS: {
-            const PointerEvent *pointerEvent = static_cast<PointerEvent *>(event.get());
-            const auto axes = pointerEvent->axis();
-            for (const PointerAxis &axis : axes) {
-                Q_EMIT pointerEvent->device()->pointerAxisChanged(axis,
-                                                                  pointerEvent->scrollValue(axis),
-                                                                  0,
-                                                                  PointerAxisSource::Continuous,
-                                                                  pointerEvent->device()->isNaturalScroll(),
-                                                                  pointerEvent->device()->isScrollOnButtonDown(),
-                                                                  pointerEvent->time(),
-                                                                  pointerEvent->device());
-            }
-            Q_EMIT pointerEvent->device()->pointerFrame(pointerEvent->device());
+        case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS:
+            scroll(static_cast<PointerEvent *>(event.get()), PointerAxisSource::Continuous);
             break;
-        }
         case LIBINPUT_EVENT_POINTER_BUTTON: {
             PointerEvent *pe = static_cast<PointerEvent *>(event.get());
             const int seatButtonCount = libinput_event_pointer_get_seat_button_count(*pe);
             const int buttonState = libinput_event_pointer_get_button_state(*pe);
-            if ((buttonState == LIBINPUT_BUTTON_STATE_PRESSED && seatButtonCount != 1) || (buttonState == LIBINPUT_BUTTON_STATE_RELEASED && seatButtonCount != 0)) {
+            if (!Facet::facet_device_press_counts(buttonState == LIBINPUT_BUTTON_STATE_PRESSED, seatButtonCount)) {
                 break;
             }
             Q_EMIT pe->device()->pointerButtonChanged(pe->button(), pe->buttonState(), pe->time(), pe->device());
@@ -394,7 +347,6 @@ void Connection::processEvents()
             break;
         }
         case LIBINPUT_EVENT_TOUCH_DOWN: {
-#ifndef KWIN_BUILD_TESTING
             TouchEvent *te = static_cast<TouchEvent *>(event.get());
             const auto *output = te->device()->output();
             if (!output) {
@@ -404,7 +356,6 @@ void Connection::processEvents()
             const QPointF globalPos = devicePointToGlobalPosition(te->absolutePos(output->modeSize()), output);
             Q_EMIT te->device()->touchDown(te->id(), globalPos, te->time(), te->device());
             break;
-#endif
         }
         case LIBINPUT_EVENT_TOUCH_UP: {
             TouchEvent *te = static_cast<TouchEvent *>(event.get());
@@ -416,7 +367,6 @@ void Connection::processEvents()
             break;
         }
         case LIBINPUT_EVENT_TOUCH_MOTION: {
-#ifndef KWIN_BUILD_TESTING
             TouchEvent *te = static_cast<TouchEvent *>(event.get());
             const auto *output = te->device()->output();
             if (!output) {
@@ -425,7 +375,6 @@ void Connection::processEvents()
             const QPointF globalPos = devicePointToGlobalPosition(te->absolutePos(output->modeSize()), output);
             Q_EMIT te->device()->touchMotion(te->id(), globalPos, te->time(), te->device());
             break;
-#endif
         }
         case LIBINPUT_EVENT_TOUCH_CANCEL: {
             Q_EMIT event->device()->touchCanceled(event->device());
@@ -494,11 +443,7 @@ void Connection::processEvents()
         }
         case LIBINPUT_EVENT_TABLET_TOOL_AXIS: {
             auto *tte = static_cast<TabletToolEvent *>(event.get());
-            if (libinput_tablet_tool_config_pressure_range_is_available(tte->tool())) {
-                tte->device()->setSupportsPressureRange(true);
-                libinput_tablet_tool_config_pressure_range_set(tte->tool(), tte->device()->pressureRangeMin(), tte->device()->pressureRangeMax());
-            }
-
+            applyPressureRange(tte);
             if (event->device()->tabletToolIsRelative()) {
                 Q_EMIT event->device()->tabletToolAxisEventRelative(tte->delta(),
                                                                     tte->device()->pressureCurve().valueForProgress(tte->pressure()),
@@ -528,10 +473,7 @@ void Connection::processEvents()
         }
         case LIBINPUT_EVENT_TABLET_TOOL_PROXIMITY: {
             auto *tte = static_cast<TabletToolEvent *>(event.get());
-            if (libinput_tablet_tool_config_pressure_range_is_available(tte->tool())) {
-                tte->device()->setSupportsPressureRange(true);
-                libinput_tablet_tool_config_pressure_range_set(tte->tool(), tte->device()->pressureRangeMin(), tte->device()->pressureRangeMax());
-            }
+            applyPressureRange(tte);
             Q_EMIT event->device()->tabletToolProximityEvent(tabletToolPosition(tte),
                                                              tte->xTilt(),
                                                              tte->yTilt(),
@@ -546,10 +488,7 @@ void Connection::processEvents()
         }
         case LIBINPUT_EVENT_TABLET_TOOL_TIP: {
             auto *tte = static_cast<TabletToolEvent *>(event.get());
-            if (libinput_tablet_tool_config_pressure_range_is_available(tte->tool())) {
-                tte->device()->setSupportsPressureRange(true);
-                libinput_tablet_tool_config_pressure_range_set(tte->tool(), tte->device()->pressureRangeMin(), tte->device()->pressureRangeMax());
-            }
+            applyPressureRange(tte);
             Q_EMIT event->device()->tabletToolTipEvent(tabletToolPosition(tte),
                                                        tte->device()->pressureCurve().valueForProgress(tte->pressure()),
                                                        tte->xTilt(),
@@ -642,93 +581,40 @@ void Connection::updateScreens()
 
 void Connection::applyScreenToDevice(Device *device)
 {
-#ifndef KWIN_BUILD_TESTING
     QMutexLocker locker(&m_mutex);
-    if (!device->isTouch() && !device->isTabletTool()) {
-        return;
-    }
-
-    BackendOutput *deviceOutput = nullptr;
     const QList<BackendOutput *> outputs = kwinApp()->outputBackend()->outputs();
-    if (outputs.isEmpty()) {
+    if ((!device->isTouch() && !device->isTabletTool()) || outputs.isEmpty()) {
         return;
     }
 
-    // let's try to find a screen for it
-    if (!device->outputUuid().isEmpty()) {
-        // use the UUID if possible, which is more stable than the output name
-        const auto it = std::ranges::find_if(outputs, [device](BackendOutput *output) {
-            return output->uuid() == device->outputUuid();
+    // The texts have to stay for as long as the question takes.
+    QStringList names;
+    for (const BackendOutput *output : outputs) {
+        names << output->uuid() << output->name();
+    }
+    QList<Facet::DeviceScreen> screens;
+    for (int i = 0; i < outputs.size(); ++i) {
+        screens.append({
+            .uuid = names[2 * i],
+            .name = names[2 * i + 1],
+            .internal = outputs[i]->isInternal(),
+            .size = outputs[i]->physicalSize(),
         });
-        deviceOutput = it == outputs.end() ? nullptr : *it;
     }
-    if (!deviceOutput && !device->outputName().isEmpty()) {
-        // we have an output name, try to find a screen with matching name
-        for (BackendOutput *output : outputs) {
-            if (output->name() == device->outputName()) {
-                deviceOutput = output;
-                break;
-            }
-        }
-    }
-    if (!deviceOutput && device->isTouch()) {
-        // do we have an internal screen?
-        BackendOutput *internalOutput = nullptr;
-        for (BackendOutput *output : outputs) {
-            if (output->isInternal()) {
-                internalOutput = output;
-                break;
-            }
-        }
-        auto testScreenMatches = [device](const BackendOutput *output) {
-            const auto &size = device->size();
-            const auto &screenSize = output->physicalSize();
-            return std::round(size.width()) == std::round(screenSize.width())
-                && std::round(size.height()) == std::round(screenSize.height());
-        };
-        if (internalOutput && testScreenMatches(internalOutput)) {
-            deviceOutput = internalOutput;
-        }
-        // let's compare all screens for size
-        for (BackendOutput *output : outputs) {
-            if (testScreenMatches(output)) {
-                deviceOutput = output;
-                break;
-            }
-        }
-        if (!deviceOutput) {
-            // still not found
-            if (internalOutput) {
-                // we have an internal id, so let's use that
-                deviceOutput = internalOutput;
-            } else {
-                // just take first screen, we have no clue
-                deviceOutput = outputs.front();
-            }
-        }
-    }
-
-    device->setOutput(deviceOutput);
+    const QString uuid = device->outputUuid(), name = device->outputName();
+    device->setOutput(outputs.value(Facet::facet_device_screen({uuid, name, device->isTouch(), device->size()}, screens.constData(), screens.size())));
 
     // TODO: this is currently non-functional even on DRM. Needs orientation() override there.
     device->setOrientation(Qt::PrimaryOrientation);
-#endif
 }
 
 void Connection::applyDeviceConfig(Device *device)
 {
     KConfigGroup defaults = m_config->group(QStringLiteral("Libinput")).group(QStringLiteral("Defaults"));
     if (defaults.isValid()) {
-        if (device->isAlphaNumericKeyboard() && defaults.hasGroup(QStringLiteral("Keyboard"))) {
-            defaults = defaults.group(QStringLiteral("Keyboard"));
-        } else if (device->isTouchpad() && defaults.hasGroup(QStringLiteral("Touchpad"))) {
-            // A Touchpad is a Pointer, so we need to check for it before Pointer.
-            defaults = defaults.group(QStringLiteral("Touchpad"));
-        } else if (device->isPointer() && defaults.hasGroup(QStringLiteral("Pointer"))) {
-            defaults = defaults.group(QStringLiteral("Pointer"));
-        }
-
-        device->setDefaultConfig(defaults);
+        const QString kinds[] = {QStringLiteral("Keyboard"), QStringLiteral("Touchpad"), QStringLiteral("Pointer")};
+        const int kind = Facet::facet_device_group(device->kinds(), {defaults.hasGroup(kinds[0]), defaults.hasGroup(kinds[1]), defaults.hasGroup(kinds[2])});
+        device->setDefaultConfig(kind < 0 ? defaults : defaults.group(kinds[kind]));
     }
 
     // pass configuration to Device
@@ -740,9 +626,9 @@ void Connection::slotKGlobalSettingsNotifyChange(int type, int arg)
 {
     if (type == 3 /**SettingsChanged**/ && arg == 0 /** SETTINGS_MOUSE */) {
         m_config->reparseConfiguration();
-        for (auto it = m_devices.constBegin(), end = m_devices.constEnd(); it != end; ++it) {
-            if ((*it)->isPointer()) {
-                applyDeviceConfig(*it);
+        for (Device *device : std::as_const(m_devices)) {
+            if (device->isPointer()) {
+                applyDeviceConfig(device);
             }
         }
     }

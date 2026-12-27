@@ -5,6 +5,7 @@
 */
 
 #include "xwaylandsocket.h"
+#include "facet/bridge.h"
 #include "xwayland_logging.h"
 
 #include <QCoreApplication>
@@ -21,53 +22,6 @@
 namespace KWin
 {
 
-class UnixSocketAddress
-{
-public:
-    enum class Type {
-        Unix,
-        Abstract,
-    };
-
-    UnixSocketAddress(const QString &socketPath, Type type);
-
-    const sockaddr *data() const;
-    int size() const;
-
-private:
-    QByteArray m_buffer;
-};
-
-UnixSocketAddress::UnixSocketAddress(const QString &socketPath, Type type)
-{
-    const QByteArray encodedSocketPath = QFile::encodeName(socketPath);
-
-    int byteCount = offsetof(sockaddr_un, sun_path) + encodedSocketPath.size() + 1;
-    m_buffer.resize(byteCount);
-
-    sockaddr_un *address = reinterpret_cast<sockaddr_un *>(m_buffer.data());
-    address->sun_family = AF_UNIX;
-
-    if (type == Type::Unix) {
-        memcpy(address->sun_path, encodedSocketPath.data(), encodedSocketPath.size());
-        address->sun_path[encodedSocketPath.size()] = '\0';
-    } else {
-        // Abstract domain socket does not need the NUL-termination byte.
-        *address->sun_path = '\0';
-        memcpy(address->sun_path + 1, encodedSocketPath.data(), encodedSocketPath.size());
-    }
-}
-
-const sockaddr *UnixSocketAddress::data() const
-{
-    return reinterpret_cast<const sockaddr *>(m_buffer.data());
-}
-
-int UnixSocketAddress::size() const
-{
-    return m_buffer.size();
-}
-
 static QString lockFileNameForDisplay(int display)
 {
     return QStringLiteral("/tmp/.X%1-lock").arg(display);
@@ -83,9 +37,9 @@ static bool tryLockFile(const QString &lockFileName)
     for (int attempt = 0; attempt < 3; ++attempt) {
         QFile lockFile(lockFileName);
         if (lockFile.open(QFile::WriteOnly | QFile::NewOnly)) {
-            char buffer[12];
-            snprintf(buffer, sizeof(buffer), "%10lld\n", QCoreApplication::applicationPid());
-            if (lockFile.write(buffer, sizeof(buffer) - 1) != sizeof(buffer) - 1) {
+            char buffer[11];
+            Facet::facet_xwayland_lock_text(QCoreApplication::applicationPid(), buffer);
+            if (lockFile.write(buffer, sizeof(buffer)) != sizeof(buffer)) {
                 qCWarning(KWIN_XWL) << "Failed to write pid to lock file:" << lockFile.errorString();
                 lockFile.remove();
                 return false;
@@ -106,29 +60,25 @@ static bool tryLockFile(const QString &lockFileName)
     return false;
 }
 
-static int listen_helper(const QString &filePath, UnixSocketAddress::Type type, XwaylandSocket::OperationMode mode)
+static int listen_helper(const QString &filePath, bool abstract, XwaylandSocket::OperationMode mode)
 {
-    const UnixSocketAddress socketAddress(filePath, type);
-
-    int socketFlags = SOCK_STREAM;
-    if (mode == XwaylandSocket::OperationMode::CloseFdsOnExec) {
-        socketFlags |= SOCK_CLOEXEC;
+    // The name of an abstract socket begins with a zero, and that of a file ends with one.
+    const QByteArray name = QFile::encodeName(filePath);
+    sockaddr_un address{.sun_family = AF_UNIX, .sun_path = {}};
+    const qsizetype size = offsetof(sockaddr_un, sun_path) + name.size() + 1;
+    if (size > qsizetype(sizeof(address))) {
+        return -1;
     }
-    int fileDescriptor = socket(AF_UNIX, socketFlags, 0);
+    memcpy(address.sun_path + abstract, name.constData(), name.size());
+
+    const int fileDescriptor = socket(AF_UNIX, SOCK_STREAM | (mode == XwaylandSocket::OperationMode::CloseFdsOnExec ? SOCK_CLOEXEC : 0), 0);
     if (fileDescriptor == -1) {
         return -1;
     }
-
-    if (bind(fileDescriptor, socketAddress.data(), socketAddress.size()) == -1) {
+    if (bind(fileDescriptor, reinterpret_cast<const sockaddr *>(&address), size) == -1 || listen(fileDescriptor, 1) == -1) {
         close(fileDescriptor);
         return -1;
     }
-
-    if (listen(fileDescriptor, 1) == -1) {
-        close(fileDescriptor);
-        return -1;
-    }
-
     return fileDescriptor;
 }
 
@@ -147,20 +97,20 @@ static bool checkSocketsDirectory()
         return false;
     }
 
-    if (!S_ISDIR(info.st_mode)) {
+    switch (Facet::facet_xwayland_directory(info.st_mode, info.st_uid, getuid())) {
+    case Facet::SocketDirectory::Fine:
+        return true;
+    case Facet::SocketDirectory::NoDirectory:
         qCWarning(KWIN_XWL) << path << "is not a directory. Broken system?";
-        return false;
-    }
-    if (info.st_uid != 0 && info.st_uid != getuid()) {
+        break;
+    case Facet::SocketDirectory::Foreign:
         qCWarning(KWIN_XWL) << path << "is not owned by root or us";
-        return false;
-    }
-    if (!(info.st_mode & S_ISVTX)) {
+        break;
+    case Facet::SocketDirectory::NotSticky:
         qCWarning(KWIN_XWL) << path << "has no sticky bit on. Your system might be compromised!";
-        return false;
+        break;
     }
-
-    return true;
+    return false;
 }
 
 XwaylandSocket::XwaylandSocket(OperationMode mode)
@@ -185,7 +135,7 @@ XwaylandSocket::XwaylandSocket(OperationMode mode)
         });
 
         QFile::remove(socketFilePath);
-        const int unixFileDescriptor = listen_helper(socketFilePath, UnixSocketAddress::Type::Unix, mode);
+        const int unixFileDescriptor = listen_helper(socketFilePath, false, mode);
         if (unixFileDescriptor == -1) {
             QFile::remove(lockFilePath);
             continue;
@@ -193,7 +143,7 @@ XwaylandSocket::XwaylandSocket(OperationMode mode)
         fileDescriptors << unixFileDescriptor;
 
 #if defined(Q_OS_LINUX)
-        const int abstractFileDescriptor = listen_helper(socketFilePath, UnixSocketAddress::Type::Abstract, mode);
+        const int abstractFileDescriptor = listen_helper(socketFilePath, true, mode);
         if (abstractFileDescriptor == -1) {
             QFile::remove(lockFilePath);
             QFile::remove(socketFilePath);

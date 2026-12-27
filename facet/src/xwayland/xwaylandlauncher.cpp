@@ -12,6 +12,7 @@
 
 #include "config-kwin.h"
 
+#include "facet/bridge.h"
 #include "xwayland_logging.h"
 #include "xwaylandsocket.h"
 
@@ -315,6 +316,27 @@ void XwaylandLauncher::stop()
     m_xwaylandProcess.reset();
 }
 
+void XwaylandLauncher::handleBrokenConnection()
+{
+    if (!m_xwaylandProcess) {
+        return;
+    }
+    // A process that crashes closes its connection a moment before we hear that it is gone. stop() doesn't listen to that any
+    // more, so nobody would count the crash or say that there was one, and the crash policy would not matter.
+    disconnect(m_xwaylandProcess.get(), nullptr, this, nullptr);
+    if (m_xwaylandProcess->state() != QProcess::NotRunning && !m_xwaylandProcess->waitForFinished(1000)) {
+        // It is still there, and only the connection is gone
+        stop();
+        return;
+    }
+    const int exitCode = m_xwaylandProcess->exitCode();
+    const QProcess::ExitStatus exitStatus = m_xwaylandProcess->exitStatus();
+    if (exitStatus == QProcess::CrashExit) {
+        handleXwaylandError(QProcess::Crashed);
+    }
+    handleXwaylandFinished(exitCode, exitStatus);
+}
+
 void XwaylandLauncher::handleXwaylandFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     qCDebug(KWIN_XWL) << "Xwayland process has quit with exit status:" << exitStatus << "exit code:" << exitCode;
@@ -324,22 +346,17 @@ void XwaylandLauncher::handleXwaylandFinished(int exitCode, QProcess::ExitStatus
 #endif
     m_resetCrashCountTimer->stop();
 
-    switch (options->xwaylandCrashPolicy()) {
-    case XwaylandCrashPolicy::Restart:
-        if (++m_crashCount <= options->xwaylandMaxCrashCount()) {
-            stop();
-            m_resetCrashCountTimer->start(std::chrono::minutes(10));
-        } else {
-            qCWarning(KWIN_XWL, "Stopping Xwayland server because it has crashed %d times "
-                                "over the past 10 minutes",
-                      m_crashCount);
-            disable();
-        }
-        break;
-    case XwaylandCrashPolicy::Stop:
-        disable();
-        break;
+    if (Facet::facet_xwayland_starts_again(options->xwaylandCrashPolicy() == XwaylandCrashPolicy::Restart, m_crashCount, options->xwaylandMaxCrashCount())) {
+        stop();
+        m_resetCrashCountTimer->start(std::chrono::minutes(10));
+        return;
     }
+    if (options->xwaylandCrashPolicy() == XwaylandCrashPolicy::Restart) {
+        qCWarning(KWIN_XWL, "Stopping Xwayland server because it has crashed %d times "
+                            "over the past 10 minutes",
+                  m_crashCount);
+    }
+    disable();
 }
 
 void XwaylandLauncher::resetCrashCount()
