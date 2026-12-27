@@ -6,6 +6,9 @@ pub mod target;
 pub mod click;
 pub mod aim;
 pub mod filter;
+pub mod method;
+pub mod tablet;
+pub mod idle;
 pub mod swipe;
 mod gestures;
 

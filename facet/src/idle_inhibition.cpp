@@ -4,10 +4,12 @@
 
     SPDX-FileCopyrightText: 2017 Martin Flöser <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2018 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "idle_inhibition.h"
+#include "facet/method.h"
 #include "input.h"
 #include "virtualdesktops.h"
 #include "wayland/surface.h"
@@ -68,17 +70,13 @@ void IdleInhibition::uninhibit(Window *client)
 
 void IdleInhibition::update(Window *client)
 {
-    if (client->isInternal() || client->isUnmanaged()) {
-        return;
-    }
-
     // TODO: Don't honor the idle inhibitor object if the shell client is not
     // on the current activity (currently, activities are not supported).
     const bool visible = client->isShown() && client->isOnCurrentDesktop();
-    if (visible && client->surface() && client->surface()->inhibitsIdle()) {
-        inhibit(client);
-    } else {
-        uninhibit(client);
+    switch (Facet::facet_idle_wish(client->isInternal(), client->isUnmanaged(), visible, client->surface() && client->surface()->inhibitsIdle())) {
+    case Facet::IdleWish::Ignore: break;
+    case Facet::IdleWish::Nothing: uninhibit(client); break;
+    case Facet::IdleWish::Awake: inhibit(client); break;
     }
 }
 

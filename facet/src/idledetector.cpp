@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
 #include "idledetector.h"
+#include "facet/method.h"
 #include "input.h"
 
 using namespace std::chrono_literals;
@@ -50,41 +52,34 @@ bool IdleDetector::isInhibited() const
 
 void IdleDetector::setInhibited(bool inhibited)
 {
-    if (m_mode == OperatingMode::IgnoresInhibitors) {
-        return;
-    };
-
-    if (m_isInhibited == inhibited) {
-        return;
-    }
-    m_isInhibited = inhibited;
-    if (inhibited) {
+    const auto event = inhibited ? Facet::IdleEvent::Inhibit : Facet::IdleEvent::Release;
+    const auto step = Facet::facet_idle_step(event, m_mode == OperatingMode::IgnoresInhibitors, m_isInhibited, m_isIdle);
+    if (step.timer == Facet::IdleTimer::Stop) {
         m_timer.stop();
-    } else {
+    } else if (step.timer == Facet::IdleTimer::Restart) {
         m_timer.start(m_timeout, this);
     }
 }
 
 void IdleDetector::activity()
 {
-    if (!m_isInhibited) {
-        m_timer.start(m_timeout, this);
-        markAsResumed();
-    }
+    markAsResumed();
 }
 
 void IdleDetector::markAsIdle()
 {
-    if (!m_isIdle) {
-        m_isIdle = true;
+    if (Facet::facet_idle_step(Facet::IdleEvent::Timeout, false, m_isInhibited, m_isIdle).notify) {
         Q_EMIT idle();
     }
 }
 
 void IdleDetector::markAsResumed()
 {
-    if (m_isIdle) {
-        m_isIdle = false;
+    const auto step = Facet::facet_idle_step(Facet::IdleEvent::Activity, false, m_isInhibited, m_isIdle);
+    if (step.timer == Facet::IdleTimer::Restart) {
+        m_timer.start(m_timeout, this);
+    }
+    if (step.notify) {
         Q_EMIT resumed();
     }
 }

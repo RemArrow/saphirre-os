@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2020 Aleix Pol Gonzalez <aleixpol@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -10,6 +11,7 @@
 #include "inputpanelv1window.h"
 #include "core/output.h"
 #include "core/pixelgrid.h"
+#include "facet/method.h"
 #include "facet/shell.h"
 #include "inputmethod.h"
 #include "wayland/output.h"
@@ -214,7 +216,7 @@ bool InputPanelV1Window::wasUnmapped() const
 
 void InputPanelV1Window::maybeShow()
 {
-    const bool shouldShow = m_mode == Mode::Overlay || (m_mode == Mode::VirtualKeyboard && m_allowed && m_requestedToBeShown);
+    const bool shouldShow = Facet::facet_method_wanted(Facet::KeyboardPanel(m_mode), m_allowed, m_requestedToBeShown);
     if (shouldShow && !isDeleted() && surface()->isMapped()) {
         resetPosition();
         markAsMapped();

@@ -7,6 +7,7 @@ mod target;
 mod click;
 mod aim;
 mod filter;
+mod method;
 mod animate;
 mod screen;
 mod night;

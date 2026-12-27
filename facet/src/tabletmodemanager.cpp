@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2018 Marco Martin <mart@kde.org>
     SPDX-FileCopyrightText: 2023 Harald Sitter <sitter@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
@@ -10,28 +11,29 @@
 
 #include "backends/libinput/device.h"
 #include "core/inputdevice.h"
+#include "facet/method.h"
 #include "input.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "main.h"
 
 #include <QDBusConnection>
+#include <QVarLengthArray>
 
 namespace KWin
 {
 
-static bool blocksTabletMode(InputDevice *device)
+static Facet::TabletDevice tabletDevice(InputDevice *device)
 {
+    Facet::TabletDevice result{.touch = device->isTouch(), .pointer = device->isPointer(), .real = false, .ignored = false};
     if (auto libinputDevice = qobject_cast<LibInput::Device *>(device)) {
-        bool ignore = false;
+        result.real = true;
         if (auto udev = libinput_device_get_udev_device(libinputDevice->device()); udev) {
-            ignore = udev_device_has_tag(udev, "kwin-ignore-tablet-mode");
+            result.ignored = udev_device_has_tag(udev, "kwin-ignore-tablet-mode");
             udev_device_unref(udev);
         }
-        return !ignore;
     }
-
-    return false;
+    return result;
 }
 
 class TabletModeSwitchEventSpy : public QObject, public InputEventSpy
@@ -80,10 +82,7 @@ public:
 
     void refresh(InputDevice *inputDevice)
     {
-        if (input()->hasTabletModeSwitch()) {
-            return;
-        }
-        if (inputDevice->isTouch() || inputDevice->isPointer()) {
+        if (Facet::facet_tablet_matters(input()->hasTabletModeSwitch(), inputDevice->isTouch(), inputDevice->isPointer())) {
             check();
         }
     }
@@ -91,15 +90,13 @@ public:
     void check()
     {
         const auto devices = input()->devices();
-        const bool hasTouch = std::any_of(devices.constBegin(), devices.constEnd(), [](InputDevice *device) {
-            return device->isTouch() && blocksTabletMode(device);
-        });
-        m_parent->setTabletModeAvailable(hasTouch);
-
-        const bool hasPointer = std::any_of(devices.constBegin(), devices.constEnd(), [](InputDevice *device) {
-            return device->isPointer() && blocksTabletMode(device);
-        });
-        m_parent->setIsTablet(hasTouch && !hasPointer);
+        QVarLengthArray<Facet::TabletDevice, 32> facts;
+        for (InputDevice *device : devices) {
+            facts.append(tabletDevice(device));
+        }
+        const auto guess = Facet::facet_tablet_guess(facts.data(), facts.size());
+        m_parent->setTabletModeAvailable(guess.available);
+        m_parent->setIsTablet(guess.tablet);
     }
 
 private:
@@ -134,15 +131,9 @@ void KWin::TabletModeManager::refreshSettings()
     KConfigGroup cg = kwinSettings->group(QStringLiteral("Input"));
     const QString tabletModeConfig = cg.readPathEntry("TabletMode", QStringLiteral("auto"));
     const bool oldEffectiveTabletMode = effectiveTabletMode();
-    if (tabletModeConfig == QLatin1StringView("on")) {
-        m_configuredMode = ConfiguredMode::On;
-        if (!m_detecting) {
-            Q_EMIT tabletModeAvailableChanged(true);
-        }
-    } else if (tabletModeConfig == QLatin1StringView("off")) {
-        m_configuredMode = ConfiguredMode::Off;
-    } else {
-        m_configuredMode = ConfiguredMode::Auto;
+    m_configuredMode = ConfiguredMode(Facet::facet_tablet_read(tabletModeConfig));
+    if (m_configuredMode == ConfiguredMode::On && !m_detecting) {
+        Q_EMIT tabletModeAvailableChanged(true);
     }
     if (effectiveTabletMode() != oldEffectiveTabletMode) {
         Q_EMIT tabletModeChanged(effectiveTabletMode());
@@ -171,15 +162,7 @@ bool TabletModeManager::isTabletModeAvailable() const
 
 bool TabletModeManager::effectiveTabletMode() const
 {
-    switch (m_configuredMode) {
-    case ConfiguredMode::Off:
-        return false;
-    case ConfiguredMode::On:
-        return true;
-    case ConfiguredMode::Auto:
-    default:
-        return m_isTabletMode;
-    }
+    return Facet::facet_tablet_effective(int(m_configuredMode), m_isTabletMode);
 }
 
 bool TabletModeManager::isTablet() const

@@ -40,6 +40,7 @@ itemgeometry() {
 }
 case $name in
   locker) . "$ROOT/tests/facet/locker.sh" ;;
+  method) . "$ROOT/tests/facet/method.sh" ;;
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
   color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
   pipeline) old="core/colorspace.cpp core/colorpipeline.cpp" new="core/colorspace.cpp core/colorpipeline.cpp" ;;
