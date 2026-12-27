@@ -366,3 +366,21 @@ The comparison (`tests/services/compare.sh lock-window`) has real users and pass
 Different on purpose:
 - With three screens or more, every choice works. KDE's does nothing then. The others keep their order next to each other.
 - With only one screen, what needs another one is greyed out. That changes when somebody plugs one in while the panel is open.
+
+## In place of krunner
+`crates/krunner` is the search field that opens with Alt+Space or when somebody types on the desktop. What it finds still comes from KDE's runners, and the list with that from Milou. Only the program around them is ours. The bus starts it when somebody needs it for the first time, and then it stays.
+
+- `words.rs` reads the options. A second start sends its words to the first one, so both read them there.
+- `bus.rs` answers all calls, knows the settings and the activity, and makes sure that there is only one of us. Calls are done one after the other, and whoever asked gets the answer when the window has done it. Until there is a window, they wait.
+- `talk.rs` is what the window knows. `qml/Main.qml` is the window: where it is, when it opens and when it closes. `qml/RunCommand.qml` is KDE's file with other names for the settings; compare it with KDE's after an update.
+- `kde.h` has what has no interface for QML: Plasma's shared engine, the names of the runners, the selected text, the screen by its name, and the slide out of the edge.
+
+Different on purpose:
+- The window is always as wide as what is in it. KDE's only looks at that when the height changes, too. With a single runner, the button that keeps it open is cut off there, and without the help button there is a gap.
+- `Pinned` is written at once. KDE's writes it when it ends properly, and forgets it if the session ends first.
+- `-c` searches for the selected text once we have the keyboard. If somebody closes the window before that, it's forgotten. KDE's then searches for it the next time.
+- A second start talks to the first one without starting Qt. If the first one says nothing, it gives up after half a minute, not after five.
+
+It opens as fast as KDE's (about 50 ms for the first time, 6 after that), and a second start takes half as long. It takes about 3 MB more memory of its own, 75 instead of 72 in the comparison: that's the program's own code, much of it for the bus. KDE's uses Qt's, which has to be there for the runners anyway.
+
+`tests/services/compare.sh krunner` has both next to each other on an X server that nobody sees, with a made-up runner that writes down what it is asked. After every step, the windows, the pictures, the searches and the history have to be the same. `tests/shell/krunner.sh` shows both in the compositor.

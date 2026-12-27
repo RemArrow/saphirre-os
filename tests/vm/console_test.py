@@ -95,6 +95,7 @@ def main():
             ("org.kde.kwalletd6", "/modules/kwalletd6", "/usr/lib/saphirre/wallet"),
             ("org.freedesktop.secrets", "/org/freedesktop/secrets", "/usr/lib/saphirre/wallet"),
             ("org.kde.baloo", "/", "/usr/lib/saphirre/search"),
+            ("org.kde.krunner", "/App", "/usr/lib/saphirre/krunner"),
             ("org.kde.KWinWrapper", "/", "/usr/bin/saphirre-session"),
             ("org.freedesktop.impl.portal.desktop.saphirre", "/org/freedesktop/portal/desktop", "/usr/lib/saphirre/portal"),
         ):

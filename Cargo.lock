@@ -1609,6 +1609,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-krunner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "futures-lite",
+ "saphirre-kde",
+ "serde",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-ksmserver"
 version = "0.1.0"
 dependencies = [

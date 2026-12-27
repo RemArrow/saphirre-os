@@ -1,0 +1,27 @@
+[package]
+name = "saphirre-krunner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The search field that Alt+Space opens, in place of KDE's krunner"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+cxx-qt-lib-extras = "0.10"
+futures-lite.workspace = true
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[build-dependencies]
+cxx-qt-build = "0.10"
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+serde.workspace = true
+x11rb = { workspace = true, features = ["xtest"] }
