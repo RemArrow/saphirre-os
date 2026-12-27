@@ -131,7 +131,7 @@ systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower
             wake()
             slept += 1
             until(f"{what}: the computer to wake up", f"[ $(cat /sys/power/suspend_stats/success) = {slept} ] && echo yes", 60)
-            until(f"{what}: the lock screen", "pgrep -f [k]screenlocker_greet >/dev/null && echo yes")
+            until(f"{what}: the lock screen", "pgrep -f '[k]screenlocker_greet|saphirre/[l]ock-window' >/dev/null && echo yes")
             print(f"{what}: lock screen after {time.time() - woken:.0f} s")
             time.sleep(5)
             vm.move(300 + slept, 300)  # shows where the password goes
@@ -142,7 +142,7 @@ systemd-run --quiet --unit=laptop /run/laptop; sleep 1; systemctl restart upower
                 raise AssertionError(f"{what}: the screen stays dark")
             assert difference(before, locked) > 0.02, f"{what}: the desktop is there without a password"
             vm.type(PASSWORD + "\n")
-            until(f"{what}: the password to open it", "pgrep -f [k]screenlocker_greet >/dev/null || echo yes")
+            until(f"{what}: the password to open it", "pgrep -f '[k]screenlocker_greet|saphirre/[l]ock-window' >/dev/null || echo yes")
             time.sleep(3)
             vm.type(f"{word}\n")
             until(f"{what}: the window to hear the keyboard", f"grep -qx {word} {TYPED} && echo yes")
