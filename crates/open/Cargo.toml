@@ -1,0 +1,17 @@
+[package]
+name = "saphirre-open"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "KDE's command-line tools that open files and links, start programs and empty the trash, in one program"
+
+[dependencies]
+anyhow.workspace = true
+jiff.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "rand"] }
+saphirre-kde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

@@ -31,6 +31,7 @@ pub fn names_in(folder: &Path, hidden: bool, fits: impl Fn(&Path) -> bool) -> Ve
 }
 
 struct Glob {
+    folder: usize,
     weight: i32,
     kind: String,
     pattern: String,
@@ -214,7 +215,7 @@ impl Magic {
 }
 
 fn is_text(data: &[u8]) -> bool {
-    [&b"\xfe\xff"[..], b"\xff\xfe", b"\xef\xbb\xbf"].iter().any(|mark| data.starts_with(mark)) || data.iter().take(128).all(|&b| b >= 32 || matches!(b, b'\t' | b'\n' | b'\r'))
+    [b"\xfe\xff", b"\xff\xfe"].iter().any(|mark| data.starts_with(*mark)) || data.iter().take(128).all(|&b| b >= 32 || matches!(b, b'\t' | b'\n' | b'\r'))
 }
 
 impl Types {
@@ -223,7 +224,7 @@ impl Types {
     pub fn from(folders: &[PathBuf]) -> Self {
         let mut types = Self::default();
         let mut hidden = HashSet::new();
-        for folder in folders.iter().map(|f| f.join("mime")) {
+        for (number, folder) in folders.iter().map(|f| f.join("mime")).enumerate() {
             let text = |name| fs::read_to_string(folder.join(name)).unwrap_or_default();
             let mut hide = Vec::new();
             for line in text("globs2").lines().filter(|l| !l.starts_with('#')) {
@@ -237,7 +238,7 @@ impl Types {
                     if types.globs.last().is_some_and(|g| g.exact_case && !exact_case && g.kind == kind && g.pattern == pattern) {
                         continue;
                     }
-                    types.globs.push(Glob { weight, kind: kind.into(), pattern: if exact_case { pattern.into() } else { pattern.to_lowercase() }, exact_case });
+                    types.globs.push(Glob { folder: number, weight, kind: kind.into(), pattern: if exact_case { pattern.into() } else { pattern.to_lowercase() }, exact_case });
                 }
             }
             // A folder hides what those after it say.
@@ -259,8 +260,6 @@ impl Types {
             }
             types.magic.extend(fs::read(folder.join("magic")).ok().and_then(|f| magic(&f)).unwrap_or_default());
         }
-        // Qt looks at those above the usual weight first, then at simple endings, then at the rest.
-        types.globs.sort_by_key(|g| if g.weight > 50 { 0 } else if g.weight == 50 && !g.exact_case && g.pattern.strip_prefix("*.").is_some_and(|e| !e.contains(['.', '*', '?', '['])) { 1 } else { 2 });
         let ending = |i: &u32| types.globs[*i as usize].ending();
         (types.endings, types.others) = (0..types.globs.len() as u32).partition(|i| ending(i).is_some());
         types.endings.sort_by(|a, b| ending(a).into_iter().flatten().rev().cmp(ending(b).into_iter().flatten().rev()));
@@ -277,13 +276,14 @@ impl Types {
     pub fn parents(&self, kind: &str) -> Vec<String> {
         let kind = self.name(kind);
         let mut parents: Vec<String> = self.parents.get(kind).into_iter().flatten().map(|p| self.name(p).to_owned()).collect();
-        if parents.is_empty() {
-            let (group, _) = kind.split_once('/').unwrap_or_default();
-            if group == "text" && kind != "text/plain" {
+        let (group, _) = kind.split_once('/').unwrap_or_default();
+        if group == "text" && kind != "text/plain" {
+            // Also if the list names others
+            if parents.iter().all(|p| p != "text/plain") {
                 parents.push("text/plain".into());
-            } else if !matches!(group, "inode" | "all" | "fonts" | "print" | "uri") && kind != UNKNOWN {
-                parents.push(UNKNOWN.into());
             }
+        } else if parents.is_empty() && !matches!(group, "inode" | "all" | "fonts" | "print" | "uri") && kind != UNKNOWN {
+            parents.push(UNKNOWN.into());
         }
         parents
     }
@@ -302,7 +302,7 @@ impl Types {
         false
     }
 
-    /// Adds the patterns whose ending this name has.
+    /// Adds the patterns whose ending this name has, the longest last. There has to be something before a long ending.
     fn by_ending(&self, name: &str, all: &mut Vec<u32>) {
         let glob = |i: &u32| &self.globs[*i as usize];
         let mut left = &self.endings[..];
@@ -310,7 +310,9 @@ impl Types {
         for count in 0.. {
             // The short ones come first.
             let done = left.partition_point(|i| glob(i).ending().is_some_and(|e| e.len() == count));
-            all.extend(&left[..done]);
+            if count < 2 || count < name.len() {
+                all.extend(&left[..done]);
+            }
             left = &left[done..];
             let Some(letter) = letters.next().filter(|_| !left.is_empty()) else { return };
             let next = |i: &u32| glob(i).ending().map(|e| e[e.len() - 1 - count]);
@@ -319,33 +321,42 @@ impl Types {
         }
     }
 
+    /// As Qt does it with the lists of the system: each folder says something of its own, and in there a whole name comes
+    /// before the longest ending, and that before all other patterns.
     fn by_name(&self, name: &str) -> Names<'_> {
         let lower = name.to_lowercase();
-        let mut all = Vec::new();
-        self.by_ending(&lower, &mut all);
-        if lower != name {
-            all.retain(|&i| !self.globs[i as usize].exact_case);
-            let start = all.len();
-            self.by_ending(name, &mut all);
-            let mut at = 0;
-            all.retain(|&i| {
-                at += 1;
-                at <= start || self.globs[i as usize].exact_case
-            });
-        }
-        all.extend(self.others.iter().filter(|&&i| {
-            let glob = &self.globs[i as usize];
+        let glob = |i: &u32| &self.globs[*i as usize];
+        let is_whole = |i: &u32| !glob(i).pattern.contains(WILD);
+        let (mut small, mut exact) = (Vec::new(), Vec::new());
+        self.by_ending(&lower, &mut small);
+        small.retain(|i| !glob(i).exact_case);
+        self.by_ending(name, &mut exact);
+        let others: Vec<u32> = self.others.iter().copied().filter(|i| {
+            let (glob, whole) = (glob(i), is_whole(i));
             let text = if glob.exact_case { name } else { &*lower };
-            if !glob.pattern.contains(WILD) {
-                return glob.pattern == text;
-            }
             let first = glob.pattern.chars().next();
-            (first.is_some_and(|c| WILD.contains(&c)) || first == text.chars().next()) && fits(&glob.pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>())
-        }));
-        // They come in the order in which Qt looks at them.
-        all.sort_unstable();
+            let may_fit = first.is_some_and(|c| WILD.contains(&c)) || first == text.chars().next();
+            if whole { glob.pattern == text } else { may_fit && fits(&glob.pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>()) }
+        }).collect();
         let mut names = Names::default();
-        all.iter().for_each(|&i| names.add(&self.globs[i as usize]));
+        let mut folders: Vec<usize> = small.iter().chain(&exact).chain(&others).map(|i| glob(i).folder).collect();
+        folders.sort_unstable();
+        folders.dedup();
+        for folder in folders {
+            let here = |all: &[u32]| all.iter().copied().filter(|i| glob(i).folder == folder).collect::<Vec<_>>();
+            let longest = |all: &[u32]| {
+                let mut all = here(all);
+                // The longest come last.
+                let most = all.last().map(|i| glob(i).pattern.len());
+                all.retain(|i| Some(glob(i).pattern.len()) == most);
+                all
+            };
+            let (whole, rest): (Vec<_>, Vec<_>) = here(&others).into_iter().partition(is_whole);
+            let mut found = [whole, longest(&small), longest(&exact), rest].into_iter().find(|f| !f.is_empty()).unwrap_or_default();
+            // They come in the order in which Qt looks at them.
+            found.sort_unstable();
+            found.iter().for_each(|i| names.add(&self.globs[*i as usize]));
+        }
         names
     }
 
@@ -386,9 +397,23 @@ impl Types {
                 return self.name(closer).into();
             }
         }
+        // Of several, those go that have rules for what is in the file, none of which fits.
+        if read && names.best.len() > 1 {
+            let is_wrong = |kind: &&str| {
+                let mut rules = self.magic.iter().filter(|m| m.kind == *kind).peekable();
+                rules.peek().is_some() && !rules.any(|m| m.fits(&data))
+            };
+            let left: Vec<_> = names.best.iter().copied().filter(|k| !is_wrong(k)).collect();
+            if !left.is_empty() {
+                names.best = left;
+            }
+        }
         names.best.sort_unstable();
         names.best.first().map_or(seen, |n| self.name(n)).into()
     }
+
+    /// Only by what is in it
+    pub fn of_content(&self, data: &[u8]) -> &str { self.by_data(data).0 }
 
     /// Of something that isn't there.
     pub fn of_name(&self, file: &Path) -> String {
@@ -423,7 +448,8 @@ mod tests {
         assert_eq!(t.of_name(Path::new("/a/b.tar.gz")), "application/x-tar-gz");
         assert_eq!(t.of_name(Path::new("B.GZ")), "application/gzip");
         assert_eq!((&*t.of_name(Path::new("a.C")), &*t.of_name(Path::new("a.c"))), ("text/x-c++src", "text/x-csrc"));
-        assert_eq!(t.of_name(Path::new("Makefile.gz")), "text/x-make");
+        assert_eq!(t.of_name(Path::new("Makefile.gz")), "application/gzip");
+        assert_eq!((&*t.of_name(Path::new("makefile.in")), &*t.of_name(Path::new(".gz")), &*t.of_name(Path::new("~"))), ("text/x-make", UNKNOWN, "text/old"));
         assert_eq!((&*t.of_name(Path::new("a.c~")), &*t.of_name(Path::new("ReadMe")), &*t.of_name(Path::new("ls.1"))), ("text/old", "text/read", "text/page"));
         assert!(["nothing", "gz", "", "readme.", "z"].iter().all(|n| t.of_name(Path::new(n)) == UNKNOWN));
     }
@@ -443,6 +469,7 @@ mod tests {
     fn relatives() {
         let t = types();
         assert!(t.is("application/x-tar-gz", "application/gzip") && t.is("text/c", "text/x-csrc") && t.is("text/c", "text/plain"));
+        assert_eq!(t.parents("text/two"), ["application/special", "text/plain"]);
         assert!(!t.is("inode/directory", UNKNOWN) && !t.is("application/gzip", "application/x-tar-gz"));
     }
 

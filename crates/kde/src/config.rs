@@ -571,6 +571,9 @@ pub fn replace(file: &Path, text: &[u8]) -> Result<()> {
     Ok(written?)
 }
 
+/// Nobody else changes the file until what this gives back is gone.
+pub fn lock(file: &Path, patience: Duration) -> Result<impl Drop> { Lock::new(file, patience) }
+
 /// KDE's programs wait for the same file. Whoever has it keeps it open and locked, which ends with the program.
 struct Lock(PathBuf, File);
 

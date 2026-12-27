@@ -518,3 +518,40 @@ Our windows end through Qt's loop, and under X they find their place above the m
 The memory is what no other program shares (`Anonymous`). The questions need more than KDE's because they are made of the same parts as our other windows, and look like them.
 
 The originals aren't in our system any more. `tests/services/kwin-helpers.sh` makes them from the commit that imported KWin, and `tests/services/compare.sh` runs both: `facet-wrapper` with a made-up compositor that ends in all kinds of ways, hangs, and has programs connected while it starts again; `facet-windows` with programs that end, take their time, ignore the signal or belong to somebody else. It reads and presses the windows like a screen reader. `tests/shell/wrapper.sh` and `tests/shell/helpers.sh` do the same with the real compositor and take pictures.
+
+KDE's `plasma-apply-lookandfeel` stays: nearly all of it is a library that the settings use, too.
+
+## In place of KDE's tools that open and start things
+`xdg-open`, scripts and other programs call these. `crates/open` is one program for all of them, like the small tools above, and it has its links in the same place.
+
+| Name | File | What it does |
+|---|---|---|
+| kde-open, kioclient exec | `open.rs` | opens a file or link with the program that is meant for it; the second one also runs programs |
+| kstart | `run.rs` | starts a program from the menu, or any other |
+| plasma-open-settings | `run.rs` | opens a page of the settings |
+| ktrash6 | `trash.rs` | empties the trash, or brings something back from there |
+| kmimetypefinder | `kinds.rs` | says what kind of file something is |
+| kde-inhibit, kbroadcastnotification, kde-systemd-start-condition | `small.rs` | keeps the screen on while a command runs; tells all users something; asks a setting whether a service may start |
+
+What needs a window, the network or a decision is left to KDE's program of the same name in `/usr/bin`, which gets the same arguments. Each of ours finds that out before it does anything, so nothing happens twice. That is so for everything else that `kioclient` can do, a file that KDE would ask about before it runs it, a missing file, a kind of file without a program, programs in a terminal or as another user, lines in `Exec` that need a shell, files on other computers, X11, and a trash with links in the place of its folders.
+
+- `address.rs` reads what somebody typed: a file, a link, or neither. `line.rs` makes the words to start from the line `Exec` in an entry.
+- `start.rs` asks systemd to start a program as a service of its own, called as KDE calls it. A program that can be asked over the bus to show itself is asked.
+- `recent.rs` writes the list of what was opened, which other programs share.
+- `crates/kde/src/openers.rs` knows which program opens what, with all the lists of the user, the desktop and the system. `crates/kde/src/options.rs` reads options and explains them in the user's language, like Qt does.
+
+Different on purpose:
+- `kstart --application` with a name that doesn't exist says so and ends. KDE's waits forever.
+- Files in the trash called `.trashinfo`, `..trashinfo` or `...trashinfo` stand for nothing. With KDE's, emptying the trash then deletes the folder around it.
+- Names in the trash that aren't text stay as they are. KDE's changes them on the way.
+- Bringing back a file doesn't replace a link that leads nowhere.
+- If a list of what was opened can't be read, it stays as it is. KDE's writes a new one with only one entry.
+- That list is never longer than the settings say. KDE's stops looking after it once it is ten too long. And of two programs whose files have the same name in different folders, KDE's writes down the wrong one.
+- A program that is asked over the bus to show itself gets the token that lets its window come to the front. KDE's sends an empty one.
+- With `kde-inhibit`, the command can read what somebody types. KDE's lets it wait forever.
+- When something in the trash can't be deleted, the complaint names the whole path.
+- They say what went wrong on the error output, and leave out remarks for developers.
+
+Opening a file takes 22 ms instead of 46 and 9 MB of memory instead of 39, starting a command 3 ms instead of 32, emptying the trash 2 ms instead of 36, and a message to all users 2 ms instead of 508, because KDE's waits half a second at the end.
+
+`tests/services/compare.sh open` calls both with random programs, lists, files and links in the same folder. A made-up systemd writes down what it is asked to start, and nothing is really started. The output, the exit code, every file afterwards and all that was said on both buses have to be the same. In the place of KDE's programs is a script there, so that the test also sees what ours leaves to them, and that nothing has happened before. One test does the same in a real compositor, with and without the token that lets a window come to the front.

@@ -21,6 +21,8 @@ pub mod look;
 pub mod mime;
 pub mod mounts;
 pub mod notify;
+pub mod openers;
+pub mod options;
 pub mod plain;
 pub mod plural;
 pub mod progress;

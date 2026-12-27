@@ -57,6 +57,12 @@ done
 # Shows and changes the screens from a terminal. It looks at its name, too.
 install -Dm755 "$programs/saphirre-screen-tools" "$dest/usr/lib/saphirre/screen-tools"
 for name in kscreen-{console,doctor}; do ln -sf /usr/lib/saphirre/screen-tools "$dest/usr/local/bin/$name"; done
+# What opens files and links, starts programs and empties the trash, called by its name as well. What it can't do itself it
+# leaves to KDE's in /usr/bin.
+install -Dm755 "$programs/saphirre-open" "$dest/usr/lib/saphirre/open"
+for name in k{broadcastnotification,trash6} kde-{inhibit,systemd-start-condition} {kde-open,kioclient,kmimetypefinder,kstart}{,5} plasma-open-settings; do
+  ln -sf /usr/lib/saphirre/open "$dest/usr/local/bin/$name"
+done
 # In place of kiod6. KDE's module for phones needs a library in C, so it stays.
 install -Dm755 "$programs/saphirre-kiod" "$dest/usr/lib/saphirre/kiod"
 for name in org.kde.{kpasswdserver6,kssld6,kioexecd6}; do on_bus "$name" kiod; done
