@@ -452,13 +452,15 @@ void TouchInputTest::testCancelSwipe()
         progress = value;
     });
 
+    // The same way as testGestureDetection moves, which this direction answers to.
+    // Twice: if a cancelled swipe stayed begun, the second one would go on from it instead of starting again.
     quint32 timestamp = 1;
     qreal firstProgress = -1;
     for (int i = 0; i < 2; ++i) {
         for (int id = 0; id < 3; ++id) {
             Test::touchDown(id, QPointF(500, 125), timestamp++);
         }
-        Test::touchMotion(0, QPointF(520, 125), timestamp++);
+        Test::touchMotion(0, QPointF(100, 125), timestamp++);
         QVERIFY(progress >= 0);
         if (i == 0) {
             firstProgress = progress;
@@ -466,11 +468,23 @@ void TouchInputTest::testCancelSwipe()
             QCOMPARE(progress, firstProgress);
         }
         Test::touchCancel();
-        // A cancelled shortcut must finish before the next touch.
+        // A shortcut with feedback hears of the end either way and decides by the progress it saw.
         QVERIFY(finishedSpy.wait());
         QCOMPARE(finishedSpy.count(), i + 1);
         progress = -1;
     }
+
+    // And a whole swipe still works afterwards.
+    for (int id = 0; id < 3; ++id) {
+        Test::touchDown(id, QPointF(500, 125), timestamp++);
+    }
+    Test::touchMotion(0, QPointF(100, 125), timestamp++);
+    QVERIFY(progress >= 0);
+    Test::touchUp(0, timestamp++);
+    QVERIFY(finishedSpy.wait());
+    QCOMPARE(finishedSpy.count(), 3);
+    Test::touchUp(1, timestamp++);
+    Test::touchUp(2, timestamp++);
 }
 
 }
