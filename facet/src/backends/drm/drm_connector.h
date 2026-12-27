@@ -58,7 +58,10 @@ public:
     bool updateProperties() override;
     void disable(DrmAtomicCommit *commit) override;
 
-    bool isCrtcSupported(DrmCrtc *crtc) const;
+    /**
+     * @returns one bit for the pipe index of each crtc that the connector can use
+     */
+    uint32_t possibleCrtcs() const;
     bool isConnected() const;
     bool isNonDesktop() const;
     bool isInternal() const;
@@ -146,10 +149,7 @@ public:
     DrmProperty path;
     DrmEnumProperty<AbmLevel> abmLevel;
 
-    static DrmContentType kwinToDrmContentType(ContentType type);
     static OutputTransform toKWinTransform(PanelOrientation orientation);
-    static BroadcastRgbOptions rgbRangeToBroadcastRgb(BackendOutput::RgbRange rgbRange);
-    static BackendOutput::RgbRange broadcastRgbToRgbRange(BroadcastRgbOptions rgbRange);
 
 private:
     QList<std::shared_ptr<DrmConnectorMode>> generateCommonModes();

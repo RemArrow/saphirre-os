@@ -11,6 +11,7 @@
 #pragma once
 #include "drm_logging.h"
 #include "drm_pointer.h"
+#include "facet/modeset.h"
 
 #include <QByteArray>
 #include <QList>
@@ -52,6 +53,15 @@ public:
 
     QList<uint64_t> possibleEnumValues() const;
 
+    /**
+     * What decisions about the property need to know
+     */
+    Facet::Offer offer() const;
+    /**
+     * @returns the driver's value for one of our own, or 0 if it doesn't know that
+     */
+    uint64_t valueFor(uint64_t ours) const;
+
 protected:
     DrmObject *const m_obj;
     const QByteArray m_propName;
@@ -68,7 +78,8 @@ protected:
     QMap<uint64_t, uint64_t> m_enumToPropertyMap;
     QMap<uint64_t, uint64_t> m_propertyToEnumMap;
     QList<uint64_t> m_enumValues;
-    uint32_t m_flags;
+    uint32_t m_flags = 0;
+    uint64_t m_names = 0; // of our names for values, those that the driver knows
 };
 
 template<typename Enum>
@@ -122,18 +133,7 @@ public:
 
     uint64_t valueForEnum(Enum enumValue) const
     {
-        const uint64_t integer = static_cast<uint64_t>(enumValue);
-        if (isBitmask()) {
-            uint64_t set = 0;
-            for (uint64_t mask = 1; integer >= mask && mask != 0; mask <<= 1) {
-                if (integer & mask) {
-                    set |= m_enumToPropertyMap[mask];
-                }
-            }
-            return set;
-        } else {
-            return m_enumToPropertyMap[integer];
-        }
+        return valueFor(static_cast<uint64_t>(enumValue));
     }
 
     bool setEnumLegacy(Enum value)

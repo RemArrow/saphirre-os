@@ -239,11 +239,32 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPresentation(DrmAtomi
     return {};
 }
 
-static const std::map<YUVMatrixCoefficients, DrmPlane::ColorEncoding> s_coefficientsToEncoding = {
-    std::make_pair(YUVMatrixCoefficients::BT601, DrmPlane::ColorEncoding::BT601_YCbCr),
-    std::make_pair(YUVMatrixCoefficients::BT709, DrmPlane::ColorEncoding::BT709_YCbCr),
-    std::make_pair(YUVMatrixCoefficients::BT2020, DrmPlane::ColorEncoding::BT2020_YCbCr),
-};
+template<size_t N>
+static std::array<Facet::Offer, N> offers(const DrmProperty *const (&properties)[N])
+{
+    std::array<Facet::Offer, N> all;
+    std::ranges::transform(properties, all.begin(), &DrmProperty::offer);
+    return all;
+}
+
+static std::expected<void, OutputError> answer(Facet::Refusal refusal)
+{
+    switch (refusal) {
+    case Facet::Refusal::None:
+        return {};
+    case Facet::Refusal::Hdr:
+        return std::unexpected(OutputError{OutputErrorCode::InvalidApiUsage, QStringLiteral("Can't enable HDR without driver support")});
+    case Facet::Refusal::WideColor:
+        return std::unexpected(OutputError{OutputErrorCode::InvalidApiUsage, QStringLiteral("Can't enable WCG without driver support")});
+    case Facet::Refusal::Rotation:
+        return std::unexpected(OutputError{OutputErrorCode::OtherHardwareLimitation, QStringLiteral("Plane doesn't support requested rotation")});
+    case Facet::Refusal::LimitedRgb:
+        return std::unexpected(OutputError{OutputErrorCode::ColorPipeline, QStringLiteral("Can't represent limited RGB encoding without a color pipeline")});
+    case Facet::Refusal::Yuv:
+        return std::unexpected(OutputError{OutputErrorCode::ColorPipeline, QStringLiteral("Plane doesn't support configuring YCbCr encoding")});
+    }
+    Q_UNREACHABLE();
+}
 
 std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit *commit, DrmPlane *plane, DrmPipelineLayer *layer, const std::shared_ptr<OutputFrame> &frame)
 {
@@ -258,102 +279,46 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
             .message = QStringLiteral("Can't present without a buffer"),
         });
     }
-    const auto transform = layer->offloadTransform();
-    const auto planeTransform = DrmPlane::outputTransformToPlaneTransform(transform);
-    if (plane->rotation.isValid()) {
-        if (!plane->rotation.hasEnum(planeTransform)) {
-            return std::unexpected(OutputError{
-                .code = OutputErrorCode::OtherHardwareLimitation,
-                .message = QStringLiteral("Plane doesn't support requested rotation"),
+    // in the order of Facet::OfPlane
+    const DrmProperty *const properties[]{&plane->rotation, &plane->crtcId, &plane->vmHotspotX, &plane->vmHotspotY, &plane->alpha, &plane->pixelBlendMode,
+                                          &plane->zpos, &plane->fbDamage, &plane->colorPipeline, &plane->colorEncoding, &plane->colorRange};
+    const Facet::DriverPlan plan = Facet::facet_picture_plan(offers(properties).data(), Facet::Picture{
+        .crtc = m_pending.crtc->id(),
+        .transform = uint32_t(layer->offloadTransform().kind()),
+        .hotspotX = layer->hotspot().x(),
+        .hotspotY = layer->hotspot().y(),
+        .height = layer->zpos(),
+        .plain = layer->colorPipeline().isIdentity(),
+        .fullRange = layer->colorDescription()->range() == EncodingRange::Full,
+        .nvidia = gpu()->drmDevice()->isNvidia(),
+        .yuv = uint32_t(layer->colorDescription()->yuvCoefficients()),
+    });
+    for (const auto &[property, named, value] : plan.steps()) {
+        switch (property) {
+        case Facet::OfPlane::Buffer:
+            commit->addBuffer(plane, fb, frame);
+            plane->set(commit, layer->sourceRect().toRect(), layer->targetRect());
+            break;
+        case Facet::OfPlane::MatchColors: {
+            const auto colorPipelines = plane->colorPipelines();
+            const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
+                return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
             });
+            if (it == colorPipelines.end()) {
+                // TODO re-allow merging with post-blending pipeline
+                return std::unexpected(OutputError{
+                    .code = OutputErrorCode::ColorPipeline,
+                    .message = QStringLiteral("Failed to match per-plane color pipeline"),
+                });
+            }
+            commit->addProperty(plane->colorPipeline, (*it)->id());
+            break;
         }
-        commit->addEnum(plane->rotation, planeTransform);
-    } else if (planeTransform != DrmPlane::Transformation::Rotate0) {
-        return std::unexpected(OutputError{
-            .code = OutputErrorCode::OtherHardwareLimitation,
-            .message = QStringLiteral("Plane doesn't support requested rotation"),
-        });
-    }
-    commit->addProperty(plane->crtcId, m_pending.crtc->id());
-    commit->addBuffer(plane, fb, frame);
-    plane->set(commit, layer->sourceRect().toRect(), layer->targetRect());
-    if (plane->vmHotspotX.isValid() && plane->vmHotspotY.isValid()) {
-        commit->addProperty(plane->vmHotspotX, std::round(layer->hotspot().x()));
-        commit->addProperty(plane->vmHotspotY, std::round(layer->hotspot().y()));
-    }
-
-    if (plane->alpha.isValid()) {
-        commit->addProperty(plane->alpha, plane->alpha.maxValue());
-    }
-    if (plane->pixelBlendMode.isValid() && plane->pixelBlendMode.hasEnum(DrmPlane::PixelBlendMode::PreMultiplied)) {
-        commit->addEnum(plane->pixelBlendMode, DrmPlane::PixelBlendMode::PreMultiplied);
-    }
-    if (plane->zpos.isValid() && !plane->zpos.isImmutable()) {
-        commit->addProperty(plane->zpos, layer->zpos());
-    }
-    if (plane->fbDamage.isValid()) {
-        commit->addProperty(plane->fbDamage, 0);
-    }
-
-    const auto colorPipelines = plane->colorPipelines();
-    if (layer->colorPipeline().isIdentity()) {
-        if (plane->colorPipeline.isValid()) {
-            commit->addProperty(plane->colorPipeline, 0);
+        default:
+            commit->addProperty(*properties[property], named ? properties[property]->valueFor(value) : value);
         }
-    } else {
-        const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
-            return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
-        });
-        if (it == colorPipelines.end()) {
-            // TODO re-allow merging with post-blending pipeline
-            return std::unexpected(OutputError{
-                .code = OutputErrorCode::ColorPipeline,
-                .message = QStringLiteral("Failed to match per-plane color pipeline"),
-            });
-        }
-        commit->addProperty(plane->colorPipeline, (*it)->id());
     }
-
-    if (plane->colorPipeline.isValid()) {
-        // color pipelines don't need the color encoding and color range properties
-        return {};
-    }
-    if (layer->colorDescription()->yuvCoefficients() == YUVMatrixCoefficients::Identity) {
-        if (layer->colorDescription()->range() == EncodingRange::Limited) {
-            return std::unexpected(OutputError{
-                .code = OutputErrorCode::ColorPipeline,
-                .message = QStringLiteral("Can't represent limited RGB encoding without a color pipeline"),
-            });
-        }
-        // Workaround for the proprietary NVIDIA driver, which defaults to
-        // limited color range (16-235) when COLOR_RANGE is not explicitly
-        // set, even for RGB content. This makes the desktop look washed out.
-        // See https://github.com/NVIDIA/open-gpu-kernel-modules/discussions/1105
-        if (gpu()->drmDevice()->isNvidia() && plane->colorRange.isValid()) {
-            commit->addEnum(plane->colorRange, DrmPlane::ColorRange::Full_YCbCr);
-        }
-        return {};
-    }
-
-    const auto it = s_coefficientsToEncoding.find(layer->colorDescription()->yuvCoefficients());
-    Q_ASSERT(it != s_coefficientsToEncoding.end());
-    const DrmPlane::ColorEncoding encoding = it->second;
-
-    DrmPlane::ColorRange range = DrmPlane::ColorRange::Limited_YCbCr;
-    if (layer->colorDescription()->range() == EncodingRange::Full) {
-        range = DrmPlane::ColorRange::Full_YCbCr;
-    }
-
-    if (!plane->colorEncoding.isValid() || !plane->colorRange.isValid()
-        || !plane->colorEncoding.hasEnum(encoding) || !plane->colorRange.hasEnum(range)) {
-        return std::unexpected(OutputError{
-            .code = OutputErrorCode::ColorPipeline,
-            .message = QStringLiteral("Plane doesn't support configuring YCbCr encoding"),
-        });
-    }
-    commit->addEnum(plane->colorEncoding, encoding);
-    commit->addEnum(plane->colorRange, range);
-    return {};
+    return answer(plan.refusal);
 }
 
 void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
@@ -369,122 +334,54 @@ void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
     }
 }
 
-static const auto s_forceScalingMode = []() -> std::optional<DrmConnector::ScalingMode> {
-    const auto env = qEnvironmentVariable("KWIN_DRM_FORCE_SCALING_MODE");
-    if (env == "NONE") {
-        return DrmConnector::ScalingMode::None;
-    } else if (env == "FULL") {
-        return DrmConnector::ScalingMode::Full;
-    } else if (env == "CENTER") {
-        return DrmConnector::ScalingMode::Center;
-    } else if (env == "FULL_ASPECT") {
-        return DrmConnector::ScalingMode::Full_Aspect;
-    } else {
-        return std::nullopt;
-    }
-}();
-
-static const std::unordered_map s_kwinAbmToDrm = {
-    std::make_pair(0, DrmConnector::AbmLevel::Off),
-    std::make_pair(1, DrmConnector::AbmLevel::Min),
-    std::make_pair(2, DrmConnector::AbmLevel::Min_Bias),
-    std::make_pair(3, DrmConnector::AbmLevel::Max_Bias),
-    std::make_pair(4, DrmConnector::AbmLevel::Max),
-};
+// as DrmConnector::ScalingMode, or -1
+static const int s_forceScalingMode = QStringList{"NONE", "FULL", "CENTER", "FULL_ASPECT"}.indexOf(qEnvironmentVariable("KWIN_DRM_FORCE_SCALING_MODE"));
 
 std::expected<void, OutputError> DrmPipeline::prepareAtomicModeset(DrmAtomicCommit *commit)
 {
-    commit->addProperty(m_connector->crtcId, m_pending.crtc->id());
-    if (m_connector->broadcastRGB.isValid()) {
-        commit->addEnum(m_connector->broadcastRGB, DrmConnector::rgbRangeToBroadcastRgb(m_pending.rgbRange));
-    }
-    if (m_connector->linkStatus.isValid()) {
-        commit->addEnum(m_connector->linkStatus, DrmConnector::LinkStatus::Good);
-    }
-    if (m_connector->overscan.isValid()) {
-        commit->addProperty(m_connector->overscan, m_pending.overscan);
-    } else if (m_connector->underscan.isValid()) {
-        const uint32_t hborder = calculateUnderscan();
-        commit->addEnum(m_connector->underscan, m_pending.overscan != 0 ? DrmConnector::UnderscanOptions::On : DrmConnector::UnderscanOptions::Off);
-        commit->addProperty(m_connector->underscanVBorder, m_pending.overscan);
-        commit->addProperty(m_connector->underscanHBorder, hborder);
-    }
-    if (m_connector->maxBpc.isValid()) {
-        commit->addProperty(m_connector->maxBpc, std::clamp<uint32_t>(m_pending.maxBpc, m_connector->maxBpc.minValue(), m_connector->maxBpc.maxValue()));
-    }
-    if (m_connector->hdrMetadata.isValid()) {
-        commit->addBlob(m_connector->hdrMetadata, createHdrMetadata(m_pending.hdr ? TransferFunction::PerceptualQuantizer : TransferFunction::gamma22));
-    } else if (m_pending.hdr) {
-        return std::unexpected(OutputError{
-            .code = OutputErrorCode::InvalidApiUsage,
-            .message = QStringLiteral("Can't enable HDR without driver support"),
-        });
-    }
-    if (m_connector->abmLevel.isValid()) {
-        uint32_t effectiveLevel = m_output->abmLevel();
-        if (m_output->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
-            // this feature makes colors less accurate, so always force it off
-            effectiveLevel = 0;
-        }
-        const auto drmValue = s_kwinAbmToDrm.find(effectiveLevel)->second;
-        if (m_connector->abmLevel.hasEnum(drmValue)) {
-            commit->addEnum(m_connector->abmLevel, drmValue);
-        }
-    }
-    if (m_pending.wcg) {
-        if (!m_connector->colorspace.isValid() || !m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB)) {
-            return std::unexpected(OutputError{
-                .code = OutputErrorCode::InvalidApiUsage,
-                .message = QStringLiteral("Can't enable WCG without driver support"),
-            });
-        }
-        commit->addEnum(m_connector->colorspace, DrmConnector::Colorspace::BT2020_RGB);
-    } else if (m_connector->colorspace.isValid()) {
-        commit->addEnum(m_connector->colorspace, DrmConnector::Colorspace::Default);
-    }
-    if (m_connector->scalingMode.isValid()) {
-        if (s_forceScalingMode.has_value()) {
-            if (m_connector->scalingMode.hasEnum(*s_forceScalingMode)) {
-                commit->addEnum(m_connector->scalingMode, *s_forceScalingMode);
-            } else if (m_connector->scalingMode.hasEnum(DrmConnector::ScalingMode::None)) {
-                commit->addEnum(m_connector->scalingMode, DrmConnector::ScalingMode::None);
+    DrmConnector *const connector = m_connector;
+    DrmCrtc *const crtc = m_pending.crtc;
+    // in the order of Facet::OfScreen
+    const DrmProperty *const properties[]{&connector->crtcId, &connector->broadcastRGB, &connector->linkStatus, &connector->overscan, &connector->underscan,
+                                          &connector->underscanVBorder, &connector->underscanHBorder, &connector->maxBpc, &connector->hdrMetadata, &connector->abmLevel,
+                                          &connector->colorspace, &connector->scalingMode, &crtc->sharpnessStrength, &crtc->active, &crtc->modeId};
+    const auto flags = m_pending.mode->flags();
+    Facet::Wishes wishes{
+        .crtc = crtc->id(),
+        .rgbRange = uint32_t(m_pending.rgbRange),
+        .overscan = m_pending.overscan,
+        .maxBits = m_pending.maxBpc,
+        .width = m_pending.mode->size().width(),
+        .height = m_pending.mode->size().height(),
+        .hdr = m_pending.hdr,
+        .wideColor = m_pending.wcg,
+        .accurate = m_output->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy,
+        .internal = connector->isInternal(),
+        .madeUp = (flags & OutputModeline::Flag::Generated) && !(flags & OutputModeline::Flag::Custom),
+        .backlightSaving = m_output->abmLevel(),
+        .forcedScaling = s_forceScalingMode,
+        .sharpness = m_output->nextState().sharpnessSetting,
+    };
+    const Facet::DriverPlan plan = Facet::facet_modeset_plan(offers(properties).data(), wishes);
+    m_pending.overscan = wishes.overscan;
+    for (const auto &[property, named, value] : plan.steps()) {
+        switch (property) {
+        case Facet::OfScreen::HdrMetadata:
+            commit->addBlob(connector->hdrMetadata, createHdrMetadata());
+            break;
+        case Facet::OfScreen::Mode:
+            commit->addBlob(crtc->modeId, m_pending.mode->blob());
+            break;
+        case Facet::OfScreen::PlainColors:
+            for (DrmAbstractColorOp *op = crtc->legacyPreBlendPipeline; op; op = op->next()) {
+                op->bypass(commit);
             }
-        } else if (m_connector->isInternal()
-                   && m_connector->scalingMode.hasEnum(DrmConnector::ScalingMode::Full_Aspect)
-                   && (m_pending.mode->flags() & OutputModeline::Flag::Generated)
-                   && !(m_pending.mode->flags() & OutputModeline::Flag::Custom)) {
-            commit->addEnum(m_connector->scalingMode, DrmConnector::ScalingMode::Full_Aspect);
-        } else if (m_connector->scalingMode.hasEnum(DrmConnector::ScalingMode::None)) {
-            commit->addEnum(m_connector->scalingMode, DrmConnector::ScalingMode::None);
+            break;
+        default:
+            commit->addProperty(*properties[property], named ? properties[property]->valueFor(value) : value);
         }
     }
-
-    commit->addProperty(m_pending.crtc->active, 1);
-    commit->addBlob(m_pending.crtc->modeId, m_pending.mode->blob());
-    for (DrmAbstractColorOp *op = m_pending.crtc->legacyPreBlendPipeline; op; op = op->next()) {
-        op->bypass(commit);
-    }
-
-    if (m_pending.crtc->sharpnessStrength.isValid()) {
-        const int maxValue = m_pending.crtc->sharpnessStrength.maxValue();
-        const int sharpness = std::clamp<int>(std::round(m_output->nextState().sharpnessSetting * maxValue), 0, maxValue);
-        commit->addProperty(m_pending.crtc->sharpnessStrength, sharpness);
-    }
-
-    return {};
-}
-
-uint32_t DrmPipeline::calculateUnderscan()
-{
-    const auto size = m_pending.mode->size();
-    const float aspectRatio = size.width() / static_cast<float>(size.height());
-    uint32_t hborder = m_pending.overscan * aspectRatio;
-    if (hborder > 128) {
-        // overscan only goes from 0-100 so we cut off the 101-128 value range of underscan_vborder
-        hborder = 128;
-        m_pending.overscan = 128 / aspectRatio;
-    }
-    return hborder;
+    return answer(plan.refusal);
 }
 
 std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, std::optional<std::chrono::nanoseconds> allowedVrrDelay)
@@ -727,50 +624,16 @@ void DrmPipeline::setIccProfile(const std::shared_ptr<IccProfile> &profile)
     m_pending.iccProfile = profile;
 }
 
-std::shared_ptr<DrmBlob> DrmPipeline::createHdrMetadata(TransferFunction::Type transferFunction) const
+std::shared_ptr<DrmBlob> DrmPipeline::createHdrMetadata() const
 {
-    if (transferFunction != TransferFunction::PerceptualQuantizer) {
-        // for sRGB / gamma 2.2, don't send any metadata, to ensure the non-HDR experience stays the same
+    const Edid *edid = m_connector->edid();
+    // without HDR, don't send any metadata, to ensure that experience stays the same
+    if (!m_pending.hdr || !edid->supportsPQ()) {
         return nullptr;
     }
-    if (!m_connector->edid()->supportsPQ()) {
-        return nullptr;
-    }
-    const auto colorimetry = m_connector->edid()->nativeColorimetry().value_or(Colorimetry::BT709);
-    const xyY red = colorimetry.red().toxyY();
-    const xyY green = colorimetry.green().toxyY();
-    const xyY blue = colorimetry.blue().toxyY();
-    const xyY white = colorimetry.white().toxyY();
-    const auto to16Bit = [](float value) {
-        return uint16_t(std::round(value / 0.00002));
-    };
-    hdr_output_metadata data{
+    const hdr_output_metadata data{
         .metadata_type = 0,
-        .hdmi_metadata_type1 = hdr_metadata_infoframe{
-            // eotf types (from CTA-861-G page 85):
-            // - 0: traditional gamma, SDR
-            // - 1: traditional gamma, HDR
-            // - 2: SMPTE ST2084
-            // - 3: hybrid Log-Gamma based on BT.2100-0
-            // - 4-7: reserved
-            .eotf = uint8_t(2),
-            // there's only one type. 1-7 are reserved for future use
-            .metadata_type = 0,
-            // in 0.00002 nits
-            .display_primaries = {
-                {to16Bit(red.x), to16Bit(red.y)},
-                {to16Bit(green.x), to16Bit(green.y)},
-                {to16Bit(blue.x), to16Bit(blue.y)},
-            },
-            .white_point = {to16Bit(white.x), to16Bit(white.y)},
-            // in nits
-            .max_display_mastering_luminance = uint16_t(std::round(m_connector->edid()->desiredMaxFrameAverageLuminance().value_or(0))),
-            // in 0.0001 nits
-            .min_display_mastering_luminance = uint16_t(std::round(m_connector->edid()->desiredMinLuminance() * 10000)),
-            // in nits
-            .max_cll = uint16_t(std::round(m_connector->edid()->desiredMaxFrameAverageLuminance().value_or(0))),
-            .max_fall = uint16_t(std::round(m_connector->edid()->desiredMaxFrameAverageLuminance().value_or(0))),
-        },
+        .hdmi_metadata_type1 = Facet::facet_modeset_metadata(edid->nativeColorimetry().value_or(Colorimetry::BT709), edid->desiredMaxFrameAverageLuminance().value_or(0), edid->desiredMinLuminance()),
     };
     return DrmBlob::create(gpu(), &data, sizeof(data));
 }

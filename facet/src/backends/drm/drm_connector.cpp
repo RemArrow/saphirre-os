@@ -15,9 +15,13 @@
 #include "drm_output.h"
 #include "drm_pipeline.h"
 #include "drm_pointer.h"
+#include "facet/modes.h"
 
 #include <cerrno>
 #include <cstring>
+#include <ranges>
+#include <span>
+#include <vector>
 
 namespace KWin
 {
@@ -82,7 +86,7 @@ std::shared_ptr<DrmBlob> DrmConnectorMode::blob()
 
 std::chrono::nanoseconds DrmConnectorMode::vblankTime() const
 {
-    return std::chrono::nanoseconds(((m_nativeMode.vtotal - m_nativeMode.vdisplay) * m_nativeMode.htotal * 1'000'000ULL) / m_nativeMode.clock);
+    return std::chrono::nanoseconds(Facet::facet_modes_vblank(m_nativeMode));
 }
 
 drmModeModeInfo *DrmConnectorMode::nativeMode()
@@ -90,34 +94,14 @@ drmModeModeInfo *DrmConnectorMode::nativeMode()
     return &m_nativeMode;
 }
 
-static inline bool checkIfEqual(const drmModeModeInfo *one, const drmModeModeInfo *two)
-{
-    // NOTE that
-    // - the struct contains a name, so doing memcmp would yield false negatives!
-    // - vrefresh is a redundant value that the kernel seems to round differently from us,
-    //   so that's not checked either
-    return one->clock == two->clock
-        && one->hdisplay == two->hdisplay
-        && one->hsync_start == two->hsync_start
-        && one->hsync_end == two->hsync_end
-        && one->htotal == two->htotal
-        && one->hskew == two->hskew
-        && one->vdisplay == two->vdisplay
-        && one->vsync_start == two->vsync_start
-        && one->vsync_end == two->vsync_end
-        && one->vtotal == two->vtotal
-        && one->vscan == two->vscan
-        && one->flags == two->flags;
-}
-
 bool DrmConnectorMode::operator==(const DrmConnectorMode &otherMode) const
 {
-    return checkIfEqual(&m_nativeMode, &otherMode.m_nativeMode);
+    return Facet::facet_modes_same(m_nativeMode, otherMode.m_nativeMode);
 }
 
 bool DrmConnectorMode::operator==(const drmModeModeInfo &otherMode) const
 {
-    return checkIfEqual(&m_nativeMode, &otherMode);
+    return Facet::facet_modes_same(m_nativeMode, otherMode);
 }
 
 DrmConnector::DrmConnector(DrmGpu *gpu, uint32_t connectorId)
@@ -244,22 +228,7 @@ QList<std::shared_ptr<DrmConnectorMode>> DrmConnector::modes() const
 
 BackendOutput::SubPixel DrmConnector::subpixel() const
 {
-    switch (m_conn->subpixel) {
-    case DRM_MODE_SUBPIXEL_UNKNOWN:
-        return BackendOutput::SubPixel::Unknown;
-    case DRM_MODE_SUBPIXEL_HORIZONTAL_RGB:
-        return BackendOutput::SubPixel::Horizontal_RGB;
-    case DRM_MODE_SUBPIXEL_HORIZONTAL_BGR:
-        return BackendOutput::SubPixel::Horizontal_BGR;
-    case DRM_MODE_SUBPIXEL_VERTICAL_RGB:
-        return BackendOutput::SubPixel::Vertical_RGB;
-    case DRM_MODE_SUBPIXEL_VERTICAL_BGR:
-        return BackendOutput::SubPixel::Vertical_BGR;
-    case DRM_MODE_SUBPIXEL_NONE:
-        return BackendOutput::SubPixel::None;
-    default:
-        return BackendOutput::SubPixel::Unknown;
-    }
+    return BackendOutput::SubPixel(Facet::facet_panel_subpixel(m_conn->subpixel));
 }
 
 bool DrmConnector::updateProperties()
@@ -320,26 +289,17 @@ bool DrmConnector::updateProperties()
     }
 
     // update modes
-    bool equal = m_conn->count_modes == m_driverModes.count();
-    for (int i = 0; equal && i < m_conn->count_modes; i++) {
-        equal &= checkIfEqual(m_driverModes[i]->nativeMode(), &m_conn->modes[i]);
-    }
-    if (!equal && m_conn->count_modes > 0) {
+    const std::span modes(m_conn->modes, m_conn->count_modes);
+    const bool equal = std::ranges::equal(std::as_const(m_driverModes), modes, [](const auto &mode, const drmModeModeInfo &info) {
+        return *mode == info;
+    });
+    if (!equal && !modes.empty()) {
         // reload modes
         m_driverModes.clear();
-        const auto modes = std::span(m_conn->modes, m_conn->count_modes);
-        auto usableModes = modes | std::views::filter([](drmModeModeInfo mode) {
-            return (mode.type & DRM_MODE_TYPE_PREFERRED) || (mode.hdisplay >= 640 && mode.vdisplay >= 480);
-        });
-        if (usableModes.empty()) {
-            // allow unusable modes, we don't have much of a choice
-            for (const auto &mode : modes) {
-                m_driverModes.append(std::make_shared<DrmConnectorMode>(this, mode));
-            }
-        } else {
-            for (const auto &mode : usableModes) {
-                m_driverModes.append(std::make_shared<DrmConnectorMode>(this, mode));
-            }
+        std::vector<size_t> chosen(modes.size());
+        chosen.resize(Facet::facet_modes_usable(modes.data(), modes.size(), chosen.data()));
+        for (const size_t number : chosen) {
+            m_driverModes.append(std::make_shared<DrmConnectorMode>(this, modes[number]));
         }
         m_modes.clear();
         m_modes.append(m_driverModes);
@@ -370,9 +330,9 @@ bool DrmConnector::updateProperties()
     return true;
 }
 
-bool DrmConnector::isCrtcSupported(DrmCrtc *crtc) const
+uint32_t DrmConnector::possibleCrtcs() const
 {
-    return (m_possibleCrtcs & (1 << crtc->pipeIndex()));
+    return m_possibleCrtcs;
 }
 
 bool DrmConnector::isNonDesktop() const
@@ -390,58 +350,19 @@ void DrmConnector::disable(DrmAtomicCommit *commit)
     commit->addProperty(crtcId, 0);
 }
 
-static const QList<QSize> s_commonModes = {
-    /* 4:3 (1.33) */
-    QSize(1600, 1200),
-    QSize(1280, 1024), /* 5:4 (1.25) */
-    QSize(1024, 768),
-    /* 16:10 (1.6) */
-    QSize(2560, 1600),
-    QSize(1920, 1200),
-    QSize(1280, 800),
-    /* 16:9 (1.77) */
-    QSize(5120, 2880),
-    QSize(3840, 2160),
-    QSize(3200, 1800),
-    QSize(2880, 1620),
-    QSize(2560, 1440),
-    QSize(1920, 1080),
-    QSize(1600, 900),
-    QSize(1368, 768),
-    QSize(1280, 720),
-};
-
 QList<std::shared_ptr<DrmConnectorMode>> DrmConnector::generateCommonModes()
 {
+    const auto describe = [](const auto &mode) {
+        return Facet::ModeSize{mode->size().width(), mode->size().height(), mode->refreshRate()};
+    };
+    const auto sizes = std::as_const(m_driverModes) | std::views::transform(describe) | std::ranges::to<std::vector>();
+    Facet::ModeSize wanted[30]{};
+    const size_t count = Facet::facet_modes_common(sizes.data(), sizes.size(), wanted);
     QList<std::shared_ptr<DrmConnectorMode>> ret;
-    QSize maxSize;
-    uint64_t maxSizeRefreshRate = 0;
-    for (const auto &mode : std::as_const(m_driverModes)) {
-        if (mode->size().width() >= maxSize.width() && mode->size().height() >= maxSize.height() && mode->refreshRate() >= maxSizeRefreshRate) {
-            maxSize = mode->size();
-            maxSizeRefreshRate = mode->refreshRate();
-        }
-    }
-    const uint64_t maxBandwidthEstimation = maxSize.width() * maxSize.height() * maxSizeRefreshRate;
-    QList<uint64_t> refreshRates = {60000ul};
-    if (maxSizeRefreshRate > 60000ul) {
-        refreshRates.push_back(maxSizeRefreshRate);
-    }
-    for (const auto size : s_commonModes) {
-        for (uint64_t refreshRate : refreshRates) {
-            const uint64_t bandwidthEstimation = size.width() * size.height() * refreshRate;
-            if (size.width() > maxSize.width() || size.height() > maxSize.height() || bandwidthEstimation > maxBandwidthEstimation) {
-                continue;
-            }
-            const auto generatedMode = generateMode(OutputModeline(CvtModeline::generate(size, refreshRate), OutputModeline::Flag::Generated));
-            const bool alreadyExists = std::ranges::any_of(m_driverModes, [generatedMode](const auto &mode) {
-                return mode->size() == generatedMode->size()
-                    && std::round(mode->refreshRate() / 1000.0) == std::round(generatedMode->refreshRate() / 1000.0);
-            });
-            if (alreadyExists) {
-                continue;
-            }
-            ret.push_back(generatedMode);
+    for (const auto &[width, height, refresh] : std::span(wanted, count)) {
+        const auto mode = generateMode(OutputModeline(CvtModeline::generate(QSize(width, height), refresh), OutputModeline::Flag::Generated));
+        if (!Facet::facet_modes_has(sizes.data(), sizes.size(), describe(mode))) {
+            ret.push_back(mode);
         }
     }
     return ret;
@@ -471,64 +392,9 @@ QDebug &operator<<(QDebug &s, const KWin::DrmConnector *obj)
     return s;
 }
 
-DrmConnector::DrmContentType DrmConnector::kwinToDrmContentType(ContentType type)
-{
-    switch (type) {
-    case ContentType::None:
-        return DrmContentType::Graphics;
-    case ContentType::Photo:
-        return DrmContentType::Photo;
-    case ContentType::Video:
-        return DrmContentType::Cinema;
-    case ContentType::Game:
-        return DrmContentType::Game;
-    default:
-        Q_UNREACHABLE();
-    }
-}
-
 OutputTransform DrmConnector::toKWinTransform(PanelOrientation orientation)
 {
-    switch (orientation) {
-    case PanelOrientation::Normal:
-        return KWin::OutputTransform::Normal;
-    case PanelOrientation::RightUp:
-        return KWin::OutputTransform::Rotate270;
-    case PanelOrientation::LeftUp:
-        return KWin::OutputTransform::Rotate90;
-    case PanelOrientation::UpsideDown:
-        return KWin::OutputTransform::Rotate180;
-    default:
-        Q_UNREACHABLE();
-    }
-}
-
-DrmConnector::BroadcastRgbOptions DrmConnector::rgbRangeToBroadcastRgb(BackendOutput::RgbRange rgbRange)
-{
-    switch (rgbRange) {
-    case BackendOutput::RgbRange::Automatic:
-        return BroadcastRgbOptions::Automatic;
-    case BackendOutput::RgbRange::Full:
-        return BroadcastRgbOptions::Full;
-    case BackendOutput::RgbRange::Limited:
-        return BroadcastRgbOptions::Limited;
-    default:
-        Q_UNREACHABLE();
-    }
-}
-
-BackendOutput::RgbRange DrmConnector::broadcastRgbToRgbRange(BroadcastRgbOptions rgbRange)
-{
-    switch (rgbRange) {
-    case BroadcastRgbOptions::Automatic:
-        return BackendOutput::RgbRange::Automatic;
-    case BroadcastRgbOptions::Full:
-        return BackendOutput::RgbRange::Full;
-    case BroadcastRgbOptions::Limited:
-        return BackendOutput::RgbRange::Limited;
-    default:
-        Q_UNREACHABLE();
-    }
+    return OutputTransform::Kind(Facet::facet_panel_orientation(uint32_t(orientation)));
 }
 
 }

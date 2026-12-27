@@ -54,12 +54,14 @@ void DrmProperty::update(DrmPropertyList &propertyList)
         }
         m_enumToPropertyMap.clear();
         m_propertyToEnumMap.clear();
+        m_names = 0;
         // bitmasks need translation too, not just enums
         if (prop->flags & (DRM_MODE_PROP_ENUM | DRM_MODE_PROP_BITMASK)) {
             for (int i = 0; i < prop->count_enums; i++) {
                 struct drm_mode_property_enum *en = &prop->enums[i];
                 int j = m_enumNames.indexOf(QByteArray(en->name));
                 if (j >= 0) {
+                    m_names |= uint64_t(1) << j;
                     if (m_flags & DRM_MODE_PROP_BITMASK) {
                         m_enumToPropertyMap[1 << j] = 1 << en->value;
                         m_propertyToEnumMap[1 << en->value] = 1 << j;
@@ -93,7 +95,27 @@ void DrmProperty::update(DrmPropertyList &propertyList)
         m_immutableBlob.reset();
         m_enumToPropertyMap.clear();
         m_propertyToEnumMap.clear();
+        m_names = 0;
     }
+}
+
+Facet::Offer DrmProperty::offer() const
+{
+    return {.there = isValid(), .fixed = isImmutable(), .bits = isBitmask(), .names = m_names, .min = m_minValue, .max = m_maxValue};
+}
+
+uint64_t DrmProperty::valueFor(uint64_t ours) const
+{
+    if (!isBitmask()) {
+        return m_enumToPropertyMap[ours];
+    }
+    uint64_t set = 0;
+    for (uint64_t mask = 1; ours >= mask && mask != 0; mask <<= 1) {
+        if (ours & mask) {
+            set |= m_enumToPropertyMap[mask];
+        }
+    }
+    return set;
 }
 
 QList<uint64_t> DrmProperty::possibleEnumValues() const

@@ -26,6 +26,7 @@
 #include "drm_pipeline.h"
 #include "drm_plane.h"
 #include "drm_virtual_output.h"
+#include "facet/crtcs.h"
 #include "utils/envvar.h"
 
 #include <QFile>
@@ -180,6 +181,18 @@ clockid_t DrmGpu::presentationClock() const
     return m_presentationClock;
 }
 
+static std::vector<Facet::Plane> describePlanes(const std::vector<std::unique_ptr<DrmPlane>> &planes, const std::vector<std::unique_ptr<DrmCrtc>> &crtcs)
+{
+    return planes | std::views::transform([&crtcs](const auto &plane) {
+        return Facet::Plane{
+            .kind = uint32_t(plane->type.enumValue()),
+            .possible = plane->possibleCrtcs(),
+            .crtc = uint32_t(plane->crtcId.value()),
+            .taken = std::ranges::contains(crtcs, plane.get(), &DrmCrtc::primaryPlane),
+        };
+    }) | std::ranges::to<std::vector>();
+}
+
 void DrmGpu::initDrmResources()
 {
     // try atomic mode setting
@@ -236,22 +249,10 @@ void DrmGpu::initDrmResources()
         return;
     }
     for (int i = 0; i < resources->count_crtcs; ++i) {
-        auto freePrimaryPlanes = m_planes | std::views::filter([this, i](const auto &plane) {
-            return plane->isCrtcSupported(i)
-                && plane->type.enumValue() == DrmPlane::TypeIndex::Primary
-                && std::ranges::none_of(m_crtcs, [&plane](const auto &crtc) {
-                return crtc->primaryPlane() == plane.get();
-            });
-        });
-        // prefer an already connected plane
         const uint32_t crtcId = resources->crtcs[i];
-        auto it = std::ranges::find_if(freePrimaryPlanes, [crtcId](const auto &plane) {
-            return plane->crtcId.value() == crtcId;
-        });
-        if (it == freePrimaryPlanes.end()) {
-            it = freePrimaryPlanes.begin();
-        }
-        DrmPlane *primary = it == freePrimaryPlanes.end() ? nullptr : it->get();
+        const auto planes = describePlanes(m_planes, m_crtcs);
+        const ptrdiff_t number = Facet::facet_planes_primary(planes.data(), planes.size(), crtcId, i);
+        DrmPlane *primary = number < 0 ? nullptr : m_planes[number].get();
         if (m_atomicModeSetting && !primary) {
             qCWarning(KWIN_DRM) << "Could not find a suitable primary plane for crtc" << resources->crtcs[i];
             continue;
@@ -367,123 +368,95 @@ void DrmGpu::removeOutputs()
     }
 }
 
-std::expected<void, OutputError> DrmGpu::checkCrtcAssignment(QList<DrmConnector *> connectors, const QList<DrmCrtc *> &crtcs, std::chrono::steady_clock::time_point deadline)
-{
-    if (std::chrono::steady_clock::now() > deadline) {
-        return std::unexpected(OutputError{
-            .code = OutputErrorCode::Timeout,
-            .message = QStringLiteral("Checking CRTC assignments timed out"),
-        });
-    }
-    if (connectors.isEmpty()) {
-        const auto result = testPipelines();
-        return result;
-    }
-    auto connector = connectors.takeFirst();
-    auto pipelineIt = m_pipelineMap.find(connector);
-    if (pipelineIt == m_pipelineMap.end()) {
-        // this connector doesn't even have a connected output
-        return checkCrtcAssignment(connectors, crtcs, deadline);
-    }
-    auto pipeline = pipelineIt->second.get();
-    if (!pipeline->enabled() || !connector->isConnected()) {
-        // disabled pipelines don't need CRTCs
-        pipeline->setCrtc(nullptr);
-        return checkCrtcAssignment(connectors, crtcs, deadline);
-    }
-    if (crtcs.isEmpty()) {
-        return std::unexpected(OutputError{
-            .code = OutputErrorCode::NotEnoughCrtcs,
-            .message = QStringLiteral("More outputs are enabled than there are CRTCs"),
-        });
-    }
-    DrmCrtc *currentCrtc = nullptr;
-    std::expected<void, OutputError> ret;
-    if (m_atomicModeSetting) {
-        // try the crtc that this connector is already connected to first
-        const uint32_t id = connector->crtcId.value();
-        auto it = std::ranges::find_if(crtcs, [id](const DrmCrtc *crtc) {
-            return id == crtc->id();
-        });
-        if (it != crtcs.end()) {
-            currentCrtc = *it;
-            auto crtcsLeft = crtcs;
-            crtcsLeft.removeOne(currentCrtc);
-            pipeline->setCrtc(currentCrtc);
-            ret = checkCrtcAssignment(connectors, crtcsLeft, deadline);
-            if (ret
-                || ret.error().code == OutputErrorCode::NoPermission
-                || ret.error().code == OutputErrorCode::InvalidApiUsage
-                || ret.error().code == OutputErrorCode::Timeout) {
-                return ret;
-            }
-        }
-    }
-    for (DrmCrtc *crtc : std::as_const(crtcs)) {
-        if (connector->isCrtcSupported(crtc) && crtc != currentCrtc) {
-            auto crtcsLeft = crtcs;
-            crtcsLeft.removeOne(crtc);
-            pipeline->setCrtc(crtc);
-            ret = checkCrtcAssignment(connectors, crtcsLeft, deadline);
-            if (ret
-                || ret.error().code == OutputErrorCode::NoPermission
-                || ret.error().code == OutputErrorCode::InvalidApiUsage
-                || ret.error().code == OutputErrorCode::Timeout) {
-                return ret;
-            }
-        }
-    }
-    return ret;
-}
-
 static const std::chrono::milliseconds s_checkCrtcTimeout = environmentVariableIntValue("KWIN_DRM_PENDING_CONFIG_TIMEOUT").transform([](int value) {
     return std::chrono::milliseconds(value);
 }).value_or(3s);
 
 std::expected<void, OutputError> DrmGpu::testPendingConfiguration()
 {
-    QList<DrmConnector *> connectors;
-    QList<DrmCrtc *> crtcs;
     // only change resources that aren't currently leased away
-    for (const auto &conn : m_connectors) {
-        const bool isLeased = std::ranges::any_of(m_drmOutputs, [&conn](const auto output) {
-            return output->lease() && output->pipeline()->connector() == conn.get();
+    const auto isLeased = [this](const auto *object, auto DrmPipeline::*ofPipeline) {
+        return std::ranges::any_of(m_drmOutputs, [&](const DrmOutput *output) {
+            return output->lease() && (output->pipeline()->*ofPipeline)() == object;
         });
-        if (!isLeased) {
-            connectors.push_back(conn.get());
+    };
+    struct Attempt
+    {
+        DrmGpu *gpu;
+        std::vector<DrmPipeline *> pipelines; // one for each connector, or nullptr
+        std::vector<DrmCrtc *> crtcs;
+        std::expected<void, OutputError> result;
+
+        void apply(const int *chosen) const
+        {
+            for (size_t i = 0; i < pipelines.size(); ++i) {
+                if (chosen[i] >= -1) {
+                    pipelines[i]->setCrtc(chosen[i] < 0 ? nullptr : crtcs[chosen[i]]);
+                }
+            }
         }
+    } attempt{.gpu = this};
+    std::vector<Facet::Connector> connectors;
+    std::vector<Facet::Crtc> crtcs;
+    for (const auto &conn : m_connectors) {
+        if (isLeased(conn.get(), &DrmPipeline::connector)) {
+            continue;
+        }
+        const auto it = m_pipelineMap.find(conn.get());
+        DrmPipeline *pipeline = it == m_pipelineMap.end() ? nullptr : it->second.get();
+        connectors.push_back({
+            .crtc = uint32_t(conn->crtcId.value()),
+            .possible = conn->possibleCrtcs(),
+            .known = pipeline != nullptr,
+            .wants = pipeline && pipeline->enabled() && conn->isConnected(),
+        });
+        attempt.pipelines.push_back(pipeline);
     }
     for (const auto &crtc : m_crtcs) {
-        const bool isLeased = std::ranges::any_of(m_drmOutputs, [&crtc](const auto output) {
-            return output->lease() && output->pipeline()->crtc() == crtc.get();
-        });
-        if (!isLeased) {
-            crtcs.push_back(crtc.get());
+        if (!isLeased(crtc.get(), &DrmPipeline::crtc)) {
+            crtcs.push_back({.id = crtc->id(), .index = uint32_t(crtc->pipeIndex())});
+            attempt.crtcs.push_back(crtc.get());
         }
-    }
-    if (m_atomicModeSetting) {
-        // sort outputs by being already connected (to any CRTC) so that already working outputs get preferred
-        std::sort(connectors.begin(), connectors.end(), [](auto c1, auto c2) {
-            return c1->crtcId.value() > c2->crtcId.value();
-        });
-    }
-    m_forceLowBandwidthMode = false;
-    auto ret = checkCrtcAssignment(connectors, crtcs, std::chrono::steady_clock::now() + s_checkCrtcTimeout);
-    if (ret
-        || ret.error().code == OutputErrorCode::NoPermission
-        || ret.error().code == OutputErrorCode::InvalidApiUsage) {
-        return ret;
     }
     const bool hasPreferAccuracy = std::ranges::any_of(m_drmOutputs, [](const auto &output) {
         return output->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy;
     });
-    if (m_addFB2ModifiersSupported || hasPreferAccuracy) {
-        // We currently don't have any information about why the output config
-        // got rejected; one possibility is missing memory bandwidth.
-        m_forceLowBandwidthMode = true;
-        ret = checkCrtcAssignment(connectors, crtcs, std::chrono::steady_clock::now() + s_checkCrtcTimeout);
+    const Facet::CrtcRules rules{
+        .atomic = m_atomicModeSetting,
+        .canSave = m_addFB2ModifiersSupported || hasPreferAccuracy,
+        .patience = std::chrono::nanoseconds(s_checkCrtcTimeout).count(),
+    };
+    const Facet::CrtcDriver driver{
+        .context = &attempt,
+        .now = [] {
+            return int64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count());
+        },
+        .test = [](void *context, const int *chosen, bool saving) {
+            const auto attempt = static_cast<Attempt *>(context);
+            attempt->apply(chosen);
+            attempt->gpu->m_forceLowBandwidthMode = saving;
+            attempt->result = attempt->gpu->testPipelines();
+            return attempt->result ? Facet::crtcsWork : int(attempt->result.error().code);
+        },
+    };
+    std::vector<int> chosen(connectors.size());
+    const auto answer = Facet::facet_crtcs_assign(connectors.data(), connectors.size(), crtcs.data(), crtcs.size(), rules, driver, chosen.data());
+    attempt.apply(chosen.data());
+    m_forceLowBandwidthMode = answer.saving;
+    switch (OutputErrorCode(answer.result)) {
+    case OutputErrorCode::Timeout:
+        return std::unexpected(OutputError{
+            .code = OutputErrorCode::Timeout,
+            .message = QStringLiteral("Checking CRTC assignments timed out"),
+        });
+    case OutputErrorCode::NotEnoughCrtcs:
+        return std::unexpected(OutputError{
+            .code = OutputErrorCode::NotEnoughCrtcs,
+            .message = QStringLiteral("More outputs are enabled than there are CRTCs"),
+        });
+    default:
+        return attempt.result;
     }
-    return ret;
 }
 
 void DrmGpu::releaseUnusedBuffers()
@@ -909,46 +882,29 @@ void DrmGpu::createLayers()
 
 void DrmGpu::assignOutputLayers()
 {
-    if (m_atomicModeSetting) {
-        QList<DrmPlane *> freePlanes = m_planes | std::views::transform([](const auto &plane) {
-            return plane.get();
-        }) | std::ranges::to<QList>();
-        const size_t enabledPipelinesCount = std::ranges::count_if(m_pipelines, &DrmPipeline::enabled);
-        for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
-            if (!pipeline->enabled()) {
-                pipeline->setLayers({});
-                continue;
-            }
-            QList<DrmPipelineLayer *> layers = {m_planeLayerMap[pipeline->crtc()->primaryPlane()].get()};
-            for (DrmPlane *plane : freePlanes) {
-                if (plane->isCrtcSupported(pipeline->crtc()->pipeIndex())
-                    && plane->type.enumValue() == DrmPlane::TypeIndex::Cursor) {
-                    layers.push_back(m_planeLayerMap[plane].get());
-                    freePlanes.removeOne(plane);
-                    break;
-                }
-            }
-            if (enabledPipelinesCount == 1) {
-                // To avoid having to deal with GPU-wide bandwidth restrictions
-                // and switching planes between outputs, for now only use overlay
-                // planes with single-output setups
-                for (DrmPlane *plane : freePlanes) {
-                    if (plane->isCrtcSupported(pipeline->crtc()->pipeIndex())
-                        && plane->type.enumValue() == DrmPlane::TypeIndex::Overlay) {
-                        layers.push_back(m_planeLayerMap[plane].get());
-                    }
-                }
-            }
-            pipeline->setLayers(layers);
+    struct Layers
+    {
+        DrmGpu *gpu;
+        std::vector<QList<DrmPipelineLayer *>> ofPipelines;
+    } layers{.gpu = this};
+    std::vector<int> screens;
+    for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
+        DrmCrtc *crtc = pipeline->enabled() ? pipeline->crtc() : nullptr;
+        screens.push_back(crtc ? crtc->pipeIndex() : pipeline->enabled() ? -1 : -2);
+        auto &list = layers.ofPipelines.emplace_back();
+        if (crtc && m_atomicModeSetting) {
+            list = {m_planeLayerMap[crtc->primaryPlane()].get()};
+        } else if (crtc) {
+            list = {m_legacyLayerMap[crtc].get(), m_legacyCursorLayerMap[crtc].get()};
         }
-    } else {
-        for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
-            if (!pipeline->enabled()) {
-                pipeline->setLayers({});
-                continue;
-            }
-            pipeline->setLayers({m_legacyLayerMap[pipeline->crtc()].get(), m_legacyCursorLayerMap[pipeline->crtc()].get()});
-        }
+    }
+    const auto planes = describePlanes(m_planes, m_crtcs);
+    Facet::facet_planes_share(planes.data(), planes.size(), screens.data(), screens.size(), &layers, [](void *context, size_t screen, size_t plane) {
+        const auto layers = static_cast<Layers *>(context);
+        layers->ofPipelines[screen].push_back(layers->gpu->m_planeLayerMap[layers->gpu->m_planes[plane].get()].get());
+    });
+    for (const auto &[pipeline, list] : std::views::zip(std::as_const(m_pipelines), std::as_const(layers.ofPipelines))) {
+        pipeline->setLayers(list);
     }
 }
 

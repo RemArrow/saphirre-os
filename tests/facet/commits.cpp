@@ -1,0 +1,257 @@
+// When commits are sent to the kernel and in which order, with KWin's original code and with ours. All of DrmCommitThread is
+// cut out of both, with the real DrmAtomicCommit. The clock is made up, and so is a driver that refuses whatever it likes,
+// takes too long, or forgets to say that a picture is on the screen. Both sides get the same commits at the same times, and
+// everything that the kernel would see is written down in order, with the time. See tests/facet/compare.sh.
+//
+// Ours does this on purpose:
+// - How long a picture stays on the screen is that of 60 Hz until there is a mode, and for one without a refresh rate. The
+//   original reads memory that nobody has written yet, or divides by 0.
+// - Which buffers are ready is looked up before commits get sorted, and not again after each question to the driver. A
+//   buffer that gets ready meanwhile counts the next time. The clock stands still for these questions, so nobody sees it here.
+// - A commit in front that no other joins stays the same. The original copies it and lets the main thread forget the old one.
+#define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
+#include <QtCore>
+#include <condition_variable>
+#include <deque>
+#include <expected>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <ranges>
+#include <set>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "compare.h"
+#include "effect/globals.h"
+#include "facet/queue.h"
+
+#undef qCDebug
+#define qCDebug(category, ...) QNoDebug()
+#undef qCWarning
+#define qCWarning(category, ...) QNoDebug()
+#undef qCCritical
+#define qCCritical(category, ...) QNoDebug()
+
+using namespace KWin;
+using namespace std::chrono_literals;
+using TimePoint = std::chrono::steady_clock::time_point;
+
+static TimePoint now;
+static struct
+{
+    TimePoint now() const { return ::now; }
+} theClock;
+static bool mainThread = true;
+static long droppedByThread = 0; // pictures, which only the main thread may forget
+static std::optional<int> environmentVariableIntValue(const char *) { return std::nullopt; }
+
+static int64_t number(TimePoint time) { return std::chrono::nanoseconds(time.time_since_epoch()).count(); }
+
+struct Entry
+{
+    const char *what;
+    std::vector<int64_t> numbers;
+    bool operator==(const Entry &other) const { return !strcmp(what, other.what) && numbers == other.numbers; }
+};
+static std::vector<Entry> *journal = nullptr;
+static void note(const char *what, const std::vector<int64_t> &numbers)
+{
+    if (journal) {
+        journal->push_back({what, numbers});
+    }
+}
+
+struct Driver
+{
+    uint32_t seed = 0, moody = 0; // how many of 100 questions it refuses
+    int asked = 0;
+    uint32_t next()
+    {
+        uint64_t x = (uint64_t(++asked) + 77) * 0x9e3779b97f4a7c15 ^ seed * 0xbf58476d1ce4e5b9;
+        x = (x ^ x >> 31) * 0x94d049bb133111eb;
+        return x >> 33;
+    }
+    bool refuses() { return next() % 100 < moody; }
+};
+static Driver driver;
+
+struct Commit
+{
+    int number;
+    uint32_t planes;
+    int64_t ready; // both from when it comes
+    std::optional<int64_t> target, delay;
+    std::optional<bool> vrr;
+    bool tearing, empty;
+};
+struct Event
+{
+    TimePoint at;
+    Commit commit;
+    uint32_t refresh = 0; // another mode instead of a commit
+    int64_t vblank = 0;
+};
+struct Plan
+{
+    std::vector<Event> events; // the last one comes first
+    uint32_t seed = 0, moody = 0, refresh = 60000;
+    int64_t vblank = 500'000, interval = 16'666'666;
+    bool unknownMode = false;
+};
+
+namespace Before
+{
+#define ORIGINAL
+#include "commits-world.h"
+#undef ORIGINAL
+}
+namespace After
+{
+#include "commits-world.h"
+}
+
+static bool rarely(int often = 10) { return roll(often) == 0; }
+
+static Plan invent()
+{
+    static constexpr uint32_t rates[]{60000, 59940, 30000, 90000, 120000, 144000, 165000, 240000, 500000, 24000}, moods[]{0, 0, 5, 20, 60};
+    Plan plan;
+    plan.seed = dice();
+    plan.moody = moods[roll(5)];
+    plan.refresh = rates[roll(10)];
+    plan.interval = 1'000'000'000'000 / plan.refresh;
+    plan.vblank = roll(3) ? roll(700'000) : roll(4'000'000);
+    const bool vrr = roll(2), tearing = rarely(4);
+    const int hurry = 1 + roll(4); // how many commits for each picture
+    TimePoint at = TimePoint(1000s);
+    for (int i = 0, count = 1 + roll(roll(4) ? 12 : 60); i < count; ++i) {
+        at += std::chrono::nanoseconds(rarely(20) ? roll(200'000'000) : rarely(3) ? 0 : dice() % (2 * plan.interval / hurry));
+        Event event{.at = at};
+        if (rarely(40)) {
+            event.refresh = rates[roll(10)];
+            event.vblank = roll(1'000'000);
+        }
+        const bool pointer = rarely(2);
+        event.commit = {
+            .number = i + 1,
+            .planes = pointer ? 2u : roll(3) ? 1u : uint32_t(1 + roll(63)),
+            .ready = pointer || roll(3) ? 0 : int64_t(roll(rarely(8) ? 60'000'000 : 9'000'000)),
+            .target = pointer || rarely(4) ? std::nullopt : std::optional(int64_t(roll(3) * plan.interval + roll(2'000'000))),
+            .delay = vrr && (pointer ? roll(5) != 0 : rarely(12)) ? std::optional(int64_t(roll(30'000'000))) : std::nullopt,
+            .vrr = pointer && roll(4) ? std::nullopt : std::optional(vrr && !rarely(12)),
+            .tearing = tearing && !pointer && !rarely(5),
+            .empty = rarely(15),
+        };
+        plan.events.push_back(event);
+    }
+    std::ranges::reverse(plan.events);
+    return plan;
+}
+
+template<typename World> static std::vector<Entry> live(const Plan &plan)
+{
+    std::vector<Entry> list;
+    journal = &list;
+    World world(plan);
+    world.run();
+    world.state();
+    journal = nullptr;
+    return list;
+}
+
+static void show(const std::vector<Entry> &there, const std::vector<Entry> &here)
+{
+    for (size_t i = 0; i < std::max(there.size(), here.size()); ++i) {
+        if (i < there.size() && i < here.size() && there[i] == here[i]) {
+            continue;
+        }
+        for (const auto &[side, list] : {std::pair("original", &there), std::pair("ours", &here)}) {
+            if (i < list->size()) {
+                printf("    %s, %zu of %zu: %s", side, i, list->size(), (*list)[i].what);
+                for (const int64_t number : (*list)[i].numbers) {
+                    printf(" %lld", (long long)number);
+                }
+                printf("\n");
+            }
+        }
+        return;
+    }
+}
+
+static void check(const char *what, bool right)
+{
+    if (!right) {
+        ++differences;
+        printf("wrong: %s\n", what);
+    }
+}
+static void checkOurs()
+{
+    for (const bool unknown : {true, false}) {
+        const Plan plan{.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}, .refresh = 0, .unknownMode = unknown};
+        const auto list = live<After::World>(plan);
+        check("a commit is sent without a refresh rate", std::ranges::any_of(list, [](const Entry &entry) { return !strcmp(entry.what, "commit"); }));
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const int rounds = argc > 1 ? atoi(argv[1]) : 100000;
+    std::map<std::string, long> happened;
+    long added = 0, merged = 0, overtaken = 0;
+    long dropped[2]{};
+    for (int round = 0; round < rounds; ++round) {
+        const Plan plan = invent();
+        droppedByThread = 0;
+        const auto there = live<Before::World>(plan);
+        dropped[0] += std::exchange(droppedByThread, 0);
+        const auto here = live<After::World>(plan);
+        dropped[1] += droppedByThread;
+        added += plan.events.size();
+        for (const Entry &entry : there) {
+            ++happened[entry.what];
+            if (!strcmp(entry.what, "commit")) {
+                std::set<int64_t> numbers;
+                for (size_t i = 7; i < entry.numbers.size() - 1; i += 3) {
+                    numbers.insert(entry.numbers[i]);
+                }
+                merged += numbers.size() > 1;
+            }
+            overtaken += !strcmp(entry.what, "test");
+        }
+        if (there != here && ++differences <= 5) {
+            printf("differ in round %d, with %zu events:\n", round, plan.events.size());
+            show(there, here);
+        }
+    }
+    printf("%ld commits came, %ld were sent, %ld of them made of several, %ld tests of an order\n", added, happened["commit"], merged, overtaken);
+    printf("%ld page flips, %ld other modes, pictures forgotten by the wrong thread: %ld and %ld\n", happened["page flip"], happened["margin"], dropped[0], dropped[1]);
+    printf("%d plans, %d differ\n\n", rounds, differences);
+    check("only the main thread forgets pictures", dropped[1] == 0);
+    checkOurs();
+
+    printTimesHeader();
+    const Commit picture{.number = 1, .planes = 1, .ready = 5'000'000}, pointer{.number = 2, .planes = 2};
+    const auto alone = [&](auto &&world) {
+        return nanoseconds([&] {
+            world.thread->addCommit(world.commit(pointer));
+            world.thread->optimizeCommits(now);
+            world.thread->m_commits.clear();
+        });
+    };
+    const auto overtaking = [&](auto &&world) {
+        return nanoseconds([&] {
+            world.thread->addCommit(world.commit(picture));
+            world.thread->addCommit(world.commit(pointer));
+            world.thread->optimizeCommits(now);
+            world.thread->m_commits.clear();
+            world.thread->m_commitsToDelete.clear();
+        });
+    };
+    const Plan plan;
+    printTimes("one commit", alone(Before::World(plan)), alone(After::World(plan)));
+    printTimes("the pointer overtakes", overtaking(Before::World(plan)), overtaking(After::World(plan)));
+    return differences != 0;
+}

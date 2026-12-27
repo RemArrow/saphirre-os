@@ -105,9 +105,7 @@ public:
     static std::expected<void, OutputError> commitPipelines(const QList<DrmPipeline *> &pipelines, DrmGpu *gpu, CommitMode mode, const QList<DrmObject *> &unusedObjects = {});
 
 private:
-    bool isBufferForDirectScanout() const;
-    uint32_t calculateUnderscan();
-    std::shared_ptr<DrmBlob> createHdrMetadata(TransferFunction::Type transferFunction) const;
+    std::shared_ptr<DrmBlob> createHdrMetadata() const;
 
     // legacy only
     std::expected<void, OutputError> presentLegacy(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame);

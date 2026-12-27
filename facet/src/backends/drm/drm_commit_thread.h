@@ -8,6 +8,8 @@
 */
 #pragma once
 
+#include "facet/queue.h"
+
 #include <QObject>
 #include <QThread>
 #include <condition_variable>
@@ -47,7 +49,6 @@ public:
 
 private:
     void clearDroppedCommits();
-    TimePoint estimateNextVblank(TimePoint now) const;
     void optimizeCommits(TimePoint pageflipTarget);
     void submit();
     void handlePing();
@@ -59,16 +60,9 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_commitPending;
     std::condition_variable m_pong;
-    TimePoint m_lastPageflip;
-    TimePoint m_targetPageflipTime;
+    Facet::Pace m_pace;
     TimePoint m_lastCommitTime;
-    std::chrono::nanoseconds m_minVblankInterval;
     std::vector<std::unique_ptr<DrmAtomicCommit>> m_commitsToDelete;
-    bool m_vrr = false;
-    bool m_tearing = false;
-    std::chrono::nanoseconds m_safetyMargin{0};
-    std::chrono::nanoseconds m_baseSafetyMargin{0};
-    std::chrono::nanoseconds m_additionalSafetyMargin = std::chrono::milliseconds(1);
     bool m_ping = false;
     bool m_pageflipTimeoutDetected = false;
 };

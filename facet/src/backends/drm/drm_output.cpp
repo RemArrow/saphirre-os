@@ -23,6 +23,7 @@
 #include "core/session.h"
 #include "drm_layer.h"
 #include "drm_logging.h"
+#include "facet/output.h"
 #include "utils/envvar.h"
 #include "utils/kernel.h"
 // Qt
@@ -135,32 +136,6 @@ std::expected<void, OutputError> DrmOutput::presentAsync(OutputLayer *layer, std
     return m_pipeline->presentAsync(layer, allowedVrrDelay);
 }
 
-DrmPlane::Transformations outputToPlaneTransform(OutputTransform transform)
-{
-    using PlaneTrans = DrmPlane::Transformation;
-
-    switch (transform.kind()) {
-    case OutputTransform::Normal:
-        return PlaneTrans::Rotate0;
-    case OutputTransform::FlipX:
-        return PlaneTrans::ReflectX | PlaneTrans::Rotate0;
-    case OutputTransform::Rotate90:
-        return PlaneTrans::Rotate90;
-    case OutputTransform::FlipX90:
-        return PlaneTrans::ReflectX | PlaneTrans::Rotate90;
-    case OutputTransform::Rotate180:
-        return PlaneTrans::Rotate180;
-    case OutputTransform::FlipX180:
-        return PlaneTrans::ReflectX | PlaneTrans::Rotate180;
-    case OutputTransform::Rotate270:
-        return PlaneTrans::Rotate270;
-    case OutputTransform::FlipX270:
-        return PlaneTrans::ReflectX | PlaneTrans::Rotate270;
-    default:
-        Q_UNREACHABLE();
-    }
-}
-
 void DrmOutput::updateConnectorProperties()
 {
     updateInformation();
@@ -205,64 +180,35 @@ static const bool s_allowColorspaceNVidia = qEnvironmentVariableIntValue("KWIN_D
 
 BackendOutput::Capabilities DrmOutput::computeCapabilities() const
 {
-    Capabilities capabilities = Capability::Dpms | Capability::IccProfile | Capability::CustomModes | Capability::HdrIccProfile | Capability::Disable;
-    if (m_connector->overscan.isValid() || m_connector->underscan.isValid()) {
-        capabilities |= Capability::Overscan;
-    }
-    if (m_connector->vrrCapable.isValid() && m_connector->vrrCapable.value()) {
-        capabilities |= Capability::Vrr;
-    }
-    if (m_gpu->asyncPageflipSupported()) {
-        capabilities |= Capability::Tearing;
-    }
-    if (m_connector->broadcastRGB.isValid()) {
-        capabilities |= Capability::RgbRange;
-    }
-    if (m_connector->colorspace.isValid() && (m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB) || m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_YCC)) && m_connector->edid()->supportsBT2020()) {
-        bool allowColorspace = true;
-        if (m_gpu->drmDevice()->isI915()) {
-            allowColorspace &= s_allowColorspaceIntel || linuxKernelVersion() >= Version(6, 11);
-        } else if (m_gpu->drmDevice()->isNvidia()) {
-            allowColorspace &= s_allowColorspaceNVidia || m_gpu->nvidiaDriverVersion() >= Version(565, 57, 1);
-        }
-        if (allowColorspace) {
-            capabilities |= Capability::WideColorGamut;
-        }
-    }
-    if (m_connector->hdrMetadata.isValid() && m_connector->edid()->supportsPQ() && (capabilities & Capability::WideColorGamut)) {
-        capabilities |= Capability::HighDynamicRange;
-    }
-    if (m_connector->isInternal() && m_autoRotateAvailable) {
-        capabilities |= Capability::AutoRotation;
-    }
-    if (m_state.highDynamicRange || m_state.brightnessDevice || m_state.allowSdrSoftwareBrightness) {
-        capabilities |= Capability::BrightnessControl;
-        // changing brightness too often with DDC/CI can cause problems on
-        // some displays, so automatic brightness is blocked for them
-        const bool ddcci = !m_state.highDynamicRange && m_state.brightnessDevice && m_state.brightnessDevice->usesDdcCi();
-        if (m_autoBrightnessAvailable && !ddcci) {
-            capabilities |= Capability::AutomaticBrightness;
-        }
-    }
-    if (m_connector->edid()->isValid() && m_connector->edid()->nativeColorimetry().has_value()) {
-        capabilities |= Capability::BuiltInColorProfile;
-    }
-    if (m_state.detectedDdcCi) {
-        capabilities |= Capability::DdcCi;
-    }
-    if (m_connector->maxBpc.isValid()) {
-        capabilities |= Capability::MaxBitsPerColor;
-    }
-    if (m_state.brightnessDevice && isInternal() && !(capabilities & Capability::HighDynamicRange)) {
-        capabilities |= Capability::Edr;
-    }
-    if (m_gpu->sharpnessSupported()) {
-        capabilities |= Capability::SharpnessControl;
-    }
-    if (m_connector->abmLevel.isValid()) {
-        capabilities |= Capability::AbmLevel;
-    }
-    return capabilities;
+    using Colorspace = DrmConnector::Colorspace;
+    const DrmConnector &screen = *m_connector;
+    const Edid *edid = screen.edid();
+    const BrightnessDevice *backlight = m_state.brightnessDevice;
+    const bool intel = m_gpu->drmDevice()->isI915();
+    const bool nvidia = !intel && m_gpu->drmDevice()->isNvidia();
+    return Capabilities::fromInt(Facet::facet_output_capabilities(Facet::Facts{
+        .overscan = screen.overscan.isValid() || screen.underscan.isValid(),
+        .vrr = screen.vrrCapable.isValid() && screen.vrrCapable.value(),
+        .tearing = m_gpu->asyncPageflipSupported(),
+        .rgbRange = screen.broadcastRGB.isValid(),
+        .wideColor = screen.colorspace.isValid() && (screen.colorspace.hasEnum(Colorspace::BT2020_RGB) || screen.colorspace.hasEnum(Colorspace::BT2020_YCC)) && edid->supportsBT2020(),
+        .insists = intel ? s_allowColorspaceIntel : s_allowColorspaceNVidia,
+        .hdr = screen.hdrMetadata.isValid() && edid->supportsPQ(),
+        .internal = screen.isInternal(),
+        .canTurn = m_autoRotateAvailable,
+        .canAdapt = m_autoBrightnessAvailable,
+        .hdrOn = m_state.highDynamicRange,
+        .backlight = backlight != nullptr,
+        .ddc = backlight && backlight->usesDdcCi(),
+        .ddcFound = m_state.detectedDdcCi,
+        .softwareBrightness = m_state.allowSdrSoftwareBrightness,
+        .ownColors = edid->isValid() && edid->nativeColorimetry().has_value(),
+        .maxBits = screen.maxBpc.isValid(),
+        .sharpness = m_gpu->sharpnessSupported(),
+        .backlightSaving = screen.abmLevel.isValid(),
+        .maker = intel ? Facet::Facts::Intel : nvidia ? Facet::Facts::Nvidia : Facet::Facts::Other,
+        .version = intel ? linuxKernelVersion() : nvidia ? m_gpu->nvidiaDriverVersion().value_or(Version()) : Version(),
+    }));
 }
 
 void DrmOutput::updateInformation()
@@ -303,25 +249,15 @@ std::expected<void, OutputError> DrmOutput::testPresentation(const std::shared_p
         // so testing again isn't super useful
         return {};
     }
-    m_pipeline->setPresentationMode(frame->presentationMode());
-    if (nonPrimaryEnabled) {
-        // the cursor plane needs to be disabled before we enable tearing; see DrmOutput::presentAsync
-        if (frame->presentationMode() == PresentationMode::AdaptiveAsync) {
-            m_pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
-        } else if (frame->presentationMode() == PresentationMode::Async) {
-            m_pipeline->setPresentationMode(PresentationMode::VSync);
+    PresentationMode attempts[3]{};
+    const size_t count = Facet::facet_output_attempts(frame->presentationMode(), nonPrimaryEnabled, attempts);
+    std::expected<void, OutputError> ret;
+    for (const PresentationMode mode : std::span(attempts, count)) {
+        m_pipeline->setPresentationMode(mode);
+        ret = m_pipeline->testPresent(frame);
+        if (ret) {
+            break;
         }
-    }
-    auto ret = m_pipeline->testPresent(frame);
-    if (!ret && frame->presentationMode() == PresentationMode::AdaptiveAsync) {
-        // tearing can fail in various circumstances, but vrr shouldn't
-        m_pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
-        ret = m_pipeline->testPresent(frame);
-    }
-    if (!ret && frame->presentationMode() != PresentationMode::VSync) {
-        // retry with the most basic presentation mode
-        m_pipeline->setPresentationMode(PresentationMode::VSync);
-        ret = m_pipeline->testPresent(frame);
     }
     return ret;
 }
@@ -425,120 +361,55 @@ static std::shared_ptr<ColorDescription> applyNightLight(const std::shared_ptr<C
 
 double DrmOutput::calculateMaxArtificialHdrHeadroom(const State &next) const
 {
-    if (!next.brightnessDevice || !isInternal() || next.edrPolicy == EdrPolicy::Never || !(capabilities() & Capability::Edr)) {
-        return 1.0;
-    }
     const bool effectiveHdr = next.highDynamicRange && (capabilities() & Capability::HighDynamicRange);
-    if (effectiveHdr) {
+    if (!next.brightnessDevice || !isInternal() || next.edrPolicy == EdrPolicy::Never || !(capabilities() & Capability::Edr) || effectiveHdr) {
         return 1.0;
     }
-    // just a rough estimate from the Framework 13 laptop.
-    // The less accurate this is, the more the screen will flicker during backlight changes
-    constexpr double relativeLuminanceAtZeroBrightness = 0.04;
-    // to restrict HDR videos from using all the battery and burning your eyes
-    // TODO make it a setting, and/or dependent on the power management state?
-    constexpr double maxHdrHeadroom = 3.0;
-    const double maxPossibleHeadroom = (1 + relativeLuminanceAtZeroBrightness)
-        / (relativeLuminanceAtZeroBrightness + next.currentBrightness.value_or(next.brightnessSetting));
-    return std::min(maxPossibleHeadroom, maxHdrHeadroom);
+    return Facet::facet_output_headroom(next.currentBrightness.value_or(next.brightnessSetting));
 }
 
 std::shared_ptr<ColorDescription> DrmOutput::createColorDescription(const State &next) const
 {
-    const bool effectiveHdr = next.highDynamicRange && (capabilities() & Capability::HighDynamicRange);
-    const bool effectiveWcg = next.wideColorGamut && (capabilities() & Capability::WideColorGamut);
-    double brightnessFactor = 1.0;
-    if ((!next.brightnessDevice && next.allowSdrSoftwareBrightness) || effectiveHdr) {
-        brightnessFactor = next.currentBrightness.value_or(next.brightnessSetting);
+    const bool hdr = next.highDynamicRange && (capabilities() & Capability::HighDynamicRange);
+    const auto &iccProfile = hdr ? next.hdrIccProfile : next.iccProfile;
+    const Edid *edid = m_connector->edid();
+    const Facet::Look look = Facet::facet_output_look(Facet::Wanted{
+        .hdr = hdr,
+        .wideColor = next.wideColorGamut && (capabilities() & Capability::WideColorGamut),
+        .backlight = next.brightnessDevice != nullptr,
+        .ddc = next.brightnessDevice && next.brightnessDevice->usesDdcCi(),
+        .softwareBrightness = next.allowSdrSoftwareBrightness,
+        .profile = iccProfile != nullptr,
+        .source = Facet::ColorSource(hdr ? next.hdrColorProfileSource : next.colorProfileSource),
+        .brightness = next.currentBrightness.value_or(next.brightnessSetting),
+        .dimming = next.currentDimming,
+        .headroom = next.artificialHdrHeadroom,
+        .possibleHeadroom = next.maxPossibleArtificialHdrHeadroom,
+        .reference = double(next.referenceLuminance),
+        .min = next.minBrightnessOverride,
+        .average = next.maxAverageBrightnessOverride,
+        .max = next.maxPeakBrightnessOverride,
+        .profileBlack = iccProfile ? iccProfile->relativeBlackPoint() : std::nullopt,
+        .profileAverage = iccProfile ? iccProfile->maxFALL() : std::nullopt,
+        .profileMax = iccProfile ? iccProfile->maxCLL() : std::nullopt,
+        .screenAverage = edid->desiredMaxFrameAverageLuminance(),
+        .screenMax = edid->desiredMaxLuminance(),
+    });
+    Colorimetry native = Colorimetry::BT709;
+    if (look.source == Facet::ColorSource::Profile) {
+        native = iccProfile->colorimetry();
+    } else if (look.source == Facet::ColorSource::Screen && m_information.edid.isValid()) {
+        native = m_information.edid.nativeColorimetry().value_or(native);
     }
-    if (!next.brightnessDevice || next.brightnessDevice->usesDdcCi() || effectiveHdr) {
-        brightnessFactor *= next.currentDimming;
-    }
-
-    double minLuminance = 0.01;
-    double maxAverageLuminance = 200;
-    double maxLuminance = 200;
-    double maxReferenceLuminance = maxLuminance;
-
-    TransferFunction transferFunction{TransferFunction::Type::gamma22, minLuminance, maxLuminance};
-    Colorimetry containerColorimetry = Colorimetry::BT709;
-    Colorimetry nativeColorimetry = Colorimetry::BT709;
-
-    auto profileSource = effectiveHdr ? next.hdrColorProfileSource : next.colorProfileSource;
-    const auto &iccProfile = effectiveHdr ? next.hdrIccProfile : next.iccProfile;
-    if (!iccProfile && profileSource == ColorProfileSource::ICC) {
-        // can't do anything
-        profileSource = ColorProfileSource::sRGB;
-    }
-    if (effectiveHdr && profileSource == ColorProfileSource::sRGB) {
-        // we don't support HDR without a color profile
-        profileSource = ColorProfileSource::EDID;
-    }
-    if (effectiveWcg && !effectiveHdr && profileSource == ColorProfileSource::ICC) {
-        // there's no dedicated ICC profile for this case
-        profileSource = ColorProfileSource::EDID;
-    }
-    switch (profileSource) {
-    case ColorProfileSource::sRGB:
-        // all the default values are for this case
-        transferFunction = TransferFunction(TransferFunction::Type::gamma22, minLuminance * next.artificialHdrHeadroom, maxLuminance * next.artificialHdrHeadroom);
-        break;
-    case ColorProfileSource::ICC:
-        nativeColorimetry = iccProfile->colorimetry();
-        if (effectiveHdr) {
-            if (effectiveWcg) {
-                containerColorimetry = Colorimetry::BT2020;
-            }
-            maxAverageLuminance = iccProfile->maxFALL().value_or(maxAverageLuminance);
-            maxLuminance = iccProfile->maxCLL().value_or(maxAverageLuminance);
-            minLuminance = iccProfile->relativeBlackPoint().value_or(0) * maxAverageLuminance;
-            maxReferenceLuminance = maxAverageLuminance;
-            transferFunction = TransferFunction(TransferFunction::gamma22, minLuminance, maxLuminance);
-        } else {
-            containerColorimetry = nativeColorimetry;
-            maxAverageLuminance = iccProfile->maxFALL().value_or(maxAverageLuminance);
-            maxLuminance = maxAverageLuminance;
-            maxReferenceLuminance = maxAverageLuminance;
-            minLuminance = iccProfile->relativeBlackPoint().value_or(0) * maxAverageLuminance;
-            transferFunction = TransferFunction(TransferFunction::gamma22, minLuminance * next.artificialHdrHeadroom, maxLuminance * next.artificialHdrHeadroom);
-        }
-        break;
-    case ColorProfileSource::EDID:
-        if (m_information.edid.isValid() && m_information.edid.nativeColorimetry()) {
-            nativeColorimetry = *m_information.edid.nativeColorimetry();
-        }
-        if (effectiveWcg) {
-            containerColorimetry = Colorimetry::BT2020;
-        } else {
-            containerColorimetry = nativeColorimetry;
-        }
-        if (effectiveHdr) {
-            transferFunction = TransferFunction(TransferFunction::PerceptualQuantizer);
-            // HDR screens are weird, sending them the min. luminance from the EDID does
-            // *not* make all of them present the darkest luminance the display can show.
-            // To work around that, (unless overridden by the user), assume the min. luminance of the transfer function instead
-            minLuminance = next.minBrightnessOverride.value_or(transferFunction.minLuminance);
-            maxAverageLuminance = next.maxAverageBrightnessOverride.value_or(m_connector->edid()->desiredMaxFrameAverageLuminance().value_or(next.referenceLuminance));
-            maxLuminance = next.maxPeakBrightnessOverride.value_or(m_connector->edid()->desiredMaxLuminance().value_or(800));
-            maxReferenceLuminance = next.referenceLuminance;
-        } else {
-            // TODO get luminance values from EDID?
-            transferFunction = TransferFunction(TransferFunction::gamma22, minLuminance * next.artificialHdrHeadroom, maxLuminance * next.artificialHdrHeadroom);
-        }
-        break;
-    }
-
-    Colorimetry sdrColorimetry = Colorimetry::BT709.interpolateGamutTo(nativeColorimetry, next.sdrGamutWideness);
-    const double effectiveReferenceLuminance = 5 + (maxReferenceLuminance - 5) * brightnessFactor;
     return std::make_shared<ColorDescription>(ColorDescription{
-        containerColorimetry,
-        transferFunction,
-        effectiveReferenceLuminance,
-        minLuminance,
-        maxAverageLuminance * next.maxPossibleArtificialHdrHeadroom,
-        maxLuminance * next.maxPossibleArtificialHdrHeadroom,
-        nativeColorimetry,
-        sdrColorimetry,
+        look.container == Facet::Look::Bt2020 ? Colorimetry::BT2020 : look.container == Facet::Look::Native ? native : Colorimetry::BT709,
+        look.curve,
+        look.reference,
+        look.min,
+        look.average,
+        look.max,
+        native,
+        Colorimetry::BT709.interpolateGamutTo(native, next.sdrGamutWideness),
     });
 }
 
@@ -721,9 +592,7 @@ void DrmOutput::updateBrightness(double newBrightness, double newArtificialHdrHe
         if (!m_state.brightnessDevice->usesDdcCi()) {
             brightnessFactor *= newDimming;
         }
-        constexpr double minLuminance = 0.04;
-        const double effectiveBrightness = (minLuminance + brightnessFactor) * newArtificialHdrHeadroom - minLuminance;
-        m_state.brightnessDevice->setBrightness(effectiveBrightness);
+        m_state.brightnessDevice->setBrightness(Facet::facet_output_backlight(brightnessFactor, newArtificialHdrHeadroom));
     }
     State next = m_state;
     next.currentBrightness = newBrightness;

@@ -149,12 +149,12 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
             return DrmCommit::errnoToError();
         }
         if (m_connector->broadcastRGB.isValid()) {
-            m_connector->broadcastRGB.setEnumLegacy(DrmConnector::rgbRangeToBroadcastRgb(m_pending.rgbRange));
+            m_connector->broadcastRGB.setEnumLegacy(DrmConnector::BroadcastRgbOptions(m_pending.rgbRange));
         }
         if (m_connector->overscan.isValid()) {
             m_connector->overscan.setPropertyLegacy(m_pending.overscan);
         } else if (m_connector->underscan.isValid()) {
-            const uint32_t hborder = calculateUnderscan();
+            const uint32_t hborder = Facet::facet_modeset_underscan(m_pending.mode->size().width(), m_pending.mode->size().height(), m_pending.overscan);
             m_connector->underscan.setEnumLegacy(m_pending.overscan != 0 ? DrmConnector::UnderscanOptions::On : DrmConnector::UnderscanOptions::Off);
             m_connector->underscanVBorder.setPropertyLegacy(m_pending.overscan);
             m_connector->underscanHBorder.setPropertyLegacy(hborder);
@@ -163,7 +163,7 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
             m_connector->scalingMode.setEnumLegacy(DrmConnector::ScalingMode::None);
         }
         if (m_connector->hdrMetadata.isValid()) {
-            const auto blob = createHdrMetadata(m_pending.hdr ? TransferFunction::PerceptualQuantizer : TransferFunction::gamma22);
+            const auto blob = createHdrMetadata();
             m_connector->hdrMetadata.setPropertyLegacy(blob ? blob->blobId() : 0);
         } else if (m_pending.hdr) {
             return std::unexpected(OutputError{

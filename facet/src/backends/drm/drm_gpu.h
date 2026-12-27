@@ -140,7 +140,6 @@ private:
     void setRenderDevice(RenderDevice *device);
     void updateRenderDevice();
 
-    std::expected<void, OutputError> checkCrtcAssignment(QList<DrmConnector *> connectors, const QList<DrmCrtc *> &crtcs, std::chrono::steady_clock::time_point deadline);
     std::expected<void, OutputError> testPipelines();
     QList<DrmObject *> unusedModesetObjects() const;
     void assignOutputLayers();

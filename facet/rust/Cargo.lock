@@ -7,6 +7,7 @@ name = "facet"
 version = "0.1.0"
 dependencies = [
  "facet-bridge",
+ "facet-card",
  "facet-color",
  "facet-cursor",
  "facet-devices",
@@ -30,6 +31,11 @@ dependencies = [
 [[package]]
 name = "facet-bridge"
 version = "0.1.0"
+name = "facet-card"
+version = "0.1.0"
+dependencies = [
+ "facet-color",
+]
 
 [[package]]
 name = "facet-color"

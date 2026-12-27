@@ -1,0 +1,13 @@
+[package]
+name = "facet-card"
+description = "What the compositor decides about graphics cards and their screens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+facet-color = { path = "../color" }
+
+[lints]
+workspace = true

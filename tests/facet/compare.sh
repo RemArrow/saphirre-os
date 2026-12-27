@@ -43,6 +43,75 @@ itemgeometry() {
 case $name in
   locker) . "$ROOT/tests/facet/locker.sh" ;;
   method) . "$ROOT/tests/facet/method.sh" ;;
+  crtcs)
+    new=core/rect.cpp
+    git -C "$ROOT" show "$original:facet/src/backends/drm/drm_gpu.cpp" > "$out/original/drm_gpu.cpp"
+    # What is wrong with it is at the top of crtcs.cpp.
+    sed -i 's/^    std::expected<void, OutputError> ret;$/    std::expected<void, OutputError> ret = std::unexpected(OutputError{.code = OutputErrorCode::NotEnoughCrtcs, .message = QStringLiteral("More outputs are enabled than there are CRTCs")});/
+      s/std::sort(connectors/std::stable_sort(connectors/; /^void DrmGpu::assignOutputLayers/,/^}/s/if (!pipeline->enabled())/if (!pipeline->enabled() || !pipeline->crtc())/' "$out/original/drm_gpu.cpp"
+    sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/crtcs-types.inc"
+    functions='/^static std::vector<Facet::Plane> describePlanes(/,/^}/p; /^DrmLease::/,/^}/p; /^[^ ]* DrmLease::/,/^}/p; /^FileDescriptor &DrmLease::/,/^}/p
+      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
+    clock='s/std::chrono::steady_clock::now()/theClock.now()/'
+    sed -n "$functions" "$out/original/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-old.inc"
+    sed -n "$functions" "$ours/backends/drm/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-new.inc" ;;
+  modeset)
+    new="core/rect.cpp core/colorspace.cpp core/colorpipeline.cpp"
+    git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
+    sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/modeset-types.inc"
+    for side in old new; do
+      from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
+      { sed -n '/^class DrmProperty$/,$p' "$from/drm_property.h" | sed '$d'
+        sed -n '/^DrmProperty::DrmProperty(/,$p' "$from/drm_property.cpp" | sed '$d'; } > "$out/modeset-property-$side.inc"
+      sed -n '/^    enum class UnderscanOptions/,/^private:/p' "$from/drm_connector.h" | sed '$d' > "$out/modeset-connector-$side.inc"
+      sed -n '/^    enum class TypeIndex/,/^private:/p' "$from/drm_plane.h" | sed '$d' > "$out/modeset-plane-$side.inc"
+      sed -n '/^    DrmProperty modeId;/,/^private:/p' "$from/drm_crtc.h" | sed '$d' > "$out/modeset-crtc-$side.inc"
+      # The variable for scaling gets read again for every wish.
+      { sed -n '/^class DrmPipeline$/,/^};/p' "$from/drm_pipeline.h" | sed 's/^private:/public:/'
+        sed -n '/^DrmConnector::DrmConnector(/,/^}/p; /^void DrmConnector::disable(/,/^}/p; /^DrmConnector::BroadcastRgbOptions /,/^}/p' "$from/drm_connector.cpp"
+        sed -n '/^DrmPlane::DrmPlane(/,/^}/p; /^[^ ]* DrmPlane::\(disable\|set\|supportsTransformation\|outputTransformToPlaneTransform\)(/,/^}/p' "$from/drm_plane.cpp"
+        sed -n '/^void DrmCrtc::disable(/,/^}/p' "$from/drm_crtc.cpp"
+        sed -n '/^DrmPipeline::DrmPipeline(/,$p' "$from/drm_pipeline.cpp" | sed '$d
+          s/^static const int s_forceScalingMode = \(.*\);$/static auto readScaling = [] { return int(\1); };\nstatic auto s_forceScalingMode = readScaling();/
+          s/^static const auto s_forceScalingMode = /static auto readScaling = /; s/^}();$/};\nstatic auto s_forceScalingMode = readScaling();/'
+        sed -n '/^static DrmPipelineLayer .findLayer(/,$p' "$from/drm_pipeline_legacy.cpp" | sed '$d'; } > "$out/modeset-$side.inc"
+    done ;;
+  commits)
+    git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
+    commit="$ours/backends/drm/drm_commit"
+    clock='s/std::chrono::steady_clock::now()/theClock.now()/'
+    { sed -n '/^class DrmCommit$/,/^};/p; /^class DrmAtomicCommit : /,/^};/p' "$commit.h" | sed 's/^\(private\|protected\):/public:/'
+      sed -n '/^[^ ].* &\?DrmAtomicCommit::\(areBuffersReadable\|setDeadline\|isVrr\|modifiedPlanes\|merge\|setAllowedVrrDelay\|allowedVrrDelay\|targetPageflipTime\|isReadyFor\|isTearing\)(/,/^}/p' "$commit.cpp"; } > "$out/commits-commit.inc"
+    for side in old new; do
+      from="$ours/backends/drm/drm_commit_thread"; [[ $side == new ]] || from="$out/original/drm/drm_commit_thread"
+      { sed -n '/^class DrmCommitThread : /,/^};/p' "$from.h" | sed 's/^private:/public:/; /Q_OBJECT/d'
+        sed '1,/^{$/d' "$from.cpp" | tac | sed '0,/^}$/{//d}' | tac; } |
+        sed "$clock; s/std::condition_variable/Condition/; s/std::this_thread::sleep_until/sleepUntil/; s/QThread/Thread/g; s/QMetaObject::invokeMethod/later/" > "$out/commits-$side.inc"
+    done ;;
+  modes)
+    new=core/rect.cpp
+    git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
+    sed '1,/^{$/d; /^LogicalOutput::LogicalOutput(/,$d; /^QDebug operator/,/^}$/d' "$ours/core/output.cpp" > "$out/modes-output.inc"
+    for side in old new; do
+      from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
+      { sed -n '/^class DrmProperty$/,$p' "$from/drm_property.h" | sed '$d'
+        sed -n '/^DrmProperty::DrmProperty(/,$p' "$from/drm_property.cpp" | sed '$d'; } > "$out/modes-property-$side.inc"
+      { sed -n '/^class DrmConnector;$/,$p' "$from/drm_connector.h" | sed '$d; s/KWIN_EXPORT //; s/^private:/public:/; /^    friend QDebug/d; /^QDebug /d'
+        sed '1,/^{$/d; /^QDebug &operator/,/^}$/d' "$from/drm_connector.cpp" | tac | sed '0,/^}$/{//d}' | tac; } > "$out/modes-$side.inc"
+    done ;;
+  monitor)
+    new="core/rect.cpp core/region.cpp core/colorspace.cpp core/colorpipeline.cpp utils/version.cpp"
+    git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
+    sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/monitor-layers.inc"
+    sed -n '/^    enum class DpmsMode {/,/^    explicit BackendOutput(/p; /^    struct \(BpcRange\|Information\|State\)$/,/^    };/p' "$ours/core/backendoutput.h" | sed '/^    explicit /d' > "$out/monitor-types.inc"
+    sed -n '/^class KWIN_EXPORT OutputChangeSet$/,/^};/p' "$ours/core/outputconfiguration.h" | sed 's/KWIN_EXPORT //' > "$out/monitor-changes.inc"
+    for side in old new; do
+      from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
+      # Without a function that nobody calls, and with switches from the environment that can change
+      { sed -n '/^class KWIN_EXPORT DrmOutput /,/^};/p' "$from/drm_output.h" | sed 's/KWIN_EXPORT //; s/^private:/public:/; /Q_OBJECT/d'
+        sed -n '/^static const auto s_disableTripleBuffering/,$p' "$from/drm_output.cpp" | sed '/^#include/d; /^DrmPlane::Transformations outputToPlaneTransform(/,/^}/d
+          s/^static const bool s_allow/static bool s_allow/' | tac | sed '0,/^}$/{//d}' | tac; } > "$out/monitor-$side.inc"
+    done ;;
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
   color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
   pipeline) old="core/colorspace.cpp core/colorpipeline.cpp" new="core/colorspace.cpp core/colorpipeline.cpp" ;;

@@ -13,6 +13,7 @@
 #include "utils/envvar.h"
 #include "utils/realtime.h"
 
+#include <algorithm>
 #include <ranges>
 #include <span>
 #include <thread>
@@ -22,9 +23,19 @@ using namespace std::chrono_literals;
 namespace KWin
 {
 
+static int64_t nanoseconds(TimePoint time)
+{
+    return std::chrono::nanoseconds(time.time_since_epoch()).count();
+}
+
+static TimePoint timePoint(int64_t time)
+{
+    return TimePoint(std::chrono::nanoseconds(time));
+}
+
 DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
     : m_gpu(gpu)
-    , m_targetPageflipTime(std::chrono::steady_clock::now())
+    , m_pace{.target = nanoseconds(std::chrono::steady_clock::now())}
 {
     if (!gpu->atomicModeSetting()) {
         return;
@@ -78,7 +89,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                 continue;
             }
             const auto now = std::chrono::steady_clock::now();
-            const auto wakeupTime = m_targetPageflipTime - m_safetyMargin;
+            const auto wakeupTime = timePoint(m_pace.target - m_pace.margin);
             if (wakeupTime > now) {
                 lock.unlock();
                 std::this_thread::sleep_until(wakeupTime);
@@ -88,17 +99,13 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     continue;
                 }
             }
-            optimizeCommits(m_targetPageflipTime);
-            if (!m_commits.front()->isReadyFor(m_targetPageflipTime)) {
+            optimizeCommits(timePoint(m_pace.target));
+            if (!m_commits.front()->isReadyFor(timePoint(m_pace.target))) {
                 // no commit is ready yet, reschedule
-                if (m_vrr || m_tearing) {
-                    m_targetPageflipTime += 50us;
-                } else {
-                    m_targetPageflipTime += m_minVblankInterval;
-                }
+                Facet::facet_pace_postpone(m_pace);
                 continue;
             }
-            if (m_commits.front()->allowedVrrDelay() && m_vrr) {
+            if (m_commits.front()->allowedVrrDelay() && m_pace.vrr) {
                 // wait for a higher priority commit to be in, or the timeout to be hit
                 const bool allDelay = std::ranges::all_of(m_commits, [](const auto &commit) {
                     return commit->allowedVrrDelay().has_value();
@@ -109,7 +116,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     return *commit->allowedVrrDelay();
                 });
                 const std::chrono::nanoseconds lowestDelay = *std::ranges::min_element(delays);
-                const auto delayedTarget = m_lastPageflip + lowestDelay;
+                const auto delayedTarget = timePoint(m_pace.lastFlip) + lowestDelay;
                 if (allDelay) {
                     // all commits should be delayed, just wait for the timeout
                     if (m_commitPending.wait_until(lock, delayedTarget) == std::cv_status::no_timeout) {
@@ -156,8 +163,7 @@ void DrmCommitThread::submit()
     const auto vrr = commit->isVrr();
     const auto success = commit->commit();
     if (success) {
-        m_vrr = vrr.value_or(m_vrr);
-        m_tearing = commit->isTearing();
+        const bool tearing = commit->isTearing();
         m_committed = std::move(m_commits.front());
         m_commits.erase(m_commits.begin());
 
@@ -165,22 +171,7 @@ void DrmCommitThread::submit()
         // after we return from the commit ioctl, but we don't have any better
         // way to know when it's done
         m_lastCommitTime = std::chrono::steady_clock::now();
-        // this is when we wanted to have completed the commit
-        const auto targetTimestamp = m_targetPageflipTime - m_baseSafetyMargin;
-        // this is how much safety we need to add or remove to achieve that next time
-        const auto safetyDifference = targetTimestamp - m_lastCommitTime;
-        if (safetyDifference < std::chrono::nanoseconds::zero()) {
-            // the commit was done later than desired, immediately add the
-            // required difference to make sure that it doesn't happen again
-            m_additionalSafetyMargin -= safetyDifference;
-        } else {
-            // we were done earlier than desired. This isn't problematic, but
-            // we want to keep latency at a minimum, so slowly reduce the safety margin
-            m_additionalSafetyMargin -= safetyDifference / 10;
-        }
-        const auto maximumReasonableMargin = std::min<std::chrono::nanoseconds>(3ms, m_minVblankInterval / 2);
-        m_additionalSafetyMargin = std::clamp(m_additionalSafetyMargin, 0ns, maximumReasonableMargin);
-        m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
+        Facet::facet_pace_sent(m_pace, nanoseconds(m_lastCommitTime), vrr ? *vrr : -1, tearing);
     } else {
         if (m_commits.size() > 1) {
             // the failure may have been because of the reordering of commits
@@ -206,113 +197,89 @@ void DrmCommitThread::submit()
     }
 }
 
+static std::vector<Facet::Waiting> describe(std::span<const std::unique_ptr<DrmAtomicCommit>> commits, TimePoint pageflipTarget)
+{
+    std::vector<DrmPlane *> planes; // a driver has 32 at most
+    std::vector<Facet::Waiting> waiting;
+    for (const auto &commit : commits) {
+        uint64_t modified = 0;
+        for (DrmPlane *plane : commit->modifiedPlanes()) {
+            const auto it = std::ranges::find(planes, plane);
+            modified |= uint64_t(1) << std::distance(planes.begin(), it);
+            if (it == planes.end()) {
+                planes.push_back(plane);
+            }
+        }
+        const bool ready = commit->isReadyFor(pageflipTarget);
+        waiting.push_back({ready || commit->areBuffersReadable(), ready, modified});
+    }
+    return waiting;
+}
+
 void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
 {
     if (m_commits.size() <= 1) {
         return;
     }
-    // merge commits in the front that are already ready (regardless of which planes they modify)
-    if (m_commits.front()->areBuffersReadable()) {
-        const auto firstNotReady = std::find_if(m_commits.begin() + 1, m_commits.end(), [pageflipTarget](const auto &commit) {
-            return !commit->isReadyFor(pageflipTarget);
-        });
-        if (firstNotReady != m_commits.begin() + 1) {
-            auto merged = mergeCommits(std::span(m_commits.begin(), firstNotReady));
-            std::move(m_commits.begin(), firstNotReady, std::back_inserter(m_commitsToDelete));
-            m_commits.erase(m_commits.begin() + 1, firstNotReady);
-            m_commits.front() = std::move(merged);
+    // Merging replaces a commit by a new one. The old one may have the last reference to an OutputFrame,
+    // which should only be dropped in the main thread
+    const auto mergeInto = [this](std::unique_ptr<DrmAtomicCommit> &commit, std::unique_ptr<DrmAtomicCommit> &onTop, bool first) {
+        if (first) {
+            m_commitsToDelete.push_back(std::exchange(commit, std::make_unique<DrmAtomicCommit>(*commit)));
+        }
+        commit->merge(onTop.get());
+        m_commitsToDelete.push_back(std::move(onTop));
+    };
+    const auto joining = describe(m_commits, pageflipTarget);
+    const auto joined = std::make_unique<bool[]>(joining.size());
+    Facet::facet_queue_join(joining.data(), joining.size(), joined.get());
+    std::vector<std::unique_ptr<DrmAtomicCommit>> commits;
+    for (size_t i = 0; i < m_commits.size(); i++) {
+        if (joined[i]) {
+            mergeInto(commits.back(), m_commits[i], !joined[i - 1]);
+        } else {
+            commits.push_back(std::move(m_commits[i]));
         }
     }
-    // merge commits that are ready and modify the same drm planes
-    for (auto it = m_commits.begin(); it != m_commits.end();) {
-        const auto startIt = it;
-        auto &startCommit = *startIt;
-        const auto firstNotSamePlaneNotReady = std::find_if(startIt + 1, m_commits.end(), [&startCommit, pageflipTarget](const auto &commit) {
-            return startCommit->modifiedPlanes() != commit->modifiedPlanes() || !commit->isReadyFor(pageflipTarget);
-        });
-        if (firstNotSamePlaneNotReady == startIt + 1) {
-            it++;
-            continue;
-        }
-        auto merged = mergeCommits(std::span(startIt, firstNotSamePlaneNotReady));
-        std::move(startIt, firstNotSamePlaneNotReady, std::back_inserter(m_commitsToDelete));
-        startCommit = std::move(merged);
-        it = m_commits.erase(startIt + 1, firstNotSamePlaneNotReady);
-    }
+    m_commits = std::exchange(commits, {});
     if (m_commits.size() == 1) {
         // already done
         return;
     }
-    std::unique_ptr<DrmAtomicCommit> front;
-    if (m_commits.front()->isReadyFor(pageflipTarget)) {
-        // can't just move the commit, or merging might drop the last reference
-        // to an OutputFrame, which should only happen in the main thread
-        front = std::make_unique<DrmAtomicCommit>(*m_commits.front());
-        m_commitsToDelete.push_back(std::move(m_commits.front()));
-        m_commits.erase(m_commits.begin());
-    }
+
     // try to move commits that are ready to the front
-    for (auto it = m_commits.begin() + 1; it != m_commits.end();) {
-        auto &commit = *it;
-        if (!commit->isReadyFor(pageflipTarget)) {
-            it++;
-            continue;
-        }
-        // commits that target the same plane(s) need to stay in the same order
-        const auto &planes = commit->modifiedPlanes();
-        const bool skipping = std::any_of(m_commits.begin(), it, [&planes](const auto &other) {
-            return std::ranges::any_of(planes, [&other](DrmPlane *plane) {
-                return other->modifiedPlanes().contains(plane);
-            });
-        });
-        if (skipping) {
-            it++;
-            continue;
-        }
-        // find out if the modified commit order will actually work
-        std::unique_ptr<DrmAtomicCommit> duplicate;
-        if (front) {
-            duplicate = std::make_unique<DrmAtomicCommit>(*front);
-            duplicate->merge(commit.get());
-            if (!duplicate->test()) {
-                m_commitsToDelete.push_back(std::move(duplicate));
-                it++;
-                continue;
+    struct Trial
+    {
+        DrmCommitThread *thread;
+        std::unique_ptr<DrmAtomicCommit> commit;
+    } trial{this, nullptr};
+    const auto test = [](void *context, const size_t *numbers, size_t count, bool more) {
+        auto &[thread, trial] = *static_cast<Trial *>(context);
+        if (!more) {
+            if (trial) {
+                thread->m_commitsToDelete.push_back(std::move(trial));
             }
+            trial = std::make_unique<DrmAtomicCommit>(*thread->m_commits[numbers[0]]);
+        }
+        for (size_t i = more ? count - 1 : 1; i < count; i++) {
+            trial->merge(thread->m_commits[numbers[i]].get());
+        }
+        return trial->test().has_value();
+    };
+    const auto waiting = describe(m_commits, pageflipTarget);
+    std::vector<size_t> order(waiting.size());
+    const size_t front = Facet::facet_queue_reorder(waiting.data(), waiting.size(), order.data(), &trial, test);
+    if (trial.commit) {
+        m_commitsToDelete.push_back(std::move(trial.commit));
+    }
+    for (size_t i = 0; i < order.size(); i++) {
+        if (i > 0 && i < front) {
+            mergeInto(commits.front(), m_commits[order[i]], i == 1);
         } else {
-            if (!commit->test()) {
-                it++;
-                continue;
-            }
-            duplicate = std::make_unique<DrmAtomicCommit>(*commit);
-        }
-        bool success = true;
-        for (const auto &otherCommit : m_commits) {
-            if (otherCommit != commit) {
-                duplicate->merge(otherCommit.get());
-                if (!duplicate->test()) {
-                    success = false;
-                    break;
-                }
-            }
-        }
-        m_commitsToDelete.push_back(std::move(duplicate));
-        if (success) {
-            if (front) {
-                front->merge(commit.get());
-                m_commitsToDelete.push_back(std::move(commit));
-            } else {
-                front = std::make_unique<DrmAtomicCommit>(*commit);
-                m_commitsToDelete.push_back(std::move(commit));
-            }
-            it = m_commits.erase(it);
-        } else {
-            it++;
+            commits.push_back(std::move(m_commits[order[i]]));
         }
     }
-    if (front) {
-        m_commits.insert(m_commits.begin(), std::move(front));
-    }
+    m_commits = std::move(commits);
 }
 
 DrmCommitThread::~DrmCommitThread()
@@ -337,17 +304,8 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
 {
     std::unique_lock lock(m_mutex);
     m_commits.push_back(std::move(commit));
-    const auto now = std::chrono::steady_clock::now();
-    TimePoint newTarget;
-    if (m_tearing) {
-        newTarget = now;
-    } else if (m_vrr && now >= m_lastPageflip + m_minVblankInterval) {
-        newTarget = now;
-    } else {
-        newTarget = estimateNextVblank(now);
-    }
-    m_targetPageflipTime = std::max(m_targetPageflipTime, newTarget);
-    m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
+    const int64_t deadline = Facet::facet_pace_added(m_pace, nanoseconds(std::chrono::steady_clock::now()));
+    m_commits.back()->setDeadline(timePoint(deadline));
     m_commitPending.notify_all();
 }
 
@@ -369,12 +327,8 @@ static const std::chrono::microseconds s_safetyMarginMinimum{environmentVariable
 std::chrono::nanoseconds DrmCommitThread::setModeInfo(uint32_t maximum, std::chrono::nanoseconds vblankTime)
 {
     std::unique_lock lock(m_mutex);
-    m_minVblankInterval = std::chrono::nanoseconds(1'000'000'000'000ull / maximum);
-    // the kernel rejects commits that happen during vblank
-    // the 1.5ms on top of that was chosen experimentally, for the time it takes to commit + scheduling inaccuracies
-    m_baseSafetyMargin = vblankTime + s_safetyMarginMinimum;
-    m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
-    return m_safetyMargin;
+    Facet::facet_pace_set_mode(m_pace, maximum, vblankTime.count(), std::chrono::nanoseconds(s_safetyMarginMinimum).count());
+    return std::chrono::nanoseconds(m_pace.margin);
 }
 
 std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds timestamp)
@@ -384,26 +338,18 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
         qCCritical(KWIN_DRM, "Pageflip arrived after all, %lums after the commit", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_lastCommitTime).count());
         m_pageflipTimeoutDetected = false;
     }
-    m_lastPageflip = TimePoint(timestamp);
     m_committed.reset();
+    Facet::facet_pace_flipped(m_pace, timestamp.count(), !m_commits.empty(), nanoseconds(std::chrono::steady_clock::now()));
     if (!m_commits.empty()) {
-        m_targetPageflipTime = estimateNextVblank(std::chrono::steady_clock::now());
         m_commitPending.notify_all();
     }
-    return m_safetyMargin;
+    return std::chrono::nanoseconds(m_pace.margin);
 }
 
 bool DrmCommitThread::pageflipsPending()
 {
     std::unique_lock lock(m_mutex);
     return !m_commits.empty() || m_committed;
-}
-
-TimePoint DrmCommitThread::estimateNextVblank(TimePoint now) const
-{
-    // the pageflip timestamp may be in the future
-    const uint64_t pageflipsSince = now >= m_lastPageflip ? (now - m_lastPageflip) / m_minVblankInterval : 0;
-    return m_lastPageflip + m_minVblankInterval * (pageflipsSince + 1);
 }
 
 void DrmCommitThread::handlePing()

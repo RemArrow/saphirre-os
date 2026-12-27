@@ -40,7 +40,10 @@ public:
     bool updateProperties() override;
     void disable(DrmAtomicCommit *commit) override;
 
-    bool isCrtcSupported(int pipeIndex) const;
+    /**
+     * @returns one bit for the pipe index of each crtc that can show the plane
+     */
+    uint32_t possibleCrtcs() const;
     FormatModifierMap lowBandwidthFormats() const;
     FormatModifierMap formats() const;
     FormatModifierMap tearingFormats() const;
@@ -70,7 +73,6 @@ public:
     };
     Q_ENUM(Transformation)
     Q_DECLARE_FLAGS(Transformations, Transformation)
-    static Transformations outputTransformToPlaneTransform(OutputTransform transform);
     enum class PixelBlendMode : uint64_t {
         None,
         PreMultiplied,
