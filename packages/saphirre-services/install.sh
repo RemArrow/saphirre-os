@@ -68,6 +68,8 @@ install -Dm755 "$programs/saphirre-search" "$dest/usr/lib/saphirre/search"
 mkdir -p "$dest/usr/lib/systemd/user/kde-baloo.service.d"
 printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search\nNice=19\nCPUSchedulingPolicy=batch\nIOSchedulingClass=idle\nRestart=on-failure\n' > "$dest/usr/lib/systemd/user/kde-baloo.service.d/saphirre.conf"
 printf '[D-BUS Service]\nName=org.kde.baloo\nExec=/usr/lib/saphirre/search\nSystemdService=kde-baloo.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.baloo.service"
+# It is also the commands around the search. It looks at the name that it's started with.
+for name in baloosearch6 balooctl6 balooshow6; do ln -sf /usr/lib/saphirre/search "$dest/usr/local/bin/$name"; done
 # In place of baloorunner. Somebody waits for this one.
 mkdir -p "$dest/usr/lib/systemd/user/plasma-baloorunner.service.d"
 printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search launcher\nSlice=session.slice\n' > "$dest/usr/lib/systemd/user/plasma-baloorunner.service.d/saphirre.conf"

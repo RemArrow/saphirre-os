@@ -28,6 +28,10 @@ mod letters;
 mod store;
 #[path = "../src/thai.rs"]
 mod thai;
+#[path = "compare/tools.rs"]
+mod tools;
+#[path = "compare/control.rs"]
+mod control;
 #[path = "../src/words.rs"]
 mod words;
 

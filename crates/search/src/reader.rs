@@ -13,6 +13,7 @@ use rustix::io::Errno;
 use std::fs;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
@@ -81,8 +82,13 @@ fn event(what: u8, path: String) -> Result<Event> {
 }
 
 impl Reader {
-    pub fn start(is_fast: bool) -> Result<Self> {
-        let mut child = Command::new(PROGRAM).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context(PROGRAM)?;
+    /// It reads the settings itself, those of the user or others in `settings`.
+    pub fn start(is_fast: bool, settings: Option<&Path>) -> Result<Self> {
+        let mut command = Command::new(PROGRAM);
+        if let Some(folder) = settings {
+            command.env("XDG_CONFIG_HOME", folder);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context(PROGRAM)?;
         let orders = child.stdin.take();
         let news = Async::new(child.stdout.take().context("no output")?)?;
         let mut reader = Self { child, orders, news, bytes: Vec::new(), is_fast };

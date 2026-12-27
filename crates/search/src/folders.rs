@@ -11,9 +11,9 @@ use saphirre_kde::mounts::{self, Mount};
 use std::collections::HashSet;
 use std::fs;
 
-const FILE: &str = "baloofilerc";
-const GENERAL: &str = "General";
-const BASIC: &str = "Basic Settings";
+pub const FILE: &str = "baloofilerc";
+pub const GENERAL: &str = "General";
+pub const BASIC: &str = "Basic Settings";
 /// An index of another version has another format.
 const FORMAT: i32 = 2;
 
@@ -88,21 +88,23 @@ impl Filters {
     }
 }
 
+/// The user's folder. Without other settings, that is what belongs into the index.
+pub fn home() -> String { std::env::home_dir().unwrap_or_default().to_string_lossy().into_owned() }
+
 impl Settings {
     pub fn load() -> Self { Self::from(&Config::open(FILE)) }
 
-    fn from(config: &Config) -> Self {
+    pub fn from(config: &Config) -> Self {
         let standard = || FILTERS.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
         let mut filters = config.get(GENERAL, "exclude filters", standard());
         // Whoever has changed the list gets what is new in ours.
         if config.get(GENERAL, "exclude filters version", 0) < VERSION {
             filters.extend(standard());
         }
-        let home = std::env::home_dir().unwrap_or_default().to_string_lossy().into_owned();
         Self {
             is_on: config.get(BASIC, "Indexing-Enabled", true),
             is_current: config.get(GENERAL, "dbVersion", 0) == FORMAT,
-            folders: config.get(GENERAL, "folders", vec![home]),
+            folders: config.get(GENERAL, "folders", vec![home()]),
             without: config.get(GENERAL, "exclude folders", Vec::new()),
             filters: Filters::new(&filters),
             hidden: config.get(GENERAL, "index hidden folders", false),
@@ -125,7 +127,7 @@ impl Settings {
 }
 
 /// `/a//b/../c` as `/a/c/`
-fn clean(path: &str) -> String {
+pub fn clean(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -174,7 +176,9 @@ impl Folders {
         settings.folders.iter().filter(|p| !p.is_empty()).for_each(|p| add(p, true));
         settings.without.iter().filter(|p| !p.is_empty()).for_each(|p| add(p, false));
         mounts.iter().filter(|m| is_away(m, &can_go)).filter_map(|m| m.place.to_str()).for_each(|p| add(p, false));
-        all.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        // By the length that Qt sees. `balooctl6` shows them in this order.
+        let size = |path: &str| path.encode_utf16().count();
+        all.sort_by(|a, b| size(&b.0).cmp(&size(&a.0)).then_with(|| a.0.encode_utf16().cmp(b.0.encode_utf16())));
         // What isn't in one of the folders is left out anyway.
         let known = all.clone();
         let mut at = 0;

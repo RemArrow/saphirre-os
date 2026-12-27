@@ -4,9 +4,9 @@
 
 //! Disks as UDisks knows them, with the names that KDE's Solid gives them.
 use crate::bus::{self, Changes, Objects, Properties, bytes, list, number, path, text, yes};
-use crate::config::Config;
 use crate::mounts;
-use crate::text::{QtTexts, separators};
+use crate::sizes::Sizes;
+use crate::text::QtTexts;
 use anyhow::Result;
 use std::collections::BTreeMap;
 use zbus::Connection;
@@ -67,34 +67,14 @@ fn main_place(device: &str, mounts: &str) -> Option<String> {
 /// What disks are called, and how sizes are written
 pub struct Names {
     words: QtTexts,
-    /// 0 for KiB, 1 for KB and 2 for kB.
-    dialect: usize,
-    /// Before the digit after the comma, and between thousands.
-    point: String,
-    group: String,
+    sizes: Sizes,
 }
 
 impl Names {
     #[expect(clippy::new_without_default, reason = "it reads files")]
-    pub fn new() -> Self {
-        let (point, group) = separators();
-        Self { words: QtTexts::load("solid6_qt"), dialect: Config::open("kdeglobals").get("Locale", "BinaryUnitDialect", 0i32).try_into().unwrap_or(0), point, group }
-    }
+    pub fn new() -> Self { Self { words: QtTexts::load("solid6_qt"), sizes: Sizes::new("solid6_qt") } }
 
-    pub fn size(&self, size: u64) -> String {
-        const UNITS: [[&str; 7]; 3] = [["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"], ["B", "KB", "MB", "GB", "TB", "PB", "EB"], ["B", "kB", "MB", "GB", "TB", "PB", "EB"]];
-        let (step, units) = (if self.dialect == 2 { 1000. } else { 1024. }, UNITS[if self.dialect > 2 { 0 } else { self.dialect }]);
-        let (mut size, mut unit) = (size as f64, 0);
-        while size >= step && unit < units.len() - 1 {
-            size /= step;
-            unit += 1;
-        }
-        let mut number = format!("{size:.1}").replace('.', &self.point);
-        if size >= 999.95 {
-            number.insert_str(1, &self.group);
-        }
-        self.words.get("", &format!("%1 {}", units[unit])).replace("%1", &number)
-    }
+    pub fn size(&self, size: u64) -> String { self.sizes.text(size, 1) }
 
     fn fill(&self, comment: &str, text: &str, size: u64, name: &str) -> String {
         self.words.get(comment, text).replace("%1", &if size > 0 { self.size(size) } else { name.into() }).replace("%2", name)

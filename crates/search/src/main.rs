@@ -22,6 +22,7 @@ mod queue;
 mod reader;
 mod store;
 mod thai;
+mod tools;
 mod watch;
 mod words;
 
@@ -58,7 +59,11 @@ const GONE: &str = "the bus is gone";
 
 const POWER: service::Place = ["org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement", "org.freedesktop.PowerManagement"];
 
-fn data() -> Result<PathBuf> { Ok(saphirre_kde::mime::data_folders().into_iter().next().context("no folder for data")?.join("baloo")) }
+/// Where the index is. KDE's programs, also the one that reads files for us, look at the variable.
+fn data() -> Result<PathBuf> {
+    let set = std::env::var_os("BALOO_DB_PATH").filter(|p| !p.is_empty());
+    set.map_or_else(|| Ok(saphirre_kde::mime::data_folders().into_iter().next().context("no folder for data")?.join("baloo")), |p| Ok(p.into()))
+}
 
 /// Somebody who reads files, and with which files to go on after a failure
 #[derive(Default)]
@@ -85,7 +90,7 @@ impl Reading {
         let is_fast = desk.look().is_alone;
         let reader = match &mut self.reader {
             Some(reader) => reader,
-            none => none.insert(Reader::start(is_fast)?),
+            none => none.insert(Reader::start(is_fast, None)?),
         };
         reader.set_fast(is_fast);
         desk.look().guess.left = left;
@@ -329,6 +334,9 @@ async fn run(bus: &Connection, settings: Settings) -> Result<()> {
 }
 
 fn main() -> Result<ExitCode> {
+    if let Some(code) = std::env::args_os().next().and_then(|name| tools::run(&name)) {
+        return Ok(code);
+    }
     if std::env::args().nth(1).is_some_and(|a| a == "launcher") {
         service::run(launcher::run())?;
         return Ok(ExitCode::SUCCESS);

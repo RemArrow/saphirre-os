@@ -11,7 +11,7 @@ use rustix::fs::{Access, AtFlags, Dir, FileType, Mode, OFlags, Stat, access, fst
 use rustix::io::Errno;
 use saphirre_kde::mime::Types;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 pub const FOLDER: &str = "inode/directory";
 const EMPTY: &str = "application/x-zerosize";
@@ -131,14 +131,15 @@ pub enum Step<'a> {
 
 /// What stays the same during one job
 pub struct Disk {
-    types: Types,
+    /// They are in a large file, and not everybody needs them.
+    types: LazyLock<Types>,
     me: u32,
     /// The number of each file system. Two of them never have the same at the same time.
     systems: Mutex<HashMap<u64, u32>>,
 }
 
 impl Disk {
-    pub fn new() -> Self { Self { types: Types::load(), me: rustix::process::getuid().as_raw(), systems: Mutex::default() } }
+    pub fn new() -> Self { Self { types: LazyLock::new(Types::load), me: rustix::process::getuid().as_raw(), systems: Mutex::default() } }
 
     fn id(&self, path: &[u8], stat: &Stat) -> Id {
         let system = *self.systems.lock().unwrap().entry(stat.st_dev).or_insert_with(|| match statvfs(path).map(|s| s.f_fsid) {

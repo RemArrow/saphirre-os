@@ -181,6 +181,9 @@ pub struct QtTexts(Vec<Vec<u8>>);
 impl QtTexts {
     pub fn load(domain: &str) -> Self { Self(files(&format!("{domain}.qm"))) }
 
+    /// Those of Qt itself, which has a folder of its own for them
+    pub fn of_qt() -> Self { Self(languages().iter().filter_map(|l| fs::read(format!("/usr/share/qt6/translations/qtbase_{l}.qm")).ok()).collect()) }
+
     /// `comment` is what the program says to translators. It belongs to the key, but most files leave it out.
     pub fn get(&self, comment: &str, text: &str) -> String {
         self.0.iter().find_map(|f| find_qt(f, comment, text).or_else(|| find_qt(f, "", text))).unwrap_or_else(|| text.into())

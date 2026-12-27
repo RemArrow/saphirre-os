@@ -229,8 +229,11 @@ One program needs 1.6 MB instead of 16 MB for two, and a tenth of the time for w
 | `desk.rs`, `bus.rs`, `main.rs` | what comes next, and what others can ask |
 | `query.rs`, `properties.rs`, `find.rs` | what somebody has typed, such as `type:Audio AND rating>=8`, and the files that fit |
 | `launcher.rs` | gives them to the start menu, in place of KDE's `baloorunner` |
+| `tools.rs`, `tools/` | the commands `baloosearch6`, `balooctl6` and `balooshow6` |
 
 The start menu's part is a program of its own, `search launcher`. The index is written with the lowest priority, and nobody wants to wait for that while typing. It only reads the index, needs 6 MB instead of 13, answers in half a millisecond, and ends when nobody has searched for a minute. `same_finds` asks both the same 3000 random questions about a library of songs, pictures and texts; the answers are the same, with their order, icons and folders.
+
+The commands are the same program under other names: links in `/usr/local/bin` lead to it, and it looks at the name that it's started with. So there is one that knows the index and what people can type, and no further one on the disk. They print what KDE's print to the last byte, in every language that KDE speaks, because scripts read that. Mistakes in the words stay as well, such as the end of a line that `balooctl6 purge` forgets. A call takes 6 to 13 ms instead of 19 to 83, and 6 to 7.5 MB instead of 17 to 25. `same_searches`, `same_controls`, `same_entries`, `same_config`, `same_switches` and `same_monitor` ask both the same.
 
 `letters.rs` comes out of Qt's own table with `tools/letters.py`, because Qt's idea of words is a little different from Unicode's. When Qt gets a newer Unicode, the comparison finds what is different, and then the script has to run again.
 
@@ -249,6 +252,16 @@ Different on purpose:
 - It hears from the compositor when nobody is at the computer. KDE has a program of its own for that, which runs all the time.
 - Before a script or program runs from the start menu, both ask, and Enter alone means no. KDE's program needs a window of its own for that, ours shows the one for passwords with a third button.
 - With two brackets that nobody has closed, KDE's looks for something else. Ours closes them at the end.
+- A folder directly below `/`, such as `/opt`, is in the index if it's on the list. KDE's only has what is in it.
+- `baloosearch6` always shows files of the same second in the same order. With KDE's, that is luck.
+- `balooctl6 disable` and `monitor` leave a service alone that isn't running. KDE's start it by saying goodbye to it.
+- If no service can start that would hear `balooctl6 suspend`, `resume` or `check`, ours also says why. KDE's only says that it's done.
+- `balooctl6 index` lets the reader look into the files, so a broken one can't take it along. It leaves out texts of more than 10 MB, and knows a text that is called `.jpg` as a text, like the service. KDE's command goes by the name there. What is in a file that the index knows by name already gets into it, too; KDE's forgets that.
+- `balooctl6 clear` takes a folder out with everything in it. KDE's leaves the files in it behind, without a place.
+- After `balooctl6 config rm excludeFilters`, what somebody has taken out stays out. The service only adds what is new in KDE's list to lists that are older.
+- `balooctl6 indexSize` also counts more than 4 GB, and `purge` says so if the service doesn't start again. KDE's waits forever.
+- `balooshow6` lists properties by their number, and `balooctl6 config` the kinds of files by name. With KDE's, the order is another one every time.
+- As with KDE's, `balooctl6 config` only writes the settings. The service reads them when it starts.
 
 ## In front of xdg-desktop-portal-kde
 Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for a window, and ends five minutes after the last one. Ours needs 0.7 MB instead of 7 to 14, and is ready after 0.06 seconds instead of 0.5.

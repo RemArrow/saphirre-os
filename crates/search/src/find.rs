@@ -137,7 +137,7 @@ pub fn of_type(look: &Look, name: &str) -> Result<Files> {
 }
 
 /// The folder itself, too
-fn in_folder(look: &Look, path: &str) -> Result<Files> {
+pub fn in_folder(look: &Look, path: &str) -> Result<Files> {
     let start = if path.starts_with('/') { look.find(path.as_bytes())? } else { None };
     let (mut all, mut next) = (Files::from_iter(start), Vec::from_iter(start));
     // A broken index could go in circles.
@@ -260,7 +260,7 @@ fn compared(look: &Look, prefix: &str, kind: Kind, value: &str, how: How) -> Res
 /// Without the name of a property: in the name of a file, in what it says, and in what it says about itself
 fn anywhere(look: &Look, value: &str, how: How) -> Result<Files> {
     let mut all = [word(look, "filename", how, value)?, in_content(look, "", value, how)?].concat();
-    for (number, ..) in PROPERTIES.iter().filter(|(_, _, is_searched, _)| *is_searched) {
+    for (number, ..) in PROPERTIES.iter().filter(|p| p.2) {
         all.extend(in_property(look, *number, value, how)?);
     }
     Ok(sorted(all))
@@ -280,7 +280,7 @@ fn word(look: &Look, property: &str, how: How, value: &str) -> Result<Files> {
         "mimetype" => return in_kind(look, value, how),
         "metadata" => {
             let mut all = Files::new();
-            for (number, ..) in PROPERTIES.iter().filter(|(_, _, is_searched, _)| *is_searched) {
+            for (number, ..) in PROPERTIES.iter().filter(|p| p.2) {
                 all.extend(in_property(look, *number, value, how)?);
             }
             return Ok(sorted(all));
@@ -290,9 +290,9 @@ fn word(look: &Look, property: &str, how: How, value: &str) -> Result<Files> {
         "rating" => ("R".to_owned(), Kind::Number),
         "tag" | "tags" => ("TA".to_owned(), Kind::Text),
         "usercomment" => ("C".to_owned(), Kind::Text),
-        name => match PROPERTIES.iter().find(|p| p.1 == name) {
-            Some((number, _, _, Kind::Text)) => return in_property(look, *number, value, how),
-            Some((number, _, _, kind)) => (format!("X{number}-"), *kind),
+        name => match PROPERTIES.iter().find(|p| p.1.eq_ignore_ascii_case(name)) {
+            Some((number, _, _, Kind::Text, ..)) => return in_property(look, *number, value, how),
+            Some((number, _, _, kind, ..)) => (format!("X{number}-"), *kind),
             // Something like http://www.kde.org
             None => {
                 let sign = match how {
@@ -311,6 +311,16 @@ fn word(look: &Look, property: &str, how: How, value: &str) -> Result<Files> {
         How::Contains if kind == Kind::Number => in_content(look, &prefix, value, How::Equal),
         How::Contains | How::Equal => in_content(look, &prefix, value, how),
         _ => compared(look, &prefix, kind, value, how),
+    }
+}
+
+/// Looks for words without a property only in some places: `filename`, `content` and `metadata`.
+pub fn only_in(term: Term, places: &[&str]) -> Term {
+    match term {
+        Term::Word { property, how, value } if property.is_empty() => Term::Any(places.iter().map(|p| Term::Word { property: (*p).into(), how, value: value.clone() }).collect()),
+        Term::All(all) => Term::All(all.into_iter().map(|t| only_in(t, places)).collect()),
+        Term::Any(all) => Term::Any(all.into_iter().map(|t| only_in(t, places)).collect()),
+        term => term,
     }
 }
 

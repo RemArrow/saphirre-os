@@ -32,6 +32,17 @@ struct Stat {
     entries: usize,
 }
 
+/// About the whole file
+#[repr(C)]
+struct Info {
+    address: *mut c_void,
+    limit: usize,
+    last_page: usize,
+    last_change: usize,
+    most_readers: c_uint,
+    readers: c_uint,
+}
+
 #[link(name = "lmdb")]
 unsafe extern "C" {
     fn mdb_strerror(error: c_int) -> *const c_char;
@@ -40,6 +51,7 @@ unsafe extern "C" {
     fn mdb_env_set_mapsize(env: *mut c_void, size: usize) -> c_int;
     fn mdb_env_open(env: *mut c_void, path: *const c_char, flags: c_uint, mode: c_uint) -> c_int;
     fn mdb_env_close(env: *mut c_void);
+    fn mdb_env_info(env: *mut c_void, info: *mut Info) -> c_int;
     fn mdb_reader_check(env: *mut c_void, dead: *mut c_int) -> c_int;
     fn mdb_txn_begin(env: *mut c_void, parent: *mut c_void, flags: c_uint, txn: *mut *mut c_void) -> c_int;
     fn mdb_txn_commit(txn: *mut c_void) -> c_int;
@@ -71,6 +83,8 @@ const BROKEN: [c_int; 4] = [-30797, -30796, -30794, -30793];
 
 /// The most that the file can grow to. Only addresses, no memory.
 const LIMIT: usize = 256 << 30;
+/// The file grows by this.
+const PAGE: u64 = 4096;
 /// Longer keys don't fit into LMDB.
 pub const LONGEST_KEY: usize = 511;
 
@@ -201,6 +215,14 @@ impl Store {
     /// Everything the way that it is now, also when others write meanwhile
     pub fn look(&self) -> Result<Look<'_>> { self.begin(READ_ONLY) }
 
+    /// How large the file is, in bytes. Some of it is empty.
+    pub fn size(&self) -> Result<u64> {
+        let mut info = Info { address: null_mut(), limit: 0, last_page: 0, last_change: 0, most_readers: 0, readers: 0 };
+        // SAFETY: The file is open, and it only fills this in.
+        check(unsafe { mdb_env_info(self.env.as_ptr(), &mut info) })?;
+        Ok(info.last_page as u64 * PAGE)
+    }
+
     /// Waits until nobody else writes. Whatever isn't committed never happened.
     pub fn change(&self) -> Result<Change<'_>> { Ok(Change(self.begin(0)?)) }
 }
@@ -257,11 +279,19 @@ impl Look<'_> {
 
     pub fn contains(&self, table: Table, key: &[u8]) -> Result<bool> { Ok(self.get(table, key)?.is_some()) }
 
-    pub fn count(&self, table: Table) -> Result<usize> {
+    fn stat(&self, table: Table) -> Result<Stat> {
         let mut stat = Stat::default();
         // SAFETY: It only fills this in.
         check(unsafe { mdb_stat(self.txn.as_ptr(), self.table(table), &mut stat) })?;
-        Ok(stat.entries)
+        Ok(stat)
+    }
+
+    pub fn count(&self, table: Table) -> Result<usize> { Ok(self.stat(table)?.entries) }
+
+    /// How much of the file a table uses, in bytes
+    pub fn size(&self, table: Table) -> Result<u64> {
+        let stat = self.stat(table)?;
+        Ok((stat.branches + stat.leaves + stat.overflows) as u64 * u64::from(stat.page))
     }
 
     /// Goes through a table from the start, until `each` has enough.
@@ -403,6 +433,8 @@ mod tests {
         })?;
         assert_eq!(ids, [(7, 1), (7, 3)]);
         assert_eq!((look.count(Table::Changed)?, look.count(Table::Times)?), (2, 0));
+        assert_eq!((look.size(Table::Changed)?, look.size(Table::Times)?), (PAGE, 0));
+        assert!(store.size()? >= PAGE);
         drop(look);
         store.change()?.put(Table::Files, b"Fb", b"")?;
         assert!(!store.look()?.contains(Table::Files, b"Fb")?);

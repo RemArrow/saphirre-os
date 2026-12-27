@@ -25,6 +25,7 @@ pub mod plural;
 pub mod progress;
 pub mod qt;
 pub mod service;
+pub mod sizes;
 pub mod sound;
 pub mod text;
 #[cfg(feature = "testing")]
