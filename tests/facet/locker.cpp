@@ -7,6 +7,8 @@
 // hung and missing children, races with relocking and the second greeter.
 // No signal to a program without a window, and none to process group zero
 // in emergency mode. No stdout unlock.
+// Ours tries once more after the emergency text at wake-up, and gives later
+// tries more time; the first is taken out below, the second never shows here.
 #include <QtCore>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -131,7 +133,12 @@ static void run(int rounds)
         configure();
         facet_locker_event(l, Event::Connected, now, false);
         auto check = [&](Event event) {
-            const auto p = facet_locker_event(l, event, now, false);
+            auto p = facet_locker_event(l, event, now, false);
+            // Ours alone tries once more after the text when the computer wakes up. Here that try fails at once.
+            if (event == Event::Wake && k.m_emergencyLockWindow && p.launch && !p.lock) {
+                if (!facet_locker_event(l, facet_locker_exit(1, true), now, false).emergency) ++differences;
+                p = {};
+            }
             if (decisions(p) != decisions(k.p) || facet_locker_active(l) != (k.lockState() == Original::Locked)
                 || facet_locker_time(l, now) != k.activeTime() || facet_locker_idle(l) != KIdleTime::instance()->duration) {
                 if (++differences < 6) printf("round %d at %lu ms event %d differs\n", r, now, int(event));
