@@ -8,6 +8,7 @@ pub mod screen;
 pub mod night;
 pub mod slideback;
 pub mod pointer;
+pub mod scripted;
 pub mod fold;
 pub mod expo;
 pub mod lamp;

@@ -45,6 +45,7 @@ public:
     bool isActive() const { return true; }
     QSizeF minimumSize() const { return m_minimumSize; }
     void setMinimumSize(const QSizeF &size) { m_minimumSize = size; setRelativeGeometry(m_relativeGeometry); }
+    qreal padding() const { return m_padding; }
     void setPadding(qreal padding) { m_padding = padding; for (Tile *t : std::as_const(m_children)) t->setPadding(padding); }
     void setQuickTileMode(QuickTileMode mode) { m_quickTileMode = mode; }
     Tile *parentTile() const { return m_parentTile; }

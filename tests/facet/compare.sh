@@ -43,6 +43,7 @@ itemgeometry() {
 case $name in
   locker) . "$ROOT/tests/facet/locker.sh" ;;
   method) . "$ROOT/tests/facet/method.sh" ;;
+  scripts) . "$ROOT/tests/facet/scripts.sh" ;;
   crtcs)
     new=core/rect.cpp
     git -C "$ROOT" show "$original:facet/src/backends/drm/drm_gpu.cpp" > "$out/original/drm_gpu.cpp"
@@ -512,7 +513,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     new=tabbox/tabboxconfig.cpp
     git -C "$ROOT" archive "$original:facet/src" tabbox/{clientmodel,tabboxhandler,tabbox}.cpp | tar -x -C "$out/original"
     functions='/^int ClientModel::\(columnCount\|rowCount\)(/,/^}/p; /^QModelIndex ClientModel::index(/,/^}/p; /^void ClientModel::create/,/^}/p
-      /^QModelIndex TabBoxHandler::nextPrev(/,/^}/p; /^static Window \*desktopWindow(/,/^}/p; /^static bool areModKeysDepressed(/,/^}/p
+      /^QModelIndex TabBoxHandler::nextPrev(/,/^}/p; /^bool TabBoxHandler::eventFilter(/,/^}/p; /^static Window \*desktopWindow(/,/^}/p; /^static bool areModKeysDepressed(/,/^}/p
       /TabBoxHandlerImpl::\([A-Za-z]*\(FocusChain\|Client\)\|check[A-Z][A-Za-z]*\|clientToAddToList\|stackingOrder\|windows\)(/,/^}/p
       /^static constexpr const auto s_/p; /^static constexpr KLazyLocalizedString s_actions/,/^};/p; /^template<typename Slot>/p; /^QAction \*TabBox::key(/,/^}/p
       /^void TabBox::\(initShortcuts\|globalShortcutChanged\|navigatingThroughWindows\|slotWalk[A-Za-z]*\|[CK]DEWalkThroughWindows\|keyPress\|modifiersReleased\)(/,/^}/p
@@ -520,6 +521,18 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       /^QList<QKeySequence> TabBox::activationShortcut(/,/^}/p; /^Window \*TabBox::[a-z]*ClientStatic(/,/^}/p'
     sed -n "$functions" "$out"/original/tabbox/{clientmodel,tabboxhandler,tabbox}.cpp > "$out/switcher-old.inc"
     sed -n "$functions" "$ours"/tabbox/{clientmodel,tabboxhandler,tabbox}.cpp > "$out/switcher-new.inc" ;;
+  decorations)
+    git -C "$ROOT" archive "$original:facet/src" decorations | tar -x -C "$out/original"
+    inside='flags="$flags -I/usr/include/KDecoration3"'
+    for side in old new; do
+      from="$ours/decorations"; [[ $side == new ]] || from="$out/original/decorations"
+      { sed -n '/^static QHash<KDecoration3::DecorationButtonType, QChar> s_buttonNames;$/p; /^static \(void initButtons\|QString buttonsToString\|KDecoration3::BorderSize stringToSize\|QList<KDecoration3::DecorationButtonType> readButtons\)(/,/^}/p
+          /^\(QList<KDecoration3::DecorationButtonType>\|void\) SettingsImpl::read/,/^}/p' "$from/settings.cpp"
+        sed -n '/^static const QString s_/p; /^static \(bool readNoPlugin\|void recreateDecorations\)(/,/^}/p
+          /^[a-zA-Z]* DecorationBridge::\(read[A-Za-z]*\|init\|initPlugin\|reconfigure\|loadMetaData\|findTheme\)(/,/^}/p' "$from/decorationbridge.cpp"
+        sed -n '/^QColor DecorationPalette::color(/,/^}/p; /^void DecorationPalette::update(/,/^}/p' "$from/decorationpalette.cpp"; } > "$out/decorations-$side.inc"
+      sed -n '/^    \(struct LegacyColors\|KSharedConfig::Ptr m_colorSchemeConfig;\)$/,/^};/{/^};/!p}' "$from/decorationpalette.h" > "$out/palette-$side.inc"
+    done ;;
   edgeuse)
     git -C "$ROOT" show "$original:facet/src/screenedge.cpp" > "$out/original/screenedge.cpp"
     functions='/^bool Edge::activatesFor/,/^}/p; /^static ElectricBorderAction electricBorderAction(/,/^}/p; /^static void changeAction(/,/^}/p
@@ -557,7 +570,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -n '/^struct ExpoLayer$/,$p' "$out/original/expolayout.h" > "$out/layers.inc"
     sed -n '/^    QList<RectF> layout(/,/^Q_SIGNALS:/{/^Q_SIGNALS:/!p}; /^    qreal m_searchTolerance/,/^};/{/^};/!p}' "$out/original/expolayout.h" > "$out/layout.inc"
     sed -n '/^static void moveToFit/,/^#include "moc_/{/^#include/!p}' "$out/original/expolayout.cpp" > "$out/expo-old.inc" ;;
-  tiles)
+  tiles|layouts)
     new=utils/gravity.cpp
     git -C "$ROOT" archive "$original:facet/src/tiles" | tar -x -C "$out/original"
     for side in old new; do
@@ -569,8 +582,12 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
           'CustomTile \*CustomTile::nextTileAt' 'Tile \*RootTile::pick(const' 'void CustomTile::remove'; do
           sed -n "/^$function/,/^}/p" "$from/customtile.cpp"
         done
-        sed -n '/^QuickRootTile::QuickRootTile/,/^} .. namespace/{/^} .. /!p}' "$from/quicktile.cpp"; } |
+        [[ $name == layouts ]] || sed -n '/^QuickRootTile::QuickRootTile/,/^} .. namespace/{/^} .. /!p}' "$from/quicktile.cpp"; } |
         sed 's/KWin::Tile/Tile/g; s/LogicalOutput/Output/g; s/(TileManager \*tiling, VirtualDesktop \*desktop)/(TileManager *tiling)/; /^    \(m_desktop = desktop\|setParent(tiling)\);/d; /^QuickRootTile::~/,/^}/d' > "$out/tiles-$side.inc"
+      # What is in the settings, for a desktop that is always the same
+      sed -n '/^Tile::LayoutDirection strToLayoutDirection(/,/^}/p; /^static [A-Za-z]* \(restoreTiles\|describeTiles\|generateOutputId\)(/,/^}/p
+        /^[A-Za-z]* \*\?TileManager::\(parseTilingJSon\|tileToJSon\|readSettings\|saveSettings\)(/,/^}/p' "$from/tilemanager.cpp" |
+        sed 's/LogicalOutput/Output/g; s/TileManager::/Settings::/; s/rootTile->desktop()/\&theDesktop/' > "$out/layouts-$side.inc"
     done
     sed -n '/^    void relayoutToFit/,/^};/{/^};/!p}' "$ours/tiles/quicktile.h" > "$out/quick-members.inc" ;;
   accesskeys)

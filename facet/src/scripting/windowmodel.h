@@ -173,8 +173,6 @@ Q_SIGNALS:
     void minimizedWindowsChanged();
 
 private:
-    WindowTypes windowTypeMask(Window *window) const;
-
     WindowModel *m_windowModel = nullptr;
     std::optional<QString> m_activity;
     QPointer<LogicalOutput> m_output;

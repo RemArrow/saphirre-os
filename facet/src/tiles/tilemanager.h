@@ -19,8 +19,6 @@
 #include <QAbstractItemModel>
 #include <QObject>
 
-#include <QJsonValue>
-
 class QTimer;
 
 namespace KWin
@@ -69,8 +67,6 @@ Q_SIGNALS:
 private:
     void readSettings(RootTile *rootTile);
     void saveSettings();
-    QJsonObject tileToJSon(CustomTile *parentTile);
-    CustomTile *parseTilingJSon(const QJsonValue &val, const RectF &availableArea, CustomTile *parentTile);
 
     Q_DISABLE_COPY(TileManager)
 

@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -10,6 +11,7 @@
 #include "settings.h"
 #include "appmenu.h"
 #include "decorationbridge.h"
+#include "facet/decoration.h"
 #include "virtualdesktops.h"
 #include "workspace.h"
 
@@ -62,88 +64,27 @@ bool SettingsImpl::isAlwaysShowExcludeFromCapture() const
     return m_alwaysShowExcludeFromCapture;
 }
 
-static QHash<KDecoration3::DecorationButtonType, QChar> s_buttonNames;
-static void initButtons()
+static QList<KDecoration3::DecorationButtonType> readButtons(const KConfigGroup &config, const char *key, const QString &without)
 {
-    if (!s_buttonNames.isEmpty()) {
-        return;
+    const QString text = config.readEntry(key, without);
+    QList<int> numbers(text.size());
+    numbers.resize(Facet::facet_decoration_buttons(text, numbers.data()));
+    QList<KDecoration3::DecorationButtonType> buttons;
+    for (int number : std::as_const(numbers)) {
+        buttons << KDecoration3::DecorationButtonType(number);
     }
-    s_buttonNames[KDecoration3::DecorationButtonType::Menu] = QChar('M');
-    s_buttonNames[KDecoration3::DecorationButtonType::ApplicationMenu] = QChar('N');
-    s_buttonNames[KDecoration3::DecorationButtonType::OnAllDesktops] = QChar('S');
-    s_buttonNames[KDecoration3::DecorationButtonType::ContextHelp] = QChar('H');
-    s_buttonNames[KDecoration3::DecorationButtonType::Minimize] = QChar('I');
-    s_buttonNames[KDecoration3::DecorationButtonType::Maximize] = QChar('A');
-    s_buttonNames[KDecoration3::DecorationButtonType::Close] = QChar('X');
-    s_buttonNames[KDecoration3::DecorationButtonType::KeepAbove] = QChar('F');
-    s_buttonNames[KDecoration3::DecorationButtonType::KeepBelow] = QChar('B');
-    s_buttonNames[KDecoration3::DecorationButtonType::ExcludeFromCapture] = QChar('E');
-    s_buttonNames[KDecoration3::DecorationButtonType::Spacer] = QChar('_');
-}
-
-static QString buttonsToString(const QList<KDecoration3::DecorationButtonType> &buttons)
-{
-    auto buttonToString = [](KDecoration3::DecorationButtonType button) -> QChar {
-        const auto it = s_buttonNames.constFind(button);
-        if (it != s_buttonNames.constEnd()) {
-            return it.value();
-        }
-        return QChar();
-    };
-    QString ret;
-    for (auto button : buttons) {
-        ret.append(buttonToString(button));
-    }
-    return ret;
-}
-
-QList<KDecoration3::DecorationButtonType> SettingsImpl::readDecorationButtons(const KConfigGroup &config,
-                                                                              const char *key,
-                                                                              const QList<KDecoration3::DecorationButtonType> &defaultValue) const
-{
-    initButtons();
-    auto buttonsFromString = [](const QString &buttons) -> QList<KDecoration3::DecorationButtonType> {
-        QList<KDecoration3::DecorationButtonType> ret;
-        for (auto it = buttons.begin(); it != buttons.end(); ++it) {
-            for (auto it2 = s_buttonNames.constBegin(); it2 != s_buttonNames.constEnd(); ++it2) {
-                if (it2.value() == (*it)) {
-                    ret << it2.key();
-                }
-            }
-        }
-        return ret;
-    };
-    return buttonsFromString(config.readEntry(key, buttonsToString(defaultValue)));
-}
-
-static KDecoration3::BorderSize stringToSize(const QString &name)
-{
-    static const QMap<QString, KDecoration3::BorderSize> s_sizes = QMap<QString, KDecoration3::BorderSize>({{QStringLiteral("None"), KDecoration3::BorderSize::None},
-                                                                                                            {QStringLiteral("NoSides"), KDecoration3::BorderSize::NoSides},
-                                                                                                            {QStringLiteral("Tiny"), KDecoration3::BorderSize::Tiny},
-                                                                                                            {QStringLiteral("Normal"), KDecoration3::BorderSize::Normal},
-                                                                                                            {QStringLiteral("Large"), KDecoration3::BorderSize::Large},
-                                                                                                            {QStringLiteral("VeryLarge"), KDecoration3::BorderSize::VeryLarge},
-                                                                                                            {QStringLiteral("Huge"), KDecoration3::BorderSize::Huge},
-                                                                                                            {QStringLiteral("VeryHuge"), KDecoration3::BorderSize::VeryHuge},
-                                                                                                            {QStringLiteral("Oversized"), KDecoration3::BorderSize::Oversized}});
-    auto it = s_sizes.constFind(name);
-    if (it == s_sizes.constEnd()) {
-        // non sense values are interpreted just like normal
-        return KDecoration3::BorderSize::Normal;
-    }
-    return it.value();
+    return buttons;
 }
 
 void SettingsImpl::readSettings()
 {
     KConfigGroup config = kwinApp()->config()->group(QStringLiteral("org.kde.kdecoration2"));
-    const auto &left = readDecorationButtons(config, "ButtonsOnLeft", QList<KDecoration3::DecorationButtonType>({KDecoration3::DecorationButtonType::Menu, KDecoration3::DecorationButtonType::OnAllDesktops, KDecoration3::DecorationButtonType::ExcludeFromCapture}));
+    const auto left = readButtons(config, "ButtonsOnLeft", QStringLiteral("MSE"));
     if (left != m_leftButtons) {
         m_leftButtons = left;
         Q_EMIT decorationSettings()->decorationButtonsLeftChanged(m_leftButtons);
     }
-    const auto &right = readDecorationButtons(config, "ButtonsOnRight", QList<KDecoration3::DecorationButtonType>({KDecoration3::DecorationButtonType::ContextHelp, KDecoration3::DecorationButtonType::Minimize, KDecoration3::DecorationButtonType::Maximize, KDecoration3::DecorationButtonType::Close}));
+    const auto right = readButtons(config, "ButtonsOnRight", QStringLiteral("HIAX"));
     if (right != m_rightButtons) {
         m_rightButtons = right;
         Q_EMIT decorationSettings()->decorationButtonsRightChanged(m_rightButtons);
@@ -163,11 +104,9 @@ void SettingsImpl::readSettings()
 
     m_autoBorderSize = config.readEntry("BorderSizeAuto", true);
 
-    auto size = stringToSize(config.readEntry("BorderSize", QStringLiteral("Normal")));
-    if (m_autoBorderSize) {
-        /* Falls back to Normal border size, if the plugin does not provide a valid recommendation. */
-        size = stringToSize(Workspace::self()->decorationBridge()->recommendedBorderSize());
-    }
+    // A plugin that recommends nothing gets the normal size
+    const QString name = m_autoBorderSize ? Workspace::self()->decorationBridge()->recommendedBorderSize() : config.readEntry("BorderSize", QStringLiteral("Normal"));
+    const auto size = KDecoration3::BorderSize(Facet::facet_decoration_borders(name));
     if (size != m_borderSize) {
         m_borderSize = size;
         Q_EMIT decorationSettings()->borderSizeChanged(m_borderSize);

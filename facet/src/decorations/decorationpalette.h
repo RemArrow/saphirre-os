@@ -16,9 +16,10 @@
 #include <KDecoration3/DecorationSettings>
 #include <KSharedConfig>
 #include <QFileSystemWatcher>
+#include <QMap>
 #include <QPalette>
 
-#include <optional>
+#include <utility>
 
 namespace KWin
 {
@@ -46,29 +47,9 @@ private:
     QString m_colorScheme;
     KConfigWatcher::Ptr m_watcher;
 
-    struct LegacyColors
-    {
-        QColor activeTitleBarColor;
-        QColor inactiveTitleBarColor;
-
-        QColor activeFrameColor;
-        QColor inactiveFrameColor;
-
-        QColor activeForegroundColor;
-        QColor inactiveForegroundColor;
-        QColor warningForegroundColor;
-    };
-
-    struct ModernColors
-    {
-        KColorScheme active;
-        KColorScheme inactive;
-    };
-
     KSharedConfig::Ptr m_colorSchemeConfig;
     QPalette m_palette;
-    ModernColors m_colors;
-    std::optional<LegacyColors> m_legacyColors;
+    QMap<std::pair<KDecoration3::ColorGroup, KDecoration3::ColorRole>, QColor> m_colors;
 };
 
 }

@@ -346,9 +346,6 @@ public Q_SLOTS:
     void scriptDestroyed(QObject *object);
     Q_SCRIPTABLE void start();
 
-private Q_SLOTS:
-    void slotScriptsQueried();
-
 private:
     LoadScriptList queryScriptsToLoad();
 

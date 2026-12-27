@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2012 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2018 David Edmundson <davidedmundson@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -16,6 +17,7 @@
 
 #include "core/output.h"
 #include "effect/effecthandler.h"
+#include "facet/scripting.h"
 #include "input.h"
 #include "screenedge.h"
 #include "workspace.h"
@@ -31,8 +33,6 @@
 #include <QList>
 #include <QStandardPaths>
 
-#include <optional>
-
 Q_DECLARE_METATYPE(KSharedConfigPtr)
 
 namespace KWin
@@ -40,97 +40,41 @@ namespace KWin
 
 struct AnimationSettings
 {
-    enum {
-        Type = 1 << 0,
-        Curve = 1 << 1,
-        Delay = 1 << 2,
-        Duration = 1 << 3,
-        FullScreen = 1 << 4,
-        KeepAlive = 1 << 5,
-        FrozenTime = 1 << 6,
-    };
-    AnimationEffect::Attribute type;
-    QEasingCurve::Type curve;
+    Facet::ScriptedAnimation animation;
     QJSValue from;
     QJSValue to;
-    int delay;
-    qint64 frozenTime;
-    uint duration;
-    uint set;
-    uint metaData;
-    bool fullScreenEffect;
-    bool keepAlive;
-    std::optional<uint> shader;
+    qint64 frozenTime = -1;
+    uint metaData = 0;
 };
 
 AnimationSettings animationSettingsFromObject(const QJSValue &object)
 {
+    using Facet::ScriptedAnimation;
     AnimationSettings settings;
-    settings.set = 0;
-    settings.metaData = 0;
-
+    ScriptedAnimation &animation = settings.animation;
     settings.to = object.property(QStringLiteral("to"));
     settings.from = object.property(QStringLiteral("from"));
 
-    const QJSValue duration = object.property(QStringLiteral("duration"));
-    if (duration.isNumber()) {
-        settings.duration = duration.toUInt();
-        settings.set |= AnimationSettings::Duration;
-    } else {
-        settings.duration = 0;
-    }
-
-    const QJSValue delay = object.property(QStringLiteral("delay"));
-    if (delay.isNumber()) {
-        settings.delay = delay.toInt();
-        settings.set |= AnimationSettings::Delay;
-    } else {
-        settings.delay = 0;
-    }
-
-    const QJSValue curve = object.property(QStringLiteral("curve"));
-    if (curve.isNumber()) {
-        settings.curve = static_cast<QEasingCurve::Type>(curve.toInt());
-        settings.set |= AnimationSettings::Curve;
-    } else {
-        settings.curve = QEasingCurve::Linear;
-    }
-
-    const QJSValue type = object.property(QStringLiteral("type"));
-    if (type.isNumber()) {
-        settings.type = static_cast<AnimationEffect::Attribute>(type.toInt());
-        settings.set |= AnimationSettings::Type;
-    } else {
-        settings.type = static_cast<AnimationEffect::Attribute>(-1);
-    }
-
-    const QJSValue isFullScreen = object.property(QStringLiteral("fullScreen"));
-    if (isFullScreen.isBool()) {
-        settings.fullScreenEffect = isFullScreen.toBool();
-        settings.set |= AnimationSettings::FullScreen;
-    } else {
-        settings.fullScreenEffect = false;
-    }
-
-    const QJSValue keepAlive = object.property(QStringLiteral("keepAlive"));
-    if (keepAlive.isBool()) {
-        settings.keepAlive = keepAlive.toBool();
-        settings.set |= AnimationSettings::KeepAlive;
-    } else {
-        settings.keepAlive = true;
-    }
-
-    const QJSValue frozenTime = object.property(QStringLiteral("frozenTime"));
-    if (frozenTime.isNumber()) {
-        settings.frozenTime = frozenTime.toInt();
-        settings.set |= AnimationSettings::FrozenTime;
-    } else {
-        settings.frozenTime = -1;
-    }
-
-    if (const auto shader = object.property(QStringLiteral("fragmentShader")); shader.isNumber()) {
-        settings.shader = shader.toUInt();
-    }
+    const auto number = [&](const QString &name, uint32_t bit, auto &value) {
+        if (const QJSValue given = object.property(name); given.isNumber()) {
+            value = given.toInt();
+            animation.said |= bit;
+        }
+    };
+    const auto flag = [&](const QString &name, uint32_t bit, bool &value) {
+        if (const QJSValue given = object.property(name); given.isBool()) {
+            value = given.toBool();
+            animation.said |= bit;
+        }
+    };
+    number(QStringLiteral("duration"), ScriptedAnimation::Duration, animation.duration);
+    number(QStringLiteral("delay"), ScriptedAnimation::Delay, animation.delay);
+    number(QStringLiteral("curve"), ScriptedAnimation::Curve, animation.curve);
+    number(QStringLiteral("type"), ScriptedAnimation::Attribute, animation.attribute);
+    flag(QStringLiteral("fullScreen"), ScriptedAnimation::FullScreen, animation.fullScreen);
+    flag(QStringLiteral("keepAlive"), ScriptedAnimation::KeepAlive, animation.keepAlive);
+    number(QStringLiteral("frozenTime"), 0, settings.frozenTime);
+    number(QStringLiteral("fragmentShader"), ScriptedAnimation::Shader, animation.shader);
 
     typedef QMap<AnimationEffect::MetaType, QString> MetaTypeMap;
     static MetaTypeMap metaTypes({{AnimationEffect::SourceAnchor, QStringLiteral("sourceAnchor")},
@@ -353,7 +297,22 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
         return QJSValue();
     }
 
-    QList<AnimationSettings> settings{animationSettingsFromObject(object)}; // global
+    AnimationSettings global = animationSettingsFromObject(object);
+    QList<AnimationSettings> settings;
+    // Whether an animation can end. If not, the script hears about it.
+    const auto complete = [this](AnimationSettings &one, const AnimationSettings *all) {
+        switch (Facet::facet_script_complete(one.animation, all ? &all->animation : nullptr)) {
+        case Facet::ScriptedLack::Nothing:
+            return true;
+        case Facet::ScriptedLack::Attribute:
+            m_engine->throwError(QStringLiteral("Type property missing in animation options"));
+            return false;
+        case Facet::ScriptedLack::Duration:
+            m_engine->throwError(QStringLiteral("Duration property missing in animation options"));
+            return false;
+        }
+        Q_UNREACHABLE();
+    };
 
     QJSValue animations = object.property(QStringLiteral("animations")); // array
     if (!animations.isUndefined()) {
@@ -367,39 +326,13 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
             QJSValue value = animations.property(QString::number(i));
             if (value.isObject()) {
                 AnimationSettings s = animationSettingsFromObject(value);
-                const uint set = s.set | settings.at(0).set;
-                // Catch show stoppers (incompletable animation)
-                if (!(set & AnimationSettings::Type)) {
-                    m_engine->throwError(QStringLiteral("Type property missing in animation options"));
+                if (!complete(s, &global)) {
                     return QJSValue();
-                }
-                if (!(set & AnimationSettings::Duration)) {
-                    m_engine->throwError(QStringLiteral("Duration property missing in animation options"));
-                    return QJSValue();
-                }
-                // Complete local animations from global settings
-                if (!(s.set & AnimationSettings::Duration)) {
-                    s.duration = settings.at(0).duration;
-                }
-                if (!(s.set & AnimationSettings::Curve)) {
-                    s.curve = settings.at(0).curve;
-                }
-                if (!(s.set & AnimationSettings::Delay)) {
-                    s.delay = settings.at(0).delay;
-                }
-                if (!(s.set & AnimationSettings::FullScreen)) {
-                    s.fullScreenEffect = settings.at(0).fullScreenEffect;
-                }
-                if (!(s.set & AnimationSettings::KeepAlive)) {
-                    s.keepAlive = settings.at(0).keepAlive;
-                }
-                if (!s.shader.has_value()) {
-                    s.shader = settings.at(0).shader;
                 }
 
-                if (s.type == ShaderUniform && s.shader) {
+                if (s.animation.attribute == ShaderUniform && s.animation.said & Facet::ScriptedAnimation::Shader) {
                     auto uniformProperty = value.property(QStringLiteral("uniform")).toString();
-                    auto shader = findShader(s.shader.value());
+                    auto shader = findShader(s.animation.shader);
                     if (!shader) {
                         m_engine->throwError(QStringLiteral("Shader for given shaderId not found"));
                         return {};
@@ -417,59 +350,23 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
         }
     }
 
-    if (settings.count() == 1) {
-        const uint set = settings.at(0).set;
-        if (!(set & AnimationSettings::Type)) {
-            m_engine->throwError(QStringLiteral("Type property missing in animation options"));
-            return QJSValue();
-        }
-        if (!(set & AnimationSettings::Duration)) {
-            m_engine->throwError(QStringLiteral("Duration property missing in animation options"));
-            return QJSValue();
-        }
-    } else if (!(settings.at(0).set & AnimationSettings::Type)) { // invalid global
-        settings.removeAt(0); // -> get rid of it, only used to complete the others
-    }
-
-    if (settings.isEmpty()) {
-        m_engine->throwError(QStringLiteral("No animations provided"));
+    // Without a type it's only there to complete the others.
+    if (settings.isEmpty() && !complete(global, nullptr)) {
         return QJSValue();
+    } else if (global.animation.said & Facet::ScriptedAnimation::Attribute) {
+        settings.prepend(global);
     }
 
     QJSValue array = m_engine->newArray(settings.length());
     for (int i = 0; i < settings.count(); i++) {
-        const AnimationSettings &setting = settings[i];
-        int animationId;
-        if (animationType == AnimationType::Set) {
-            animationId = set(window,
-                              setting.type,
-                              setting.duration,
-                              setting.to,
-                              setting.from,
-                              setting.metaData,
-                              setting.curve,
-                              setting.delay,
-                              setting.fullScreenEffect,
-                              setting.keepAlive,
-                              setting.shader ? setting.shader.value() : 0u);
-            if (setting.frozenTime >= 0) {
-                freezeInTime(animationId, setting.frozenTime);
-            }
-        } else {
-            animationId = animate(window,
-                                  setting.type,
-                                  setting.duration,
-                                  setting.to,
-                                  setting.from,
-                                  setting.metaData,
-                                  setting.curve,
-                                  setting.delay,
-                                  setting.fullScreenEffect,
-                                  setting.keepAlive,
-                                  setting.shader ? setting.shader.value() : 0u);
-            if (setting.frozenTime >= 0) {
-                freezeInTime(animationId, setting.frozenTime);
-            }
+        const auto &[animation, from, to, frozenTime, metaData] = settings[i];
+        const auto start = [&](auto... options) {
+            return animationType == AnimationType::Set ? set(options...) : animate(options...);
+        };
+        const int animationId = start(window, AnimationEffect::Attribute(animation.attribute), animation.duration, to, from, metaData, animation.curve,
+                                      animation.delay, animation.fullScreen, animation.keepAlive, animation.shader);
+        if (frozenTime >= 0) {
+            freezeInTime(animationId, frozenTime);
         }
         array.setProperty(i, animationId);
     }
@@ -477,17 +374,22 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
     return array;
 }
 
-quint64 ScriptedEffect::animate(KWin::EffectWindow *window, KWin::AnimationEffect::Attribute attribute,
-                                int ms, const QJSValue &to, const QJSValue &from, uint metaData, int curve,
-                                int delay, bool fullScreen, bool keepAlive, uint shaderId)
+static QEasingCurve easingCurve(int curve)
 {
     QEasingCurve qec;
     if (curve < QEasingCurve::Custom) {
         qec.setType(static_cast<QEasingCurve::Type>(curve));
-    } else if (curve == GaussianCurve) {
-        qec.setCustomType(qecGaussian);
+    } else if (curve == ScriptedEffect::GaussianCurve) {
+        qec.setCustomType(AnimationEffect::qecGaussian);
     }
-    return AnimationEffect::animate(window, attribute, metaData, std::chrono::milliseconds(ms), fpx2FromScriptValue(to), qec,
+    return qec;
+}
+
+quint64 ScriptedEffect::animate(KWin::EffectWindow *window, KWin::AnimationEffect::Attribute attribute,
+                                int ms, const QJSValue &to, const QJSValue &from, uint metaData, int curve,
+                                int delay, bool fullScreen, bool keepAlive, uint shaderId)
+{
+    return AnimationEffect::animate(window, attribute, metaData, std::chrono::milliseconds(ms), fpx2FromScriptValue(to), easingCurve(curve),
                                     delay, fpx2FromScriptValue(from), fullScreen, keepAlive, findShader(shaderId));
 }
 
@@ -500,13 +402,7 @@ quint64 ScriptedEffect::set(KWin::EffectWindow *window, KWin::AnimationEffect::A
                             int ms, const QJSValue &to, const QJSValue &from, uint metaData, int curve,
                             int delay, bool fullScreen, bool keepAlive, uint shaderId)
 {
-    QEasingCurve qec;
-    if (curve < QEasingCurve::Custom) {
-        qec.setType(static_cast<QEasingCurve::Type>(curve));
-    } else if (curve == GaussianCurve) {
-        qec.setCustomType(qecGaussian);
-    }
-    return AnimationEffect::set(window, attribute, metaData, std::chrono::milliseconds(ms), fpx2FromScriptValue(to), qec,
+    return AnimationEffect::set(window, attribute, metaData, std::chrono::milliseconds(ms), fpx2FromScriptValue(to), easingCurve(curve),
                                 delay, fpx2FromScriptValue(from), fullScreen, keepAlive, findShader(shaderId));
 }
 

@@ -5,6 +5,7 @@
     SPDX-FileCopyrightText: 2010 Rohan Prabhu <rohan@rohanprabhu.com>
     SPDX-FileCopyrightText: 2011 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -27,6 +28,7 @@
 
 #include "core/output.h"
 #include "core/rect.h"
+#include "facet/scripting.h"
 #include "input.h"
 #include "options.h"
 #include "screenedge.h"
@@ -675,13 +677,6 @@ KWin::Scripting::Scripting()
 
 void KWin::Scripting::start()
 {
-#if 0
-    // TODO make this threaded again once KConfigGroup is sufficiently thread safe, bug #305361 and friends
-    // perform querying for the services in a thread
-    QFutureWatcher<LoadScriptList> *watcher = new QFutureWatcher<LoadScriptList>(this);
-    connect(watcher, &QFutureWatcher<LoadScriptList>::finished, this, &Scripting::slotScriptsQueried);
-    watcher->setFuture(QtConcurrent::run(this, &KWin::Scripting::queryScriptsToLoad, pluginStates, offers));
-#else
     LoadScriptList scriptsToLoad = queryScriptsToLoad();
     for (LoadScriptList::const_iterator it = scriptsToLoad.constBegin();
          it != scriptsToLoad.constEnd();
@@ -694,7 +689,6 @@ void KWin::Scripting::start()
     }
 
     runScripts();
-#endif
 }
 
 LoadScriptList KWin::Scripting::queryScriptsToLoad()
@@ -712,22 +706,16 @@ LoadScriptList KWin::Scripting::queryScriptsToLoad()
 
     const auto offers = KPackage::PackageLoader::self()->listPackages(QStringLiteral("KWin/Script"), QStringLiteral("kwin/scripts/"));
     for (const KPluginMetaData &service : offers) {
-        const QString value = pluginStates.value(service.pluginId() + QLatin1StringView("Enabled"), QString());
-        const bool enabled = value.isNull() ? service.isEnabledByDefault() : QVariant(value).toBool();
-        const bool javaScript = service.value(QStringLiteral("X-Plasma-API")) == QLatin1StringView("javascript");
-        const bool declarativeScript = service.value(QStringLiteral("X-Plasma-API")) == QLatin1StringView("declarativescript");
-        if (!javaScript && !declarativeScript) {
-            continue;
-        }
-
-        if (!enabled) {
-            if (isScriptLoaded(service.pluginId())) {
-                // unload the script
-                unloadScript(service.pluginId());
-            }
-            continue;
-        }
         const QString pluginName = service.pluginId();
+        const QString value = pluginStates.value(pluginName + QLatin1StringView("Enabled"), QString());
+        const Facet::ScriptPlan plan = Facet::facet_script_plan(value, !value.isNull(), service.isEnabledByDefault(), service.value(QStringLiteral("X-Plasma-API")), isScriptLoaded(pluginName));
+        if (plan == Facet::ScriptPlan::Unload) {
+            unloadScript(pluginName);
+        }
+        if (plan == Facet::ScriptPlan::Unload || plan == Facet::ScriptPlan::Nothing) {
+            continue;
+        }
+        const bool javaScript = plan == Facet::ScriptPlan::JavaScript;
         // The file we want to load depends on the specified API. We could check if one or the other file exists, but that is more error prone and causes IO overhead
         const QString relScriptPath = QLatin1StringView("kwin/scripts/") + pluginName + QLatin1StringView("/contents/") + (javaScript ? QLatin1StringView("code/main.js") : QLatin1StringView("ui/main.qml"));
         const QString file = QStandardPaths::locate(QStandardPaths::GenericDataLocation, relScriptPath);
@@ -739,29 +727,6 @@ LoadScriptList KWin::Scripting::queryScriptsToLoad()
     }
 
     return scriptsToLoad;
-}
-
-void KWin::Scripting::slotScriptsQueried()
-{
-    QFutureWatcher<LoadScriptList> *watcher = dynamic_cast<QFutureWatcher<LoadScriptList> *>(sender());
-    if (!watcher) {
-        // slot invoked not from a FutureWatcher
-        return;
-    }
-
-    LoadScriptList scriptsToLoad = watcher->result();
-    for (LoadScriptList::const_iterator it = scriptsToLoad.constBegin();
-         it != scriptsToLoad.constEnd();
-         ++it) {
-        if (it->first) {
-            loadScript(it->second.first, it->second.second);
-        } else {
-            loadDeclarativeScript(it->second.first, it->second.second);
-        }
-    }
-
-    runScripts();
-    watcher->deleteLater();
 }
 
 bool KWin::Scripting::isScriptLoaded(const QString &pluginName) const

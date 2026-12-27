@@ -3,12 +3,14 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2022 Marco Martin <mart@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
 #include "tilemanager.h"
 #include "core/backendoutput.h"
+#include "facet/savedtiles.h"
 #include "quicktile.h"
 #include "virtualdesktops.h"
 #include "window.h"
@@ -19,10 +21,9 @@
 #include <KSharedConfig>
 
 #include <QJSEngine>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTimer>
+
+#include <span>
 
 namespace KWin
 {
@@ -186,95 +187,42 @@ void TileManager::forgetWindow(Window *window, VirtualDesktop *desktop)
     }
 }
 
-Tile::LayoutDirection strToLayoutDirection(const QString &dir)
+// Fills a layout with the tiles that the settings have for it.
+static void restoreTiles(CustomTile *layout, std::span<const Facet::SavedTile> tiles)
 {
-    if (dir == QLatin1StringView("horizontal")) {
-        return Tile::LayoutDirection::Horizontal;
-    } else if (dir == QLatin1StringView("vertical")) {
-        return Tile::LayoutDirection::Vertical;
-    } else {
-        return Tile::LayoutDirection::Floating;
+    const int direction = int(layout->layoutDirection());
+    RectF free = layout->relativeGeometry();
+    for (; !tiles.empty(); tiles = tiles.subspan(1 + tiles.front().inside)) {
+        const Facet::SavedTile &saved = tiles.front();
+        RectF place;
+        if (!Facet::facet_saved_place(saved, direction, free, place)) {
+            continue;
+        }
+        CustomTile *tile = layout->createChildAt(place, layout->layoutDirection(), layout->childCount());
+        if (saved.direction >= 0) {
+            tile->setLayoutDirection(Tile::LayoutDirection(saved.direction));
+            restoreTiles(tile, tiles.subspan(1, saved.inside));
+        }
+        free = Facet::facet_saved_left_over(free, direction, tile->relativeGeometry());
+    }
+    // The last one gets what is left, also in a column
+    if (layout->layoutDirection() != Tile::LayoutDirection::Floating && layout->childCount() > 0) {
+        Tile *last = layout->childTile(layout->childCount() - 1);
+        RectF geometry = last->relativeGeometry();
+        geometry.setRight(layout->relativeGeometry().right());
+        last->setRelativeGeometry(geometry);
     }
 }
 
-CustomTile *TileManager::parseTilingJSon(const QJsonValue &val, const RectF &availableArea, CustomTile *parentTile)
+static void describeTiles(CustomTile *tile, QList<Facet::SavedTile> &list)
 {
-    if (availableArea.isEmpty()) {
-        return nullptr;
+    const auto at = list.size();
+    const RectF geometry = tile->relativeGeometry();
+    list.append({geometry.x(), geometry.y(), geometry.width(), geometry.height(), tile->isLayout() ? int(tile->layoutDirection()) : -1, 0});
+    for (Tile *child : tile->childTiles()) {
+        describeTiles(static_cast<CustomTile *>(child), list);
     }
-
-    if (val.isObject()) {
-        const auto &obj = val.toObject();
-        CustomTile *createdTile = nullptr;
-
-        if (parentTile->layoutDirection() == Tile::LayoutDirection::Horizontal) {
-            RectF rect = availableArea;
-            const auto width = obj.value(QStringLiteral("width"));
-            if (width.isDouble()) {
-                rect.setWidth(std::min(width.toDouble(), availableArea.width()));
-            }
-            if (!rect.isEmpty()) {
-                createdTile = parentTile->createChildAt(rect, parentTile->layoutDirection(), parentTile->childCount());
-            }
-
-        } else if (parentTile->layoutDirection() == Tile::LayoutDirection::Vertical) {
-            RectF rect = availableArea;
-            const auto height = obj.value(QStringLiteral("height"));
-            if (height.isDouble()) {
-                rect.setHeight(std::min(height.toDouble(), availableArea.height()));
-            }
-            if (!rect.isEmpty()) {
-                createdTile = parentTile->createChildAt(rect, parentTile->layoutDirection(), parentTile->childCount());
-            }
-
-        } else if (parentTile->layoutDirection() == Tile::LayoutDirection::Floating) {
-            RectF rect(0, 0, 1, 1);
-            rect = RectF(obj.value(QStringLiteral("x")).toDouble(),
-                         obj.value(QStringLiteral("y")).toDouble(),
-                         obj.value(QStringLiteral("width")).toDouble(),
-                         obj.value(QStringLiteral("height")).toDouble());
-
-            if (!rect.isEmpty()) {
-                createdTile = parentTile->createChildAt(rect, parentTile->layoutDirection(), parentTile->childCount());
-            }
-        }
-
-        if (createdTile && obj.contains(QStringLiteral("tiles"))) {
-            // It's a layout
-            const auto arr = obj.value(QStringLiteral("tiles"));
-            const auto direction = obj.value(QStringLiteral("layoutDirection"));
-            // Ignore arrays with only a single item in it
-            if (arr.isArray() && arr.toArray().count() > 0) {
-                const Tile::LayoutDirection dir = strToLayoutDirection(direction.toString());
-                createdTile->setLayoutDirection(dir);
-                parseTilingJSon(arr, createdTile->relativeGeometry(), createdTile);
-            }
-        }
-        return createdTile;
-    } else if (val.isArray()) {
-        const auto arr = val.toArray();
-        auto avail = availableArea;
-        for (auto it = arr.cbegin(); it != arr.cend(); it++) {
-            if ((*it).isObject()) {
-                auto *tile = parseTilingJSon(*it, avail, parentTile);
-                if (tile && parentTile->layoutDirection() == Tile::LayoutDirection::Horizontal) {
-                    avail.setLeft(tile->relativeGeometry().right());
-                } else if (tile && parentTile->layoutDirection() == Tile::LayoutDirection::Vertical) {
-                    avail.setTop(tile->relativeGeometry().bottom());
-                }
-            }
-        }
-        // make sure the children fill exactly the parent, eventually enlarging the last
-        if (parentTile->layoutDirection() != Tile::LayoutDirection::Floating
-            && parentTile->childCount() > 0) {
-            auto *last = parentTile->childTile(parentTile->childCount() - 1);
-            auto geom = last->relativeGeometry();
-            geom.setRight(parentTile->relativeGeometry().right());
-            last->setRelativeGeometry(geom);
-        }
-        return nullptr;
-    }
-    return nullptr;
+    list[at].inside = list.size() - at - 1;
 }
 
 // this is the old output UUID format from Plasma 6.3
@@ -311,7 +259,6 @@ void TileManager::readSettings(RootTile *rootTile)
         rootTile->childTile(1)->setRelativeGeometry({0.25, 0.0, 0.5, 1.0});
     };
 
-    QJsonParseError error;
     auto tiles = cg.readEntry("tiles", QByteArray());
     if (tiles.isEmpty()) {
         cg = KConfigGroup(&desktopCg, generateOutputId(m_output));
@@ -323,71 +270,20 @@ void TileManager::readSettings(RootTile *rootTile)
             return;
         }
     }
-    QJsonDocument doc = QJsonDocument::fromJson(tiles, &error);
-
-    if (error.error != QJsonParseError::NoError) {
-        qCWarning(KWIN_CORE) << "Parse error in tiles configuration for monitor" << m_output->uuid() << ":" << error.errorString() << "Creating default setup";
+    QList<Facet::SavedTile> saved;
+    if (!Facet::facet_saved_read(tiles.constData(), tiles.size(), &saved, [](void *saved, const Facet::SavedTile *list, size_t len) {
+        static_cast<QList<Facet::SavedTile> *>(saved)->assign(list, list + len);
+    })) {
+        qCWarning(KWIN_CORE) << "Parse error in tiles configuration for monitor" << m_output->uuid() << ": Creating default setup";
         createDefaultSetup(rootTile);
         return;
     }
-
-    if (doc.object().contains(QStringLiteral("tiles"))) {
-        const auto arr = doc.object().value(QStringLiteral("tiles"));
-        if (arr.isArray() && arr.toArray().count() > 0) {
-            rootTile->setLayoutDirection(strToLayoutDirection(doc.object().value(QStringLiteral("layoutDirection")).toString()));
-            parseTilingJSon(arr, RectF(0, 0, 1, 1), rootTile);
-        }
+    if (!saved.isEmpty()) {
+        rootTile->setLayoutDirection(Tile::LayoutDirection(saved.first().direction));
+        restoreTiles(rootTile, std::span(saved).subspan(1));
     }
 
     rootTile->setPadding(padding);
-}
-
-QJsonObject TileManager::tileToJSon(CustomTile *tile)
-{
-    QJsonObject obj;
-
-    auto *parentTile = static_cast<CustomTile *>(tile->parentTile());
-
-    // Exclude the root and the two children
-    if (parentTile) {
-        switch (parentTile->layoutDirection()) {
-        case Tile::LayoutDirection::Horizontal:
-            obj[QStringLiteral("width")] = tile->relativeGeometry().width();
-            break;
-        case Tile::LayoutDirection::Vertical:
-            obj[QStringLiteral("height")] = tile->relativeGeometry().height();
-            break;
-        case Tile::LayoutDirection::Floating:
-        default:
-            obj[QStringLiteral("x")] = tile->relativeGeometry().x();
-            obj[QStringLiteral("y")] = tile->relativeGeometry().y();
-            obj[QStringLiteral("width")] = tile->relativeGeometry().width();
-            obj[QStringLiteral("height")] = tile->relativeGeometry().height();
-        }
-    }
-
-    if (tile->isLayout()) {
-        switch (tile->layoutDirection()) {
-        case Tile::LayoutDirection::Horizontal:
-            obj[QStringLiteral("layoutDirection")] = QStringLiteral("horizontal");
-            break;
-        case Tile::LayoutDirection::Vertical:
-            obj[QStringLiteral("layoutDirection")] = QStringLiteral("vertical");
-            break;
-        case Tile::LayoutDirection::Floating:
-        default:
-            obj[QStringLiteral("layoutDirection")] = QStringLiteral("floating");
-        }
-
-        QJsonArray tiles;
-        const int nChildren = tile->childCount();
-        for (int i = 0; i < nChildren; ++i) {
-            tiles.append(tileToJSon(static_cast<CustomTile *>(tile->childTile(i))));
-        }
-        obj[QStringLiteral("tiles")] = tiles;
-    }
-
-    return obj;
 }
 
 void TileManager::saveSettings()
@@ -397,11 +293,15 @@ void TileManager::saveSettings()
     for (auto it = m_rootTiles.constBegin(); it != m_rootTiles.constEnd(); it++) {
         VirtualDesktop *desk = it.key();
         RootTile *rootTile = it.value();
-        auto obj = tileToJSon(rootTile);
-        QJsonDocument doc(obj);
+        QList<Facet::SavedTile> tiles;
+        describeTiles(rootTile, tiles);
+        QByteArray text;
+        Facet::facet_saved_write(tiles.constData(), tiles.size(), &text, [](void *text, const char *data, size_t len) {
+            static_cast<QByteArray *>(text)->assign(QByteArrayView(data, len));
+        });
         KConfigGroup tileGroup(&cg, desk->id());
         tileGroup = KConfigGroup(&tileGroup, m_output->uuid());
-        tileGroup.writeEntry("tiles", doc.toJson(QJsonDocument::Compact));
+        tileGroup.writeEntry("tiles", text);
         tileGroup.writeEntry("padding", rootTile->padding());
     }
     cg.sync(); // FIXME: less frequent?

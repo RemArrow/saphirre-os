@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{slice, slice_mut};
-use facet_policy::switcher::{self, Rules, Turn, Window};
+use facet_policy::switcher::{self, Answer, Press, Rules, Turn, Window};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -34,12 +34,13 @@ unsafe extern "C" fn facet_switcher_beside(windows: *const Turn, len: usize, fro
     switcher::beside(unsafe { slice(windows, len) }, from, forward).map_or(-1, |i| i as isize)
 }
 
-/// The number of the shortcut that a key belongs to, or -1.
-///
 /// # Safety
 /// `shortcuts` must point to `len` lists of keys.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_switcher_shortcut(key: u32, shortcuts: *const Keys, len: usize, current: usize) -> isize {
+unsafe extern "C" fn facet_switcher_press(press: &Press, shortcuts: *const Keys, len: usize) -> Answer {
     let shortcuts: Vec<_> = unsafe { slice(shortcuts, len) }.iter().map(|keys| unsafe { slice(keys.data, keys.len) }).collect();
-    switcher::shortcut(key, &shortcuts, current).map_or(-1, |i| i as isize)
+    switcher::press(press, &shortcuts)
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_switcher_wheel(rest: &mut i32, x: i32, y: i32) -> i32 { switcher::wheel(rest, x, y) }

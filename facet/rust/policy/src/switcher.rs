@@ -131,12 +131,72 @@ pub fn beside(windows: &[Turn], from: usize, forward: bool) -> Option<usize> {
 // As in Qt.
 const SHIFT: u32 = 0x0200_0000;
 const KEY: u32 = 0x01ff_ffff;
+const ESCAPE: u32 = 0x0100_0000;
 const TAB: u32 = 0x0100_0001;
 const BACKTAB: u32 = 0x0100_0002;
 
+/// What a key does to the switcher when it's open.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deed {
+    Nothing,
+    /// Close it, and stay where one was.
+    Cancel,
+    /// The list gets the key.
+    Pass,
+    /// Take what is chosen, and go on in another mode.
+    Change,
+    Step,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Press {
+    /// As in `QKeyCombination`
+    pub key: u32,
+    /// Two shortcuts belong to each mode.
+    pub mode: u32,
+    pub row: i32,
+    pub rows: i32,
+    /// Because somebody holds the key
+    pub repeated: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub deed: Deed,
+    pub forward: bool,
+    pub mode: u32,
+}
+
+pub fn press(press: &Press, shortcuts: &[&[u32]]) -> Answer {
+    let answer = |deed| Answer { deed, forward: false, mode: press.mode };
+    let Some(which) = shortcut(press.key, shortcuts, press.mode as usize) else {
+        return answer(if press.key & KEY == ESCAPE { Deed::Cancel } else { Deed::Pass });
+    };
+    let (mode, forward) = (which as u32 / 2, which % 2 == 0);
+    if mode != press.mode {
+        return Answer { deed: Deed::Change, forward, mode };
+    }
+    // Somebody who holds the key stops at the end of the list.
+    let end = if forward { press.rows - 1 } else { 0 };
+    Answer { forward, ..answer(if press.repeated && press.row == end { Deed::Nothing } else { Deed::Step }) }
+}
+
+/// The steps for a turn of the wheel over the list, more than none for forward. `rest` is what earlier turns have left over:
+/// a wheel can be finer than a step.
+pub fn wheel(rest: &mut i32, x: i32, y: i32) -> i32 {
+    const STEP: i32 = 120;
+    // Under X11 it can also be the other direction.
+    let turned = rest.wrapping_add(if x.wrapping_abs() > y.wrapping_abs() { x } else { y });
+    *rest = turned % STEP;
+    -(turned / STEP)
+}
+
 /// The number of the shortcut that a key belongs to. They come in pairs, forward and backward, and the pair `current` is
 /// asked first. The key is as in `QKeyCombination`.
-pub fn shortcut(key: u32, shortcuts: &[&[u32]], current: usize) -> Option<usize> {
+fn shortcut(key: u32, shortcuts: &[&[u32]], current: usize) -> Option<usize> {
     let pairs = shortcuts.len() / 2;
     (0..pairs).map(|i| (current + i) % pairs * 2).find_map(|pair| {
         let has = |key| (pair..pair + 2).find(|i| shortcuts[*i].contains(&key));
@@ -243,5 +303,22 @@ mod tests {
         assert_eq!(shortcut(ALT | SHIFT | TILDE, &shortcuts, 0), Some(3));
         assert_eq!(shortcut(ALT | 0x61, &shortcuts, 0), None);
         assert_eq!(shortcut(TAB, &shortcuts, 0), None);
+
+        let now = Press { key: ALT | TAB, mode: 0, row: 2, rows: 3, repeated: false };
+        let does = |now: Press| { let a = press(&now, &shortcuts); (a.deed, a.forward, a.mode) };
+        assert_eq!(does(now), (Deed::Step, true, 0));
+        assert_eq!(does(Press { repeated: true, ..now }), (Deed::Nothing, true, 0));
+        assert_eq!(does(Press { repeated: true, row: 0, ..now }), (Deed::Step, true, 0));
+        assert_eq!(does(Press { repeated: true, row: 0, key: ALT | SHIFT | TAB, ..now }), (Deed::Nothing, false, 0));
+        assert_eq!(does(Press { key: ALT | TILDE, ..now }), (Deed::Change, false, 1));
+        assert_eq!(does(Press { key: ALT | ESCAPE, ..now }), (Deed::Cancel, false, 0));
+        assert_eq!(does(Press { key: ALT | 0x61, mode: 1, ..now }), (Deed::Pass, false, 1));
+    }
+
+    #[test]
+    fn turning_the_wheel() {
+        let mut rest = 0;
+        assert_eq!([(0, -120), (0, -60), (10, -60), (0, 119), (0, 1), (300, -5)].map(|(x, y)| wheel(&mut rest, x, y)), [1, 0, 1, 0, -1, -2]);
+        assert_eq!(rest, 60);
     }
 }

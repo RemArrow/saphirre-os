@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -7,6 +8,7 @@
 #include "windowmodel.h"
 #include "core/output.h"
 #include "core/outputbackend.h"
+#include "facet/scripting.h"
 #include "virtualdesktops.h"
 #include "window.h"
 #include "workspace.h"
@@ -258,73 +260,28 @@ bool WindowFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &sourc
     }
 
     Window *window = qvariant_cast<Window *>(data);
-    if (!window || !window->isClient()) {
+    if (!window) {
         return false;
     }
 
-    if (m_activity.has_value()) {
-        if (!window->isOnActivity(*m_activity)) {
-            return false;
-        }
-    }
-
-    if (m_desktop) {
-        if (!window->isOnDesktop(m_desktop)) {
-            return false;
-        }
-    }
-
-    if (m_output) {
-        if (window->output() != m_output) {
-            return false;
-        }
-    }
-
-    if (m_windowType.has_value()) {
-        if (!(windowTypeMask(window) & *m_windowType)) {
-            return false;
-        }
-    }
-
-    if (!m_filter.isEmpty()) {
-        if (window->caption().contains(m_filter, Qt::CaseInsensitive)) {
-            return true;
-        }
-        if (window->windowRole().contains(m_filter, Qt::CaseInsensitive)) {
-            return true;
-        }
-        if (window->resourceName().contains(m_filter, Qt::CaseInsensitive)) {
-            return true;
-        }
-        if (window->resourceClass().contains(m_filter, Qt::CaseInsensitive)) {
-            return true;
-        }
-        return false;
-    }
-
-    if (!m_showMinimizedWindows) {
-        return !window->isMinimized();
-    }
-    return true;
-}
-
-WindowFilterModel::WindowTypes WindowFilterModel::windowTypeMask(Window *window) const
-{
-    WindowTypes mask;
-    if (window->isNormalWindow()) {
-        mask |= WindowType::Normal;
-    } else if (window->isDialog()) {
-        mask |= WindowType::Dialog;
-    } else if (window->isDock()) {
-        mask |= WindowType::Dock;
-    } else if (window->isDesktop()) {
-        mask |= WindowType::Desktop;
-    } else if (window->isNotification()) {
-        mask |= WindowType::Notification;
-    } else if (window->isCriticalNotification()) {
-        mask |= WindowType::CriticalNotification;
-    }
-    return mask;
+    const Facet::WindowFilter filter{
+        .kinds = uint32_t(windowType().toInt()),
+        .hasKinds = m_windowType.has_value(),
+        .hasText = !m_filter.isEmpty(),
+        .minimized = m_showMinimizedWindows,
+    };
+    const auto fits = [this](const QString &name) {
+        return name.contains(m_filter, Qt::CaseInsensitive);
+    };
+    return Facet::facet_script_accepts(filter, {
+        .kind = int(window->windowType()),
+        .client = window->isClient(),
+        .onActivity = !m_activity || window->isOnActivity(*m_activity),
+        .onDesktop = !m_desktop || window->isOnDesktop(m_desktop),
+        .onScreen = !m_output || window->output() == m_output,
+        .hasText = filter.hasText && (fits(window->caption()) || fits(window->windowRole()) || fits(window->resourceName()) || fits(window->resourceClass())),
+        .minimized = window->isMinimized(),
+    });
 }
 
 } // namespace KWin

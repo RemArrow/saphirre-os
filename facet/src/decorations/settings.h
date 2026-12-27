@@ -12,8 +12,6 @@
 
 #include <QObject>
 
-class KConfigGroup;
-
 namespace KWin
 {
 namespace Decoration
@@ -49,9 +47,6 @@ public:
 
 private:
     void readSettings();
-    QList<KDecoration3::DecorationButtonType> readDecorationButtons(const KConfigGroup &config,
-                                                                    const char *key,
-                                                                    const QList<KDecoration3::DecorationButtonType> &defaultValue) const;
     QList<KDecoration3::DecorationButtonType> m_leftButtons;
     QList<KDecoration3::DecorationButtonType> m_rightButtons;
     KDecoration3::BorderSize m_borderSize;

@@ -311,7 +311,11 @@ impl Reader<'_> {
         if is_whole && let Ok(number) = text.parse() {
             return Some(Value::Integer(number));
         }
-        text.parse::<f64>().ok().filter(|n| n.is_finite()).map(Value::Double)
+        // As in Qt, whole ones are kept as such, also a zero with a sign. What is too small for a number is as broken as what
+        // is too large.
+        let value = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+        let is_zero = || !text.split(['e', 'E']).next().is_some_and(|digits| digits.contains(|d| matches!(d, '1'..='9')));
+        (value != 0.0 || is_zero()).then(|| whole(value).map_or(Value::Double(value), Value::Integer))
     }
 
     /// What comes after the first quote, up to the second one
@@ -364,6 +368,9 @@ mod tests {
         }
         assert_eq!(Value::from(2.0), Value::Integer(2));
         assert_eq!(Value::from(2.5), Value::Double(2.5));
+        for (text, value) in [("-0.0", Some(Value::Integer(0))), ("0e-400", Some(Value::Integer(0))), ("1e17", Some(Value::Integer(100_000_000_000_000_000))), ("9223372036854775808", Some(Value::Double(2f64.powi(63)))), ("1e-323", Some(Value::Double(1e-323))), ("1e-324", None), ("-1.0e-400", None)] {
+            assert_eq!(Value::read(format!("[{text}]").as_bytes()).map(|all| all.list().unwrap()[0].clone()), value, "{text}");
+        }
     }
 
     #[test]

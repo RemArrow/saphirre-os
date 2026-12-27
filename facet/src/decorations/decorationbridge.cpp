@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -10,6 +11,7 @@
 
 #include "decoratedwindow.h"
 #include "decorations_logging.h"
+#include "facet/decoration.h"
 #include "settings.h"
 // KWin core
 #include "wayland/server_decoration.h"
@@ -157,36 +159,32 @@ void DecorationBridge::reconfigure()
 {
     readDecorationOptions();
 
-    if (m_noPlugin != readNoPlugin()) {
-        m_noPlugin = !m_noPlugin;
-        // no plugin setting changed
-        if (m_noPlugin) {
-            // decorations disabled now
-            m_plugin = QString();
-            m_factory.reset();
-            m_settings.reset();
-        } else {
-            // decorations enabled now
-            init();
-        }
-        recreateDecorations();
+    const bool noPlugin = readNoPlugin();
+    const QString plugin = readPlugin();
+    const QString theme = readTheme();
+    switch (Facet::facet_decoration_change({m_noPlugin, m_plugin, m_theme}, {noPlugin, plugin, theme})) {
+    case Facet::DecorationChange::Nothing:
         return;
-    }
-
-    const QString newPlugin = readPlugin();
-    if (newPlugin != m_plugin) {
-        if (initPlugin(newPlugin)) {
-            recreateDecorations();
-            // TODO: unload and destroy old plugin
+    case Facet::DecorationChange::Off:
+        m_noPlugin = true;
+        m_plugin = QString();
+        m_factory.reset();
+        m_settings.reset();
+        break;
+    case Facet::DecorationChange::On:
+        init();
+        break;
+    case Facet::DecorationChange::Plugin:
+        // TODO: unload and destroy old plugin
+        if (!initPlugin(plugin)) {
+            return;
         }
-    } else {
-        // same plugin, but theme might have changed
-        const QString oldTheme = m_theme;
-        m_theme = readTheme();
-        if (m_theme != oldTheme) {
-            recreateDecorations();
-        }
+        break;
+    case Facet::DecorationChange::Theme:
+        m_theme = theme;
+        break;
     }
+    recreateDecorations();
 }
 
 void DecorationBridge::loadMetaData(const QJsonObject &object)

@@ -174,14 +174,18 @@ constexpr int TABBOX_MODE_COUNT = 4;
         TabBoxConfig config;                                                                                                      \
         QModelIndex index;                                                                                                        \
         ClientModel *clientModel() { return &model; }                                                                             \
+        int wheelAngleDelta = 0;                                                                                                  \
+        QObject *window() const { return qApp; }                                                                                  \
     };                                                                                                                            \
-    struct TabBoxHandler                                                                                                          \
+    struct TabBoxHandler : QObject                                                                                                \
     {                                                                                                                             \
         TabBoxHandlerPrivate *d = new TabBoxHandlerPrivate;                                                                       \
         const TabBoxConfig &config() const { return d->config; }                                                                  \
         const QModelIndex &currentIndex() const { return d->index; }                                                              \
         QList<Window *> clientList() const { return d->model.clientList(); }                                                      \
         QModelIndex nextPrev(bool forward) const;                                                                                 \
+        void setCurrentIndex(const QModelIndex &index) { d->index = index, did(QStringLiteral("row %1").arg(index.row())); }      \
+        bool eventFilter(QObject *watched, QEvent *e);                                                                            \
     };                                                                                                                            \
     struct TabBoxHandlerImpl : TabBoxHandler                                                                                      \
     {                                                                                                                             \
@@ -470,11 +474,42 @@ static void keys()
     printf("\n");
 }
 
-int main()
+static void wheel()
 {
+    long steps = 0;
+    for (int round = 0; round < 100000; ++round) {
+        std::vector<Window> all(roll(5));
+        auto &before = Before::theHandler;
+        auto &after = After::theHandler;
+        before.d->model.m_clientList.clear();
+        for (Window &window : all) {
+            before.d->model.m_clientList << &window;
+        }
+        after.d->model.m_clientList = before.d->model.m_clientList;
+        before.d->index = after.d->index = QModelIndex();
+        before.d->wheelAngleDelta = after.d->wheelAngleDelta = 0;
+        for (int turn = 0; turn < 20; ++turn) {
+            const auto some = [] { return roll(3) == 0 ? 0 : roll(2) ? (roll(9) - 4) * 120 : roll(700) - 350; };
+            QWheelEvent event(QPointF(), QPointF(), QPoint(), QPoint(some(), some()), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QObject other;
+            QObject *const watched = roll(10) ? qApp : &other;
+            calls.clear(), did(QString::number(before.eventFilter(watched, &event))), did(QString::number(before.d->wheelAngleDelta));
+            const auto was = calls;
+            calls.clear(), did(QString::number(after.eventFilter(watched, &event))), did(QString::number(after.d->wheelAngleDelta));
+            compare(was, calls, "wheel");
+            steps += was.size() - 2;
+        }
+    }
+    printf("2000000 turns of the wheel, %ld steps\n", steps);
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
     lists();
     withoutList();
     keys();
+    wheel();
     printf("%d differ\n\n", differences);
 
     printTimesHeader();

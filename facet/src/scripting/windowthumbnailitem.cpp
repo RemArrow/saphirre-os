@@ -2,6 +2,7 @@
     SPDX-FileCopyrightText: 2011 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -13,6 +14,7 @@
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effect.h"
+#include "facet/scripting.h"
 #include "opengl/eglcontext.h"
 #include "opengl/glframebuffer.h"
 #include "opengl/gltexture.h"
@@ -410,22 +412,7 @@ RectF WindowThumbnailItem::paintedRect() const
         return RectF();
     }
 
-    const RectF visibleGeometry = m_client->visibleGeometry();
-    const RectF frameGeometry = m_client->frameGeometry();
-    const QSizeF scaled = QSizeF(frameGeometry.size()).scaled(boundingRect().size(), Qt::KeepAspectRatio);
-
-    const qreal xScale = scaled.width() / frameGeometry.width();
-    const qreal yScale = scaled.height() / frameGeometry.height();
-
-    RectF paintedRect(boundingRect().x() + (boundingRect().width() - scaled.width()) / 2,
-                      boundingRect().y() + (boundingRect().height() - scaled.height()) / 2,
-                      visibleGeometry.width() * xScale,
-                      visibleGeometry.height() * yScale);
-
-    paintedRect.moveLeft(paintedRect.x() + (visibleGeometry.x() - frameGeometry.x()) * xScale);
-    paintedRect.moveTop(paintedRect.y() + (visibleGeometry.y() - frameGeometry.y()) * yScale);
-
-    return paintedRect;
+    return Facet::facet_script_thumbnail(m_client->frameGeometry(), m_client->visibleGeometry(), boundingRect());
 }
 
 } // namespace KWin

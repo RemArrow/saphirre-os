@@ -56,6 +56,28 @@ struct SwitcherKeys
     size_t len;
 };
 
+struct SwitcherPress
+{
+    uint32_t key; // as in QKeyCombination
+    uint32_t mode; // as in TabBoxMode
+    int row;
+    int rows;
+    bool repeated; // because somebody holds the key
+};
+enum class SwitcherDeed : uint8_t {
+    Nothing,
+    Cancel, // close it, and stay where one was
+    Pass, // the list gets the key
+    Change, // take what is chosen, and go on in another mode
+    Step,
+};
+struct SwitcherAnswer
+{
+    SwitcherDeed deed;
+    bool forward;
+    uint32_t mode;
+};
+
 extern "C" {
 // Writes the windows to list to found, which needs room for one more than there are, and returns how many there are.
 size_t facet_switcher_list(const SwitcherWindow *windows, size_t len, const SwitcherRules &rules, bool (*sameApplication)(const Window *, const Window *), Window **found);
@@ -63,9 +85,10 @@ size_t facet_switcher_list(const SwitcherWindow *windows, size_t len, const Swit
 int facet_switcher_step(int row, int count, bool forward);
 // The number of the next window that is ready, or -1.
 ptrdiff_t facet_switcher_beside(const SwitcherTurn *windows, size_t len, size_t from, bool forward);
-// The number of the shortcut that a key belongs to, or -1. They come in pairs, forward and backward, and the pair current
-// is asked first.
-ptrdiff_t facet_switcher_shortcut(uint32_t key, const SwitcherKeys *shortcuts, size_t len, size_t current);
+// What a key does while the switcher is open. Each mode has two shortcuts, forward and backward.
+SwitcherAnswer facet_switcher_press(const SwitcherPress &press, const SwitcherKeys *shortcuts, size_t len);
+// The steps for a turn of the wheel, more than none for forward. rest is what earlier turns have left over.
+int facet_switcher_wheel(int &rest, int x, int y);
 }
 
 }

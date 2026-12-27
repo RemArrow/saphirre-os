@@ -6,6 +6,7 @@
     SPDX-FileCopyrightText: 2014 Hugo Pereira Da Costa <hugo.pereira@free.fr>
     SPDX-FileCopyrightText: 2015 Mika Allan Rauhala <mika.allan.rauhala@gmail.com>
     SPDX-FileCopyrightText: 2020 Carson Black <uhhadd@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -44,78 +45,7 @@ bool DecorationPalette::isValid() const
 
 QColor DecorationPalette::color(KDecoration3::ColorGroup group, KDecoration3::ColorRole role) const
 {
-    using KDecoration3::ColorGroup;
-    using KDecoration3::ColorRole;
-
-    if (m_legacyColors.has_value()) {
-        switch (role) {
-        case ColorRole::Frame:
-            switch (group) {
-            case ColorGroup::Active:
-                return m_legacyColors->activeFrameColor;
-            case ColorGroup::Inactive:
-                return m_legacyColors->inactiveFrameColor;
-            default:
-                return QColor();
-            }
-        case ColorRole::TitleBar:
-            switch (group) {
-            case ColorGroup::Active:
-                return m_legacyColors->activeTitleBarColor;
-            case ColorGroup::Inactive:
-                return m_legacyColors->inactiveTitleBarColor;
-            default:
-                return QColor();
-            }
-        case ColorRole::Foreground:
-            switch (group) {
-            case ColorGroup::Active:
-                return m_legacyColors->activeForegroundColor;
-            case ColorGroup::Inactive:
-                return m_legacyColors->inactiveForegroundColor;
-            case ColorGroup::Warning:
-                return m_legacyColors->warningForegroundColor;
-            default:
-                return QColor();
-            }
-        default:
-            return QColor();
-        }
-    }
-
-    switch (role) {
-    case ColorRole::Frame:
-        switch (group) {
-        case ColorGroup::Active:
-            return m_colors.active.background().color();
-        case ColorGroup::Inactive:
-            return m_colors.inactive.background().color();
-        default:
-            return QColor();
-        }
-    case ColorRole::TitleBar:
-        switch (group) {
-        case ColorGroup::Active:
-            return m_colors.active.background().color();
-        case ColorGroup::Inactive:
-            return m_colors.inactive.background().color();
-        default:
-            return QColor();
-        }
-    case ColorRole::Foreground:
-        switch (group) {
-        case ColorGroup::Active:
-            return m_colors.active.foreground().color();
-        case ColorGroup::Inactive:
-            return m_colors.inactive.foreground().color();
-        case ColorGroup::Warning:
-            return m_colors.inactive.foreground(KColorScheme::ForegroundRole::NegativeText).color();
-        default:
-            return QColor();
-        }
-    default:
-        return QColor();
-    }
+    return m_colors.value({group, role});
 }
 
 QPalette DecorationPalette::palette() const
@@ -128,30 +58,43 @@ void DecorationPalette::update()
     m_colorSchemeConfig->sync();
     m_palette = KColorScheme::createApplicationPalette(m_colorSchemeConfig);
 
+    using KDecoration3::ColorGroup;
+    using KDecoration3::ColorRole;
+    const auto takeFrom = [this](KColorScheme::ColorSet set) {
+        const KColorScheme active(QPalette::Normal, set, m_colorSchemeConfig);
+        const KColorScheme inactive(QPalette::Inactive, set, m_colorSchemeConfig);
+        m_colors = {
+            {{ColorGroup::Active, ColorRole::Frame}, active.background().color()},
+            {{ColorGroup::Inactive, ColorRole::Frame}, inactive.background().color()},
+            {{ColorGroup::Active, ColorRole::TitleBar}, active.background().color()},
+            {{ColorGroup::Inactive, ColorRole::TitleBar}, inactive.background().color()},
+            {{ColorGroup::Active, ColorRole::Foreground}, active.foreground().color()},
+            {{ColorGroup::Inactive, ColorRole::Foreground}, inactive.foreground().color()},
+            {{ColorGroup::Warning, ColorRole::Foreground}, inactive.foreground(KColorScheme::ForegroundRole::NegativeText).color()},
+        };
+    };
     if (KColorScheme::isColorSetSupported(m_colorSchemeConfig, KColorScheme::Header)) {
-        m_colors.active = KColorScheme(QPalette::Normal, KColorScheme::Header, m_colorSchemeConfig);
-        m_colors.inactive = KColorScheme(QPalette::Inactive, KColorScheme::Header, m_colorSchemeConfig);
-        m_legacyColors.reset();
+        takeFrom(KColorScheme::Header);
     } else {
         KConfigGroup wmConfig(m_colorSchemeConfig, QStringLiteral("WM"));
 
         if (!wmConfig.exists()) {
-            m_colors.active = KColorScheme(QPalette::Normal, KColorScheme::Window, m_colorSchemeConfig);
-            m_colors.inactive = KColorScheme(QPalette::Inactive, KColorScheme::Window, m_colorSchemeConfig);
-            m_legacyColors.reset();
+            takeFrom(KColorScheme::Window);
             return;
         }
 
-        m_legacyColors = LegacyColors{};
-        m_legacyColors->activeFrameColor = wmConfig.readEntry("frame", m_palette.color(QPalette::Active, QPalette::Window));
-        m_legacyColors->inactiveFrameColor = wmConfig.readEntry("inactiveFrame", m_legacyColors->activeFrameColor);
-        m_legacyColors->activeTitleBarColor = wmConfig.readEntry("activeBackground", m_palette.color(QPalette::Active, QPalette::Highlight));
-        m_legacyColors->inactiveTitleBarColor = wmConfig.readEntry("inactiveBackground", m_legacyColors->inactiveTitleBarColor);
-        m_legacyColors->activeForegroundColor = wmConfig.readEntry("activeForeground", m_palette.color(QPalette::Active, QPalette::HighlightedText));
-        m_legacyColors->inactiveForegroundColor = wmConfig.readEntry("inactiveForeground", m_legacyColors->activeForegroundColor.darker());
-
+        const QColor activeFrame = wmConfig.readEntry("frame", m_palette.color(QPalette::Active, QPalette::Window));
+        const QColor activeForeground = wmConfig.readEntry("activeForeground", m_palette.color(QPalette::Active, QPalette::HighlightedText));
         KConfigGroup windowColorsConfig(m_colorSchemeConfig, QStringLiteral("Colors:Window"));
-        m_legacyColors->warningForegroundColor = windowColorsConfig.readEntry("ForegroundNegative", QColor(237, 21, 2));
+        m_colors = {
+            {{ColorGroup::Active, ColorRole::Frame}, activeFrame},
+            {{ColorGroup::Inactive, ColorRole::Frame}, wmConfig.readEntry("inactiveFrame", activeFrame)},
+            {{ColorGroup::Active, ColorRole::TitleBar}, wmConfig.readEntry("activeBackground", m_palette.color(QPalette::Active, QPalette::Highlight))},
+            {{ColorGroup::Inactive, ColorRole::TitleBar}, wmConfig.readEntry("inactiveBackground", QColor())},
+            {{ColorGroup::Active, ColorRole::Foreground}, activeForeground},
+            {{ColorGroup::Inactive, ColorRole::Foreground}, wmConfig.readEntry("inactiveForeground", activeForeground.darker())},
+            {{ColorGroup::Warning, ColorRole::Foreground}, windowColorsConfig.readEntry("ForegroundNegative", QColor(237, 21, 2))},
+        };
     }
 
     Q_EMIT changed();

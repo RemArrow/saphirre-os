@@ -5,6 +5,7 @@
     SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -688,33 +689,37 @@ void TabBox::keyPress(const KeyboardKeyEvent &keyEvent)
     std::ranges::transform(m_shortcuts, shortcuts.begin(), [](const Shortcut &shortcut) {
         return Facet::SwitcherKeys(shortcut.keys.constData(), shortcut.keys.size());
     });
-    const auto found = Facet::facet_switcher_shortcut((keyEvent.modifiers | keyEvent.key).toCombined(), shortcuts.data(), shortcuts.size(), mode());
-    if (found < 0) {
-        if (keyEvent.key == Qt::Key_Escape) {
-            close(true);
-        } else {
-            QKeyEvent event(QEvent::KeyPress, keyEvent.key, Qt::NoModifier);
-            grabbedKeyEvent(&event);
-        }
-        return;
+    const Facet::SwitcherPress press{
+        .key = uint32_t((keyEvent.modifiers | keyEvent.key).toCombined()),
+        .mode = uint32_t(mode()),
+        .row = m_tabBox->currentIndex().row(),
+        .rows = int(m_tabBox->clientList().count()),
+        .repeated = keyEvent.state == KeyboardKeyState::Repeated,
+    };
+    const auto answer = Facet::facet_switcher_press(press, shortcuts.data(), shortcuts.size());
+    switch (answer.deed) {
+    case Facet::SwitcherDeed::Nothing:
+        break;
+    case Facet::SwitcherDeed::Cancel:
+        close(true);
+        break;
+    case Facet::SwitcherDeed::Pass: {
+        QKeyEvent event(QEvent::KeyPress, keyEvent.key, Qt::NoModifier);
+        grabbedKeyEvent(&event);
+        break;
     }
-
-    const bool forward = found % 2 == 0;
-    if (const auto wanted = TabBoxMode(found / 2); wanted != mode()) {
+    case Facet::SwitcherDeed::Change:
         accept(false);
-        setMode(wanted);
-        QTimer::singleShot(50, this, [this, forward] {
+        setMode(TabBoxMode(answer.mode));
+        QTimer::singleShot(50, this, [this, forward = answer.forward] {
             reset();
             nextPrev(forward);
         });
-        return;
+        break;
+    case Facet::SwitcherDeed::Step:
+        nextPrev(answer.forward);
+        break;
     }
-
-    // Do not wrap around list on key auto-repeat
-    if (keyEvent.state == KeyboardKeyState::Repeated && m_tabBox->currentIndex().row() == (forward ? m_tabBox->clientList().count() - 1 : 0)) {
-        return;
-    }
-    nextPrev(forward);
 }
 
 void TabBox::close(bool abort)

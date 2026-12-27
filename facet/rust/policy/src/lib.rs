@@ -5,11 +5,13 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
+pub mod decoration;
 pub mod desktops;
 pub mod focus;
 pub mod layers;
 pub mod permission;
 pub mod rules;
+pub mod scripts;
 pub mod shortcut;
 pub mod switcher;
 pub mod x11;

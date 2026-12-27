@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -401,20 +402,10 @@ QModelIndex TabBoxHandler::first() const
 bool TabBoxHandler::eventFilter(QObject *watched, QEvent *e)
 {
     if (e->type() == QEvent::Wheel && watched == d->window()) {
-        QWheelEvent *event = static_cast<QWheelEvent *>(e);
-        // On x11 the delta for vertical scrolling might also be on X for whatever reason
-        const int delta = std::abs(event->angleDelta().x()) > std::abs(event->angleDelta().y()) ? event->angleDelta().x() : event->angleDelta().y();
-        d->wheelAngleDelta += delta;
-        while (d->wheelAngleDelta <= -120) {
-            d->wheelAngleDelta += 120;
-            const QModelIndex index = nextPrev(true);
-            if (index.isValid()) {
-                setCurrentIndex(index);
-            }
-        }
-        while (d->wheelAngleDelta >= 120) {
-            d->wheelAngleDelta -= 120;
-            const QModelIndex index = nextPrev(false);
+        const QPoint delta = static_cast<QWheelEvent *>(e)->angleDelta();
+        const int steps = Facet::facet_switcher_wheel(d->wheelAngleDelta, delta.x(), delta.y());
+        for (int i = 0; i < std::abs(steps); ++i) {
+            const QModelIndex index = nextPrev(steps > 0);
             if (index.isValid()) {
                 setCurrentIndex(index);
             }
