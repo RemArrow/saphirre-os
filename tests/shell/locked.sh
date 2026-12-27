@@ -25,3 +25,9 @@ input type right -- key enter; ok "KDE's opens it" until_ok open
 mv -f /usr/lib/saphirre/lock-window.real /usr/lib/saphirre/lock-window
 saver Lock; until_ok window; sleep 2; pkill -TERM -x lock-window; sleep 1; ok "ending it from outside doesn't open" locked; until_ok window; sleep 2.5
 input type right -- key enter; ok "opens in the end" until_ok open
+# Keys while no window is there go nowhere: the text behind the lock stays as it was.
+saver Lock; until_ok window; sleep 2; pkill -KILL -x lock-window; input type zzzz; until_ok window; sleep 3
+input type right -- key enter; ok "opens after keys into nothing" until_ok open; sleep 1; shot untouched
+# Nothing can be started at all: the text, and locked for good. This has to be the last case.
+for program in /usr/lib/saphirre/lock-window /usr/lib/kscreenlocker_greet; do printf '#!/bin/sh\nexit 1\n' > $program; chmod +x $program; done
+saver Lock; sleep 4; ok "locked when nothing starts" locked; shot text; sleep 2; ok "and it stays so" locked
