@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2022 Xaver Hugl <xaver.hugl@kde.org>
     SPDX-FileCopyrightText: 2026 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -77,6 +78,12 @@ void FractionalScaleV2::xx_fractional_scale_v2_set_scale_factor(Resource *resour
 {
     if (!m_surface) {
         wl_resource_post_error(resource->handle, 0, "the wl_surface no longer exists");
+        return;
+    }
+
+    if (scale_8_24 == 0) {
+        // Everything that the program says gets divided by it.
+        wl_resource_post_error(resource->handle, error_invalid_scale, "the scale factor can't be zero");
         return;
     }
 

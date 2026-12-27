@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -24,6 +25,10 @@ public:
     static ViewportInterface *get(SurfaceInterface *surface);
 
     QPointer<SurfaceInterface> surface;
+
+    // For the next commit, both in the compositor's measure. Nothing stands for the whole picture in its own size.
+    void setSource(const RectF &source);
+    void setDestination(const QSizeF &destination);
 
 protected:
     void wp_viewport_destroy_resource(Resource *resource) override;

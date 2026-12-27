@@ -5,6 +5,35 @@
 //! What happens to something that is dragged from one program to another. Actions are the bits of `DnDAction`.
 pub const COPY: u32 = 1;
 pub const MOVE: u32 = 2;
+const ALL: u32 = 7;
+
+/// Whether these are only actions that there are.
+pub fn known(actions: u32) -> bool { actions & !ALL == 0 }
+
+/// What is wrong with what the target would like.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mistake {
+    None,
+    Actions,
+    Preferred,
+}
+
+pub fn mistake(actions: u32, preferred: u32) -> Mistake {
+    if !known(actions) {
+        Mistake::Actions
+    } else if preferred != 0 && single(preferred) == 0 {
+        Mistake::Preferred
+    } else {
+        Mistake::None
+    }
+}
+
+/// What a program hears that it came to: this action if it is exactly one, or 0.
+pub fn single(action: u32) -> u32 { if known(action) && action.is_power_of_two() { action } else { 0 } }
+
+/// Whether the target gets it when somebody lets go. Otherwise nothing came of it.
+pub fn falls(target: bool, accepted: bool, action: u32) -> bool { target && accepted && action != 0 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -61,6 +90,23 @@ mod tests {
         assert_eq!(action(&Wishes { shift: true, control: true, ..all }), COPY);
         assert_eq!(action(&Wishes { shift: true, control: true, target: MOVE, ..all }), MOVE);
         assert_eq!(action(&Wishes { shift: true, target: COPY, ..all }), ASK);
+    }
+
+    #[test]
+    fn numbers_of_programs() {
+        assert!(known(0) && known(7) && !known(8) && !known(u32::MAX));
+        assert_eq!([0, 1, 2, 3, 4, 5, 8, u32::MAX].map(single), [0, 1, 2, 0, 4, 0, 0, 0]);
+        assert_eq!(mistake(7, 0), Mistake::None);
+        assert_eq!(mistake(COPY, ASK), Mistake::None); // one that it doesn't offer itself
+        assert_eq!(mistake(8, 3), Mistake::Actions);
+        assert_eq!(mistake(7, 3), Mistake::Preferred);
+        assert_eq!(mistake(7, 8), Mistake::Preferred);
+    }
+
+    #[test]
+    fn letting_go() {
+        assert!(falls(true, true, MOVE));
+        assert!(!falls(false, true, MOVE) && !falls(true, false, MOVE) && !falls(true, true, 0));
     }
 
     #[test]

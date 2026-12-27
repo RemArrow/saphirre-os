@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2015 Sebastian Kügler <sebas@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -9,6 +10,7 @@
 #include "core/outputbackend.h"
 #include "core/outputconfiguration.h"
 #include "display.h"
+#include "facet/outputs.h"
 #include "main.h"
 #include "outputdevice_v2.h"
 #include "utils/common.h"
@@ -18,6 +20,7 @@
 #include "qwayland-server-kde-output-management-v2.h"
 
 #include <KLocalizedString>
+#include <QFileInfo>
 #include <cmath>
 #include <optional>
 
@@ -85,6 +88,12 @@ protected:
     void kde_output_configuration_v2_set_abm_level(Resource *resource, ::wl_resource *outputdevice, uint32_t level) override;
 
     void sendFailure(Resource *resource, const QString &reason);
+    // What changes on this screen, or nothing if the screen is gone or the whole configuration doesn't count any more.
+    OutputChangeSet *changes(wl_resource *outputdevice);
+    // The same, but only for a value that there is.
+    OutputChangeSet *changes(wl_resource *outputdevice, Facet::OutputSetting setting, uint32_t value);
+    // Fills in a color profile and where it came from.
+    void loadProfile(const QString &path, std::optional<QString> &knownPath, std::optional<std::shared_ptr<IccProfile>> &known);
 };
 
 class OutputModeListV2 : public QtWaylandServer::kde_mode_list_v2
@@ -146,13 +155,46 @@ OutputConfigurationV2Interface::OutputConfigurationV2Interface(wl_resource *reso
     connect(kwinApp()->outputBackend(), &OutputBackend::outputRemoved, this, reject);
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_enable(Resource *resource, wl_resource *outputdevice, int32_t enable)
+OutputChangeSet *OutputConfigurationV2Interface::changes(wl_resource *outputdevice)
 {
     if (invalid) {
+        return nullptr;
+    }
+    OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice);
+    return output ? config.changeSet(output->handle()).get() : nullptr;
+}
+
+OutputChangeSet *OutputConfigurationV2Interface::changes(wl_resource *outputdevice, Facet::OutputSetting setting, uint32_t value)
+{
+    if (invalid) {
+        return nullptr;
+    }
+    if (!Facet::facet_outputs_allows(setting, value)) {
+        qCWarning(KWIN_CORE) << "Invalid number" << value << "requested for the output setting" << uint32_t(setting);
+        return nullptr;
+    }
+    return changes(outputdevice);
+}
+
+void OutputConfigurationV2Interface::loadProfile(const QString &path, std::optional<QString> &knownPath, std::optional<std::shared_ptr<IccProfile>> &known)
+{
+    knownPath = path;
+    // Opening a pipe would wait for its other end, and the whole desktop with it.
+    if (const QFileInfo file(path); file.exists() && !file.isFile()) {
+        failureReason = i18n("Failed to open ICC profile \"%1\"", path);
         return;
     }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->enabled = enable;
+    if (auto profile = IccProfile::load(path)) {
+        known = std::move(profile.value());
+    } else {
+        failureReason = profile.error();
+    }
+}
+
+void OutputConfigurationV2Interface::kde_output_configuration_v2_enable(Resource *resource, wl_resource *outputdevice, int32_t enable)
+{
+    if (const auto set = changes(outputdevice)) {
+        set->enabled = enable;
     }
 }
 
@@ -177,110 +219,53 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_mode(Resource *
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_transform(Resource *resource, wl_resource *outputdevice, int32_t transform)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_transform(Resource *resource, ::wl_resource *outputdevice, int32_t transform)
 {
-    if (invalid) {
-        return;
-    }
-    auto toTransform = [transform]() {
-        switch (transform) {
-        case WL_OUTPUT_TRANSFORM_90:
-            return OutputTransform::Rotate90;
-        case WL_OUTPUT_TRANSFORM_180:
-            return OutputTransform::Rotate180;
-        case WL_OUTPUT_TRANSFORM_270:
-            return OutputTransform::Rotate270;
-        case WL_OUTPUT_TRANSFORM_FLIPPED:
-            return OutputTransform::FlipX;
-        case WL_OUTPUT_TRANSFORM_FLIPPED_90:
-            return OutputTransform::FlipX90;
-        case WL_OUTPUT_TRANSFORM_FLIPPED_180:
-            return OutputTransform::FlipX180;
-        case WL_OUTPUT_TRANSFORM_FLIPPED_270:
-            return OutputTransform::FlipX270;
-        case WL_OUTPUT_TRANSFORM_NORMAL:
-        default:
-            return OutputTransform::Normal;
-        }
-    };
-    auto _transform = toTransform();
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        const auto changeset = config.changeSet(output->handle());
-        changeset->transform = changeset->manualTransform = _transform;
+    if (const auto set = changes(outputdevice)) {
+        set->transform = set->manualTransform = OutputTransform::Kind(Facet::facet_outputs_transform(transform));
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_position(Resource *resource, wl_resource *outputdevice, int32_t x, int32_t y)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_position(Resource *resource, ::wl_resource *outputdevice, int32_t x, int32_t y)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->pos = QPoint(x, y);
+    if (const auto set = changes(outputdevice)) {
+        set->pos = QPoint(x, y);
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_scale(Resource *resource, wl_resource *outputdevice, wl_fixed_t scale)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_scale(Resource *resource, ::wl_resource *outputdevice, wl_fixed_t scale)
 {
     if (invalid) {
         return;
     }
-    qreal doubleScale = wl_fixed_to_double(scale);
-
-    // the fractional scaling protocol only speaks in unit of 120ths
-    // using the same scale throughout makes that simpler
-    // this also eliminates most loss from wl_fixed
-    doubleScale = std::round(doubleScale * 120) / 120;
-
-    if (doubleScale <= 0) {
-        qCWarning(KWIN_CORE) << "Requested to scale output device to" << doubleScale << ", but I can't do that.";
+    const double setting = Facet::facet_outputs_scale(wl_fixed_to_double(scale));
+    if (setting == 0) {
+        qCWarning(KWIN_CORE) << "Requested to scale output device to" << wl_fixed_to_double(scale) << ", but I can't do that.";
         return;
     }
-
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->scaleSetting = doubleScale;
+    if (const auto set = changes(outputdevice)) {
+        set->scaleSetting = setting;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_overscan(Resource *resource, wl_resource *outputdevice, uint32_t overscan)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_overscan(Resource *resource, ::wl_resource *outputdevice, uint32_t overscan)
 {
-    if (invalid) {
-        return;
-    }
-    if (overscan > 100) {
-        qCWarning(KWIN_CORE) << "Invalid overscan requested:" << overscan;
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->overscan = overscan;
+    if (const auto set = changes(outputdevice, Facet::OutputSetting::Overscan, overscan)) {
+        set->overscan = overscan;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_vrr_policy(Resource *resource, wl_resource *outputdevice, uint32_t policy)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_vrr_policy(Resource *resource, ::wl_resource *outputdevice, uint32_t policy)
 {
-    if (invalid) {
-        return;
-    }
-    if (policy > static_cast<uint32_t>(VrrPolicy::Automatic)) {
-        qCWarning(KWIN_CORE) << "Invalid Vrr Policy requested:" << policy;
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->vrrPolicy = static_cast<VrrPolicy>(policy);
+    if (const auto set = changes(outputdevice, Facet::OutputSetting::AdaptiveSync, policy)) {
+        set->vrrPolicy = VrrPolicy(policy);
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_rgb_range(Resource *resource, wl_resource *outputdevice, uint32_t rgbRange)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_rgb_range(Resource *resource, ::wl_resource *outputdevice, uint32_t rgbRange)
 {
-    if (invalid) {
-        return;
-    }
-    if (rgbRange > static_cast<uint32_t>(BackendOutput::RgbRange::Limited)) {
-        qCWarning(KWIN_CORE) << "Invalid Rgb Range requested:" << rgbRange;
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->rgbRange = static_cast<BackendOutput::RgbRange>(rgbRange);
+    if (const auto set = changes(outputdevice, Facet::OutputSetting::RgbRange, rgbRange)) {
+        set->rgbRange = BackendOutput::RgbRange(rgbRange);
     }
 }
 
@@ -289,229 +274,143 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_primary_out
     // intentionally ignored
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_priority(Resource *resource, wl_resource *outputResource, uint32_t priority)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_priority(Resource *resource, ::wl_resource *outputdevice, uint32_t priority)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputResource)) {
-        config.changeSet(output->handle())->priority = priority;
+    if (const auto set = changes(outputdevice)) {
+        set->priority = priority;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_high_dynamic_range(Resource *resource, wl_resource *outputdevice, uint32_t enable_hdr)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_high_dynamic_range(Resource *resource, ::wl_resource *outputdevice, uint32_t enable_hdr)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->highDynamicRange = enable_hdr == 1;
+    if (const auto set = changes(outputdevice)) {
+        set->highDynamicRange = enable_hdr == 1;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sdr_brightness(Resource *resource, wl_resource *outputdevice, uint32_t sdr_brightness)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sdr_brightness(Resource *resource, ::wl_resource *outputdevice, uint32_t sdr_brightness)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->referenceLuminance = sdr_brightness;
+    if (const auto set = changes(outputdevice)) {
+        set->referenceLuminance = sdr_brightness;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_wide_color_gamut(Resource *resource, wl_resource *outputdevice, uint32_t enable_wcg)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_wide_color_gamut(Resource *resource, ::wl_resource *outputdevice, uint32_t enable_wcg)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->wideColorGamut = enable_wcg == 1;
+    if (const auto set = changes(outputdevice)) {
+        set->wideColorGamut = enable_wcg == 1;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_auto_rotate_policy(Resource *resource, wl_resource *outputdevice, uint32_t auto_rotation_policy)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_auto_rotate_policy(Resource *resource, ::wl_resource *outputdevice, uint32_t auto_rotation_policy)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->autoRotationPolicy = static_cast<BackendOutput::AutoRotationPolicy>(auto_rotation_policy);
+    if (const auto set = changes(outputdevice, Facet::OutputSetting::AutoRotation, auto_rotation_policy)) {
+        set->autoRotationPolicy = BackendOutput::AutoRotationPolicy(auto_rotation_policy);
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_icc_profile_path(Resource *resource, wl_resource *outputdevice, const QString &profile_path)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_icc_profile_path(Resource *resource, ::wl_resource *outputdevice, const QString &profile_path)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        const auto set = config.changeSet(output->handle());
-        set->iccProfilePath = profile_path;
-        if (auto profile = IccProfile::load(profile_path)) {
-            set->iccProfile = std::move(profile.value());
-        } else {
-            failureReason = profile.error();
-        }
+    if (const auto set = changes(outputdevice)) {
+        loadProfile(profile_path, set->iccProfilePath, set->iccProfile);
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_brightness_overrides(Resource *resource, wl_resource *outputdevice, int32_t max_peak_brightness, int32_t max_average_brightness, int32_t min_brightness)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_brightness_overrides(Resource *resource, ::wl_resource *outputdevice, int32_t max_peak_brightness, int32_t max_average_brightness, int32_t min_brightness)
 {
     if (invalid) {
         return;
     }
-    if (max_peak_brightness != -1 && max_peak_brightness < 50) {
+    if (Facet::facet_outputs_brightness_is_wrong(max_peak_brightness)) {
         failureReason = QStringLiteral("Invalid peak brightness override requested");
         return;
     }
-    if (max_average_brightness != -1 && max_average_brightness < 50) {
+    if (Facet::facet_outputs_brightness_is_wrong(max_average_brightness)) {
         failureReason = QStringLiteral("Invalid max average brightness override requested");
         return;
     }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->maxPeakBrightnessOverride = max_peak_brightness == -1 ? std::nullopt : std::optional<double>(max_peak_brightness);
-        config.changeSet(output->handle())->maxAverageBrightnessOverride = max_average_brightness == -1 ? std::nullopt : std::optional<double>(max_average_brightness);
-        config.changeSet(output->handle())->minBrightnessOverride = min_brightness == -1 ? std::nullopt : std::optional<double>(min_brightness / 10'000.0);
+    if (const auto set = changes(outputdevice)) {
+        const auto known = [](int32_t brightness, double unit) {
+            return brightness == -1 ? std::nullopt : std::optional<double>(brightness / unit);
+        };
+        set->maxPeakBrightnessOverride = known(max_peak_brightness, 1);
+        set->maxAverageBrightnessOverride = known(max_average_brightness, 1);
+        set->minBrightnessOverride = known(min_brightness, 10'000);
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sdr_gamut_wideness(Resource *resource, wl_resource *outputdevice, uint32_t gamut_wideness)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sdr_gamut_wideness(Resource *resource, ::wl_resource *outputdevice, uint32_t gamut_wideness)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->sdrGamutWideness = gamut_wideness / 10'000.0;
+    if (const auto set = changes(outputdevice)) {
+        set->sdrGamutWideness = gamut_wideness / 10'000.0;
     }
 }
 
-static BackendOutput::ColorProfileSource waylandToKWinColorProfileSource(uint32_t source)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_profile_source(Resource *resource, ::wl_resource *outputdevice, uint32_t source)
 {
-    switch (source) {
-    case QtWaylandServer::kde_output_configuration_v2::color_profile_source_sRGB:
-        return BackendOutput::ColorProfileSource::sRGB;
-    case QtWaylandServer::kde_output_configuration_v2::color_profile_source_ICC:
-        return BackendOutput::ColorProfileSource::ICC;
-    case QtWaylandServer::kde_output_configuration_v2::color_profile_source_EDID:
-        return BackendOutput::ColorProfileSource::EDID;
-    }
-    return BackendOutput::ColorProfileSource::EDID;
-}
-
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_profile_source(Resource *resource, wl_resource *outputdevice, uint32_t source)
-{
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->colorProfileSource = waylandToKWinColorProfileSource(source);
+    if (const auto set = changes(outputdevice)) {
+        set->colorProfileSource = BackendOutput::ColorProfileSource(Facet::facet_outputs_color_source(source));
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_brightness(Resource *resource, wl_resource *outputdevice, uint32_t brightness)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_brightness(Resource *resource, ::wl_resource *outputdevice, uint32_t brightness)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->brightness = brightness / 10'000.0;
-        config.changeSet(output->handle())->brightnessReason = BackendOutput::BrightnessReason::ManualAdjustment;
+    if (const auto set = changes(outputdevice)) {
+        set->brightness = brightness / 10'000.0;
+        set->brightnessReason = BackendOutput::BrightnessReason::ManualAdjustment;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_power_tradeoff(Resource *resource, wl_resource *outputdevice, uint32_t preference)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_power_tradeoff(Resource *resource, ::wl_resource *outputdevice, uint32_t preference)
 {
-    if (invalid) {
-        return;
-    }
-    const auto tradeoff = [preference]() -> std::optional<BackendOutput::ColorPowerTradeoff> {
-        switch (preference) {
-        case color_power_tradeoff_efficiency:
-            return BackendOutput::ColorPowerTradeoff::PreferEfficiency;
-        case color_power_tradeoff_accuracy:
-            return BackendOutput::ColorPowerTradeoff::PreferAccuracy;
-        }
-        return std::nullopt;
-    }();
-    if (!tradeoff) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->colorPowerTradeoff = *tradeoff;
+    if (const auto set = changes(outputdevice, Facet::OutputSetting::ColorPowerTradeoff, preference)) {
+        set->colorPowerTradeoff = BackendOutput::ColorPowerTradeoff(preference);
     }
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_dimming(Resource *resource, ::wl_resource *outputdevice, uint32_t multiplier)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->dimming = multiplier / 10'000.0;
+    if (const auto set = changes(outputdevice)) {
+        set->dimming = multiplier / 10'000.0;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_replication_source(Resource *resource, struct ::wl_resource *outputdevice, const QString &source)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_replication_source(Resource *resource, ::wl_resource *outputdevice, const QString &source)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->replicationSource = source;
+    if (const auto set = changes(outputdevice)) {
+        set->replicationSource = source;
     }
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_ddc_ci_allowed(Resource *resource, ::wl_resource *outputdevice, uint32_t allow_ddc_ci)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        const auto changeset = config.changeSet(output->handle());
-        changeset->allowDdcCi = allow_ddc_ci;
+    if (const auto set = changes(outputdevice)) {
+        set->allowDdcCi = allow_ddc_ci;
         if (!allow_ddc_ci) {
-            changeset->allowSdrSoftwareBrightness = true;
-            changeset->brightnessDevice = nullptr;
+            set->allowSdrSoftwareBrightness = true;
+            set->brightnessDevice = nullptr;
         }
     }
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_max_bits_per_color(Resource *resource, ::wl_resource *outputdevice, uint32_t max_bpc)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->maxBitsPerColor = max_bpc;
+    if (const auto set = changes(outputdevice)) {
+        set->maxBitsPerColor = max_bpc;
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_edr_policy(Resource *resource, struct ::wl_resource *outputdevice, uint32_t edrPolicy)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_edr_policy(Resource *resource, ::wl_resource *outputdevice, uint32_t edrPolicy)
 {
-    if (invalid) {
-        return;
-    }
-    OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice);
-    if (!output) {
-        return;
-    }
-    switch (edrPolicy) {
-    case edr_policy_never:
-        config.changeSet(output->handle())->edrPolicy = BackendOutput::EdrPolicy::Never;
-        break;
-    case edr_policy_always:
-        config.changeSet(output->handle())->edrPolicy = BackendOutput::EdrPolicy::Always;
-        break;
+    if (const auto set = changes(outputdevice, Facet::OutputSetting::Edr, edrPolicy)) {
+        set->edrPolicy = BackendOutput::EdrPolicy(edrPolicy);
     }
 }
 
-void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sharpness(Resource *resource, wl_resource *outputdevice, uint32_t sharpness)
+void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sharpness(Resource *resource, ::wl_resource *outputdevice, uint32_t sharpness)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->sharpness = sharpness / 10'000.0;
+    if (const auto set = changes(outputdevice)) {
+        set->sharpness = sharpness / 10'000.0;
     }
 }
 
@@ -532,37 +431,22 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_custom_mode
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_auto_brightness(Resource *resource, ::wl_resource *outputdevice, uint32_t enabled)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->automaticBrightness = bool(enabled);
+    if (const auto set = changes(outputdevice)) {
+        set->automaticBrightness = bool(enabled);
     }
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_hdr_icc_profile_path(Resource *resource, ::wl_resource *outputdevice, const QString &profile_path)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        const auto set = config.changeSet(output->handle());
-        set->hdrIccProfilePath = profile_path;
-        if (auto profile = IccProfile::load(profile_path)) {
-            set->hdrIccProfile = std::move(profile.value());
-        } else {
-            failureReason = profile.error();
-        }
+    if (const auto set = changes(outputdevice)) {
+        loadProfile(profile_path, set->hdrIccProfilePath, set->hdrIccProfile);
     }
 }
 
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_hdr_color_profile_source(Resource *resource, ::wl_resource *outputdevice, uint32_t source)
 {
-    if (invalid) {
-        return;
-    }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->hdrColorProfileSource = waylandToKWinColorProfileSource(source);
+    if (const auto set = changes(outputdevice)) {
+        set->hdrColorProfileSource = BackendOutput::ColorProfileSource(Facet::facet_outputs_color_source(source));
     }
 }
 
@@ -571,12 +455,12 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_abm_level(R
     if (invalid) {
         return;
     }
-    if (level > 4) {
+    if (!Facet::facet_outputs_allows(Facet::OutputSetting::PowerSaving, level)) {
         failureReason = i18n("abm level is larger than the maximum (4): %1", level);
         return;
     }
-    if (OutputDeviceV2Interface *output = OutputDeviceV2Interface::get(outputdevice)) {
-        config.changeSet(output->handle())->abmLevel = level;
+    if (const auto set = changes(outputdevice)) {
+        set->abmLevel = level;
     }
 }
 
@@ -679,58 +563,43 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_apply(Resource 
     }
 
     const auto allOutputs = kwinApp()->outputBackend()->outputs();
-    const bool allDisabled = !std::any_of(allOutputs.begin(), allOutputs.end(), [this](BackendOutput *output) {
-        const auto changeset = config.constChangeSet(output);
-        if (changeset && changeset->enabled.has_value()) {
-            return *changeset->enabled;
-        } else {
-            return output->isEnabled();
-        }
-    });
-    if (allDisabled) {
-        sendFailure(resource, i18n("Disabling all outputs through configuration changes is not allowed"));
-        return;
-    }
-    for (BackendOutput *output : allOutputs) {
-        const auto changeset = config.constChangeSet(output);
-        if (!changeset) {
+    std::vector<Facet::OutputWish> wishes(allOutputs.size());
+    for (int i = 0; i < allOutputs.size(); ++i) {
+        BackendOutput *output = allOutputs[i];
+        Facet::OutputWish &wish = wishes[i];
+        wish.enabled = output->isEnabled();
+        const auto set = config.constChangeSet(output);
+        if (!set) {
             continue;
         }
-        if (changeset->replicationSource.has_value()) {
-            if (changeset->replicationSource == output->uuid()) {
-                sendFailure(resource, i18n("%1 cannot mirror itself", output->name()));
-                return;
+        wish.enabled = set->enabled.value_or(wish.enabled);
+        wish.mirrorsItself = set->replicationSource == output->uuid();
+        const auto modes = set->customModes.value_or(QList<OutputModeline>());
+        for (const auto &mode : modes) {
+            if (wish.mode == Facet::OutputFault::None) {
+                wish.mode = Facet::facet_outputs_mode_fault(mode.size().width(), mode.size().height(), mode.refreshRate());
             }
         }
-        if (changeset->customModes.has_value()) {
-            for (const auto &info : *changeset->customModes) {
-                if (info.size().isEmpty()) {
-                    sendFailure(resource, i18n("Cannot add a custom mode with an empty size"));
-                    return;
-                }
-                if (info.refreshRate() == 0) {
-                    sendFailure(resource, i18n("Cannot add a custom mode with a refresh rate of zero Hz"));
-                    return;
-                }
-            }
+        wish.moved = set->pos.has_value();
+        wish.x = set->pos.value_or(QPoint()).x();
+        wish.y = set->pos.value_or(QPoint()).y();
+    }
+    if (const auto [fault, screen] = Facet::facet_outputs_check(wishes.data(), wishes.size()); fault != Facet::OutputFault::None) {
+        const QString name = allOutputs.isEmpty() ? QString() : allOutputs[screen]->name();
+        const auto position = [&](const KLocalizedString &words) {
+            return words.subs(name).subs(wishes[screen].x).subs(wishes[screen].y).toString();
+        };
+        switch (fault) {
+        case Facet::OutputFault::None: break;
+        case Facet::OutputFault::AllDisabled: sendFailure(resource, i18n("Disabling all outputs through configuration changes is not allowed")); break;
+        case Facet::OutputFault::MirrorsItself: sendFailure(resource, i18n("%1 cannot mirror itself", name)); break;
+        case Facet::OutputFault::EmptyMode: sendFailure(resource, i18n("Cannot add a custom mode with an empty size")); break;
+        case Facet::OutputFault::ModeWithoutRefresh: sendFailure(resource, i18n("Cannot add a custom mode with a refresh rate of zero Hz")); break;
+        case Facet::OutputFault::TooNegative: sendFailure(resource, position(ki18n("Position of output %1 is way too negative (%2, %3)"))); break;
+        case Facet::OutputFault::Negative: sendFailure(resource, position(ki18n("Position of enabled output %1 is negative (%2, %3)"))); break;
+        case Facet::OutputFault::TooLarge: sendFailure(resource, position(ki18n("Position of output %1 is way too large (%2, %3)"))); break;
         }
-        if (changeset->pos.has_value()) {
-            // KScreen in some cases moves disabled screens to negative positions, to preserve their
-            // relative position vs. the still enabled outputs. Until that's changed, we have to allow
-            // disabled outputs to be in negative positions
-            const bool enabled = changeset->enabled.value_or(output->isEnabled());
-            if (!enabled && (changeset->pos->x() < -1000000 || changeset->pos->y() < -1000000)) {
-                sendFailure(resource, i18n("Position of output %1 is way too negative (%2, %3)", output->name(), changeset->pos->x(), changeset->pos->y()));
-                return;
-            } else if (enabled && (changeset->pos->x() < 0 || changeset->pos->y() < 0)) {
-                sendFailure(resource, i18n("Position of enabled output %1 is negative (%2, %3)", output->name(), changeset->pos->x(), changeset->pos->y()));
-                return;
-            }
-            if (changeset->pos->x() > 1000000 || changeset->pos->y() > 1000000) {
-                sendFailure(resource, i18n("Position of output %1 is way too large (%2, %3)", output->name(), changeset->pos->x(), changeset->pos->y()));
-                return;
-            }
-        }
+        return;
     }
 
     config.source = OutputConfiguration::Source::User;

@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "presentationtime.h"
 #include "display.h"
+#include "facet/picture.h"
 #include "output.h"
 #include "surface.h"
 #include "surface_p.h"
@@ -39,6 +41,10 @@ void PresentationTime::wp_presentation_feedback(Resource *resource, wl_resource 
     }
 
     wl_resource *feedbackResource = wl_resource_create(resource->client(), &wp_presentation_feedback_interface, resource->version(), callback);
+    if (!feedbackResource) {
+        wl_resource_post_no_memory(resource->handle);
+        return;
+    }
     wl_resource_set_implementation(feedbackResource, nullptr, nullptr, [](wl_resource *resource) {
         wl_list_remove(wl_resource_get_link(resource));
     });
@@ -71,30 +77,13 @@ void PresentationTimeFeedback::presented(OutputFrame *frame, std::chrono::nanose
         return;
     }
     m_presented = true;
-    const auto secs = std::chrono::duration_cast<std::chrono::seconds>(timestamp);
-    const uint32_t tvSecHi = secs.count() >> 32;
-    const uint32_t tvSecLo = secs.count() & 0xffffffff;
-    const uint32_t tvNsec = (timestamp - secs).count();
-
-    const bool adaptiveSync = mode == PresentationMode::AdaptiveSync || mode == PresentationMode::AdaptiveAsync;
-    uint32_t flags = WP_PRESENTATION_FEEDBACK_KIND_HW_CLOCK | WP_PRESENTATION_FEEDBACK_KIND_HW_COMPLETION;
-    if (mode == PresentationMode::VSync || mode == PresentationMode::AdaptiveSync) {
-        flags |= WP_PRESENTATION_FEEDBACK_KIND_VSYNC;
-    }
-    if (presentationFlags.testFlag(PresentationFeedbackFlag::ZeroCopy)) {
-        flags |= WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY;
-    }
-
+    const auto shown = Facet::facet_picture_shown(timestamp.count(), uint32_t(mode), presentationFlags.testFlag(PresentationFeedbackFlag::ZeroCopy));
     wl_resource *resource;
     wl_resource *tmp;
     wl_resource_for_each_safe (resource, tmp, &resources) {
         // TODO with adaptive sync, send an estimation of the current actual refresh rate?
-        uint32_t refreshDuration = frame->refreshDuration().count();
-        if (adaptiveSync && wl_resource_get_version(resource) == 1) {
-            // version 1 requires sending zero when the refresh rate isn't stable
-            refreshDuration = 0;
-        }
-        wp_presentation_feedback_send_presented(resource, tvSecHi, tvSecLo, tvNsec, refreshDuration, 0, 0, flags);
+        const uint32_t refresh = Facet::facet_picture_refresh(frame->refreshDuration().count(), uint32_t(mode), wl_resource_get_version(resource));
+        wp_presentation_feedback_send_presented(resource, shown.secondsHigh, shown.secondsLow, shown.nanoseconds, refresh, 0, 0, shown.flags);
         wl_resource_destroy(resource);
     }
 }

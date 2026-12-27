@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2019 Aleix Pol Gonzalez <aleixpol@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -22,6 +23,14 @@ namespace KWin
 {
 
 static int s_version = 2;
+
+// What the program of this surface has of something.
+template<typename Server>
+static auto resourcesFor(const Server &server, SurfaceInterface *surface)
+{
+    const auto [start, end] = server.resourceMap().equal_range(*surface->client());
+    return std::ranges::subrange(start, end);
+}
 
 class TabletV2InterfacePrivate : public QtWaylandServer::zwp_tablet_v2
 {
@@ -437,19 +446,12 @@ public:
     {
     }
 
-    std::ranges::subrange<QMultiMap<struct ::wl_client *, Resource *>::const_iterator> resourcesForSurface(SurfaceInterface *surface) const
-    {
-        ClientConnection *client = surface->client();
-        const auto [start, end] = resourceMap().equal_range(*client);
-        return std::ranges::subrange(start, end);
-    }
-
     void zwp_tablet_pad_ring_v2_destroy(Resource *resource) override
     {
         wl_resource_destroy(resource->handle);
     }
     TabletPadRingV2Interface *const q;
-    TabletPadV2Interface *m_pad;
+    TabletPadV2Interface *m_pad = nullptr;
 };
 
 TabletPadRingV2Interface::TabletPadRingV2Interface(TabletPadV2Interface *parent)
@@ -463,28 +465,28 @@ TabletPadRingV2Interface::~TabletPadRingV2Interface() = default;
 
 void TabletPadRingV2Interface::sendAngle(qreal angle)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_angle(resource->handle, wl_fixed_from_double(angle));
     }
 }
 
 void TabletPadRingV2Interface::sendFrame(quint32 time)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_frame(resource->handle, time);
     }
 }
 
 void TabletPadRingV2Interface::sendSource(Source source)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_source(resource->handle, source);
     }
 }
 
 void TabletPadRingV2Interface::sendStop()
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_stop(resource->handle);
     }
 }
@@ -496,13 +498,6 @@ public:
         : zwp_tablet_pad_strip_v2()
         , q(q)
     {
-    }
-
-    std::ranges::subrange<QMultiMap<struct ::wl_client *, Resource *>::const_iterator> resourcesForSurface(SurfaceInterface *surface) const
-    {
-        ClientConnection *client = surface->client();
-        const auto [start, end] = resourceMap().equal_range(*client);
-        return std::ranges::subrange(start, end);
     }
 
     void zwp_tablet_pad_strip_v2_destroy(Resource *resource) override
@@ -524,28 +519,28 @@ TabletPadStripV2Interface::~TabletPadStripV2Interface() = default;
 
 void TabletPadStripV2Interface::sendFrame(quint32 time)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_frame(resource->handle, time);
     }
 }
 
 void TabletPadStripV2Interface::sendPosition(qreal position)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_position(resource->handle, 65535 * position);
     }
 }
 
 void TabletPadStripV2Interface::sendSource(Source source)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_source(resource->handle, source);
     }
 }
 
 void TabletPadStripV2Interface::sendStop()
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_stop(resource->handle);
     }
 }
@@ -559,19 +554,12 @@ public:
     {
     }
 
-    std::ranges::subrange<QMultiMap<struct ::wl_client *, Resource *>::const_iterator> resourcesForSurface(SurfaceInterface *surface) const
-    {
-        ClientConnection *client = surface->client();
-        const auto [start, end] = resourceMap().equal_range(*client);
-        return std::ranges::subrange(start, end);
-    }
-
     void zwp_tablet_pad_dial_v2_destroy(Resource *resource) override
     {
         wl_resource_destroy(resource->handle);
     }
     TabletPadDialV2Interface *const q;
-    TabletPadV2Interface *m_pad;
+    TabletPadV2Interface *m_pad = nullptr;
 };
 
 TabletPadDialV2Interface::TabletPadDialV2Interface(TabletPadV2Interface *parent)
@@ -585,14 +573,14 @@ TabletPadDialV2Interface::~TabletPadDialV2Interface() = default;
 
 void TabletPadDialV2Interface::sendDelta(qint32 delta)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_delta(resource->handle, delta);
     }
 }
 
 void TabletPadDialV2Interface::sendFrame(quint32 time)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_frame(resource->handle, time);
     }
 }
@@ -627,13 +615,6 @@ public:
         qDeleteAll(m_dials);
     }
 
-    std::ranges::subrange<QMultiMap<struct ::wl_client *, Resource *>::const_iterator> resourcesForSurface(SurfaceInterface *surface) const
-    {
-        ClientConnection *client = surface->client();
-        const auto [start, end] = resourceMap().equal_range(*client);
-        return std::ranges::subrange(start, end);
-    }
-
     void zwp_tablet_pad_group_v2_destroy(Resource *resource) override
     {
         wl_resource_destroy(resource->handle);
@@ -666,7 +647,7 @@ void TabletPadGroupV2Interface::setCurrentMode(quint32 mode)
 
 void TabletPadGroupV2Interface::sendModeSwitch(quint32 time)
 {
-    for (auto *resource : d->resourcesForSurface(d->m_pad->currentSurface())) {
+    for (auto *resource : resourcesFor(*d, d->m_pad->currentSurface())) {
         d->send_mode_switch(resource->handle, time, d->m_display->nextSerial(), d->m_currentMode);
     }
 }
@@ -721,13 +702,6 @@ public:
         Q_EMIT q->feedback(ClientConnection::get(resource->client()), button, description, serial);
     }
 
-    std::ranges::subrange<QMultiMap<struct ::wl_client *, Resource *>::const_iterator> resourcesForSurface(SurfaceInterface *surface) const
-    {
-        ClientConnection *client = surface->client();
-        const auto [start, end] = resourceMap().equal_range(*client);
-        return std::ranges::subrange(start, end);
-    }
-
     TabletPadV2Interface *const q;
 
     const QString m_path;
@@ -760,7 +734,7 @@ TabletPadV2Interface::~TabletPadV2Interface()
 void TabletPadV2Interface::sendButton(std::chrono::microseconds time, quint32 button, bool pressed)
 {
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
-    for (auto *resource : d->resourcesForSurface(currentSurface())) {
+    for (auto *resource : resourcesFor(*d, currentSurface())) {
         d->send_button(resource->handle, milliseconds, button, pressed);
     }
 }
@@ -778,7 +752,7 @@ void TabletPadV2Interface::setCurrentSurface(SurfaceInterface *surface, TabletV2
 
     if (d->m_currentSurface) {
         auto serial = d->m_display->nextSerial();
-        for (auto *resource : d->resourcesForSurface(d->m_currentSurface)) {
+        for (auto *resource : resourcesFor(*d, d->m_currentSurface)) {
             d->send_leave(resource->handle, serial, d->m_currentSurface->resource());
         }
     }
@@ -788,7 +762,7 @@ void TabletPadV2Interface::setCurrentSurface(SurfaceInterface *surface, TabletV2
         wl_resource *tabletResource = tablet->d->resourceForSurface(surface);
 
         auto serial = d->m_display->nextSerial();
-        for (auto *resource : d->resourcesForSurface(surface)) {
+        for (auto *resource : resourcesFor(*d, surface)) {
             d->send_enter(resource->handle, serial, tabletResource, surface->resource());
         }
 
@@ -925,62 +899,12 @@ TabletSeatV2Interface::~TabletSeatV2Interface() = default;
 
 TabletToolV2Interface *TabletSeatV2Interface::addTool(InputDeviceTabletTool *device)
 {
-    TabletToolV2Interface::Type type = TabletToolV2Interface::Type::Pen;
-    switch (device->type()) {
-    case InputDeviceTabletTool::Pen:
-        type = TabletToolV2Interface::Pen;
-        break;
-    case InputDeviceTabletTool::Eraser:
-        type = TabletToolV2Interface::Eraser;
-        break;
-    case InputDeviceTabletTool::Brush:
-        type = TabletToolV2Interface::Brush;
-        break;
-    case InputDeviceTabletTool::Pencil:
-        type = TabletToolV2Interface::Pencil;
-        break;
-    case InputDeviceTabletTool::Airbrush:
-        type = TabletToolV2Interface::Airbrush;
-        break;
-    case InputDeviceTabletTool::Finger:
-        type = TabletToolV2Interface::Finger;
-        break;
-    case InputDeviceTabletTool::Mouse:
-        type = TabletToolV2Interface::Mouse;
-        break;
-    case InputDeviceTabletTool::Lens:
-        type = TabletToolV2Interface::Lens;
-        break;
-    case InputDeviceTabletTool::Totem:
-        type = TabletToolV2Interface::Totem;
-        break;
-    }
-
+    // Both have the same kinds in the same order, but the protocol counts from another number.
+    const auto type = TabletToolV2Interface::Type(TabletToolV2Interface::Pen + device->type());
     QList<TabletToolV2Interface::Capability> capabilities;
-    const QList<InputDeviceTabletTool::Capability> deviceCapabilities = device->capabilities();
-    for (const InputDeviceTabletTool::Capability &deviceCapability : deviceCapabilities) {
-        TabletToolV2Interface::Capability capability = TabletToolV2Interface::Capability::Wheel;
-        switch (deviceCapability) {
-        case InputDeviceTabletTool::Tilt:
-            capability = TabletToolV2Interface::Capability::Tilt;
-            break;
-        case InputDeviceTabletTool::Pressure:
-            capability = TabletToolV2Interface::Capability::Pressure;
-            break;
-        case InputDeviceTabletTool::Distance:
-            capability = TabletToolV2Interface::Capability::Distance;
-            break;
-        case InputDeviceTabletTool::Rotation:
-            capability = TabletToolV2Interface::Capability::Rotation;
-            break;
-        case InputDeviceTabletTool::Slider:
-            capability = TabletToolV2Interface::Capability::Slider;
-            break;
-        case InputDeviceTabletTool::Wheel:
-            capability = TabletToolV2Interface::Capability::Wheel;
-            break;
-        }
-        capabilities.append(capability);
+    const auto deviceCapabilities = device->capabilities();
+    for (const auto capability : deviceCapabilities) {
+        capabilities.append(TabletToolV2Interface::Capability(TabletToolV2Interface::Tilt + capability));
     }
 
     constexpr auto MAX_UINT_32 = std::numeric_limits<quint32>::max();

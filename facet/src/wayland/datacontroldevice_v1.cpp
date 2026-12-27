@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
     SPDX-FileCopyrightText: 2021 David Redondo <kde@david-redondo.de>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -31,6 +32,9 @@ public:
     QPointer<DataControlSourceV1Interface> selection;
     QPointer<DataControlSourceV1Interface> primarySelection;
 
+    // What the program wants to be the clipboard or the marked text from now on. It says which request that was.
+    bool take(Resource *resource, wl_resource *source, QPointer<DataControlSourceV1Interface> &place, const char *request);
+
 protected:
     void ext_data_control_device_v1_destroy_resource(Resource *resource) override;
     void ext_data_control_device_v1_set_selection(Resource *resource, wl_resource *source) override;
@@ -45,42 +49,39 @@ DataControlDeviceV1InterfacePrivate::DataControlDeviceV1InterfacePrivate(DataCon
 {
 }
 
-void DataControlDeviceV1InterfacePrivate::ext_data_control_device_v1_set_selection(Resource *resource, wl_resource *source)
+bool DataControlDeviceV1InterfacePrivate::take(Resource *resource, wl_resource *source, QPointer<DataControlSourceV1Interface> &place, const char *request)
 {
     DataControlSourceV1Interface *dataSource = nullptr;
 
     if (source) {
         dataSource = DataControlSourceV1Interface::get(source);
         Q_ASSERT(dataSource);
+
         if (dataSource == seat->selection() || dataSource == seat->primarySelection()) {
-            wl_resource_post_error(resource->handle, error::error_used_source, "source given to set_selection was already used before");
-            return;
+            wl_resource_post_error(resource->handle, error::error_used_source, "source given to %s was already used before", request);
+            return false;
         }
     }
-    if (selection) {
-        selection->cancel();
+
+    if (place) {
+        place->cancel();
     }
-    selection = dataSource;
-    Q_EMIT q->selectionChanged(selection);
+    place = dataSource;
+    return true;
+}
+
+void DataControlDeviceV1InterfacePrivate::ext_data_control_device_v1_set_selection(Resource *resource, wl_resource *source)
+{
+    if (take(resource, source, selection, "set_selection")) {
+        Q_EMIT q->selectionChanged(selection);
+    }
 }
 
 void DataControlDeviceV1InterfacePrivate::ext_data_control_device_v1_set_primary_selection(Resource *resource, wl_resource *source)
 {
-    DataControlSourceV1Interface *dataSource = nullptr;
-
-    if (source) {
-        dataSource = DataControlSourceV1Interface::get(source);
-        Q_ASSERT(dataSource);
-        if (dataSource == seat->selection() || dataSource == seat->primarySelection()) {
-            wl_resource_post_error(resource->handle, error::error_used_source, "source given to set_primary_selection was already used before");
-            return;
-        }
+    if (take(resource, source, primarySelection, "set_primary_selection")) {
+        Q_EMIT q->primarySelectionChanged(primarySelection);
     }
-    if (primarySelection) {
-        primarySelection->cancel();
-    }
-    primarySelection = dataSource;
-    Q_EMIT q->primarySelectionChanged(primarySelection);
 }
 
 void DataControlDeviceV1InterfacePrivate::ext_data_control_device_v1_destroy(QtWaylandServer::ext_data_control_device_v1::Resource *resource)

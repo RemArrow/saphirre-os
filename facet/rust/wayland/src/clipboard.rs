@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+// SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
+// SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+// SPDX-FileCopyrightText: 2026 The Saphirre OS authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Whose text is pasted: the clipboard and the text that is marked follow the same rules.
+
+/// Whether what a program copies comes in time. It says with a number which key or click that was; somebody else may have
+/// copied something later. The numbers start again after the highest one, so half of them count as later.
+pub fn in_time(serial: u32, last: u32) -> bool { serial == last || serial.wrapping_sub(last) < u32::MAX / 2 }
+
+/// Whether a clipboard manager may put something in. What it only keeps in reserve (`reserve`) comes in when the program
+/// that somebody has copied from is gone, and not when that has emptied the clipboard on purpose.
+pub fn fills(reserve: bool, taken: bool, owner: bool) -> bool { !reserve || (!taken && !owner) }
+
+/// What a program made its source for.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Purpose {
+    Pasting,
+    Dragging,
+    /// It drags a whole window along.
+    Window,
+}
+
+/// `version` is that of the source: before 3 nobody could say what may be done with it, and it always counts as copying.
+pub fn purpose(actions: u32, version: u32, window: bool) -> Purpose {
+    if actions != 0 && version >= 3 {
+        Purpose::Dragging
+    } else if window {
+        Purpose::Window
+    } else {
+        Purpose::Pasting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_was_last() {
+        assert!(in_time(5, 5) && in_time(6, 5) && !in_time(4, 5));
+        // Around the end of the numbers
+        assert!(in_time(0, u32::MAX) && !in_time(u32::MAX, 0));
+        assert!(in_time(u32::MAX / 2 - 1, 0) && !in_time(u32::MAX / 2, 0));
+        // Exactly in between, both are too late
+        assert!(!in_time(1 << 31, 0) && !in_time(0, 1 << 31));
+    }
+
+    #[test]
+    fn managers() {
+        assert!(fills(false, true, true));
+        assert!(fills(true, false, false));
+        assert!(!fills(true, true, false) && !fills(true, false, true));
+    }
+
+    #[test]
+    fn made_for() {
+        assert_eq!(purpose(0, 3, false), Purpose::Pasting);
+        assert_eq!(purpose(1, 2, false), Purpose::Pasting);
+        assert_eq!(purpose(1, 3, true), Purpose::Dragging);
+        assert_eq!(purpose(1, 2, true), Purpose::Window);
+    }
+}

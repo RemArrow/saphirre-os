@@ -19,6 +19,7 @@ struct Utf16
         , len(text.size())
     {
     }
+    QString string() const { return QString(reinterpret_cast<const QChar *>(data), len); }
     const char16_t *data;
     size_t len;
 };

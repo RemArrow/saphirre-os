@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2016 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -37,6 +38,11 @@ protected:
                                                     struct ::wl_resource *region_resource,
                                                     uint32_t lifetime) override;
     void zwp_pointer_constraints_v1_destroy(Resource *resource) override;
+
+private:
+    // Checks the wish and makes the object for it.
+    template<typename Constraint>
+    void constrain(Resource *resource, uint32_t id, const wl_interface *interface, ::wl_resource *surface, ::wl_resource *pointer, ::wl_resource *region, uint32_t lifetime);
 };
 
 class LockedPointerV1InterfacePrivate : public QtWaylandServer::zwp_locked_pointer_v1

@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2020 Bhushan Shah <bshah@kde.org>
     SPDX-FileCopyrightText: 2018 Roman Glig <subdiff@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -10,133 +11,9 @@
 #include "surface_p.h"
 #include "textinput_v3_p.h"
 
-#include <algorithm>
-
 namespace KWin
 {
-namespace
-{
-const quint32 s_version = 2;
-
-TextInputContentHints convertContentHint(uint32_t hint)
-{
-    const auto hints = QtWaylandServer::zwp_text_input_v3::content_hint(hint);
-    TextInputContentHints ret = TextInputContentHint::None;
-
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_completion) {
-        ret |= TextInputContentHint::AutoCompletion;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_auto_capitalization) {
-        ret |= TextInputContentHint::AutoCapitalization;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_lowercase) {
-        ret |= TextInputContentHint::LowerCase;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_uppercase) {
-        ret |= TextInputContentHint::UpperCase;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_titlecase) {
-        ret |= TextInputContentHint::TitleCase;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_hidden_text) {
-        ret |= TextInputContentHint::HiddenText;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_sensitive_data) {
-        ret |= TextInputContentHint::SensitiveData;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_latin) {
-        ret |= TextInputContentHint::Latin;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_multiline) {
-        ret |= TextInputContentHint::MultiLine;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_spellcheck) {
-        ret |= TextInputContentHint::AutoCorrection;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_on_screen_input_provided) {
-        ret |= TextInputContentHint::OnScreenInputProvided;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_no_emoji) {
-        ret |= TextInputContentHint::NoEmoji;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v3::content_hint_preedit_shown) {
-        ret |= TextInputContentHint::PreeditShown;
-    }
-    return ret;
-}
-
-TextInputContentPurpose convertContentPurpose(uint32_t purpose)
-{
-    const auto wlPurpose = QtWaylandServer::zwp_text_input_v3::content_purpose(purpose);
-
-    switch (wlPurpose) {
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_alpha:
-        return TextInputContentPurpose::Alpha;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_digits:
-        return TextInputContentPurpose::Digits;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_number:
-        return TextInputContentPurpose::Number;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_phone:
-        return TextInputContentPurpose::Phone;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_url:
-        return TextInputContentPurpose::Url;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_email:
-        return TextInputContentPurpose::Email;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_name:
-        return TextInputContentPurpose::Name;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_password:
-        return TextInputContentPurpose::Password;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_pin:
-        return TextInputContentPurpose::Pin;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_date:
-        return TextInputContentPurpose::Date;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_time:
-        return TextInputContentPurpose::Time;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_datetime:
-        return TextInputContentPurpose::DateTime;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_terminal:
-        return TextInputContentPurpose::Terminal;
-    case QtWaylandServer::zwp_text_input_v3::content_purpose_normal:
-        return TextInputContentPurpose::Normal;
-    default:
-        return TextInputContentPurpose::Normal;
-    }
-}
-
-TextInputChangeCause convertChangeCause(uint32_t cause)
-{
-    const auto wlCause = QtWaylandServer::zwp_text_input_v3::change_cause(cause);
-    switch (wlCause) {
-    case QtWaylandServer::zwp_text_input_v3::change_cause_input_method:
-        return TextInputChangeCause::InputMethod;
-    case QtWaylandServer::zwp_text_input_v3::change_cause_other:
-    default:
-        return TextInputChangeCause::Other;
-    }
-}
-
-}
-
-void TextInputV3State::resetPending()
-{
-    pending.cursorRectangle = RectF();
-    pending.surroundingTextChangeCause = TextInputChangeCause::InputMethod;
-    pending.contentHints = TextInputContentHints(TextInputContentHint::None);
-    pending.contentPurpose = TextInputContentPurpose::Normal;
-    pending.enabled = false;
-    pending.surroundingText = QString();
-    pending.surroundingTextCursorPosition = 0;
-    pending.surroundingTextSelectionAnchor = 0;
-    pending.availableActions.clear();
-    resetPendingPreedit();
-}
-
-void TextInputV3State::resetPendingPreedit()
-{
-    pending.preeditText = QString();
-    pending.preeditCursorBegin = 0;
-    pending.preeditCursorEnd = 0;
-}
+static const quint32 s_version = 2;
 
 TextInputManagerV3InterfacePrivate::TextInputManagerV3InterfacePrivate(TextInputManagerV3Interface *_q, Display *display)
     : QtWaylandServer::zwp_text_input_manager_v3(*display, s_version)
@@ -180,16 +57,12 @@ TextInputV3InterfacePrivate::TextInputV3InterfacePrivate(SeatInterface *seat, Te
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_bind_resource(Resource *resource)
 {
-    // we initialize the serial for the resource to be 0
-    stateMap.insert(resource, TextInputV3State());
-    actionSerialHash.insert(resource, 0);
+    inputs.try_emplace(resource);
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_destroy_resource(Resource *resource)
 {
-    // drop resource from the serial hash
-    stateMap.remove(resource);
-    actionSerialHash.remove(resource);
+    inputs.erase(resource);
     updateEnabled();
 }
 
@@ -203,28 +76,23 @@ void TextInputV3InterfacePrivate::sendEnter(SurfaceInterface *newSurface)
     // It should be always synchronized with SeatInterface::focusedTextInputSurface.
     Q_ASSERT(!surface && newSurface);
     surface = newSurface;
+
     if (surfaceCommitConnection) {
         QObject::disconnect(surfaceCommitConnection);
     }
-    // Apply committed cursor rectangle with next surface commit for v2
     surfaceCommitConnection = QObject::connect(newSurface, &SurfaceInterface::committed, q, [this]() {
         if (!surface) {
             return;
         }
         const auto clientResources = textInputsForClient(surface->client());
         for (auto resource : clientResources) {
-            auto state = stateForResource(resource);
-            if (!state || !state->committedCursorRectangle.has_value()) {
-                continue;
-            }
-            const bool changed = (state->cursorRectangle != *state->committedCursorRectangle);
-            state->cursorRectangle = *state->committedCursorRectangle;
-            state->committedCursorRectangle.reset();
-            if (state->enabled && changed) {
-                Q_EMIT q->cursorRectangleChanged(state->cursorRectangle);
+            Facet::Field &field = fieldOf(resource);
+            if (Facet::facet_field_shown(field)) {
+                Q_EMIT q->cursorRectangleChanged(Facet::facet_field_look(field).cursor);
             }
         }
     });
+
     const auto clientResources = textInputsForClient(newSurface->client());
     for (auto resource : clientResources) {
         send_enter(resource->handle, newSurface->resource());
@@ -238,9 +106,7 @@ void TextInputV3InterfacePrivate::sendLeave(SurfaceInterface *leavingSurface)
     Q_ASSERT(leavingSurface && surface == leavingSurface);
     const auto clientResources = textInputsForClient(leavingSurface->client());
     for (auto resource : clientResources) {
-        if (auto state = stateForResource(resource)) {
-            state->committedCursorRectangle.reset();
-        }
+        Facet::facet_field_leave(fieldOf(resource));
     }
     surface.clear();
     if (surfaceCommitConnection) {
@@ -253,23 +119,34 @@ void TextInputV3InterfacePrivate::sendLeave(SurfaceInterface *leavingSurface)
     updateEnabled();
 }
 
-void TextInputV3InterfacePrivate::sendPreEdit(const QString &text, const quint32 cursorBegin, const quint32 cursorEnd)
+void TextInputV3InterfacePrivate::forEachEnabled(auto &&send, int version) const
 {
     if (!surface) {
         return;
     }
-
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-    for (auto resource : textInputs) {
-        auto state = stateForResource(resource);
-        if (!state) {
-            continue;
+    const auto clientResources = textInputsForClient(surface->client());
+    for (auto resource : clientResources) {
+        if (Facet::facet_field_look(fieldOf(resource)).enabled && resource->version() >= version) {
+            send(resource);
         }
+    }
+}
 
-        state->pending.preeditText = text;
-        state->pending.preeditCursorBegin = cursorBegin;
-        state->pending.preeditCursorEnd = cursorEnd;
+std::optional<Facet::FieldLook> TextInputV3InterfacePrivate::look() const
+{
+    std::optional<Facet::FieldLook> found;
+    forEachEnabled([&](Resource *resource) {
+        if (!found) {
+            found = Facet::facet_field_look(fieldOf(resource));
+        }
+    });
+    return found;
+}
 
+void TextInputV3InterfacePrivate::sendPreEdit(const QString &text, const quint32 cursorBegin, const quint32 cursorEnd)
+{
+    forEachEnabled([&](Resource *resource) {
+        Facet::facet_field_set_preedit(fieldOf(resource), text, cursorBegin, cursorEnd);
         // Special handling for empty preedit, send null instead of empty string.
         // text in preedit_string is defined as allow-null, however qt wayland can't generate a
         // null ptr call from either null QString() or empty QString().
@@ -278,50 +155,31 @@ void TextInputV3InterfacePrivate::sendPreEdit(const QString &text, const quint32
         } else {
             send_preedit_string(resource->handle, text, cursorBegin, cursorEnd);
         }
-    }
+    });
 }
 
 void TextInputV3InterfacePrivate::commitString(const QString &text)
 {
-    if (!surface) {
-        return;
-    }
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-    for (auto resource : textInputs) {
+    forEachEnabled([&](Resource *resource) {
         send_commit_string(resource->handle, text);
-    }
+    });
 }
 
 void TextInputV3InterfacePrivate::deleteSurroundingText(quint32 before, quint32 after)
 {
-    if (!surface) {
-        return;
-    }
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-    for (auto resource : textInputs) {
+    forEachEnabled([&](Resource *resource) {
         send_delete_surrounding_text(resource->handle, before, after);
-    }
+    });
 }
 
 void TextInputV3InterfacePrivate::done()
 {
-    if (!surface) {
-        return;
-    }
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-
-    for (auto resource : textInputs) {
-        auto state = stateForResource(resource);
-        if (!state) {
-            continue;
-        }
-        state->preeditText = state->pending.preeditText;
-        state->preeditCursorBegin = state->pending.preeditCursorBegin;
-        state->preeditCursorEnd = state->pending.preeditCursorEnd;
-        state->resetPendingPreedit();
+    forEachEnabled([&](Resource *resource) {
+        Facet::Field &field = fieldOf(resource);
+        Facet::facet_field_done(field);
         // zwp_text_input_v3.done takes the serial argument which is equal to number of commit requests issued
-        send_done(resource->handle, state->serial);
-    }
+        send_done(resource->handle, Facet::facet_field_look(field).serial);
+    });
 }
 
 QList<TextInputV3InterfacePrivate::Resource *> TextInputV3InterfacePrivate::textInputsForClient(ClientConnection *client) const
@@ -329,30 +187,9 @@ QList<TextInputV3InterfacePrivate::Resource *> TextInputV3InterfacePrivate::text
     return resourceMap().values(client->client());
 }
 
-QList<TextInputV3InterfacePrivate::Resource *> TextInputV3InterfacePrivate::enabledTextInputsForClient(ClientConnection *client) const
-{
-    QList<TextInputV3InterfacePrivate::Resource *> result;
-    const auto [start, end] = resourceMap().equal_range(client->client());
-    for (auto it = start; it != end; ++it) {
-        auto state = stateForResource(*it);
-        if (state && state->enabled) {
-            result.append(*it);
-        }
-    }
-    return result;
-}
-
 void TextInputV3InterfacePrivate::updateEnabled()
 {
-    bool newEnabled = false;
-    if (surface) {
-        const auto clientResources = textInputsForClient(surface->client());
-        newEnabled = std::any_of(clientResources.begin(), clientResources.end(), [this](Resource *resource) {
-            auto state = stateForResource(resource);
-            return state && state->enabled;
-        });
-    }
-
+    const bool newEnabled = look().has_value();
     if (isEnabled != newEnabled) {
         isEnabled = newEnabled;
         Q_EMIT q->enabledChanged();
@@ -361,156 +198,58 @@ void TextInputV3InterfacePrivate::updateEnabled()
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_enable(Resource *resource)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    // reset pending state to default
-    state->resetPending();
-    state->pending.enabled = true;
+    Facet::facet_field_enable(fieldOf(resource));
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_disable(Resource *resource)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    // reset pending state to default
-    state->resetPending();
-    state->pending.enabled = false;
-    state->preeditText = QString();
-    state->preeditCursorBegin = 0;
-    state->preeditCursorEnd = 0;
-    state->committedCursorRectangle.reset();
+    Facet::facet_field_disable(fieldOf(resource));
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_set_surrounding_text(Resource *resource, const QString &text, int32_t cursor, int32_t anchor)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    // zwp_text_input_v3_set_surrounding_text is no-op if enabled request is not pending
-    if (!state->pending.enabled) {
-        return;
-    }
-    // input methods trust these byte offsets blindly, never store values outside the text
-    const int32_t size = int32_t(text.toUtf8().size());
-    state->pending.surroundingText = text;
-    state->pending.surroundingTextCursorPosition = std::clamp(cursor, 0, size);
-    state->pending.surroundingTextSelectionAnchor = std::clamp(anchor, 0, size);
+    Facet::facet_field_set_surrounding(fieldOf(resource), text, cursor, anchor);
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_set_content_type(Resource *resource, uint32_t hint, uint32_t purpose)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    // zwp_text_input_v3_set_content_type is no-op if enabled request is not pending
-    if (!state->pending.enabled) {
-        return;
-    }
-    state->pending.contentHints = convertContentHint(hint);
-    state->pending.contentPurpose = convertContentPurpose(purpose);
+    Facet::facet_field_set_content(fieldOf(resource), hint, purpose);
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_set_cursor_rectangle(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
+    if (surface) {
+        Facet::facet_field_set_cursor(fieldOf(resource), x, y, width, height, 1.0 / surface->clientToCompositorScale());
     }
-    if (!surface) {
-        return;
-    }
-    // zwp_text_input_v3_set_cursor_rectangle is no-op if enabled request is not pending
-    if (!state->pending.enabled) {
-        return;
-    }
-    state->pending.cursorRectangle = Rect(x, y, width, height).scaled(1.0 / surface->clientToCompositorScale());
-}
-
-void TextInputV3InterfacePrivate::zwp_text_input_v3_set_text_change_cause(Resource *resource, uint32_t cause)
-{
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    // zwp_text_input_v3_set_text_change_cause is no-op if enabled request is not pending
-    if (!state->pending.enabled) {
-        return;
-    }
-    state->pending.surroundingTextChangeCause = convertChangeCause(cause);
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_commit(Resource *resource)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    state->serial++;
-
-    const auto oldResourceEnabled = state->enabled;
-    // state->pending.enabled is not reset.
-    state->enabled = state->pending.enabled;
-
-    if (state->surroundingTextChangeCause != state->pending.surroundingTextChangeCause) {
-        state->surroundingTextChangeCause = state->pending.surroundingTextChangeCause;
-        state->pending.surroundingTextChangeCause = TextInputChangeCause::InputMethod;
-    }
-
-    if (state->contentHints != state->pending.contentHints || state->contentPurpose != state->pending.contentPurpose) {
-        state->contentHints = state->pending.contentHints;
-        state->contentPurpose = state->pending.contentPurpose;
-        if (state->enabled) {
-            Q_EMIT q->contentTypeChanged();
+    Facet::Field &field = fieldOf(resource);
+    const bool again = Facet::facet_field_commit(field);
+    for (auto change = Facet::facet_field_next(field, resource->version()); change != Facet::FieldChange::None; change = Facet::facet_field_next(field, resource->version())) {
+        switch (change) {
+        case Facet::FieldChange::Content: Q_EMIT q->contentTypeChanged(); break;
+        case Facet::FieldChange::Cursor: Q_EMIT q->cursorRectangleChanged(Facet::facet_field_look(field).cursor); break;
+        case Facet::FieldChange::Surrounding: Q_EMIT q->surroundingTextChanged(); break;
+        case Facet::FieldChange::Actions: Q_EMIT q->availableActionsChanged(); break;
+        case Facet::FieldChange::None: break;
         }
     }
-
-    if (resource->version() >= 2) {
-        state->committedCursorRectangle = state->pending.cursorRectangle;
-    } else {
-        if (state->cursorRectangle != state->pending.cursorRectangle) {
-            state->cursorRectangle = state->pending.cursorRectangle;
-            if (state->enabled) {
-                Q_EMIT q->cursorRectangleChanged(state->cursorRectangle);
-            }
-        }
-    }
-
-    if (state->surroundingText != state->pending.surroundingText || state->surroundingTextCursorPosition != state->pending.surroundingTextCursorPosition
-        || state->surroundingTextSelectionAnchor != state->pending.surroundingTextSelectionAnchor) {
-        state->surroundingText = state->pending.surroundingText;
-        state->surroundingTextCursorPosition = state->pending.surroundingTextCursorPosition;
-        state->surroundingTextSelectionAnchor = state->pending.surroundingTextSelectionAnchor;
-        if (state->enabled) {
-            Q_EMIT q->surroundingTextChanged();
-        }
-    }
-
-    if (state->availableActions != state->pending.availableActions) {
-        state->availableActions = state->pending.availableActions;
-        if (state->enabled) {
-            Q_EMIT q->availableActionsChanged();
-        }
-    }
-    Q_EMIT q->stateCommitted(state->serial);
+    Q_EMIT q->stateCommitted(Facet::facet_field_look(field).serial);
 
     // Gtk text input implementation expect done to be sent after every commit to synchronize the serial value between commit() and done().
     // So we need to send the current preedit text with done().
     // If current preedit is empty, there is no need to send it.
-    if (!state->preeditText.isEmpty() || state->preeditCursorBegin != 0 || state->preeditCursorEnd != 0) {
-        send_preedit_string(resource->handle, state->preeditText, state->preeditCursorBegin, state->preeditCursorEnd);
+    const auto now = Facet::facet_field_look(field);
+    if (Facet::facet_field_shows_preedit(field)) {
+        send_preedit_string(resource->handle, now.preedit.string(), now.preeditBegin, now.preeditEnd);
     }
-    send_done(resource->handle, state->serial);
+    send_done(resource->handle, now.serial);
 
-    if (state->enabled && oldResourceEnabled) {
+    if (again) {
         Q_EMIT q->enableRequested();
     }
-
     updateEnabled();
 }
 
@@ -524,42 +263,32 @@ TextInputV3Interface::~TextInputV3Interface() = default;
 
 TextInputContentHints TextInputV3Interface::contentHints() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->contentHints;
-    }
-    return TextInputContentHint::None;
+    const auto look = d->look();
+    return look ? TextInputContentHints::fromInt(look->hints) : TextInputContentHint::None;
 }
 
 TextInputContentPurpose TextInputV3Interface::contentPurpose() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->contentPurpose;
-    }
-    return TextInputContentPurpose::Normal;
+    const auto look = d->look();
+    return look ? TextInputContentPurpose(look->purpose) : TextInputContentPurpose::Normal;
 }
 
 QString TextInputV3Interface::surroundingText() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->surroundingText;
-    }
-    return {};
+    const auto look = d->look();
+    return look ? look->text.string() : QString();
 }
 
 qint32 TextInputV3Interface::surroundingTextCursorPosition() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->surroundingTextCursorPosition;
-    }
-    return 0;
+    const auto look = d->look();
+    return look ? look->cursorAt : 0;
 }
 
 qint32 TextInputV3Interface::surroundingTextSelectionAnchor() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->surroundingTextSelectionAnchor;
-    }
-    return 0;
+    const auto look = d->look();
+    return look ? look->anchorAt : 0;
 }
 
 void TextInputV3Interface::deleteSurroundingText(quint32 beforeLength, quint32 afterLength)
@@ -599,10 +328,13 @@ void TextInputV3Interface::performAction(Action action)
 
 QSet<TextInputV3Interface::Action> TextInputV3Interface::availableActions() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->availableActions;
+    QSet<Action> actions;
+    if (const auto look = d->look()) {
+        for (size_t i = 0; i < look->actionCount; ++i) {
+            actions.insert(Action(look->actions[i]));
+        }
     }
-    return {};
+    return actions;
 }
 
 QPointer<SurfaceInterface> TextInputV3Interface::surface() const
@@ -620,10 +352,8 @@ QPointer<SurfaceInterface> TextInputV3Interface::surface() const
 
 RectF TextInputV3Interface::cursorRectangle() const
 {
-    if (auto state = d->stateForFocusedSurface()) {
-        return state->cursorRectangle;
-    }
-    return {};
+    const auto look = d->look();
+    return look ? look->cursor : RectF();
 }
 
 bool TextInputV3Interface::isEnabled() const
@@ -641,72 +371,37 @@ bool TextInputV3Interface::implicitShowPanelRequired() const
     if (!d->surface) {
         return false;
     }
-    const auto clientResources = d->enabledTextInputsForClient(d->surface->client());
-    for (auto resource : clientResources) {
-        if (resource->version() >= 2) {
-            return false;
-        }
-    }
-    return true;
+    bool required = true;
+    d->forEachEnabled([&](TextInputV3InterfacePrivate::Resource *) {
+        required = false;
+    }, 2);
+    return required;
 }
 
 void TextInputV3InterfacePrivate::sendPreeditHint(uint32_t start, uint32_t end, TextInputV3Interface::PreeditHint hint)
 {
-    if (!surface) {
-        return;
-    }
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-    for (auto resource : textInputs) {
-        if (resource->version() >= 2) {
-            send_preedit_hint(resource->handle, start, end, static_cast<uint32_t>(hint));
-        }
-    }
+    forEachEnabled([&](Resource *resource) {
+        send_preedit_hint(resource->handle, start, end, static_cast<uint32_t>(hint));
+    }, 2);
 }
 
 void TextInputV3InterfacePrivate::sendLanguage(const QString &language)
 {
-    if (!surface) {
-        return;
-    }
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-    for (auto resource : textInputs) {
-        if (resource->version() >= 2) {
-            send_language(resource->handle, language);
-        }
-    }
+    forEachEnabled([&](Resource *resource) {
+        send_language(resource->handle, language);
+    }, 2);
 }
 
 void TextInputV3InterfacePrivate::sendAction(TextInputV3Interface::Action action)
 {
-    if (!surface) {
-        return;
-    }
-    const QList<Resource *> textInputs = enabledTextInputsForClient(surface->client());
-    for (auto resource : textInputs) {
-        if (resource->version() >= 2) {
-            quint32 &serial = actionSerialHash[resource];
-            serial++;
-            send_action(resource->handle, static_cast<uint32_t>(action), serial);
-        }
-    }
+    forEachEnabled([&](Resource *resource) {
+        send_action(resource->handle, static_cast<uint32_t>(action), ++inputs.at(resource).actions);
+    }, 2);
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_set_available_actions(Resource *resource, wl_array *available_actions)
 {
-    auto state = stateForResource(resource);
-    if (!state) {
-        return;
-    }
-    // zwp_text_input_v3_set_available_actions is no-op if enabled request is not pending
-    if (!state->pending.enabled) {
-        return;
-    }
-    const auto *data = static_cast<uint32_t *>(available_actions->data);
-    const size_t count = available_actions->size / sizeof(uint32_t);
-    state->pending.availableActions.clear();
-    for (size_t i = 0; i < count; ++i) {
-        state->pending.availableActions.insert(static_cast<TextInputV3Interface::Action>(data[i]));
-    }
+    Facet::facet_field_set_actions(fieldOf(resource), available_actions->data, available_actions->size);
 }
 
 void TextInputV3InterfacePrivate::zwp_text_input_v3_show_input_panel(Resource *resource)

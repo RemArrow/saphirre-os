@@ -1,14 +1,14 @@
 /*
     SPDX-FileCopyrightText: 2016 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "display.h"
+#include "facet/field.h"
 #include "seat_p.h"
 #include "surface_p.h"
 #include "textinput_v2_p.h"
-
-#include <algorithm>
 
 namespace KWin
 {
@@ -17,81 +17,6 @@ namespace
 {
 
 const quint32 s_version = 1;
-
-// helpers
-TextInputContentHints convertContentHint(uint32_t hint)
-{
-    const auto hints = QtWaylandServer::zwp_text_input_v2::content_hint(hint);
-    TextInputContentHints ret = TextInputContentHint::None;
-
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_auto_completion) {
-        ret |= TextInputContentHint::AutoCompletion;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_auto_correction) {
-        ret |= TextInputContentHint::AutoCorrection;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_auto_capitalization) {
-        ret |= TextInputContentHint::AutoCapitalization;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_lowercase) {
-        ret |= TextInputContentHint::LowerCase;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_uppercase) {
-        ret |= TextInputContentHint::UpperCase;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_titlecase) {
-        ret |= TextInputContentHint::TitleCase;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_hidden_text) {
-        ret |= TextInputContentHint::HiddenText;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_sensitive_data) {
-        ret |= TextInputContentHint::SensitiveData;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_latin) {
-        ret |= TextInputContentHint::Latin;
-    }
-    if (hints & QtWaylandServer::zwp_text_input_v2::content_hint_multiline) {
-        ret |= TextInputContentHint::MultiLine;
-    }
-    return ret;
-}
-
-TextInputContentPurpose convertContentPurpose(uint32_t purpose)
-{
-    const auto wlPurpose = QtWaylandServer::zwp_text_input_v2::content_purpose(purpose);
-
-    switch (wlPurpose) {
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_alpha:
-        return TextInputContentPurpose::Alpha;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_digits:
-        return TextInputContentPurpose::Digits;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_number:
-        return TextInputContentPurpose::Number;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_phone:
-        return TextInputContentPurpose::Phone;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_url:
-        return TextInputContentPurpose::Url;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_email:
-        return TextInputContentPurpose::Email;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_name:
-        return TextInputContentPurpose::Name;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_password:
-        return TextInputContentPurpose::Password;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_date:
-        return TextInputContentPurpose::Date;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_time:
-        return TextInputContentPurpose::Time;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_datetime:
-        return TextInputContentPurpose::DateTime;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_terminal:
-        return TextInputContentPurpose::Terminal;
-    case QtWaylandServer::zwp_text_input_v2::content_purpose_normal:
-        return TextInputContentPurpose::Normal;
-    default:
-        return TextInputContentPurpose::Normal;
-    }
-}
 
 class EnabledEmitter
 {
@@ -174,161 +99,105 @@ void TextInputV2InterfacePrivate::sendLeave(quint32 serial, SurfaceInterface *le
     }
 }
 
-void TextInputV2InterfacePrivate::preEdit(const QString &text, const QString &commit)
+void TextInputV2InterfacePrivate::forEach(auto &&send) const
 {
     if (!focusedSurface) {
         return;
     }
-
     const auto clientResources = textInputsForClient(focusedSurface->client());
     for (auto resource : clientResources) {
-        send_preedit_string(resource->handle, text, commit);
+        send(resource);
     }
+}
+
+void TextInputV2InterfacePrivate::preEdit(const QString &text, const QString &commit)
+{
+    forEach([&](Resource *resource) {
+        send_preedit_string(resource->handle, text, commit);
+    });
 }
 
 void TextInputV2InterfacePrivate::preEditStyling(uint32_t index, uint32_t length, uint32_t style)
 {
-    if (!focusedSurface) {
-        return;
-    }
-
-    const auto clientResources = textInputsForClient(focusedSurface->client());
-    for (auto resource : clientResources) {
+    forEach([&](Resource *resource) {
         send_preedit_styling(resource->handle, index, length, style);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::commitString(const QString &text)
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_commit_string(resource->handle, text);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::keysymPressed(quint32 keysym, quint32 modifiers)
 {
-    if (!focusedSurface) {
-        return;
-    }
-
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_keysym(resource->handle, seat ? seat->timestamp().count() : 0, keysym, WL_KEYBOARD_KEY_STATE_PRESSED, modifiers);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::keysymReleased(quint32 keysym, quint32 modifiers)
 {
-    if (!focusedSurface) {
-        return;
-    }
-
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_keysym(resource->handle, seat ? seat->timestamp().count() : 0, keysym, WL_KEYBOARD_KEY_STATE_RELEASED, modifiers);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::deleteSurroundingText(quint32 beforeLength, quint32 afterLength)
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_delete_surrounding_text(resource->handle, beforeLength, afterLength);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::setCursorPosition(qint32 index, qint32 anchor)
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_cursor_position(resource->handle, index, anchor);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::setTextDirection(Qt::LayoutDirection direction)
 {
-    if (!focusedSurface) {
-        return;
-    }
-    text_direction wlDirection;
-    switch (direction) {
-    case Qt::LeftToRight:
-        wlDirection = text_direction::text_direction_ltr;
-        break;
-    case Qt::RightToLeft:
-        wlDirection = text_direction::text_direction_rtl;
-        break;
-    case Qt::LayoutDirectionAuto:
-        wlDirection = text_direction::text_direction_auto;
-        break;
-    default:
-        Q_UNREACHABLE();
-        break;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    const auto wlDirection = direction == Qt::LeftToRight ? text_direction_ltr
+        : direction == Qt::RightToLeft                    ? text_direction_rtl
+                                                          : text_direction_auto;
+    forEach([&](Resource *resource) {
         send_text_direction(resource->handle, wlDirection);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::setPreEditCursor(qint32 index)
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_preedit_cursor(resource->handle, index);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::sendInputPanelState()
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
-        const Rect nativeOverlappedSurfaceArea = overlappedSurfaceArea.scaled(focusedSurface->compositorToClientScale()).rounded();
+    forEach([&](Resource *resource) {
+        const Rect area = overlappedSurfaceArea.scaled(focusedSurface->compositorToClientScale()).rounded();
         send_input_panel_state(resource->handle,
                                inputPanelVisible ? ZWP_TEXT_INPUT_V2_INPUT_PANEL_VISIBILITY_VISIBLE : ZWP_TEXT_INPUT_V2_INPUT_PANEL_VISIBILITY_HIDDEN,
-                               nativeOverlappedSurfaceArea.x(),
-                               nativeOverlappedSurfaceArea.y(),
-                               nativeOverlappedSurfaceArea.width(),
-                               nativeOverlappedSurfaceArea.height());
-    }
+                               area.x(), area.y(), area.width(), area.height());
+    });
 }
 
 void TextInputV2InterfacePrivate::sendLanguage()
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_language(resource->handle, language);
-    }
+    });
 }
 
 void TextInputV2InterfacePrivate::sendModifiersMap()
 {
-    if (!focusedSurface) {
-        return;
-    }
-    const QList<Resource *> textInputs = textInputsForClient(focusedSurface->client());
-    for (auto resource : textInputs) {
+    forEach([&](Resource *resource) {
         send_modifiers_map(resource->handle, modifiersMap);
-    }
+    });
 }
 
 TextInputV2InterfacePrivate::TextInputV2InterfacePrivate(SeatInterface *seat, TextInputV2Interface *_q)
@@ -374,18 +243,16 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_hide_input_panel(Resource *r
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_set_surrounding_text(Resource *resource, const QString &text, int32_t cursor, int32_t anchor)
 {
-    // input methods trust these byte offsets blindly, never store values outside the text
-    const int32_t size = int32_t(text.toUtf8().size());
     surroundingText = text;
-    surroundingTextCursorPosition = std::clamp(cursor, 0, size);
-    surroundingTextSelectionAnchor = std::clamp(anchor, 0, size);
+    surroundingTextCursorPosition = Facet::facet_field_within(text, cursor);
+    surroundingTextSelectionAnchor = Facet::facet_field_within(text, anchor);
     Q_EMIT q->surroundingTextChanged();
 }
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_set_content_type(Resource *resource, uint32_t hint, uint32_t purpose)
 {
-    const auto contentHints = convertContentHint(hint);
-    const auto contentPurpose = convertContentPurpose(purpose);
+    const auto contentHints = TextInputContentHints::fromInt(Facet::facet_field_hints(hint, false));
+    const auto contentPurpose = TextInputContentPurpose(Facet::facet_field_purpose(purpose, false));
     if (this->contentHints != contentHints || this->contentPurpose != contentPurpose) {
         this->contentHints = contentHints;
         this->contentPurpose = contentPurpose;
@@ -398,7 +265,7 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_set_cursor_rectangle(Resourc
     if (!focusedSurface) {
         return;
     }
-    const RectF rect = Rect(x, y, width, height).scaled(1.0 / focusedSurface->clientToCompositorScale());
+    const RectF rect = Facet::facet_field_cursor(x, y, width, height, 1.0 / focusedSurface->clientToCompositorScale());
     if (cursorRectangle != rect) {
         cursorRectangle = rect;
         Q_EMIT q->cursorRectangleChanged(cursorRectangle);

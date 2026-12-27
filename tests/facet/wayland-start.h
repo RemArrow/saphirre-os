@@ -1,7 +1,5 @@
-// What both sides of the Wayland comparison start with. Private parts are open, to look at what comes out.
+// What each side of the comparisons with whole Wayland files starts with. Private parts are open, to look at what comes out.
 #pragma once
-#include "wayland.h"
-
 #include <epoxy/gl.h>
 #include <QtCore>
 #include <QtGui>

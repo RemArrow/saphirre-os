@@ -821,6 +821,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -n "$functions" "$ours/window.cpp" > "$out/areas-new.inc" ;;
   tree) . "$ROOT/tests/facet/tree.sh" ;;
   wayland) . "$ROOT/tests/facet/wayland.sh" ;;
+  requests) . "$ROOT/tests/facet/requests.sh" ;;
   scene)
     new="core/rect.cpp core/region.cpp"
     itemgeometry

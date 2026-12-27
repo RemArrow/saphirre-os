@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2016 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -50,6 +51,8 @@ public:
     void sendModifiersMap();
 
     QList<Resource *> textInputsForClient(ClientConnection *client) const;
+    // Calls this for each text input of the program that somebody writes in.
+    void forEach(auto &&send) const;
     static TextInputV2InterfacePrivate *get(TextInputV2Interface *inputInterface)
     {
         return inputInterface->d.get();

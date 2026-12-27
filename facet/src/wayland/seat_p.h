@@ -75,13 +75,24 @@ public:
     SurfaceInterface *focusedTextInputSurface = nullptr;
     QMetaObject::Connection focusedSurfaceDestroyConnection;
 
-    // the last thing copied into the clipboard content
-    AbstractDataSource *currentSelection = nullptr;
-    UInt32Serial currentSelectionSerial = 0;
-    QPointer<ClientConnection> lastSelectionOwner;
-    AbstractDataSource *currentPrimarySelection = nullptr;
-    UInt32Serial currentPrimarySelectionSerial = 0;
-    QPointer<ClientConnection> lastPrimarySelectionOwner;
+    struct Selection
+    {
+        using Setter = void (SeatInterface::*)(AbstractDataSource *source, UInt32Serial serial);
+        const Setter set;
+        AbstractDataSource *source = nullptr;
+        UInt32Serial serial = 0;
+        QPointer<ClientConnection> owner; // of the last source that a program had
+        QMetaObject::Connection gone; // tells when the source goes away
+    };
+    // The last thing copied into the clipboard, and the text that is marked.
+    Selection clipboard{&SeatInterface::setSelection};
+    Selection primary{&SeatInterface::setPrimarySelection};
+    // A program wants its source to be the one, or a clipboard manager does.
+    void ask(const Selection &selection, AbstractDataSource *source, UInt32Serial serial);
+    void fill(const Selection &selection, AbstractDataSource *source);
+    // False if it's the same one as before.
+    template<typename Offer>
+    bool replace(Selection &selection, QList<Offer *> &offers, AbstractDataSource *source, UInt32Serial serial);
 
     // Pointer related members
     struct Pointer
@@ -152,10 +163,6 @@ protected:
     void seat_get_keyboard(Resource *resource, uint32_t id) override;
     void seat_get_touch(Resource *resource, uint32_t id) override;
     void seat_release(Resource *resource) override;
-
-private:
-    void updateSelection(DataSourceInterface *dataSource, UInt32Serial serial);
-    void updatePrimarySelection(PrimarySelectionSourceV1Interface *dataSource, UInt32Serial serial);
 };
 
 } // namespace KWin

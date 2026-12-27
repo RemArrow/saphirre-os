@@ -1,11 +1,13 @@
 /*
     SPDX-FileCopyrightText: 2020 Aleix Pol Gonzalez <aleixpol@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
 #include "inputmethod_v1.h"
 #include "display.h"
+#include "facet/field.h"
 #include "keyboard.h"
 #include "keyboard_p.h"
 #include "output.h"
@@ -125,7 +127,7 @@ public:
 
     std::optional<KeyboardKeyState> waylandKeyStatetoKeyboardKeyState(uint32_t state)
     {
-        switch (static_cast<wl_keyboard_key_state>(state)) {
+        switch (state) {
         case WL_KEYBOARD_KEY_STATE_PRESSED:
             return KeyboardKeyState::Pressed;
         case WL_KEYBOARD_KEY_STATE_RELEASED:
@@ -218,8 +220,8 @@ public:
             qtDirection = Qt::LayoutDirectionAuto;
             break;
         default:
-            Q_UNREACHABLE();
-            break;
+            qCWarning(KWIN_CORE) << "Unhandled text direction" << direction;
+            return;
         }
         Q_EMIT q->textDirection(serial, qtDirection);
     }
@@ -250,86 +252,9 @@ void InputMethodContextV1Interface::sendCommitState(uint32_t serial)
 
 void InputMethodContextV1Interface::sendContentType(TextInputContentHints hint, TextInputContentPurpose purpose)
 {
-    quint32 contentHint = QtWaylandServer::zwp_text_input_v1::content_hint_none;
-    quint32 contentPurpose;
-
-    if (hint.testFlag(TextInputContentHint::AutoCapitalization)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_auto_capitalization;
-    }
-    if (hint.testFlag(TextInputContentHint::AutoCorrection)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_auto_correction;
-    }
-    if (hint.testFlag(TextInputContentHint::AutoCompletion)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_auto_completion;
-    }
-    if (hint.testFlag(TextInputContentHint::LowerCase)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_lowercase;
-    }
-    if (hint.testFlag(TextInputContentHint::UpperCase)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_uppercase;
-    }
-    if (hint.testFlag(TextInputContentHint::TitleCase)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_titlecase;
-    }
-    if (hint.testFlag(TextInputContentHint::HiddenText)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_hidden_text;
-    }
-    if (hint.testFlag(TextInputContentHint::SensitiveData)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_sensitive_data;
-    }
-    if (hint.testFlag(TextInputContentHint::Latin)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_latin;
-    }
-    if (hint.testFlag(TextInputContentHint::MultiLine)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_multiline;
-    }
-    if (hint.testFlag(TextInputContentHint::None)) {
-        contentHint |= QtWaylandServer::zwp_text_input_v1::content_hint_none;
-    }
-
-    switch (purpose) {
-    case TextInputContentPurpose::Alpha:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_alpha;
-        break;
-    case TextInputContentPurpose::Digits:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_digits;
-        break;
-    case TextInputContentPurpose::Number:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_number;
-        break;
-    case TextInputContentPurpose::Phone:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_phone;
-        break;
-    case TextInputContentPurpose::Url:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_url;
-        break;
-    case TextInputContentPurpose::Email:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_email;
-        break;
-    case TextInputContentPurpose::Name:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_name;
-        break;
-    case TextInputContentPurpose::Password:
-    case TextInputContentPurpose::Pin:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_password;
-        break;
-    case TextInputContentPurpose::Date:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_date;
-        break;
-    case TextInputContentPurpose::Time:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_time;
-        break;
-    case TextInputContentPurpose::DateTime:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_datetime;
-        break;
-    case TextInputContentPurpose::Terminal:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_terminal;
-        break;
-    case TextInputContentPurpose::Normal:
-    default:
-        contentPurpose = QtWaylandServer::zwp_text_input_v1::content_purpose_normal;
-    }
-
+    // The numbers of the hints are those of zwp_text_input_v1.
+    const quint32 contentHint = Facet::facet_field_hints(hint.toInt(), false);
+    const quint32 contentPurpose = Facet::facet_field_purpose_for_method(uint32_t(purpose));
     for (auto r : d->resourceMap()) {
         d->send_content_type(r->handle, contentHint, contentPurpose);
     }

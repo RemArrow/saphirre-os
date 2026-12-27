@@ -17,6 +17,8 @@
 #include "datasource.h"
 #include "display.h"
 #include "display_p.h"
+#include "facet/clipboard.h"
+#include "facet/dragaction.h"
 #include "keyboard.h"
 #include "keyboard_p.h"
 #include "pointer.h"
@@ -147,13 +149,13 @@ void SeatInterfacePrivate::registerDataDevice(DataDeviceInterface *dataDevice)
     };
     QObject::connect(dataDevice, &QObject::destroyed, q, dataDeviceCleanup);
     QObject::connect(dataDevice, &DataDeviceInterface::selectionChanged, q, [this](DataSourceInterface *source, quint32 serial) {
-        updateSelection(source, serial);
+        ask(clipboard, source, serial);
     });
     QObject::connect(dataDevice, &DataDeviceInterface::dragRequested, q, &SeatInterface::dragRequested);
 
     if (globalDataDevice.client && *globalDataDevice.client == dataDevice->client()) {
         globalDataDevice.selections.append(dataDevice);
-        if (currentSelection) {
+        if (clipboard.source) {
             offerSelection(dataDevice);
         }
     }
@@ -178,10 +180,9 @@ void SeatInterface::endDrag()
 
     const auto dragTargets = d->drag.targets;
     AbstractDataSource *dragSource = d->drag.source;
-    const bool hasTarget = !dragTargets.isEmpty();
 
     if (dragSource) {
-        if (hasTarget && dragSource->isAccepted() && dragSource->selectedDndAction() != DnDAction::None) {
+        if (Facet::facet_drag_falls(!dragTargets.isEmpty(), dragSource->isAccepted(), uint32_t(dragSource->selectedDndAction()))) {
             Q_EMIT dragDropped();
             for (const auto &target : dragTargets) {
                 target->drop();
@@ -228,23 +229,11 @@ void SeatInterfacePrivate::registerDataControlDevice(DataControlDeviceV1Interfac
     QObject::connect(dataDevice, &QObject::destroyed, q, dataDeviceCleanup);
 
     QObject::connect(dataDevice, &DataControlDeviceV1Interface::selectionChanged, q, [this, dataDevice] {
-        // Only replace selection when owner is gone and not when it deliberately cleared it
-        const bool isKlipperEmptyReplacement = dataDevice->selection() && dataDevice->selection()->mimeTypes().contains(QLatin1StringView("application/x-kde-onlyReplaceEmpty"));
-        if (isKlipperEmptyReplacement && (currentSelection || lastSelectionOwner)) {
-            dataDevice->selection()->cancel();
-            return;
-        }
-        q->setSelection(dataDevice->selection(), display->nextSerial());
+        fill(clipboard, dataDevice->selection());
     });
 
     QObject::connect(dataDevice, &DataControlDeviceV1Interface::primarySelectionChanged, q, [this, dataDevice] {
-        // Only replace selection when owner is gone and not when it deliberately cleared it
-        const bool isKlipperEmptyReplacement = dataDevice->primarySelection() && dataDevice->primarySelection()->mimeTypes().contains(QLatin1StringView("application/x-kde-onlyReplaceEmpty"));
-        if (isKlipperEmptyReplacement && (currentPrimarySelection || lastPrimarySelectionOwner)) {
-            dataDevice->primarySelection()->cancel();
-            return;
-        }
-        q->setPrimarySelection(dataDevice->primarySelection(), display->nextSerial());
+        fill(primary, dataDevice->primarySelection());
     });
 
     offerSelection(dataDevice);
@@ -262,12 +251,12 @@ void SeatInterfacePrivate::registerPrimarySelectionDevice(PrimarySelectionDevice
     };
     QObject::connect(primarySelectionDevice, &QObject::destroyed, q, dataDeviceCleanup);
     QObject::connect(primarySelectionDevice, &PrimarySelectionDeviceV1Interface::selectionChanged, q, [this](PrimarySelectionSourceV1Interface *source, quint32 serial) {
-        updatePrimarySelection(source, serial);
+        ask(primary, source, serial);
     });
 
     if (globalDataDevice.client && *globalDataDevice.client == primarySelectionDevice->client()) {
         globalDataDevice.primarySelections.append(primarySelectionDevice);
-        if (currentPrimarySelection) {
+        if (primary.source) {
             offerPrimarySelection(primarySelectionDevice);
         }
     }
@@ -282,26 +271,49 @@ bool SeatInterfacePrivate::dragInhibitsPointer(SurfaceInterface *surface) const
     return targetHasDataDevice;
 }
 
-void SeatInterfacePrivate::updateSelection(DataSourceInterface *dataSource, UInt32Serial serial)
+void SeatInterfacePrivate::ask(const Selection &selection, AbstractDataSource *source, UInt32Serial serial)
 {
-    if (serial < currentSelectionSerial) {
-        if (dataSource) {
-            dataSource->cancel();
-        }
-        return;
+    if (Facet::facet_clipboard_in_time(serial.value, selection.serial.value)) {
+        (q->*selection.set)(source, serial);
+    } else if (source) {
+        source->cancel();
     }
-    q->setSelection(dataSource, serial);
 }
 
-void SeatInterfacePrivate::updatePrimarySelection(PrimarySelectionSourceV1Interface *dataSource, UInt32Serial serial)
+void SeatInterfacePrivate::fill(const Selection &selection, AbstractDataSource *source)
 {
-    if (serial < currentPrimarySelectionSerial) {
-        if (dataSource) {
-            dataSource->cancel();
-        }
-        return;
+    const bool reserve = source && source->mimeTypes().contains(QLatin1StringView("application/x-kde-onlyReplaceEmpty"));
+    if (Facet::facet_clipboard_fills(reserve, selection.source, selection.owner)) {
+        (q->*selection.set)(source, display->nextSerial());
+    } else {
+        source->cancel();
     }
-    q->setPrimarySelection(dataSource, serial);
+}
+
+template<typename Offer>
+bool SeatInterfacePrivate::replace(Selection &selection, QList<Offer *> &offers, AbstractDataSource *source, UInt32Serial serial)
+{
+    if (selection.source == source) {
+        return false;
+    }
+    if (selection.source) {
+        qDeleteAll(offers);
+        offers.clear();
+
+        selection.source->cancel();
+        // Only this one: the source may also be what somebody drags right now.
+        QObject::disconnect(selection.gone);
+    }
+    if (source) {
+        // A selection coming from Xwayland has no Wayland client to watch
+        selection.owner = source->client() ? ClientConnection::get(source->client()) : nullptr;
+        selection.gone = QObject::connect(source, &AbstractDataSource::aboutToBeDestroyed, q, [this, set = selection.set, serial]() {
+            (q->*set)(nullptr, serial);
+        });
+    }
+    selection.source = source;
+    selection.serial = serial;
+    return true;
 }
 
 void SeatInterfacePrivate::sendCapabilities()
@@ -1108,85 +1120,42 @@ TextInputV3Interface *SeatInterface::textInputV3() const
 {
     return d->textInputV3;
 }
+
 AbstractDataSource *SeatInterface::selection() const
 {
-    return d->currentSelection;
+    return d->clipboard.source;
 }
 
 void SeatInterface::setSelection(AbstractDataSource *selection, UInt32Serial serial)
 {
-    if (d->currentSelection == selection) {
+    if (!d->replace(d->clipboard, d->globalDataDevice.selectionOffers, selection, serial)) {
         return;
     }
-
-    if (d->currentSelection) {
-        qDeleteAll(d->globalDataDevice.selectionOffers);
-        d->globalDataDevice.selectionOffers.clear();
-
-        d->currentSelection->cancel();
-        disconnect(d->currentSelection, nullptr, this, nullptr);
+    for (auto device : std::as_const(d->globalDataDevice.selections)) {
+        d->offerSelection(device);
     }
-
-    if (selection) {
-        // A selection coming from Xwayland has no Wayland client to watch
-        d->lastSelectionOwner = selection->client() ? ClientConnection::get(selection->client()) : nullptr;
-        auto cleanup = [this, serial]() {
-            setSelection(nullptr, serial);
-        };
-        connect(selection, &AbstractDataSource::aboutToBeDestroyed, this, cleanup);
-    }
-
-    d->currentSelection = selection;
-    d->currentSelectionSerial = serial;
-
-    for (auto focussedSelection : std::as_const(d->globalDataDevice.selections)) {
-        d->offerSelection(focussedSelection);
-    }
-
     for (auto control : std::as_const(d->dataControlDevices)) {
         d->offerSelection(control);
     }
-
     Q_EMIT selectionChanged(selection);
 }
 
 AbstractDataSource *SeatInterface::primarySelection() const
 {
-    return d->currentPrimarySelection;
+    return d->primary.source;
 }
 
 void SeatInterface::setPrimarySelection(AbstractDataSource *selection, UInt32Serial serial)
 {
-    if (d->currentPrimarySelection == selection) {
+    if (!d->replace(d->primary, d->globalDataDevice.primarySelectionOffers, selection, serial)) {
         return;
     }
-    if (d->currentPrimarySelection) {
-        qDeleteAll(d->globalDataDevice.primarySelectionOffers);
-        d->globalDataDevice.primarySelectionOffers.clear();
-
-        d->currentPrimarySelection->cancel();
-        disconnect(d->currentPrimarySelection, nullptr, this, nullptr);
-    }
-
-    if (selection) {
-        // A selection coming from Xwayland has no Wayland client to watch
-        d->lastPrimarySelectionOwner = selection->client() ? ClientConnection::get(selection->client()) : nullptr;
-        auto cleanup = [this, serial]() {
-            setPrimarySelection(nullptr, serial);
-        };
-        connect(selection, &AbstractDataSource::aboutToBeDestroyed, this, cleanup);
-    }
-
-    d->currentPrimarySelection = selection;
-    d->currentPrimarySelectionSerial = serial;
-
-    for (auto focussedSelection : std::as_const(d->globalDataDevice.primarySelections)) {
-        d->offerPrimarySelection(focussedSelection);
+    for (auto device : std::as_const(d->globalDataDevice.primarySelections)) {
+        d->offerPrimarySelection(device);
     }
     for (auto control : std::as_const(d->dataControlDevices)) {
         d->offerPrimarySelection(control);
     }
-
     Q_EMIT primarySelectionChanged(selection);
 }
 
@@ -1218,7 +1187,7 @@ void SeatInterface::setFocusedDataDeviceSurface(SurfaceInterface *surface)
 
 void SeatInterfacePrivate::offerSelection(DataDeviceInterface *device)
 {
-    if (DataOfferInterface *offer = device->sendSelection(currentSelection)) {
+    if (DataOfferInterface *offer = device->sendSelection(clipboard.source)) {
         globalDataDevice.selectionOffers.append(offer);
         QObject::connect(offer, &DataOfferInterface::discarded, q, [this, offer]() {
             globalDataDevice.selectionOffers.removeOne(offer);
@@ -1228,12 +1197,12 @@ void SeatInterfacePrivate::offerSelection(DataDeviceInterface *device)
 
 void SeatInterfacePrivate::offerSelection(DataControlDeviceV1Interface *device)
 {
-    device->sendSelection(currentSelection);
+    device->sendSelection(clipboard.source);
 }
 
 void SeatInterfacePrivate::offerPrimarySelection(PrimarySelectionDeviceV1Interface *device)
 {
-    if (PrimarySelectionOfferV1Interface *offer = device->sendSelection(currentPrimarySelection)) {
+    if (PrimarySelectionOfferV1Interface *offer = device->sendSelection(primary.source)) {
         globalDataDevice.primarySelectionOffers.append(offer);
         QObject::connect(offer, &PrimarySelectionOfferV1Interface::discarded, q, [this, offer]() {
             globalDataDevice.primarySelectionOffers.removeOne(offer);
@@ -1243,7 +1212,7 @@ void SeatInterfacePrivate::offerPrimarySelection(PrimarySelectionDeviceV1Interfa
 
 void SeatInterfacePrivate::offerPrimarySelection(DataControlDeviceV1Interface *device)
 {
-    device->sendPrimarySelection(currentPrimarySelection);
+    device->sendPrimarySelection(primary.source);
 }
 
 bool SeatInterfacePrivate::startDrag(Drag::Mode mode, AbstractDataSource *dragSource, SurfaceInterface *originSurface, const QPointF &position, const QMatrix4x4 &inputTransformation, quint32 dragSerial, DragAndDropIcon *dragIcon)

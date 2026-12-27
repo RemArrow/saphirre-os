@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -8,6 +9,7 @@
 #include "clientconnection.h"
 #include "datadevicemanager.h"
 #include "datasource_p.h"
+#include "facet/dragaction.h"
 #include "utils/resource.h"
 // Qt
 #include <QStringList>
@@ -48,10 +50,7 @@ void DataSourceInterfacePrivate::offer(const QString &mimeType)
 
 void DataSourceInterfacePrivate::data_source_set_actions(Resource *resource, uint32_t dnd_actions)
 {
-    // verify that the no other actions are sent
-    if (dnd_actions
-        & ~(QtWaylandServer::wl_data_device_manager::dnd_action_copy | QtWaylandServer::wl_data_device_manager::dnd_action_move
-            | QtWaylandServer::wl_data_device_manager::dnd_action_ask)) {
+    if (!Facet::facet_drag_known(dnd_actions)) {
         wl_resource_post_error(resource->handle, error_invalid_action_mask, "Invalid action mask");
         return;
     }
@@ -144,15 +143,7 @@ void DataSourceInterface::dndAction(DnDAction action)
     if (d->resource()->version() < WL_DATA_SOURCE_ACTION_SINCE_VERSION) {
         return;
     }
-    uint32_t wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_none;
-    if (action == DnDAction::Copy) {
-        wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_copy;
-    } else if (action == DnDAction::Move) {
-        wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_move;
-    } else if (action == DnDAction::Ask) {
-        wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_ask;
-    }
-    d->send_action(wlAction);
+    d->send_action(Facet::facet_drag_single(uint32_t(action)));
 }
 
 void DataSourceInterface::dndCancelled()

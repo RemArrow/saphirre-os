@@ -3,6 +3,7 @@
     SPDX-FileCopyrightText: 2019 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
     SPDX-FileCopyrightText: 2021-2026 Xaver Hugl <xaver.hugl@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     Based on the libweston implementation,
     SPDX-FileCopyrightText: 2014, 2015 Collabora, Ltd.
@@ -12,6 +13,7 @@
 #pragma once
 
 #include "display.h"
+#include "facet/dmabuf.h"
 #include "linuxdmabufv1clientbuffer.h"
 #include "utils/ramfile.h"
 
@@ -21,11 +23,13 @@
 #include <QList>
 #include <QPointer>
 #include <drm_fourcc.h>
+#include <expected>
 #include <sys/types.h>
 
 namespace KWin
 {
 
+class LinuxDmaBufV1ClientBuffer;
 class LinuxDmaBufV1FormatTable;
 
 class LinuxDmaBufV1ClientBufferIntegrationPrivate : public QtWaylandServer::zwp_linux_dmabuf_v1
@@ -73,10 +77,13 @@ protected:
 
 private:
     bool test(Resource *resource, uint32_t width, uint32_t height);
+    // The buffer, or why there is none. Nothing if the program was told already.
+    std::expected<LinuxDmaBufV1ClientBuffer *, const char *> importBuffer(Resource *resource, int32_t width, int32_t height, uint32_t format, uint32_t flags);
+    wl_resource *initialize(Resource *resource, LinuxDmaBufV1ClientBuffer *clientBuffer, uint32_t id);
 
     LinuxDmaBufV1ClientBufferIntegration *m_integration;
     DmaBufAttributes m_attrs;
-    std::array<uint64_t, 4> m_modifiers;
+    std::array<Facet::DmaBufPlane, 4> m_planes;
     std::optional<dev_t> m_targetDevice;
     bool m_isUsed = false;
 };

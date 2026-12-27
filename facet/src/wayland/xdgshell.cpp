@@ -320,6 +320,9 @@ XdgSurfaceInterface::~XdgSurfaceInterface()
     delete d->toplevel;
     delete d->popup;
     delete d->pip;
+    // Programs may have made several of them, and those would look for this surface later.
+    const auto others = children();
+    qDeleteAll(others);
 
     Q_EMIT aboutToBeDestroyed();
     XdgShellInterfacePrivate::get(d->shell)->unregisterXdgSurface(this);
@@ -574,6 +577,7 @@ XdgToplevelInterface::XdgToplevelInterface(XdgSurfaceInterface *xdgSurface, ::wl
 {
     XdgSurfaceInterfacePrivate *surfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
     surfacePrivate->toplevel = this;
+    setParent(xdgSurface);
     surfacePrivate->pending = d->pending;
 
     d->init(resource);
@@ -803,6 +807,7 @@ XdgPopupInterface::XdgPopupInterface(XdgSurfaceInterface *xdgSurface, SurfaceInt
 {
     XdgSurfaceInterfacePrivate *surfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
     surfacePrivate->popup = this;
+    setParent(xdgSurface);
     surfacePrivate->pending = d->pending;
 
     d->positioner = positioner;

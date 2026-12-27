@@ -13,6 +13,7 @@
 #include "dataoffer.h"
 #include "datasource.h"
 #include "display.h"
+#include "facet/clipboard.h"
 #include "facet/dragaction.h"
 #include "pointer.h"
 #include "seat.h"
@@ -116,14 +117,14 @@ void DataDeviceInterfacePrivate::data_device_set_selection(Resource *resource, w
 {
     DataSourceInterface *dataSource = DataSourceInterface::get(source);
 
-    if (dataSource && dataSource->supportedDragAndDropActions() && wl_resource_get_version(dataSource->resource()) >= WL_DATA_SOURCE_ACTION_SINCE_VERSION) {
-        wl_resource_post_error(dataSource->resource(), QtWaylandServer::wl_data_source::error_invalid_source, "Data source is for drag and drop");
-        return;
-    }
-
-    if (dataSource && dataSource->xdgToplevelDrag()) {
-        wl_resource_post_error(resource->handle, QtWaylandServer::wl_data_source::error_invalid_source, "Data source is for drag and drop");
-        return;
+    if (dataSource) {
+        const auto purpose = Facet::facet_clipboard_purpose(dataSource->supportedDragAndDropActions().toInt(), wl_resource_get_version(dataSource->resource()), dataSource->xdgToplevelDrag());
+        if (purpose != Facet::SourcePurpose::Pasting) {
+            // Which of the two is to blame depends on what it was made for.
+            wl_resource_post_error(purpose == Facet::SourcePurpose::Dragging ? dataSource->resource() : resource->handle,
+                                   QtWaylandServer::wl_data_source::error_invalid_source, "Data source is for drag and drop");
+            return;
+        }
     }
 
     Q_EMIT q->selectionChanged(dataSource, serial);
@@ -253,7 +254,9 @@ void DataDeviceInterface::updateDragTarget(SurfaceInterface *surface, const QPoi
     dragSource->accept(QString());
 
     d->drag.offer = d->createDataOffer(dragSource);
-    d->drag.offer->sendSourceActions();
+    if (d->drag.offer) {
+        d->drag.offer->sendSourceActions();
+    }
 
     d->drag.surface = surface;
     d->drag.destroyConnection = connect(d->drag.surface, &SurfaceInterface::aboutToBeDestroyed, this, [this] {

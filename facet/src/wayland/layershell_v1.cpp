@@ -1,18 +1,19 @@
 /*
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
 #include "layershell_v1.h"
 #include "display.h"
+#include "facet/layer.h"
 #include "output.h"
 #include "surface.h"
 #include "utils/common.h"
 #include "xdgshell_p.h"
 
 #include <QPointer>
-#include <QQueue>
 
 #include "qwayland-server-wlr-layer-shell-unstable-v1.h"
 
@@ -42,44 +43,25 @@ protected:
 class LayerSurfaceV1Commit : public SurfaceAttachedState<LayerSurfaceV1Commit>
 {
 public:
-    std::optional<LayerSurfaceV1Interface::Layer> layer;
-    std::optional<Qt::Edges> anchor;
-    std::optional<QMarginsF> margins;
-    std::optional<QSizeF> desiredSize;
-    std::optional<qreal> exclusiveZone;
-    std::optional<Qt::Edge> exclusiveEdge;
+    uint32_t given = 0; // Facet::LayerPart
+    Facet::LayerShape shape;
     std::optional<quint32> acknowledgedConfigure;
-    std::optional<bool> acceptsFocus;
-};
-
-struct LayerSurfaceV1State
-{
-    QQueue<quint32> serials;
-    LayerSurfaceV1Interface::Layer layer = LayerSurfaceV1Interface::BottomLayer;
-    Qt::Edges anchor;
-    QMarginsF margins;
-    QSizeF desiredSize = QSizeF(0, 0);
-    qreal exclusiveZone = 0;
-    Qt::Edge exclusiveEdge = Qt::Edge();
-    bool acceptsFocus = false;
-    bool configured = false;
-    bool closed = false;
-    bool committed = false;
-    bool firstBufferAttached = false;
 };
 
 class LayerSurfaceV1InterfacePrivate : public SurfaceExtension<LayerSurfaceV1InterfacePrivate, LayerSurfaceV1Commit>, public QtWaylandServer::zwlr_layer_surface_v1
 {
 public:
-    LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface);
+    LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface, uint32_t layer);
 
     void apply(LayerSurfaceV1Commit *commit);
+    // Where the next commit collects what it changes, or nothing if the surface is gone, and its commits with it.
+    Facet::LayerShape *change(Facet::LayerPart part);
 
     LayerSurfaceV1Interface *q;
     LayerShellV1Interface *shell;
     QPointer<OutputInterface> output;
     QString scope;
-    LayerSurfaceV1State state;
+    std::unique_ptr<Facet::Layer, Facet::FreeLayer> state;
 
 protected:
     void zwlr_layer_surface_v1_destroy_resource(Resource *resource) override;
@@ -112,7 +94,7 @@ void LayerShellV1InterfacePrivate::zwlr_layer_shell_v1_get_layer_surface(Resourc
     SurfaceInterface *surface = SurfaceInterface::get(surface_resource);
     OutputInterface *output = OutputInterface::get(output_resource);
 
-    if (layer > layer_overlay) {
+    if (!Facet::facet_layer_exists(layer)) {
         wl_resource_post_error(resource->handle, error_invalid_layer, "invalid layer %d", layer);
         return;
     }
@@ -157,10 +139,20 @@ Display *LayerShellV1Interface::display() const
     return d->display;
 }
 
-LayerSurfaceV1InterfacePrivate::LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface)
+LayerSurfaceV1InterfacePrivate::LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface, uint32_t layer)
     : SurfaceExtension(surface)
     , q(q)
+    , state(Facet::facet_layer_new(layer))
 {
+}
+
+Facet::LayerShape *LayerSurfaceV1InterfacePrivate::change(Facet::LayerPart part)
+{
+    if (Q_UNLIKELY(!surface)) {
+        return nullptr;
+    }
+    pending->given |= part;
+    return &pending->shape;
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_destroy_resource(Resource *resource)
@@ -171,79 +163,55 @@ void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_destroy_resource(Reso
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_size(Resource *resource, uint32_t width, uint32_t height)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
+    if (auto shape = change(Facet::LayerSize)) {
+        shape->size[0] = width / surface->clientToCompositorScale();
+        shape->size[1] = height / surface->clientToCompositorScale();
     }
-    pending->desiredSize = QSizeF(width / surface->clientToCompositorScale(),
-                                  height / surface->clientToCompositorScale());
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_anchor(Resource *resource, uint32_t anchor)
 {
-    const uint32_t anchorMask = anchor_top | anchor_left | anchor_right | anchor_bottom;
-    if (anchor > anchorMask) {
+    const uint32_t edges = Facet::facet_layer_edges(anchor);
+    if (edges == Facet::NoEdge) {
         wl_resource_post_error(resource->handle, error_invalid_anchor, "invalid anchor %d", anchor);
-        return;
-    }
-
-    pending->anchor = Qt::Edges();
-
-    if (anchor & anchor_top) {
-        *pending->anchor |= Qt::TopEdge;
-    }
-
-    if (anchor & anchor_right) {
-        *pending->anchor |= Qt::RightEdge;
-    }
-
-    if (anchor & anchor_bottom) {
-        *pending->anchor |= Qt::BottomEdge;
-    }
-
-    if (anchor & anchor_left) {
-        *pending->anchor |= Qt::LeftEdge;
+    } else if (auto shape = change(Facet::LayerAnchor)) {
+        shape->anchor = edges;
     }
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_exclusive_edge(Resource *resource, uint32_t edge)
 {
-    if (!edge) {
-        pending->exclusiveEdge = Qt::Edge();
-    } else if (edge == anchor_top) {
-        pending->exclusiveEdge = Qt::TopEdge;
-    } else if (edge == anchor_right) {
-        pending->exclusiveEdge = Qt::RightEdge;
-    } else if (edge == anchor_bottom) {
-        pending->exclusiveEdge = Qt::BottomEdge;
-    } else if (edge == anchor_left) {
-        pending->exclusiveEdge = Qt::LeftEdge;
-    } else {
+    const uint32_t single = Facet::facet_layer_single_edge(edge);
+    if (single == Facet::NoEdge) {
         wl_resource_post_error(resource->handle, error_invalid_exclusive_edge, "Invalid exclusive edge: %d", edge);
+    } else if (auto shape = change(Facet::LayerEdge)) {
+        shape->edge = single;
     }
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_exclusive_zone(Resource *, int32_t zone)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
+    if (auto shape = change(Facet::LayerZone)) {
+        shape->zone = zone / surface->clientToCompositorScale();
     }
-    pending->exclusiveZone = zone / surface->clientToCompositorScale();
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_margin(Resource *, int32_t top, int32_t right, int32_t bottom, int32_t left)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
+    if (auto shape = change(Facet::LayerMargins)) {
+        const double scale = surface->clientToCompositorScale();
+        shape->margins[0] = left / scale;
+        shape->margins[1] = top / scale;
+        shape->margins[2] = right / scale;
+        shape->margins[3] = bottom / scale;
     }
-    pending->margins = QMarginsF(left / surface->clientToCompositorScale(),
-                                 top / surface->clientToCompositorScale(),
-                                 right / surface->clientToCompositorScale(),
-                                 bottom / surface->clientToCompositorScale());
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_keyboard_interactivity(Resource *resource, uint32_t keyboard_interactivity)
 {
-    pending->acceptsFocus = keyboard_interactivity;
+    if (auto shape = change(Facet::LayerFocus)) {
+        shape->focus = keyboard_interactivity;
+    }
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_get_popup(Resource *resource, struct ::wl_resource *popup_resource)
@@ -256,22 +224,19 @@ void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_get_popup(Resource *r
         return;
     }
 
-    popupPrivate->attachTo(surface);
+    // Without a surface the popup has no parent, which is told as soon as it wants to appear.
+    if (surface) {
+        popupPrivate->attachTo(surface);
+    }
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_ack_configure(Resource *resource, uint32_t serial)
 {
-    if (!state.serials.contains(serial)) {
+    if (!Facet::facet_layer_acknowledge(state.get(), serial)) {
         wl_resource_post_error(resource->handle, error_invalid_surface_state, "invalid configure serial %d", serial);
         return;
     }
-    while (!state.serials.isEmpty()) {
-        const quint32 head = state.serials.takeFirst();
-        if (head == serial) {
-            break;
-        }
-    }
-    if (!state.closed) {
+    if (surface && !Facet::facet_layer_look(state.get()).closed) {
         pending->acknowledgedConfigure = serial;
     }
 }
@@ -283,16 +248,16 @@ void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_destroy(Resource *res
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_layer(Resource *resource, uint32_t layer)
 {
-    if (Q_UNLIKELY(layer > LayerShellV1InterfacePrivate::layer_overlay)) {
+    if (Q_UNLIKELY(!Facet::facet_layer_exists(layer))) {
         wl_resource_post_error(resource->handle, LayerShellV1InterfacePrivate::error_invalid_layer, "invalid layer %d", layer);
-        return;
+    } else if (auto shape = change(Facet::LayerLayer)) {
+        shape->layer = layer;
     }
-    pending->layer = LayerSurfaceV1Interface::Layer(layer);
 }
 
 void LayerSurfaceV1InterfacePrivate::apply(LayerSurfaceV1Commit *commit)
 {
-    if (state.closed) {
+    if (Facet::facet_layer_look(state.get()).closed) {
         return;
     }
 
@@ -300,98 +265,51 @@ void LayerSurfaceV1InterfacePrivate::apply(LayerSurfaceV1Commit *commit)
         Q_EMIT q->configureAcknowledged(commit->acknowledgedConfigure.value());
     }
 
-    if (Q_UNLIKELY(surface->isMapped() && !state.configured)) {
+    const auto [step, changed] = Facet::facet_layer_apply(state.get(), commit->given, &commit->shape, surface->isMapped());
+    switch (step) {
+    case Facet::LayerStep::Apply:
+        break;
+    case Facet::LayerStep::Reset:
+        return;
+    case Facet::LayerStep::TooEarly:
         wl_resource_post_error(resource()->handle,
                                error_invalid_surface_state,
                                "a buffer has been attached to a layer surface prior "
                                "to the first layer_surface.configure event");
         return;
-    }
-
-    if (commit->desiredSize && commit->desiredSize->width() == 0) {
-        const Qt::Edges anchor = commit->anchor.value_or(state.anchor);
-        if (!(anchor & Qt::LeftEdge) || !(anchor & Qt::RightEdge)) {
-            wl_resource_post_error(resource()->handle,
-                                   error_invalid_size,
-                                   "the layer surface has a width of 0 but its anchor "
-                                   "doesn't include the left and the right screen edge");
-            return;
-        }
-    }
-
-    if (commit->desiredSize && commit->desiredSize->height() == 0) {
-        const Qt::Edges anchor = commit->anchor.value_or(state.anchor);
-        if (!(anchor & Qt::TopEdge) || !(anchor & Qt::BottomEdge)) {
-            wl_resource_post_error(resource()->handle,
-                                   error_invalid_size,
-                                   "the layer surface has a height of 0 but its anchor "
-                                   "doesn't include the top and the bottom screen edge");
-            return;
-        }
-    }
-
-    if (commit->exclusiveEdge.has_value() || commit->anchor.has_value()) {
-        const quint32 exclusiveEdge = commit->exclusiveEdge.value_or(state.exclusiveEdge);
-        const quint32 anchor = commit->anchor.value_or(state.anchor);
-        if (exclusiveEdge && !(exclusiveEdge & anchor)) {
-            wl_resource_post_error(resource()->handle, error_invalid_exclusive_edge, "Exclusive edge is not of the anchors");
-            return;
-        }
-    }
-
-    // detect reset
-    if (!surface->isMapped() && state.firstBufferAttached) {
-        state = LayerSurfaceV1State();
-
+    case Facet::LayerStep::Width:
+        wl_resource_post_error(resource()->handle,
+                               error_invalid_size,
+                               "the layer surface has a width of 0 but its anchor "
+                               "doesn't include the left and the right screen edge");
+        return;
+    case Facet::LayerStep::Height:
+        wl_resource_post_error(resource()->handle,
+                               error_invalid_size,
+                               "the layer surface has a height of 0 but its anchor "
+                               "doesn't include the top and the bottom screen edge");
+        return;
+    case Facet::LayerStep::Edge:
+        wl_resource_post_error(resource()->handle, error_invalid_exclusive_edge, "Exclusive edge is not of the anchors");
         return;
     }
 
-    const LayerSurfaceV1State previous = state;
-
-    state.committed = true; // Must set the committed state before emitting any signals.
-    if (surface->isMapped()) {
-        state.firstBufferAttached = true;
-    }
-
-    if (commit->layer.has_value()) {
-        state.layer = commit->layer.value();
-    }
-    if (commit->anchor.has_value()) {
-        state.anchor = commit->anchor.value();
-    }
-    if (commit->margins.has_value()) {
-        state.margins = commit->margins.value();
-    }
-    if (commit->desiredSize.has_value()) {
-        state.desiredSize = commit->desiredSize.value();
-    }
-    if (commit->exclusiveZone.has_value()) {
-        state.exclusiveZone = commit->exclusiveZone.value();
-    }
-    if (commit->exclusiveEdge.has_value()) {
-        state.exclusiveEdge = commit->exclusiveEdge.value();
-    }
-
-    if (commit->acceptsFocus.has_value()) {
-        state.acceptsFocus = commit->acceptsFocus.value();
-    }
-
-    if (previous.acceptsFocus != state.acceptsFocus) {
+    if (changed & Facet::LayerFocus) {
         Q_EMIT q->acceptsFocusChanged();
     }
-    if (previous.layer != state.layer) {
+    if (changed & Facet::LayerLayer) {
         Q_EMIT q->layerChanged();
     }
-    if (previous.anchor != state.anchor) {
+    if (changed & Facet::LayerAnchor) {
         Q_EMIT q->anchorChanged();
     }
-    if (previous.desiredSize != state.desiredSize) {
+    if (changed & Facet::LayerSize) {
         Q_EMIT q->desiredSizeChanged();
     }
-    if (previous.exclusiveZone != state.exclusiveZone) {
+    if (changed & Facet::LayerZone) {
         Q_EMIT q->exclusiveZoneChanged();
     }
-    if (previous.margins != state.margins) {
+    if (changed & Facet::LayerMargins) {
         Q_EMIT q->marginsChanged();
     }
 }
@@ -402,10 +320,8 @@ LayerSurfaceV1Interface::LayerSurfaceV1Interface(LayerShellV1Interface *shell,
                                                  Layer layer,
                                                  const QString &scope,
                                                  wl_resource *resource)
-    : d(new LayerSurfaceV1InterfacePrivate(this, surface))
+    : d(new LayerSurfaceV1InterfacePrivate(this, surface, layer))
 {
-    d->state.layer = layer;
-
     d->shell = shell;
     d->output = output;
     d->scope = scope;
@@ -425,7 +341,7 @@ SurfaceRole *LayerSurfaceV1Interface::role()
 
 bool LayerSurfaceV1Interface::isCommitted() const
 {
-    return d->state.committed;
+    return Facet::facet_layer_look(d->state.get()).committed;
 }
 
 SurfaceInterface *LayerSurfaceV1Interface::surface() const
@@ -435,57 +351,39 @@ SurfaceInterface *LayerSurfaceV1Interface::surface() const
 
 Qt::Edges LayerSurfaceV1Interface::anchor() const
 {
-    return d->state.anchor;
+    return Qt::Edges::fromInt(Facet::facet_layer_look(d->state.get()).shape.anchor);
 }
 
 QSizeF LayerSurfaceV1Interface::desiredSize() const
 {
-    return d->state.desiredSize;
+    const auto shape = Facet::facet_layer_look(d->state.get()).shape;
+    return QSizeF(shape.size[0], shape.size[1]);
 }
 
 bool LayerSurfaceV1Interface::acceptsFocus() const
 {
-    return d->state.acceptsFocus;
+    return Facet::facet_layer_look(d->state.get()).shape.focus;
 }
 
 LayerSurfaceV1Interface::Layer LayerSurfaceV1Interface::layer() const
 {
-    return d->state.layer;
+    return Layer(Facet::facet_layer_look(d->state.get()).shape.layer);
 }
 
 QMarginsF LayerSurfaceV1Interface::margins() const
 {
-    return d->state.margins;
+    const auto shape = Facet::facet_layer_look(d->state.get()).shape;
+    return QMarginsF(shape.margins[0], shape.margins[1], shape.margins[2], shape.margins[3]);
 }
 
 qreal LayerSurfaceV1Interface::exclusiveZone() const
 {
-    return d->state.exclusiveZone;
+    return Facet::facet_layer_look(d->state.get()).shape.zone;
 }
 
 Qt::Edge LayerSurfaceV1Interface::exclusiveEdge() const
 {
-    if (exclusiveZone() <= 0) {
-        return Qt::Edge();
-    }
-
-    if (d->state.exclusiveEdge) {
-        return d->state.exclusiveEdge;
-    }
-
-    if (anchor() == (Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge) || anchor() == Qt::TopEdge) {
-        return Qt::TopEdge;
-    }
-    if (anchor() == (Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge) || anchor() == Qt::RightEdge) {
-        return Qt::RightEdge;
-    }
-    if (anchor() == (Qt::RightEdge | Qt::BottomEdge | Qt::LeftEdge) || anchor() == Qt::BottomEdge) {
-        return Qt::BottomEdge;
-    }
-    if (anchor() == (Qt::BottomEdge | Qt::LeftEdge | Qt::TopEdge) || anchor() == Qt::LeftEdge) {
-        return Qt::LeftEdge;
-    }
-    return Qt::Edge();
+    return Qt::Edge(Facet::facet_layer_look(d->state.get()).exclusiveEdge);
 }
 
 OutputInterface *LayerSurfaceV1Interface::output() const
@@ -500,26 +398,25 @@ QString LayerSurfaceV1Interface::scope() const
 
 quint32 LayerSurfaceV1Interface::sendConfigure(const QSizeF &size)
 {
-    if (d->state.closed) {
+    if (Facet::facet_layer_look(d->state.get()).closed) {
         qCWarning(KWIN_CORE) << "Cannot configure a closed layer shell surface";
         return 0;
     }
 
     const uint32_t serial = d->shell->display()->nextSerial();
-    d->state.serials << serial;
+    Facet::facet_layer_configure(d->state.get(), serial);
 
     const QSize nativeSize = (size * d->surface->compositorToClientScale()).toSize();
     d->send_configure(serial, nativeSize.width(), nativeSize.height());
-    d->state.configured = true;
 
     return serial;
 }
 
 void LayerSurfaceV1Interface::sendClosed()
 {
-    if (!d->state.closed) {
+    if (!Facet::facet_layer_look(d->state.get()).closed) {
         d->send_closed();
-        d->state.closed = true;
+        Facet::facet_layer_close(d->state.get());
     }
 }
 

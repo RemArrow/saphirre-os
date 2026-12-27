@@ -1,64 +1,26 @@
 /*
     SPDX-FileCopyrightText: 2020 Bhushan Shah <bshah@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #pragma once
 
 #include "clientconnection.h"
+#include "facet/field.h"
 #include "textinput_v3.h"
 #include "wayland/surface.h"
 
-#include <QHash>
 #include <QList>
 #include <QPointer>
-#include <QSet>
 
 #include <optional>
+#include <unordered_map>
 
 #include <qwayland-server-text-input-unstable-v3.h>
 
 namespace KWin
 {
-
-struct TextInputV3State
-{
-    void resetPending();
-    void resetPendingPreedit();
-
-    struct
-    {
-        RectF cursorRectangle;
-        TextInputChangeCause surroundingTextChangeCause = TextInputChangeCause::InputMethod;
-        TextInputContentHints contentHints = TextInputContentHint::None;
-        TextInputContentPurpose contentPurpose = TextInputContentPurpose::Normal;
-        bool enabled = false;
-        QString surroundingText;
-        qint32 surroundingTextCursorPosition = 0;
-        qint32 surroundingTextSelectionAnchor = 0;
-        QString preeditText;
-        quint32 preeditCursorBegin = 0;
-        quint32 preeditCursorEnd = 0;
-        QSet<TextInputV3Interface::Action> availableActions;
-    } pending;
-
-    RectF cursorRectangle;
-    TextInputContentHints contentHints = TextInputContentHint::None;
-    TextInputContentPurpose contentPurpose = TextInputContentPurpose::Normal;
-
-    QString surroundingText;
-    qint32 surroundingTextCursorPosition = 0;
-    qint32 surroundingTextSelectionAnchor = 0;
-    TextInputChangeCause surroundingTextChangeCause = TextInputChangeCause::InputMethod;
-
-    QString preeditText;
-    quint32 preeditCursorBegin = 0;
-    quint32 preeditCursorEnd = 0;
-    QSet<TextInputV3Interface::Action> availableActions;
-    std::optional<RectF> committedCursorRectangle;
-    quint32 serial = 0;
-    bool enabled = false;
-};
 
 class TextInputManagerV3InterfacePrivate : public QtWaylandServer::zwp_text_input_manager_v3
 {
@@ -91,40 +53,12 @@ public:
     void updateEnabled();
 
     QList<TextInputV3InterfacePrivate::Resource *> textInputsForClient(ClientConnection *client) const;
-    QList<TextInputV3InterfacePrivate::Resource *> enabledTextInputsForClient(ClientConnection *client) const;
 
-    TextInputV3State *stateForResource(Resource *resource)
-    {
-        auto it = stateMap.find(resource);
-        if (it == stateMap.end()) {
-            return nullptr;
-        }
-        return &it.value();
-    }
-
-    const TextInputV3State *stateForResource(Resource *resource) const
-    {
-        auto it = stateMap.find(resource);
-        if (it == stateMap.end()) {
-            return nullptr;
-        }
-        return &it.value();
-    }
-
-    TextInputV3State *stateForFocusedSurface()
-    {
-        if (!surface) {
-            return nullptr;
-        }
-        auto resources = textInputsForClient(surface->client());
-        for (auto resource : resources) {
-            auto state = stateForResource(resource);
-            if (state && state->enabled) {
-                return state;
-            }
-        }
-        return nullptr;
-    }
+    // What counts for the focused surface: the first text input of its program that is enabled, or nothing.
+    std::optional<Facet::FieldLook> look() const;
+    Facet::Field &fieldOf(Resource *resource) const { return *inputs.at(resource).field; }
+    // Calls this for each enabled text input of the program that somebody writes in, if it has at least this version.
+    void forEachEnabled(auto &&send, int version = 1) const;
 
     static TextInputV3InterfacePrivate *get(TextInputV3Interface *inputInterface)
     {
@@ -133,9 +67,13 @@ public:
 
     SeatInterface *seat = nullptr;
     QPointer<SurfaceInterface> surface;
-    QHash<Resource *, TextInputV3State> stateMap;
+    struct Input
+    {
+        std::unique_ptr<Facet::Field, Facet::FreeField> field{Facet::facet_field_new()};
+        quint32 actions = 0; // how many the input method has asked for
+    };
+    std::unordered_map<Resource *, Input> inputs;
     QMetaObject::Connection surfaceCommitConnection;
-    QHash<Resource *, quint32> actionSerialHash;
 
     TextInputV3Interface *q;
     bool isEnabled = false;
@@ -148,7 +86,6 @@ protected:
     void zwp_text_input_v3_disable(Resource *resource) override;
     void zwp_text_input_v3_set_surrounding_text(Resource *resource, const QString &text, int32_t cursor, int32_t anchor) override;
     void zwp_text_input_v3_set_content_type(Resource *resource, uint32_t hint, uint32_t purpose) override;
-    void zwp_text_input_v3_set_text_change_cause(Resource *resource, uint32_t cause) override;
     void zwp_text_input_v3_set_cursor_rectangle(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height) override;
     void zwp_text_input_v3_commit(Resource *resource) override;
 

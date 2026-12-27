@@ -229,6 +229,7 @@ XXPipV1Interface::XXPipV1Interface(XXPipShellV1Interface *shell, XdgSurfaceInter
 {
     XdgSurfaceInterfacePrivate *surfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
     surfacePrivate->pip = this;
+    setParent(xdgSurface);
     surfacePrivate->pending = d->pending;
 
     d->init(resource);

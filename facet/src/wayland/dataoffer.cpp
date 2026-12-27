@@ -1,12 +1,14 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "dataoffer.h"
 #include "datadevice.h"
 #include "datasource.h"
+#include "facet/dragaction.h"
 
 // Qt
 #include <QPointer>
@@ -83,20 +85,15 @@ void DataOfferInterfacePrivate::data_offer_finish(Resource *resource)
 void DataOfferInterfacePrivate::data_offer_set_actions(Resource *resource, uint32_t dnd_actions, uint32_t preferred_action)
 {
     // TODO: check it's drag and drop, otherwise send error
-    // verify that the no other actions are sent
-    if (dnd_actions
-        & ~(QtWaylandServer::wl_data_device_manager::dnd_action_copy | QtWaylandServer::wl_data_device_manager::dnd_action_move
-            | QtWaylandServer::wl_data_device_manager::dnd_action_ask)) {
+    switch (Facet::facet_drag_mistake(dnd_actions, preferred_action)) {
+    case Facet::DragMistake::Actions:
         wl_resource_post_error(resource->handle, error_invalid_action_mask, "Invalid action mask");
         return;
-    }
-
-    if (preferred_action != QtWaylandServer::wl_data_device_manager::dnd_action_copy
-        && preferred_action != QtWaylandServer::wl_data_device_manager::dnd_action_move
-        && preferred_action != QtWaylandServer::wl_data_device_manager::dnd_action_ask
-        && preferred_action != QtWaylandServer::wl_data_device_manager::dnd_action_none) {
+    case Facet::DragMistake::Preferred:
         wl_resource_post_error(resource->handle, error_invalid_action, "Invalid preferred action");
         return;
+    case Facet::DragMistake::None:
+        break;
     }
 
     // The numbers are the protocol's
@@ -117,18 +114,7 @@ void DataOfferInterface::sendSourceActions()
     if (d->resource()->version() < WL_DATA_OFFER_SOURCE_ACTIONS_SINCE_VERSION) {
         return;
     }
-    uint32_t wlActions = QtWaylandServer::wl_data_device_manager::dnd_action_none;
-    const auto actions = d->source->supportedDragAndDropActions();
-    if (actions.testFlag(DnDAction::Copy)) {
-        wlActions |= QtWaylandServer::wl_data_device_manager::dnd_action_copy;
-    }
-    if (actions.testFlag(DnDAction::Move)) {
-        wlActions |= QtWaylandServer::wl_data_device_manager::dnd_action_move;
-    }
-    if (actions.testFlag(DnDAction::Ask)) {
-        wlActions |= QtWaylandServer::wl_data_device_manager::dnd_action_ask;
-    }
-    d->send_source_actions(wlActions);
+    d->send_source_actions(d->source->supportedDragAndDropActions().toInt()); // the numbers are the protocol's
 }
 
 void DataOfferInterfacePrivate::data_offer_destroy_resource(QtWaylandServer::wl_data_offer::Resource *resource)
@@ -182,15 +168,7 @@ void DataOfferInterface::dndAction(DnDAction action)
     if (d->resource()->version() < WL_DATA_OFFER_ACTION_SINCE_VERSION) {
         return;
     }
-    uint32_t wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_none;
-    if (action == DnDAction::Copy) {
-        wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_copy;
-    } else if (action == DnDAction::Move) {
-        wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_move;
-    } else if (action == DnDAction::Ask) {
-        wlAction = QtWaylandServer::wl_data_device_manager::dnd_action_ask;
-    }
-    d->send_action(wlAction);
+    d->send_action(Facet::facet_drag_single(uint32_t(action)));
 }
 
 }

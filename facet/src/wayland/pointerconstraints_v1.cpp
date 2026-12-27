@@ -1,12 +1,14 @@
 /*
     SPDX-FileCopyrightText: 2016 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
 #include "pointerconstraints_v1.h"
 #include "display.h"
+#include "facet/constraint.h"
 #include "pointer.h"
 #include "pointerconstraints_v1_p.h"
 #include "region_p.h"
@@ -23,88 +25,69 @@ PointerConstraintsV1InterfacePrivate::PointerConstraintsV1InterfacePrivate(Displ
 {
 }
 
-static Region regionFromResource(::wl_resource *resource)
+// A region that a program sent, in the compositor's measure. No region stands for the whole surface.
+static RegionF regionOn(SurfaceInterface *surface, ::wl_resource *resource)
 {
     const RegionInterface *region = RegionInterface::get(resource);
-    return region ? region->region() : Region();
+    return (region ? region->region() : Region()).scaled(1.0 / surface->clientToCompositorScale() / surface->serverScale());
 }
 
-void PointerConstraintsV1InterfacePrivate::zwp_pointer_constraints_v1_lock_pointer(Resource *resource,
-                                                                                   uint32_t id,
-                                                                                   ::wl_resource *surface_resource,
-                                                                                   ::wl_resource *pointer_resource,
-                                                                                   ::wl_resource *region_resource,
-                                                                                   uint32_t lifetime)
+// Changes the constraint together with the commits that are still on their way, or else right away.
+template<typename Change>
+static void changeConstraint(SurfaceInterface *surface, std::optional<RegionF> SurfaceInterfacePrivate::*effective, const std::optional<RegionF> &region, void (SurfaceInterface::*changed)(), Change change)
 {
-    PointerInterface *pointer = PointerInterface::get(pointer_resource);
-    if (!pointer) {
+    auto priv = SurfaceInterfacePrivate::get(surface);
+    if (priv->lastTransaction) {
+        priv->lastTransaction->amend(surface, change);
+        return;
+    }
+    change(priv->current.get());
+    change(priv->pending.get());
+    priv->*effective = priv->mapConfinementRegion(region);
+    Q_EMIT surface->pointerConfinementChangedWithoutCommit();
+    Q_EMIT (surface->*changed)();
+}
+
+template<typename Constraint>
+void PointerConstraintsV1InterfacePrivate::constrain(Resource *resource, uint32_t id, const wl_interface *interface, ::wl_resource *surface_resource, ::wl_resource *pointer_resource, ::wl_resource *region_resource, uint32_t lifetime)
+{
+    if (!PointerInterface::get(pointer_resource)) {
         wl_resource_post_error(resource->handle, WL_DISPLAY_ERROR_INVALID_OBJECT, "invalid pointer");
         return;
     }
-
     SurfaceInterface *surface = SurfaceInterface::get(surface_resource);
     if (!surface) {
         wl_resource_post_error(resource->handle, WL_DISPLAY_ERROR_INVALID_OBJECT, "invalid surface");
         return;
     }
 
-    if (surface->lockedPointer() || surface->confinedPointer()) {
+    switch (Facet::facet_constraint_refusal(std::is_same_v<Constraint, LockedPointerV1Interface>, surface->lockedPointer() || surface->confinedPointer(), lifetime)) {
+    case Facet::ConstraintRefusal::None:
+        break;
+    case Facet::ConstraintRefusal::Taken:
         wl_resource_post_error(resource->handle, error_already_constrained, "the surface is already constrained");
         return;
-    }
-
-    if (lifetime != lifetime_oneshot && lifetime != lifetime_persistent) {
+    case Facet::ConstraintRefusal::Lifetime:
         wl_resource_post_error(resource->handle, WL_DISPLAY_ERROR_INVALID_OBJECT, "unknown lifetime %d", lifetime);
         return;
     }
 
-    wl_resource *lockedPointerResource = wl_resource_create(resource->client(), &zwp_locked_pointer_v1_interface, resource->version(), id);
-    if (!lockedPointerResource) {
+    wl_resource *constraint = wl_resource_create(resource->client(), interface, resource->version(), id);
+    if (!constraint) {
         wl_resource_post_no_memory(resource->handle);
         return;
     }
-
-    RegionF region = regionFromResource(region_resource).scaled(1.0 / surface->clientToCompositorScale() / surface->serverScale());
-    new LockedPointerV1Interface(surface, PointerConstraintLifetime(lifetime), std::move(region), lockedPointerResource);
+    new Constraint(surface, PointerConstraintLifetime(lifetime), regionOn(surface, region_resource), constraint);
 }
 
-void PointerConstraintsV1InterfacePrivate::zwp_pointer_constraints_v1_confine_pointer(Resource *resource,
-                                                                                      uint32_t id,
-                                                                                      ::wl_resource *surface_resource,
-                                                                                      ::wl_resource *pointer_resource,
-                                                                                      ::wl_resource *region_resource,
-                                                                                      uint32_t lifetime)
+void PointerConstraintsV1InterfacePrivate::zwp_pointer_constraints_v1_lock_pointer(Resource *resource, uint32_t id, ::wl_resource *surface, ::wl_resource *pointer, ::wl_resource *region, uint32_t lifetime)
 {
-    PointerInterface *pointer = PointerInterface::get(pointer_resource);
-    if (!pointer) {
-        wl_resource_post_error(resource->handle, WL_DISPLAY_ERROR_INVALID_OBJECT, "invalid pointer");
-        return;
-    }
+    constrain<LockedPointerV1Interface>(resource, id, &zwp_locked_pointer_v1_interface, surface, pointer, region, lifetime);
+}
 
-    SurfaceInterface *surface = SurfaceInterface::get(surface_resource);
-    if (!surface) {
-        wl_resource_post_error(resource->handle, WL_DISPLAY_ERROR_INVALID_OBJECT, "invalid surface");
-        return;
-    }
-
-    if (lifetime != lifetime_oneshot && lifetime != lifetime_persistent) {
-        wl_resource_post_error(resource->handle, WL_DISPLAY_ERROR_INVALID_OBJECT, "unknown lifetime %d", lifetime);
-        return;
-    }
-
-    if (surface->lockedPointer() || surface->confinedPointer()) {
-        wl_resource_post_error(resource->handle, error_already_constrained, "the surface is already constrained");
-        return;
-    }
-
-    wl_resource *confinedPointerResource = wl_resource_create(resource->client(), &zwp_confined_pointer_v1_interface, resource->version(), id);
-    if (!confinedPointerResource) {
-        wl_resource_post_no_memory(resource->handle);
-        return;
-    }
-
-    RegionF region = regionFromResource(region_resource).scaled(1.0 / surface->clientToCompositorScale() / surface->serverScale());
-    new ConfinedPointerV1Interface(surface, PointerConstraintLifetime(lifetime), std::move(region), confinedPointerResource);
+void PointerConstraintsV1InterfacePrivate::zwp_pointer_constraints_v1_confine_pointer(Resource *resource, uint32_t id, ::wl_resource *surface, ::wl_resource *pointer, ::wl_resource *region, uint32_t lifetime)
+{
+    constrain<ConfinedPointerV1Interface>(resource, id, &zwp_confined_pointer_v1_interface, surface, pointer, region, lifetime);
 }
 
 void PointerConstraintsV1InterfacePrivate::zwp_pointer_constraints_v1_destroy(Resource *resource)
@@ -169,7 +152,7 @@ void LockedPointerV1InterfacePrivate::zwp_locked_pointer_v1_set_region(Resource 
         return;
     }
     auto priv = SurfaceInterfacePrivate::get(m_surface);
-    priv->pending->pointerLockRegion = regionFromResource(region_resource).scaled(1.0 / m_surface->clientToCompositorScale() / m_surface->serverScale());
+    priv->pending->pointerLockRegion = regionOn(m_surface, region_resource);
     priv->pending->committed |= SurfaceState::Field::PointerLockRegion;
 }
 
@@ -179,24 +162,13 @@ LockedPointerV1Interface::LockedPointerV1Interface(SurfaceInterface *surface,
                                                    ::wl_resource *resource)
     : d(new LockedPointerV1InterfacePrivate(this, surface, lifeTime, region, resource))
 {
-    auto priv = SurfaceInterfacePrivate::get(surface);
-    priv->lockedPointer = this;
-
-    const auto lock = [&](SurfaceState *state) {
+    SurfaceInterfacePrivate::get(surface)->lockedPointer = this;
+    changeConstraint(surface, &SurfaceInterfacePrivate::effectivePointerLock, region, &SurfaceInterface::lockedPointerRegionChanged, [&](SurfaceState *state) {
         state->pointerLockHint.reset();
         state->pointerLockRegion = region;
         state->confinementLifetime = lifeTime;
         state->committed |= SurfaceState::Field::PointerLockHint | SurfaceState::Field::PointerLockRegion;
-    };
-    if (priv->lastTransaction) {
-        priv->lastTransaction->amend(surface, lock);
-    } else {
-        lock(priv->current.get());
-        lock(priv->pending.get());
-        priv->effectivePointerLock = priv->mapConfinementRegion(region);
-        Q_EMIT surface->pointerConfinementChangedWithoutCommit();
-        Q_EMIT surface->lockedPointerRegionChanged();
-    }
+    });
 }
 
 LockedPointerV1Interface::~LockedPointerV1Interface()
@@ -204,24 +176,11 @@ LockedPointerV1Interface::~LockedPointerV1Interface()
     if (d->m_surface) {
         // NOTE the position hint is intentionally not reset,
         // since it will be used when the next commit is applied.
-        auto priv = SurfaceInterfacePrivate::get(d->m_surface);
-        priv->lockedPointer = nullptr;
-
-        // if there's pending commits, we need to apply the unlock
-        // with those changes
-        const auto unlock = [](SurfaceState *state) {
+        SurfaceInterfacePrivate::get(d->m_surface)->lockedPointer = nullptr;
+        changeConstraint(d->m_surface.get(), &SurfaceInterfacePrivate::effectivePointerLock, std::nullopt, &SurfaceInterface::lockedPointerRegionChanged, [](SurfaceState *state) {
             state->pointerLockRegion.reset();
             state->committed |= SurfaceState::Field::PointerLockRegion;
-        };
-        if (priv->lastTransaction) {
-            priv->lastTransaction->amend(d->m_surface, unlock);
-        } else {
-            unlock(priv->current.get());
-            unlock(priv->pending.get());
-            priv->effectivePointerLock.reset();
-            Q_EMIT d->m_surface->pointerConfinementChangedWithoutCommit();
-            Q_EMIT d->m_surface->lockedPointerRegionChanged();
-        }
+        });
     }
 }
 
@@ -294,7 +253,7 @@ void ConfinedPointerV1InterfacePrivate::zwp_confined_pointer_v1_set_region(Resou
         return;
     }
     auto priv = SurfaceInterfacePrivate::get(m_surface);
-    priv->pending->pointerConfinementRegion = regionFromResource(region_resource).scaled(1.0 / m_surface->clientToCompositorScale() / m_surface->serverScale());
+    priv->pending->pointerConfinementRegion = regionOn(m_surface, region_resource);
     priv->pending->committed |= SurfaceState::Field::PointerConfinementRegion;
 }
 
@@ -304,46 +263,22 @@ ConfinedPointerV1Interface::ConfinedPointerV1Interface(SurfaceInterface *surface
                                                        ::wl_resource *resource)
     : d(new ConfinedPointerV1InterfacePrivate(this, surface, lifeTime, region, resource))
 {
-    auto priv = SurfaceInterfacePrivate::get(surface);
-    priv->confinedPointer = this;
-
-    const auto lock = [&](SurfaceState *state) {
+    SurfaceInterfacePrivate::get(surface)->confinedPointer = this;
+    changeConstraint(surface, &SurfaceInterfacePrivate::effectivePointerConfinement, region, &SurfaceInterface::confinedPointerRegionChanged, [&](SurfaceState *state) {
         state->pointerConfinementRegion = region;
         state->confinementLifetime = lifeTime;
         state->committed |= SurfaceState::Field::PointerConfinementRegion;
-    };
-    if (priv->lastTransaction) {
-        priv->lastTransaction->amend(surface, lock);
-    } else {
-        lock(priv->current.get());
-        lock(priv->pending.get());
-        priv->effectivePointerConfinement = priv->mapConfinementRegion(region);
-        Q_EMIT surface->pointerConfinementChangedWithoutCommit();
-        Q_EMIT surface->confinedPointerRegionChanged();
-    }
+    });
 }
 
 ConfinedPointerV1Interface::~ConfinedPointerV1Interface()
 {
     if (d->m_surface) {
-        auto priv = SurfaceInterfacePrivate::get(d->m_surface);
-        priv->confinedPointer = nullptr;
-
-        // if there's pending commits, we need to apply the unlock
-        // with those changes
-        const auto amend = [](SurfaceState *state) {
+        SurfaceInterfacePrivate::get(d->m_surface)->confinedPointer = nullptr;
+        changeConstraint(d->m_surface.get(), &SurfaceInterfacePrivate::effectivePointerConfinement, std::nullopt, &SurfaceInterface::confinedPointerRegionChanged, [](SurfaceState *state) {
             state->pointerConfinementRegion.reset();
             state->committed |= SurfaceState::Field::PointerConfinementRegion;
-        };
-        if (priv->lastTransaction) {
-            priv->lastTransaction->amend(d->m_surface, amend);
-        } else {
-            amend(priv->current.get());
-            amend(priv->pending.get());
-            priv->effectivePointerConfinement.reset();
-            Q_EMIT d->m_surface->pointerConfinementChangedWithoutCommit();
-            Q_EMIT d->m_surface->confinedPointerRegionChanged();
-        }
+        });
     }
 }
 

@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2021 Méven Car <meven.car@enioka.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -111,6 +112,7 @@ private:
 
     void scheduleDone();
 
+    friend class OutputDeviceV2InterfacePrivate;
     std::unique_ptr<OutputDeviceV2InterfacePrivate> d;
 };
 
@@ -133,6 +135,7 @@ public:
 
 private:
     friend class OutputDeviceModeV2InterfacePrivate;
+    friend class OutputDeviceV2InterfacePrivate;
     std::unique_ptr<OutputDeviceModeV2InterfacePrivate> d;
 };
 
