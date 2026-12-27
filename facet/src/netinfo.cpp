@@ -17,11 +17,14 @@
 #include "waylandwindow.h"
 #include "workspace.h"
 #include "x11window.h"
+#include "facet/x11.h"
 // Qt
 #include <QDebug>
 
 namespace KWin
 {
+
+using namespace Facet::X11;
 
 std::unique_ptr<RootInfo> RootInfo::s_self;
 
@@ -167,7 +170,7 @@ void RootInfo::changeActiveWindow(xcb_window_t w, NET::RequestSource src, xcb_ti
                 // if activation of the requestor's window would be allowed, allow activation too
             } else if (active_window != XCB_WINDOW_NONE
                        && (c2 = workspace->findClient(active_window)) != nullptr
-                       && c2->allowWindowActivation(timestampCompare(timestamp, c2->userTime() > 0 ? timestamp : c2->userTime()))) {
+                       && c2->allowWindowActivation(facet_x11_requestor(timestamp, c2->userTime()))) {
                 workspace->activateWindow(c);
             } else {
                 c->demandAttention();
@@ -265,44 +268,37 @@ void WinInfo::changeFullscreenMonitors(NETFullscreenMonitors topology)
 
 void WinInfo::changeState(NET::States state, NET::States mask)
 {
-    mask &= ~NET::Sticky; // KWin doesn't support large desktops, ignore
-    mask &= ~NET::Hidden; // clients are not allowed to change this directly
-    state &= mask; // for safety, clear all other bits
-
-    if ((mask & NET::FullScreen) != 0 && (state & NET::FullScreen) == 0) {
+    const auto change = facet_x11_changes(state.toInt(), mask.toInt());
+    // Leaving fullscreen can change the axes to preserve. Entering it has to come last.
+    if (change.fullscreen == 0) {
         m_client->setFullScreen(false);
     }
-    if ((mask & NET::Max) == NET::Max) {
-        m_client->setMaximize(state & NET::MaxVert, state & NET::MaxHoriz);
-    } else if (mask & NET::MaxVert) {
-        m_client->setMaximize(state & NET::MaxVert, m_client->requestedMaximizeMode() & MaximizeHorizontal);
-    } else if (mask & NET::MaxHoriz) {
-        m_client->setMaximize(m_client->requestedMaximizeMode() & MaximizeVertical, state & NET::MaxHoriz);
+    if (change.vertical >= 0 || change.horizontal >= 0) {
+        m_client->setMaximize(change.vertical < 0 ? m_client->requestedMaximizeMode() & MaximizeVertical : change.vertical,
+                              change.horizontal < 0 ? m_client->requestedMaximizeMode() & MaximizeHorizontal : change.horizontal);
     }
-
-    if (mask & NET::KeepAbove) {
-        m_client->setKeepAbove((state & NET::KeepAbove) != 0);
+    if (change.above >= 0) {
+        m_client->setKeepAbove(change.above);
     }
-    if (mask & NET::KeepBelow) {
-        m_client->setKeepBelow((state & NET::KeepBelow) != 0);
+    if (change.below >= 0) {
+        m_client->setKeepBelow(change.below);
     }
-    if (mask & NET::SkipTaskbar) {
-        m_client->setOriginalSkipTaskbar((state & NET::SkipTaskbar) != 0);
+    if (change.taskbar >= 0) {
+        m_client->setOriginalSkipTaskbar(change.taskbar);
     }
-    if (mask & NET::SkipPager) {
-        m_client->setSkipPager((state & NET::SkipPager) != 0);
+    if (change.pager >= 0) {
+        m_client->setSkipPager(change.pager);
     }
-    if (mask & NET::SkipSwitcher) {
-        m_client->setSkipSwitcher((state & NET::SkipSwitcher) != 0);
+    if (change.switcher >= 0) {
+        m_client->setSkipSwitcher(change.switcher);
     }
-    if (mask & NET::DemandsAttention) {
-        m_client->demandAttention((state & NET::DemandsAttention) != 0);
+    if (change.attention >= 0) {
+        m_client->demandAttention(change.attention);
     }
-    if (mask & NET::Modal) {
-        m_client->setModal((state & NET::Modal) != 0);
+    if (change.modal >= 0) {
+        m_client->setModal(change.modal);
     }
-    // unsetting fullscreen first, setting it last (because e.g. maximize works only for !isFullScreen() )
-    if ((mask & NET::FullScreen) != 0 && (state & NET::FullScreen) != 0) {
+    if (change.fullscreen > 0) {
         m_client->setFullScreen(true);
     }
 }

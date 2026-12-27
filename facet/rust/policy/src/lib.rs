@@ -12,3 +12,4 @@ pub mod permission;
 pub mod rules;
 pub mod shortcut;
 pub mod switcher;
+pub mod x11;

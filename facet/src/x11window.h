@@ -216,7 +216,7 @@ public:
     struct SyncRequest
     {
         xcb_sync_counter_t counter = XCB_NONE;
-        xcb_sync_int64_t value;
+        xcb_sync_int64_t value{};
         xcb_sync_alarm_t alarm = XCB_NONE;
         QTimer *timeout = nullptr;
         bool enabled = false;

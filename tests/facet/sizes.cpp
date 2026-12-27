@@ -25,6 +25,7 @@
 #include "facet/limits.h"
 #include "facet/maximize.h"
 #include "facet/tiles.h"
+#include "facet/x11.h"
 
 #undef qCDebug
 #define qCDebug(category) QNoDebug()
@@ -195,7 +196,12 @@ struct DecoratedWindow
 struct Decoration
 {
     DecoratedWindow inside;
+    QMarginsF borders;
     const DecoratedWindow *window() const { return &inside; }
+    double borderLeft() const { return borders.left(); }
+    double borderTop() const { return borders.top(); }
+    double borderRight() const { return borders.right(); }
+    double borderBottom() const { return borders.bottom(); }
 };
 static Decoration theDecoration;
 
@@ -290,6 +296,7 @@ namespace Before
 namespace After
 {
 #include "sizes.inc"
+using KWin::Facet::X11::Frame, KWin::Facet::X11::facet_x11_maximize;
 #include "sizes-new.inc"
 }
 

@@ -28,11 +28,14 @@
 #include "wayland_server.h"
 #include "workspace.h"
 #include "x11window.h"
+#include "facet/x11.h"
 
 #include <xcb/xcb_icccm.h>
 
 namespace KWin
 {
+
+using namespace Facet::X11;
 
 // ****************************************
 // Workspace
@@ -102,26 +105,6 @@ static xcb_window_t findEventWindow(xcb_generic_event_t *event)
     }
 }
 
-static Qt::MouseButton x11ToQtMouseButton(int button)
-{
-    if (button == XCB_BUTTON_INDEX_1) {
-        return Qt::LeftButton;
-    }
-    if (button == XCB_BUTTON_INDEX_2) {
-        return Qt::MiddleButton;
-    }
-    if (button == XCB_BUTTON_INDEX_3) {
-        return Qt::RightButton;
-    }
-    if (button == XCB_BUTTON_INDEX_4) {
-        return Qt::XButton1;
-    }
-    if (button == XCB_BUTTON_INDEX_5) {
-        return Qt::XButton2;
-    }
-    return Qt::NoButton;
-}
-
 /**
  * Handles workspace specific XCB event
  */
@@ -171,25 +154,8 @@ void Workspace::workspaceEvent(xcb_generic_event_t *e)
     case XCB_CONFIGURE_REQUEST: {
         const auto *event = reinterpret_cast<xcb_configure_request_event_t *>(e);
         if (event->parent == kwinApp()->x11RootWindow()) {
-            uint32_t values[5] = {0, 0, 0, 0, 0};
-            const uint32_t value_mask = event->value_mask
-                & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_BORDER_WIDTH);
-            int i = 0;
-            if (value_mask & XCB_CONFIG_WINDOW_X) {
-                values[i++] = event->x;
-            }
-            if (value_mask & XCB_CONFIG_WINDOW_Y) {
-                values[i++] = event->y;
-            }
-            if (value_mask & XCB_CONFIG_WINDOW_WIDTH) {
-                values[i++] = event->width;
-            }
-            if (value_mask & XCB_CONFIG_WINDOW_HEIGHT) {
-                values[i++] = event->height;
-            }
-            if (value_mask & XCB_CONFIG_WINDOW_BORDER_WIDTH) {
-                values[i++] = event->border_width;
-            }
+            uint32_t values[] = {uint32_t(event->x), uint32_t(event->y), event->width, event->height, event->border_width};
+            const auto value_mask = facet_x11_unmanaged(event->value_mask, values);
             xcb_configure_window(kwinApp()->x11Connection(), event->window, value_mask, values);
         }
         break;
@@ -444,42 +410,19 @@ void X11Window::configureNotifyEvent(xcb_configure_notify_event_t *e)
  */
 void X11Window::configureRequestEvent(xcb_configure_request_event_t *e)
 {
-    if (isInteractiveResize() || isInteractiveMove()) {
-        return; // we have better things to do right now
-    }
-
-    if (m_fullscreenMode == FullScreenNormal) { // refuse resizing of fullscreen windows
-        // but allow resizing fullscreen hacks in order to let them cancel fullscreen mode
-        sendSyntheticConfigureNotify();
-        return;
-    }
-    if (isSplash()) { // no manipulations with splashscreens either
-        sendSyntheticConfigureNotify();
-        return;
-    }
-
-    if (e->value_mask & XCB_CONFIG_WINDOW_BORDER_WIDTH) {
-        // first, get rid of a window border
+    const auto request = facet_x11_configure(e->value_mask, isInteractiveResize() || isInteractiveMove(), m_fullscreenMode == FullScreenNormal, isSplash());
+    if (request.border) {
         m_client.setBorderWidth(0);
     }
-
-    if (e->value_mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_WIDTH)) {
-        configureRequest(e->value_mask, Xcb::fromXNative(e->x),
-                         Xcb::fromXNative(e->y), Xcb::fromXNative(e->width), Xcb::fromXNative(e->height), 0, false);
+    if (request.geometry) {
+        configureRequest(e->value_mask, Xcb::fromXNative(e->x), Xcb::fromXNative(e->y), Xcb::fromXNative(e->width), Xcb::fromXNative(e->height), 0, false);
     }
-    if (e->value_mask & XCB_CONFIG_WINDOW_STACK_MODE) {
+    if (request.stack) {
         restackWindow(e->sibling, e->stack_mode, NET::FromApplication, userTime());
     }
-
-    // Sending a synthetic configure notify always is fine, even in cases where
-    // the ICCCM doesn't require this - it can be though of as 'the WM decided to move
-    // the window later'. The window should not cause that many configure request,
-    // so this should not have any significant impact. With user moving/resizing
-    // the it should be optimized though (see also X11Window::setGeometry()/resize()/move()).
-    sendSyntheticConfigureNotify();
-
-    // SELI TODO accept configure requests for isDesktop windows (because kdesktop
-    // may get XRANDR resize event before kwin), but check it's still at the bottom?
+    if (request.notify) {
+        sendSyntheticConfigureNotify();
+    }
 }
 
 /**
@@ -533,52 +476,17 @@ void X11Window::focusInEvent(xcb_generic_event_t *event)
 {
     const auto focusEvent = reinterpret_cast<xcb_focus_in_event_t *>(event);
 
-    // If a window (e.g. a popup) grabs keyboard and input focus moves back and forth, we want to
-    // keep the Workspace::activeWindow() as is.
-    if (focusEvent->mode == XCB_NOTIFY_MODE_GRAB || focusEvent->mode == XCB_NOTIFY_MODE_UNGRAB) {
-        return;
-    }
-
-    // When the X server sends a "real" FocusIn event, it will also send a NotifyPointer focus
-    // event to a window that has pointer focus. That window must be a descendant of the window that
-    // is the target of the "real" focus event. The X server will also send focus events with
-    // NotifyPointer detail to all other windows between the "real" focus event target and the window
-    // that has pointer focus. Such bizarre events are of no use to us.
-    if (focusEvent->detail == XCB_NOTIFY_DETAIL_POINTER) {
-        return;
-    }
-
-    if (!isShown() || !isOnCurrentDesktop()) { // we unmapped it, but it got focus meanwhile ->
-        return; // activateNextWindow() already transferred focus elsewhere
-    }
-
-    // Note that xcb_focus_in_event_t::sequence is a uint16_t serial.
+    // The sequence on the focus event itself has only 16 bits.
     const UInt32Serial serial = event->full_sequence;
-
-    // This is a FocusIn event from an XSetInputFocus() request that was issued before ours, it will
-    // be superseded later, so don't bother updating the active window.
-    if (serial < workspace()->x11FocusSerial()) {
+    switch (facet_x11_focus_event(focusEvent->mode, focusEvent->detail, isShown(), isOnCurrentDesktop(),
+                                  serial.value, workspace()->x11FocusSerial().value, isActive())) {
+    case FocusEvent::Ignore:
         return;
-    }
-
-    // This is a FocusIn event in response to the XSetInputFocus() getting called by us or somebody
-    // else tried to focus their window around the same time, in which case consult with our focus
-    // stealing prevention policies.
-    if (serial == workspace()->x11FocusSerial()) {
-        if (isActive()) {
-            return;
-        }
-    }
-
-    // Somebody focused their window but they opted in only to the WM_TAKE_FOCUS protocol or somebody
-    // tried to steal input focus. If we've attempted to focus that window, then just update the
-    // focus serial, and that's it, otherwise check if this FocusIn event is fine according to our
-    // focus stealing prevention policies.
-    if (serial > workspace()->x11FocusSerial()) {
-        if (isActive()) {
-            workspace()->setX11FocusSerial(serial);
-            return;
-        }
+    case FocusEvent::Record:
+        workspace()->setX11FocusSerial(serial);
+        return;
+    case FocusEvent::Check:
+        break;
     }
 
     if (allowWindowActivation(-1U)) {
@@ -614,62 +522,48 @@ void X11Window::shapeNotifyEvent(xcb_shape_notify_event_t *e)
 // performs _NET_WM_MOVERESIZE
 void X11Window::NETMoveResize(qreal x_root, qreal y_root, NET::Direction direction, xcb_button_t button)
 {
-    if (isInteractiveMoveResize() && direction == NET::MoveResizeCancel) {
+    Gravity::Kind edge = Gravity::Center;
+    const auto action = facet_x11_drag(direction, button, input()->qtButtonStates().toInt(), input()->touch()->touchPointCount(),
+                                       isInteractiveMoveResize(), edge);
+    const QPointF anchor(x_root, y_root);
+    switch (action) {
+    case Drag::Ignore:
+        break;
+    case Drag::Cancel:
         finishInteractiveMoveResize(true);
         setInteractiveMoveResizePointerButtonDown(false);
         updateInteractiveMoveResizeCursor();
-    } else if (direction == NET::Move || (direction >= NET::TopLeft && direction <= NET::Left)) {
-        if (!button) {
-            if (!input()->qtButtonStates() && !input()->touch()->touchPointCount()) {
-                return;
-            }
-        } else {
-            if (!(input()->qtButtonStates() & x11ToQtMouseButton(button)) && !input()->touch()->touchPointCount()) {
-                return;
-            }
+        break;
+    case Drag::Move:
+        input()->pointer()->warp(anchor);
+        performMousePressCommand(Options::MouseMove, anchor);
+        break;
+    case Drag::Resize:
+        if (!isResizable()) {
+            return;
         }
-
-        if (direction == NET::Move) {
-            // move cursor to the provided position to prevent the window jumping there on first movement
-            // the expectation is that the cursor is already at the provided position,
-            // thus it's more a safety measurement
-            input()->pointer()->warp(QPointF(x_root, y_root));
-            performMousePressCommand(Options::MouseMove, QPointF(x_root, y_root));
-        } else {
-            static const Gravity convert[] = {
-                Gravity::TopLeft,
-                Gravity::Top,
-                Gravity::TopRight,
-                Gravity::Right,
-                Gravity::BottomRight,
-                Gravity::Bottom,
-                Gravity::BottomLeft,
-                Gravity::Left};
-            if (!isResizable()) {
-                return;
-            }
-            if (isInteractiveMoveResize()) {
-                finishInteractiveMoveResize(false);
-            }
-            setInteractiveMoveResizePointerButtonDown(true);
-            setInteractiveMoveResizeAnchor(QPointF(x_root, y_root));
-            setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers());
-            setInteractiveMoveOffset(QPointF(qreal(x_root - x()) / width(), qreal(y_root - y()) / height())); // map from global
-            setUnrestrictedInteractiveMoveResize(false);
-            setInteractiveMoveResizeGravity(convert[direction]);
-            if (!startInteractiveMoveResize()) {
-                setInteractiveMoveResizePointerButtonDown(false);
-            }
-            updateInteractiveMoveResizeCursor();
+        if (isInteractiveMoveResize()) {
+            finishInteractiveMoveResize(false);
         }
-    } else if (direction == NET::KeyboardMove) {
-        // ignore mouse coordinates given in the message, mouse position is used by the moving algorithm
+        setInteractiveMoveResizePointerButtonDown(true);
+        setInteractiveMoveResizeAnchor(anchor);
+        setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers());
+        setInteractiveMoveOffset(QPointF((x_root - x()) / width(), (y_root - y()) / height()));
+        setUnrestrictedInteractiveMoveResize(false);
+        setInteractiveMoveResizeGravity(edge);
+        if (!startInteractiveMoveResize()) {
+            setInteractiveMoveResizePointerButtonDown(false);
+        }
+        updateInteractiveMoveResizeCursor();
+        break;
+    case Drag::KeyboardMove:
         input()->pointer()->warp(frameGeometry().center());
         performMousePressCommand(Options::MouseUnrestrictedMove, frameGeometry().center());
-    } else if (direction == NET::KeyboardSize) {
-        // ignore mouse coordinates given in the message, mouse position is used by the resizing algorithm
+        break;
+    case Drag::KeyboardSize:
         input()->pointer()->warp(frameGeometry().bottomRight());
         performMousePressCommand(Options::MouseUnrestrictedResize, frameGeometry().bottomRight());
+        break;
     }
 }
 

@@ -18,6 +18,7 @@ pub mod room;
 mod snap;
 mod stack;
 pub mod toward;
+pub mod x11;
 #[cfg(test)]
 mod tests;
 

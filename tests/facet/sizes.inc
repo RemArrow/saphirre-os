@@ -120,7 +120,11 @@ struct Window : Facts
 
     const WindowRules *rules() const { return &m_rules; }
     bool isDecorated() const { return decorated; }
-    const Decoration *decoration() const { return &theDecoration; }
+    const Decoration *decoration() const
+    {
+        theDecoration.borders = borders;
+        return &theDecoration;
+    }
     double borderLeft() const { return decorated ? borders.left() : 0; }
     double borderTop() const { return decorated ? borders.top() : 0; }
     double borderRight() const { return decorated ? borders.right() : 0; }

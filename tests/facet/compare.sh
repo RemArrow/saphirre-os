@@ -455,6 +455,29 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       /^void InputPanelV1Window::resetPosition/,/^}/p'
     sed -n "$functions" "$out"/original/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-old.inc"
     sed -n "$functions" "$ours"/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-new.inc" ;;
+  x11)
+    new="core/rect.cpp utils/gravity.cpp"
+    for file in x11window events netinfo group window workspace; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    echo '#define KWINDOWSYSTEM_EXPORT' > "$out/kwindowsystem_export.h"
+    sed -n '/^struct SessionInfo$/,/^};/p' "$ours/sm.h" > "$out/x11-session.inc"
+    sed -n '/^    struct SyncRequest$/,/^    };/p' "$ours/x11window.h" > "$out/x11-sync.inc"
+    sed -n '/^uint32_t toXNative(qreal/,/^QString atomName/{/^QString/!p}' "$ours/utils/xcbutils.cpp" > "$out/x11-units.inc"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^const NET::WindowTypes SUPPORTED_/,/;$/p; /^struct TransientGraph$/,/^};/p; /^static \(Sync syncState\|Frame frameAround\)(/,/^}/p
+          /^[A-Z_a-z].* X11Window::\(is\(Movable\|MovableAcrossScreens\|Resizable\|Maximizable\|FullScreenable\|Minimizable\|WaitingForInteractiveResizeSync\)\|windowType\|detectNoBorder\|preferredDecorationMode\)(/,/^}/p
+          /^[A-Z_a-z].* X11Window::\(update\(AllowedActions\|Visibility\|UserTime\)\|\(frame\|client\)\(Pos\|Size\)To[A-Za-z]*\|configure\|NETMoveResizeWindow\|restackWindow\|sendSyncRequest\|ackSync\|ackSyncTimeout\|finishSync\)(/,/^}/p
+          /^[A-Z_a-z].* X11Window::\(readTransientProperty\|setTransient\|removeFromMainClients\|cleanGrouping\|checkGroupTransients\|verifyTransientFor\|addTransient\|checkTransient\|hasTransient\|hasTransientInternal\)(/,/^}/p
+          /^[A-Z_a-z].* X11Window::\(mainWindows\|checkGroup\|changeClientLeaderGroup\|belongToSameApplication\|sameAppWindowRoleMatch\|userTime\|readUserTimeMapTimestamp\)(/,/^}/p' "$from/x11window.cpp"
+        # What a new window gets, without the first part of the function, which only asks the X server
+        echo 'void X11Window::arrive(bool isMapped) {'
+        sed -n '/^bool X11Window::manage(/,/^}/{ /^    \(bool init_minimize\|const bool iconic\) = /p; /^    KStartupInfoId asn_id;/,/^    updateWindowRules(Rules::All)/p; }' "$from/x11window.cpp"; echo '}'
+        sed -n '/^static Qt::MouseButton x11ToQtMouseButton(/,/^}/p; /^void X11Window::\(configureRequestEvent\|focusInEvent\|NETMoveResize\)(/,/^}/p' "$from/events.cpp"
+        echo 'static void unmanagedRequest(xcb_generic_event_t *e) {'
+        sed -n '/^    case XCB_CONFIGURE_REQUEST: {/,/^        break;/{ /^    case/d; /^        break/d; p; }' "$from/events.cpp"; echo '}'
+        sed -n '/^void \(WinInfo::changeState\|RootInfo::\(changeActiveWindow\|restackWindow\)\)(/,/^}/p; /^void Group::\(updateUserTime\|startupIdChanged\)(/,/^}/p' "$from"/{netinfo,group}.cpp
+        sed -n '/^bool Window::isSpecialWindow(/,/^}/p; /^QList<Window \*> Window::allMainWindows(/,/^}/p; /^Group \*Workspace::findClientLeaderGroup(/,/^}/p' "$from"/{window,workspace}.cpp; } > "$out/x11-$side.inc"
+    done ;;
   sizes)
     new=core/rect.cpp
     for file in window waylandwindow x11window xdgshellwindow; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
@@ -464,7 +487,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       { sed -n '/^static QuickTileMode combineQuickTileMode(/,/^}/p
           /^[A-Za-z]* Window::\(constrain[A-Za-z]*Size\|keepInArea\|moveToArea\|ensureSpecialStateGeometry\|check[A-Za-z]*Position\|setVirtualKeyboardGeometry\|updateElectricGeometryRestore\|quickTileGeometryRestore\)(/,/^}/p
           /^[A-Za-z]* Window::\(nextInteractiveMoveGeometry\|handle[A-Za-z]*TileShortcut\|setQuickTileMode\|requestTile\|sendToOutput\)(/,/^}/p' "$from/window.cpp"
-        sed -n '/^static QPointF gravityReferencePoint(/,/^}/p; /^static bool changeMaximizeRecursion/p
+        sed -n '/^static QPointF gravityReferencePoint(/,/^}/p; /^static bool changeMaximizeRecursion/p; /^static Frame frameAround(/,/^}/p
           /^\(const \)\?[A-Za-z]* X11Window::\(\(next[FC]\|f\|c\)[a-z]*\(Pos\|Size\)To[A-Za-z]*\|constrainClientSize\|minSize\|maxSize\|getWmNormalHints\|calculateGravitation\)(/,/^}/p
           /^[A-Za-z]* X11Window::\(configureRequest\|resizeWithChecks\|maximize\|setFullScreen\|updateFullscreenMonitors\|fullscreenMonitorsArea\)(/,/^}/p' "$from/x11window.cpp"
         # What happens to the size of a new window, out of a long function

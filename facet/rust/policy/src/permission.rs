@@ -72,7 +72,7 @@ pub struct Holder {
 }
 
 /// X11's clock starts again after 49 days.
-fn not_before(a: u32, b: u32) -> bool { a == b || a.wrapping_sub(b) < 0x7fff_ffff }
+pub(crate) fn not_before(a: u32, b: u32) -> bool { a == b || a.wrapping_sub(b) < 0x7fff_ffff }
 
 impl Claim {
     /// Whether it gets the keyboard.

@@ -9,6 +9,7 @@
 */
 // own
 #include "x11window.h"
+#include "facet/x11.h"
 // kwin
 #if KWIN_BUILD_ACTIVITIES
 #include "activities.h"
@@ -55,6 +56,8 @@
 
 namespace KWin
 {
+
+using namespace Facet::X11;
 
 // window types that are supported as normal windows (i.e. KWin actually manages them)
 const NET::WindowTypes SUPPORTED_MANAGED_WINDOW_TYPES_MASK = NET::NormalMask
@@ -387,8 +390,7 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
         bit_depth = 24;
     }
 
-    // If it's already mapped, ignore hint
-    bool init_minimize = !isMapped && (info->initialMappingState() == NET::Iconic);
+    const bool iconic = info->initialMappingState() == NET::Iconic;
 
     readPid(pidCookie);
     getResourceClass();
@@ -455,13 +457,13 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
 
     std::optional<SessionInfo> session = workspace()->sessionManager()->takeSessionInfo(this);
     if (session) {
-        init_minimize = session->minimized;
         m_decorationPolicy = session->decorationPolicy;
     }
 
     setShortcut(rules()->checkShortcut(session ? session->shortcut : QString(), true));
 
-    init_minimize = rules()->checkMinimize(init_minimize, !isMapped);
+    const auto start = facet_x11_start(isMapped, session.has_value(), session && session->minimized, iconic, windowType(), isTransient(), hasNETSupport());
+    const bool init_minimize = rules()->checkMinimize(start.minimized, !isMapped);
     m_decorationPolicy = rules()->checkDecorationPolicy(m_decorationPolicy, !isMapped);
 
     readActivities(activitiesCookie);
@@ -473,11 +475,11 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     }
 
     RectF geom = session ? session->geometry : Xcb::fromXNative(windowGeometry.rect());
-    bool placementDone = false;
+    bool placementDone = start.placed;
 
     RectF area;
-    bool partial_keep_in_area = isMapped || session;
-    if (isMapped || session) {
+    bool partial_keep_in_area = start.restore;
+    if (start.restore) {
         area = workspace()->clientArea(FullArea, this, geom.center());
         checkOffscreenPosition(&geom, area);
     } else {
@@ -492,47 +494,9 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
         area = workspace()->clientArea(PlacementArea, this, output->geometry().center());
     }
 
-    if (isDesktop()) {
-        // KWin doesn't manage desktop windows
+    if (!rules()->checkIgnoreGeometry(start.ignorePosition, true) && m_geometryHints.hasPosition()) {
         placementDone = true;
-    }
-
-    bool usePosition = false;
-    if (isMapped || session || placementDone) {
-        placementDone = true; // Use geometry
-    } else if (isTransient() && !isUtility() && !isDialog() && !isSplash()) {
-        usePosition = true;
-    } else if (isTransient() && !hasNETSupport()) {
-        usePosition = true;
-    } else if (isDialog() && hasNETSupport()) {
-        // If the dialog is actually non-NETWM transient window, don't try to apply placement to it,
-        // it breaks with too many things (xmms, display)
-        if (mainWindows().count() >= 1) {
-#if 1
-            // #78082 - Ok, it seems there are after all some cases when an application has a good
-            // reason to specify a position for its dialog. Too bad other WMs have never bothered
-            // with placement for dialogs, so apps always specify positions for their dialogs,
-            // including such silly positions like always centered on the screen or under mouse.
-            // Using ignoring requested position in window-specific settings helps, and now
-            // there's also _NET_WM_FULL_PLACEMENT.
-            usePosition = true;
-#else
-            ; // Force using placement policy
-#endif
-        } else {
-            usePosition = true;
-        }
-    } else if (isSplash()) {
-        ; // Force using placement policy
-    } else {
-        usePosition = true;
-    }
-    if (!rules()->checkIgnoreGeometry(!usePosition, true)) {
-        if (m_geometryHints.hasPosition()) {
-            placementDone = true;
-            // Disobey xinerama placement option for now (#70943)
-            area = workspace()->clientArea(PlacementArea, this, geom.center());
-        }
+        area = workspace()->clientArea(PlacementArea, this, geom.center());
     }
 
     if (isMovable() && (geom.x() > area.right() || geom.y() > area.bottom())) {
@@ -595,7 +559,7 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
             // directions necessary
             const QSizeF ss = workspace()->clientArea(ScreenArea, this, area.center()).size();
             const RectF fsa = workspace()->clientArea(FullArea, this, geom.center());
-            const int asked = ((info->state() & NET::MaxVert) ? MaximizeVertical : 0) | ((info->state() & NET::MaxHoriz) ? MaximizeHorizontal : 0);
+            const int asked = facet_x11_maximize(info->state().toInt());
 
             // heuristics:
             // if decorated client is smaller than the entire screen, the user might want to move it around (multiscreen)
@@ -625,110 +589,50 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     }
 
     // Initial desktop placement
-    std::optional<QList<VirtualDesktop *>> initialDesktops;
+    const auto parents = session ? QList<Window *>() : mainWindows();
+    std::vector<Parent> hints;
+    hints.reserve(parents.size());
+    for (const auto parent : parents) {
+        hints.push_back({parent->isSpecialWindow(), parent->isOnCurrentDesktop(), parent->isOnAllDesktops()});
+    }
+    auto manager = VirtualDesktopManager::self();
+    auto saved = session && !session->onAllDesktops ? manager->desktopForX11Id(session->desktop) : nullptr;
+    const auto home = facet_x11_home(hints.data(), hints.size(), info->state() & NET::Modal, isDesktop(), session.has_value(),
+                                     session && session->onAllDesktops, saved);
+    auto main = home.parent < hints.size() ? parents.at(home.parent) : nullptr;
+    QList<VirtualDesktop *> desktops;
+    if (home.desktop == Desktop::Session) {
+        desktops << saved;
+    } else if (home.desktop == Desktop::Parent) {
+        desktops = main->desktops();
+    } else if (home.desktop == Desktop::Current) {
+        desktops << manager->currentDesktop(output());
+    }
     if (session) {
-        if (session->onAllDesktops) {
-            initialDesktops = QList<VirtualDesktop *>{};
-        } else {
-            VirtualDesktop *desktop = VirtualDesktopManager::self()->desktopForX11Id(session->desktop);
-            if (desktop) {
-                initialDesktops = QList<VirtualDesktop *>{desktop};
-            }
-        }
         setOnActivities(session->activities);
     } else {
-        // If this window is transient, ensure that it is opened on the
-        // same window as its parent.  this is necessary when an application
-        // starts up on a different desktop than is currently displayed
-        if (isTransient()) {
-            auto mainwindows = mainWindows();
-            bool on_current = false;
-            bool on_all = false;
-            Window *maincl = nullptr;
-            // This is slightly duplicated from Placement::placeOnMainWindow()
-            for (auto it = mainwindows.constBegin(); it != mainwindows.constEnd(); ++it) {
-                if (mainwindows.count() > 1 && // A group-transient
-                    (*it)->isSpecialWindow() && // Don't consider toolbars etc when placing
-                    !(info->state() & NET::Modal)) { // except when it's modal (blocks specials as well)
-                    continue;
-                }
-                maincl = *it;
-                if ((*it)->isOnCurrentDesktop()) {
-                    on_current = true;
-                }
-                if ((*it)->isOnAllDesktops()) {
-                    on_all = true;
-                }
-            }
-            if (on_all) {
-                initialDesktops = QList<VirtualDesktop *>{};
-            } else if (on_current) {
-                initialDesktops = QList<VirtualDesktop *>{VirtualDesktopManager::self()->currentDesktop(output())};
-            } else if (maincl) {
-                initialDesktops = maincl->desktops();
-            }
-
-            if (maincl) {
-                setOnActivities(maincl->activities());
-            }
+        if (main) {
+            setOnActivities(main->activities());
         }
 #if KWIN_BUILD_ACTIVITIES
         if (Workspace::self()->activities() && !isMapped && !skipTaskbar() && isNormalWindow() && !activitiesDefined) {
-            // a new, regular window, when we're not recovering from a crash,
-            // and it hasn't got an activity. let's try giving it the current one.
-            // TODO: decide whether to keep this before the 4.6 release
-            // TODO: if we are keeping it (at least as an option), replace noborder checking
-            // with a public API for setting windows to be on all activities.
-            // something like KWindowSystem::setOnAllActivities or
-            // KActivityConsumer::setOnAllActivities
             setOnActivity(Workspace::self()->activities()->current(), true);
         }
 #endif
     }
-
-    // If initialDesktops has no value, it means that the client doesn't prefer any
-    // desktop so place it on the current virtual desktop.
-    if (!initialDesktops.has_value()) {
-        if (isDesktop()) {
-            initialDesktops = QList<VirtualDesktop *>{};
-        } else {
-            initialDesktops = QList<VirtualDesktop *>{VirtualDesktopManager::self()->currentDesktop(output())};
-        }
-    }
-    setDesktops(rules()->checkDesktops(*initialDesktops, !isMapped));
+    setDesktops(rules()->checkDesktops(desktops, !isMapped));
     info->setDesktop(1);
-    workspace()->updateOnAllDesktopsOfTransients(this); // SELI TODO
-    // onAllDesktopsChange(); // Decoration doesn't exist here yet
+    workspace()->updateOnAllDesktopsOfTransients(this);
 
-    // CT: Extra check for stupid jdk 1.3.1. But should make sense in general
-    // if client has initial state set to Iconic and is transient with a parent
-    // window that is not Iconic, set init_state to Normal
-    if (init_minimize && isTransient()) {
-        auto mainwindows = mainWindows();
-        for (auto it = mainwindows.constBegin(); it != mainwindows.constEnd(); ++it) {
-            if ((*it)->isShown()) {
-                init_minimize = false; // SELI TODO: Even e.g. for NET::Utility?
-            }
-        }
+    // Setting desktops may have changed which parents are visible.
+    const auto direct = mainWindows();
+    const bool saving = workspace()->sessionManager()->state() == SessionState::Saving;
+    const auto initialIcon = facet_x11_icon(init_minimize, !direct.isEmpty(), std::ranges::any_of(direct, &Window::isShown), saving,
+                                     !direct.isEmpty() && !saving && std::ranges::any_of(allMainWindows(), &Window::isShown));
+    if (initialIcon.attention) {
+        demandAttention();
     }
-    // If a dialog is shown for minimized window, minimize it too
-    if (!init_minimize && isTransient() && mainWindows().count() > 0 && workspace()->sessionManager()->state() != SessionState::Saving) {
-        bool visible_parent = false;
-        // Use allMainWindows(), to include also main clients of group transients
-        // that have been optimized out in X11Window::checkGroupTransients()
-        auto mainwindows = allMainWindows();
-        for (auto it = mainwindows.constBegin(); it != mainwindows.constEnd(); ++it) {
-            if ((*it)->isShown()) {
-                visible_parent = true;
-            }
-        }
-        if (!visible_parent) {
-            init_minimize = true;
-            demandAttention();
-        }
-    }
-
-    setMinimized(init_minimize);
+    setMinimized(initialIcon.minimized);
 
     // Other settings from the previous session
     if (session) {
@@ -759,8 +663,7 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
         // done after checking that the window isn't larger than the workarea, so that
         // the restore geometry from the checks above takes precedence, and window
         // isn't restored larger than the workarea
-        MaximizeMode maxmode = static_cast<MaximizeMode>(
-            ((info->state() & NET::MaxVert) ? MaximizeVertical : 0) | ((info->state() & NET::MaxHoriz) ? MaximizeHorizontal : 0));
+        MaximizeMode maxmode = static_cast<MaximizeMode>(facet_x11_maximize(info->state().toInt()));
         MaximizeMode forced_maxmode = rules()->checkMaximize(maxmode, !isMapped);
 
         // Either hints were set to maximize, or is forced to maximize,
@@ -801,23 +704,15 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     }
 
     if (isShown()) {
-        bool allow;
-        if (session) {
-            allow = session->active && (!workspace()->wasUserInteraction() || workspace()->activeWindow() == nullptr || workspace()->activeWindow()->isDesktop());
-        } else {
-            allow = allowWindowActivationOnMap(userTime());
-        }
-
-        const bool isSessionSaving = workspace()->sessionManager()->state() == SessionState::Saving;
-
-        // If session saving, force showing new windows (i.e. "save file?" dialogs etc.)
-        // also force if activation is allowed
-        if (!isOnCurrentDesktop() && !isMapped && !session && (allow || isSessionSaving)) {
+        const auto active = workspace()->activeWindow();
+        const auto show = facet_x11_show(isMapped, session.has_value(), session && session->active,
+                                         workspace()->wasUserInteraction() && active && !active->isDesktop(),
+                                         session && session->stackingOrder >= 0, !session && allowWindowActivationOnMap(userTime()),
+                                         workspace()->sessionManager()->state() == SessionState::Saving);
+        if (show.switchDesktop && !isOnCurrentDesktop()) {
             VirtualDesktopManager::self()->setCurrent(desktopId(), output());
         }
-
-        // If the window is on an inactive activity during session saving, temporarily force it to show.
-        if (!isMapped && !session && isSessionSaving && !isOnCurrentActivity()) {
+        if (show.overrideActivity && !isOnCurrentActivity()) {
             setSessionActivityOverride(true);
             const auto windows = mainWindows();
             for (Window *w : windows) {
@@ -827,22 +722,18 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
             }
         }
 
-        if (isOnCurrentDesktop() && !isMapped && !allow && (!session || session->stackingOrder < 0)) {
+        if (show.underActive && isOnCurrentDesktop()) {
             workspace()->restackWindowUnderActive(this);
         }
 
         updateVisibility();
 
-        if (!isMapped) {
-            if (allow && isOnCurrentDesktop()) {
-                if (!isSpecialWindow()) {
-                    if (options->focusPolicyIsReasonable() && wantsTabFocus()) {
-                        workspace()->requestFocus(this);
-                    }
-                }
-            } else if (!session && !isSpecialWindow()) {
-                demandAttention();
-            }
+        const auto focus = facet_x11_focus(isMapped, session.has_value(), isSpecialWindow(), show.allow, isOnCurrentDesktop(),
+                                           options->focusPolicyIsReasonable() && wantsTabFocus());
+        if (focus == Focus::Ask) {
+            workspace()->requestFocus(this);
+        } else if (focus == Focus::Attention) {
+            demandAttention();
         }
     } else {
         updateVisibility();
@@ -851,15 +742,7 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     m_managed = true;
     blockGeometryUpdates(false);
 
-    if (m_userTime == XCB_TIME_CURRENT_TIME || m_userTime == -1U) {
-        // No known user time, set something old
-        m_userTime = kwinApp()->x11Time() - 1000000;
-        if (m_userTime == XCB_TIME_CURRENT_TIME || m_userTime == -1U) { // Let's be paranoid
-            m_userTime = kwinApp()->x11Time() - 1000000 + 10;
-        }
-    }
-
-    // sendSyntheticConfigureNotify(); // Done when setting mapping state
+    m_userTime = facet_x11_fallback(m_userTime, kwinApp()->x11Time());
 
     applyWindowRules(); // Just in case
     workspace()->rulebook()->discardUsed(this, false); // Remove ApplyNow rules
@@ -891,37 +774,9 @@ void X11Window::setDecorationPolicy(DecorationPolicy policy)
 
 DecorationMode X11Window::preferredDecorationMode() const
 {
-    if (!Decoration::DecorationBridge::hasPlugin()) {
-        return DecorationMode::Client;
-    } else if (isRequestedFullScreen()) {
-        return DecorationMode::None;
-    }
-
-    switch (m_decorationPolicy) {
-    case DecorationPolicy::None:
-        return DecorationMode::None;
-    case DecorationPolicy::Server:
-        return DecorationMode::Server;
-    case DecorationPolicy::Shadow:
-        if (!m_wantsNoDecoration) {
-            return DecorationMode::Server;
-        }
-        if (Decoration::DecorationBridge::supportedStyles().contains(KDecoration3::Style::Shadow)) {
-            return DecorationMode::Shadow;
-        } else {
-            return DecorationMode::Client;
-        }
-    case DecorationPolicy::ClientPreference:
-        if (!m_clientFrameExtents.isNull()) {
-            return DecorationMode::Client;
-        } else if (m_wantsNoDecoration) {
-            return DecorationMode::None;
-        } else {
-            return DecorationMode::Server;
-        }
-    }
-
-    Q_UNREACHABLE();
+    return facet_x11_decoration(m_decorationPolicy, Decoration::DecorationBridge::hasPlugin(), isRequestedFullScreen(),
+                                m_wantsNoDecoration, !m_clientFrameExtents.isNull(),
+                                Decoration::DecorationBridge::supportedStyles().contains(KDecoration3::Style::Shadow));
 }
 
 // How the client window moves to make space for the frame
@@ -1017,34 +872,7 @@ void X11Window::destroyDecoration()
 
 void X11Window::detectNoBorder()
 {
-    switch (windowType()) {
-    case WindowType::Desktop:
-    case WindowType::Dock:
-    case WindowType::TopMenu:
-    case WindowType::Splash:
-    case WindowType::Notification:
-    case WindowType::OnScreenDisplay:
-    case WindowType::CriticalNotification:
-    case WindowType::AppletPopup:
-        m_wantsNoDecoration = true;
-        break;
-    case WindowType::Unknown:
-    case WindowType::Normal:
-    case WindowType::Toolbar:
-    case WindowType::Menu:
-    case WindowType::Dialog:
-    case WindowType::Utility:
-        m_wantsNoDecoration = false;
-        break;
-    default:
-        Q_UNREACHABLE();
-    }
-    // WindowType::Override is some strange beast without clear definition, usually
-    // just meaning "noborder", so let's treat it only as such flag, and ignore it as
-    // a window type otherwise (SUPPORTED_WINDOW_TYPES_MASK doesn't include it)
-    if (WindowType(info->windowType(NET::OverrideMask)) == WindowType::Override) {
-        m_wantsNoDecoration = true;
-    }
+    m_wantsNoDecoration = facet_x11_frameless(windowType(), WindowType(info->windowType(NET::OverrideMask)) == WindowType::Override);
 }
 
 void X11Window::updateFrameExtents()
@@ -1078,14 +906,7 @@ void X11Window::setClientFrameExtents(const NETStrut &strut)
 
 bool X11Window::isFullScreenable() const
 {
-    if (isUnmanaged()) {
-        return false;
-    }
-    if (!rules()->checkFullScreen(true)) {
-        return false;
-    }
-    // don't check size constrains - some apps request fullscreen despite requesting fixed size
-    return isNormalWindow() || isDialog(); // also better disallow only weird types to go fullscreen
+    return !isUnmanaged() && facet_x11_fullscreen(windowType(), rules()->checkFullScreen(true));
 }
 
 /**
@@ -1093,42 +914,8 @@ bool X11Window::isFullScreenable() const
  */
 bool X11Window::isMinimizable() const
 {
-    if (isSpecialWindow() && !isTransient()) {
-        return false;
-    }
-    if (isAppletPopup()) {
-        return false;
-    }
-    if (!rules()->checkMinimize(true)) {
-        return false;
-    }
-
-    if (isTransient()) {
-        // #66868 - Let other xmms windows be minimized when the mainwindow is minimized
-        bool shown_mainwindow = false;
-        auto mainwindows = mainWindows();
-        for (auto it = mainwindows.constBegin(); it != mainwindows.constEnd(); ++it) {
-            if ((*it)->isShown()) {
-                shown_mainwindow = true;
-            }
-        }
-        if (!shown_mainwindow) {
-            return true;
-        }
-    }
-#if 0
-    // This is here because kicker's taskbar doesn't provide separate entries
-    // for windows with an explicitly given parent
-    // TODO: perhaps this should be redone
-    // Disabled for now, since at least modal dialogs should be minimizable
-    // (resulting in the mainwindow being minimized too).
-    if (transientFor() != NULL)
-        return false;
-#endif
-    if (!wantsTabFocus()) { // SELI, TODO: - NET::Utility? why wantsTabFocus() - skiptaskbar? ?
-        return false;
-    }
-    return true;
+    const bool shown = std::ranges::any_of(mainWindows(), &Window::isShown);
+    return facet_x11_minimizable(windowType(), isSpecialWindow(), isTransient(), rules()->checkMinimize(true), shown, wantsTabFocus());
 }
 
 void X11Window::doMinimize()
@@ -1157,21 +944,20 @@ void X11Window::updateVisibility()
         return;
     }
     setSkipTaskbar(originalSkipTaskbar()); // Reset from 'hidden'
-    if (isMinimized() || workspace()->dpmsState() != Workspace::DpmsState::On) {
-        info->setState(NET::Hidden, NET::Hidden);
+    const auto how = facet_x11_visibility(isMinimized(), workspace()->dpmsState() == Workspace::DpmsState::On,
+                                          isOnCurrentDesktop(), waylandServer()->isScreenLocked(), isOnCurrentActivity());
+    info->setState(how == Visibility::Hide ? NET::Hidden : NET::States(), NET::Hidden);
+    switch (how) {
+    case Visibility::Hide:
         internalHide();
-        return;
-    }
-    info->setState(NET::States(), NET::Hidden);
-    if (!isOnCurrentDesktop() || waylandServer()->isScreenLocked()) {
+        break;
+    case Visibility::Keep:
         internalKeep();
-        return;
+        break;
+    case Visibility::Show:
+        internalShow();
+        break;
     }
-    if (!isOnCurrentActivity()) {
-        internalKeep();
-        return;
-    }
-    internalShow();
 }
 
 /**
@@ -1833,13 +1619,20 @@ void X11Window::getSyncCounter()
     }
 }
 
+static Sync syncState(const X11Window::SyncRequest &request)
+{
+    return {request.value.hi, request.value.lo, request.enabled, request.pending, request.acked, request.interactiveResize};
+}
+
 /**
  * Send the client a _NET_SYNC_REQUEST
  */
 void X11Window::sendSyncRequest()
 {
-    if (!m_syncRequest.enabled || m_syncRequest.pending) {
-        return; // do NOT, NEVER send a sync request when there's one on the stack. the clients will just stop responding. FOREVER! ...
+    auto sync = syncState(m_syncRequest);
+    const int timeout = facet_x11_send(sync, isInteractiveResize());
+    if (!timeout) {
+        return;
     }
 
     if (!m_syncRequest.timeout) {
@@ -1847,22 +1640,14 @@ void X11Window::sendSyncRequest()
         m_syncRequest.timeout->setSingleShot(true);
         connect(m_syncRequest.timeout, &QTimer::timeout, this, &X11Window::ackSyncTimeout);
     }
-    m_syncRequest.timeout->start(10000);
-
-    // We increment before the notify so that after the notify
-    // syncCounterSerial will equal the value we are expecting
-    // in the acknowledgement
-    const uint32_t oldLo = m_syncRequest.value.lo;
-    m_syncRequest.value.lo++;
-    if (oldLo > m_syncRequest.value.lo) {
-        m_syncRequest.value.hi++;
-    }
+    m_syncRequest.timeout->start(timeout);
+    m_syncRequest.value = {sync.high, sync.low};
 
     setAllowCommits(false);
     sendClientMessage(window(), atoms->wm_protocols, atoms->net_wm_sync_request, kwinApp()->x11Time(),
                       m_syncRequest.value.lo, m_syncRequest.value.hi);
-    m_syncRequest.pending = true;
-    m_syncRequest.interactiveResize = isInteractiveResize();
+    m_syncRequest.pending = sync.pending;
+    m_syncRequest.interactiveResize = sync.resizing;
 }
 
 bool X11Window::wantsInput() const
@@ -1885,28 +1670,8 @@ void X11Window::updateAllowedActions(bool force)
     if (!isManaged() && !force) {
         return;
     }
-    NET::Actions old_allowed_actions = NET::Actions(allowed_actions);
-    allowed_actions = NET::Actions();
-    if (isMovable()) {
-        allowed_actions |= NET::ActionMove;
-    }
-    if (isResizable()) {
-        allowed_actions |= NET::ActionResize;
-    }
-    if (isMinimizable()) {
-        allowed_actions |= NET::ActionMinimize;
-    }
-    // Sticky state not supported
-    if (isMaximizable()) {
-        allowed_actions |= NET::ActionMax;
-    }
-    if (isFullScreenable()) {
-        allowed_actions |= NET::ActionFullScreen;
-    }
-    allowed_actions |= NET::ActionChangeDesktop; // Always (Pagers shouldn't show Docks etc.)
-    if (isCloseable()) {
-        allowed_actions |= NET::ActionClose;
-    }
+    const NET::Actions old_allowed_actions = allowed_actions;
+    allowed_actions = NET::Actions::fromInt(facet_x11_actions(isMovable(), isResizable(), isMinimizable(), isMaximizable(), isFullScreenable(), isCloseable()));
     if (old_allowed_actions == allowed_actions) {
         return;
     }
@@ -2015,12 +1780,9 @@ WindowType X11Window::windowType() const
         return WindowType(info->windowType(SUPPORTED_UNMANAGED_WINDOW_TYPES_MASK));
     }
 
-    WindowType wt = WindowType(info->windowType(SUPPORTED_MANAGED_WINDOW_TYPES_MASK));
-    // hacks here
-    if (wt == WindowType::Unknown) { // this is more or less suggested in NETWM spec
-        wt = isTransient() ? WindowType::Dialog : WindowType::Normal;
-    }
-    return wt;
+    // Dialogs of old programs have a parent and no type. This is more or less suggested in the NETWM spec.
+    const auto type = WindowType(info->windowType(SUPPORTED_MANAGED_WINDOW_TYPES_MASK));
+    return type != WindowType::Unknown ? type : isTransient() ? WindowType::Dialog : WindowType::Normal;
 }
 
 xcb_window_t X11Window::window() const
@@ -2028,20 +1790,16 @@ xcb_window_t X11Window::window() const
     return m_client;
 }
 
+// Our frame around the window, or the shadow that the program draws inside of it
+static Frame frameAround(const Window *window, const QMarginsF &extents)
+{
+    const auto ours = window->isDecorated() ? window->decoration() : nullptr;
+    return {ours ? QMarginsF(ours->borderLeft(), ours->borderTop(), ours->borderRight(), ours->borderBottom()) : extents, kwinApp()->xwaylandScale(), ours != nullptr};
+}
+
 QPointF X11Window::framePosToClientPos(const QPointF &point) const
 {
-    qreal x = point.x();
-    qreal y = point.y();
-
-    if (isDecorated()) {
-        x += Xcb::nativeRound(borderLeft());
-        y += Xcb::nativeRound(borderTop());
-    } else {
-        x -= m_clientFrameExtents.left();
-        y -= m_clientFrameExtents.top();
-    }
-
-    return QPointF(x, y);
+    return facet_x11_position(frameAround(this, m_clientFrameExtents), point, true);
 }
 
 QPointF X11Window::nextFramePosToClientPos(const QPointF &point) const
@@ -2051,18 +1809,7 @@ QPointF X11Window::nextFramePosToClientPos(const QPointF &point) const
 
 QPointF X11Window::clientPosToFramePos(const QPointF &point) const
 {
-    qreal x = point.x();
-    qreal y = point.y();
-
-    if (isDecorated()) {
-        x -= Xcb::nativeRound(borderLeft());
-        y -= Xcb::nativeRound(borderTop());
-    } else {
-        x += m_clientFrameExtents.left();
-        y += m_clientFrameExtents.top();
-    }
-
-    return QPointF(x, y);
+    return facet_x11_position(frameAround(this, m_clientFrameExtents), point, false);
 }
 
 QPointF X11Window::nextClientPosToFramePos(const QPointF &point) const
@@ -2072,21 +1819,7 @@ QPointF X11Window::nextClientPosToFramePos(const QPointF &point) const
 
 QSizeF X11Window::frameSizeToClientSize(const QSizeF &size) const
 {
-    qreal width = size.width();
-    qreal height = size.height();
-
-    if (isDecorated()) {
-        // Both frameSize and clientSize are rounded to integral XNative units
-        // So their difference must also be rounded to integral XNative units
-        // Otherwise we get cycles of rounding that can cause growing window sizes
-        width -= Xcb::nativeRound(borderLeft()) + Xcb::nativeRound(borderRight());
-        height -= Xcb::nativeRound(borderTop()) + Xcb::nativeRound(borderBottom());
-    } else {
-        width += m_clientFrameExtents.left() + m_clientFrameExtents.right();
-        height += m_clientFrameExtents.top() + m_clientFrameExtents.bottom();
-    }
-
-    return QSizeF(width, height);
+    return facet_x11_size(frameAround(this, m_clientFrameExtents), size, true);
 }
 
 QSizeF X11Window::nextFrameSizeToClientSize(const QSizeF &size) const
@@ -2096,21 +1829,7 @@ QSizeF X11Window::nextFrameSizeToClientSize(const QSizeF &size) const
 
 QSizeF X11Window::clientSizeToFrameSize(const QSizeF &size) const
 {
-    qreal width = size.width();
-    qreal height = size.height();
-
-    if (isDecorated()) {
-        // Both frameSize and clientSize are rounded to integral XNative units
-        // So their difference must also be rounded to integral XNative units
-        // Otherwise we get cycles of rounding that can cause growing window sizes
-        width += Xcb::nativeRound(borderLeft()) + Xcb::nativeRound(borderRight());
-        height += Xcb::nativeRound(borderTop()) + Xcb::nativeRound(borderBottom());
-    } else {
-        width -= m_clientFrameExtents.left() + m_clientFrameExtents.right();
-        height -= m_clientFrameExtents.top() + m_clientFrameExtents.bottom();
-    }
-
-    return QSizeF(width, height);
+    return facet_x11_size(frameAround(this, m_clientFrameExtents), size, false);
 }
 
 QSizeF X11Window::nextClientSizeToFrameSize(const QSizeF &size) const
@@ -2181,15 +1900,14 @@ void X11Window::checkApplicationMenuObjectPath()
 
 void X11Window::ackSync()
 {
-    // Note that a sync request can be ack'ed after the timeout. If that happens, just re-enable
-    // XSync back and do nothing more.
-    m_syncRequest.pending = false;
-    if (!m_syncRequest.enabled) {
-        m_syncRequest.enabled = true;
+    auto sync = syncState(m_syncRequest);
+    const bool resume = facet_x11_ack(sync);
+    m_syncRequest.pending = sync.pending;
+    m_syncRequest.enabled = sync.enabled;
+    m_syncRequest.acked = sync.acked;
+    if (!resume) {
         return;
     }
-
-    m_syncRequest.acked = true;
     if (m_syncRequest.timeout) {
         m_syncRequest.timeout->stop();
     }
@@ -2219,96 +1937,30 @@ void X11Window::finishSync()
 
 bool X11Window::belongToSameApplication(const X11Window *c1, const X11Window *c2, SameApplicationChecks checks)
 {
-    bool same_app = false;
-
-    // tests that definitely mean they belong together
-    if (c1 == c2) {
-        same_app = true;
-    } else if (c1->isTransient() && c2->hasTransient(c1, true)) {
-        same_app = true; // c1 has c2 as mainwindow
-    } else if (c2->isTransient() && c1->hasTransient(c2, true)) {
-        same_app = true; // c2 has c1 as mainwindow
-    } else if (c1->group() == c2->group()) {
-        same_app = true; // same group
-    } else if (c1->wmClientLeader() == c2->wmClientLeader()
-               && c1->wmClientLeader() != c1->window() // if WM_CLIENT_LEADER is not set, it returns window(),
-               && c2->wmClientLeader() != c2->window()) { // don't use in this test then
-        same_app = true; // same client leader
-
-        // tests that mean they most probably don't belong together
-    } else if ((c1->pid() != c2->pid() && !checks.testFlag(SameApplicationCheck::AllowCrossProcesses))
-               || c1->wmClientMachine(false) != c2->wmClientMachine(false)) {
-        ; // different processes
-    } else if (c1->wmClientLeader() != c2->wmClientLeader()
-               && c1->wmClientLeader() != c1->window() // if WM_CLIENT_LEADER is not set, it returns window(),
-               && c2->wmClientLeader() != c2->window() // don't use in this test then
-               && !checks.testFlag(SameApplicationCheck::AllowCrossProcesses)) {
-        ; // different client leader
-    } else if (c1->resourceClass() != c2->resourceClass()) {
-        ; // different apps
-    } else if (!sameAppWindowRoleMatch(c1, c2, checks.testFlag(SameApplicationCheck::RelaxedForActive))
-               && !checks.testFlag(SameApplicationCheck::AllowCrossProcesses)) {
-        ; // "different" apps
-    } else if (c1->pid() == 0 || c2->pid() == 0) {
-        ; // old apps that don't have _NET_WM_PID, consider them different
-        // if they weren't found to match above
-    } else {
-        same_app = true; // looks like it's the same app
-    }
-
-    return same_app;
+    const auto identity = [](const X11Window *c) -> Identity {
+        return {c->window(), c->wmClientLeader(), c->pid()};
+    };
+    const bool related = c1 == c2 || c1->group() == c2->group()
+        || (c1->isTransient() && c2->hasTransient(c1, true)) || (c2->isTransient() && c1->hasTransient(c2, true));
+    const auto match = facet_x11_compare(identity(c1), identity(c2), related, checks.testFlag(SameApplicationCheck::AllowCrossProcesses),
+                                         c1->wmClientMachine(false) == c2->wmClientMachine(false), c1->resourceClass() == c2->resourceClass());
+    return match == Match::Same || (match == Match::Roles && sameAppWindowRoleMatch(c1, c2, checks.testFlag(SameApplicationCheck::RelaxedForActive)));
 }
 
-// Non-transient windows with window role containing '#' are always
-// considered belonging to different applications (unless
-// the window role is exactly the same). KMainWindow sets
-// window role this way by default, and different KMainWindow
-// usually "are" different application from user's point of view.
-// This help with no-focus-stealing for e.g. konqy reusing.
-// On the other hand, if one of the windows is active, they are
-// considered belonging to the same application. This is for
-// the cases when opening new mainwindow directly from the application,
-// e.g. 'Open New Window' in konqy ( active_hack == true ).
 bool X11Window::sameAppWindowRoleMatch(const X11Window *c1, const X11Window *c2, bool active_hack)
 {
-    if (c1->isTransient()) {
-        while (const X11Window *t = dynamic_cast<const X11Window *>(c1->transientFor())) {
-            c1 = t;
+    const auto main = [](const X11Window *window) {
+        while (auto parent = dynamic_cast<const X11Window *>(window->transientFor())) {
+            window = parent;
         }
-        if (c1->groupTransient()) {
-            return c1->group() == c2->group();
-        }
-#if 0
-        // if a group transient is in its own group, it didn't possibly have a group,
-        // and therefore should be considered belonging to the same app like
-        // all other windows from the same app
-        || c1->group()->leaderClient() == c1 || c2->group()->leaderClient() == c2;
-#endif
+        return window;
+    };
+    c1 = main(c1);
+    if (!c1->groupTransient()) {
+        c2 = main(c2);
     }
-    if (c2->isTransient()) {
-        while (const X11Window *t = dynamic_cast<const X11Window *>(c2->transientFor())) {
-            c2 = t;
-        }
-        if (c2->groupTransient()) {
-            return c1->group() == c2->group();
-        }
-#if 0
-        || c1->group()->leaderClient() == c1 || c2->group()->leaderClient() == c2;
-#endif
-    }
-    int pos1 = c1->windowRole().indexOf('#');
-    int pos2 = c2->windowRole().indexOf('#');
-    if ((pos1 >= 0 && pos2 >= 0)) {
-        if (!active_hack) { // without the active hack for focus stealing prevention,
-            return c1 == c2; // different mainwindows are always different apps
-        }
-        if (!c1->isActive() && !c2->isActive()) {
-            return c1 == c2;
-        } else {
-            return true;
-        }
-    }
-    return true;
+    return facet_x11_roles(c1->groupTransient() || c2->groupTransient(), c1->group() == c2->group(), c1 == c2,
+                           c1->windowRole().contains('#') && c2->windowRole().contains('#'), active_hack, c1->isActive() || c2->isActive());
 }
 
 /*
@@ -2440,52 +2092,55 @@ void X11Window::cleanGrouping()
     m_transientForId = XCB_WINDOW_NONE;
 }
 
-// Make sure that no group transient is considered transient
-// for a window that is (directly or indirectly) transient for it
-// (including another group transients).
-// Non-group transients not causing loops are checked in verifyTransientFor().
+// Windows and their dialogs, by their place in a list. It grows while it's read, until it has everything that hangs together.
+struct TransientGraph
+{
+    std::vector<const X11Window *> windows;
+    std::vector<Node> nodes;
+    std::vector<Link> links;
+
+    size_t add(const X11Window *window)
+    {
+        if (!window) {
+            return SIZE_MAX;
+        }
+        const size_t index = std::ranges::find(windows, window) - windows.begin();
+        if (index == windows.size()) {
+            windows.push_back(window);
+        }
+        return index;
+    }
+
+    void read()
+    {
+        for (size_t i = 0; i < windows.size(); ++i) {
+            const auto window = windows[i];
+            const size_t begin = links.size();
+            for (auto child : window->transients()) {
+                if (auto x11 = dynamic_cast<const X11Window *>(child)) {
+                    links.push_back({add(x11), false});
+                }
+            }
+            nodes.push_back({add(dynamic_cast<const X11Window *>(window->transientFor())), uintptr_t(window->group()),
+                             window->isTransient(), window->groupTransient(), begin, links.size()});
+        }
+    }
+};
+
+// Make sure that no group transient is considered transient for a window that is (directly or indirectly) transient for it.
+// Loops without group transients are checked in verifyTransientFor().
 void X11Window::checkGroupTransients()
 {
-    for (auto it1 = group()->members().constBegin(); it1 != group()->members().constEnd(); ++it1) {
-        if (!(*it1)->groupTransient()) { // check all group transients in the group
-            continue; // TODO optimize to check only the changed ones?
-        }
-        for (auto it2 = group()->members().constBegin(); it2 != group()->members().constEnd(); ++it2) { // group transients can be transient only for others in the group,
-            // so don't make them transient for the ones that are transient for it
-            if (*it1 == *it2) {
-                continue;
-            }
-            for (Window *cl = (*it2)->transientFor(); cl != nullptr; cl = cl->transientFor()) {
-                if (cl == *it1) {
-                    // don't use removeTransient(), that would modify *it2 too
-                    (*it2)->removeTransientFromList(*it1);
-                    continue;
-                }
-            }
-            // if *it1 and *it2 are both group transients, and are transient for each other,
-            // make only *it2 transient for *it1 (i.e. subwindow), as *it2 came later,
-            // and should be therefore on top of *it1
-            // TODO This could possibly be optimized, it also requires hasTransient() to check for loops.
-            if ((*it2)->groupTransient() && (*it1)->hasTransient(*it2, true) && (*it2)->hasTransient(*it1, true)) {
-                (*it2)->removeTransientFromList(*it1);
-            }
-            // if there are already windows W1 and W2, W2 being transient for W1, and group transient W3
-            // is added, make it transient only for W2, not for W1, because it's already indirectly
-            // transient for it - the indirect transiency actually shouldn't break anything,
-            // but it can lead to exponentially expensive operations (#95231)
-            // TODO this is pretty slow as well
-            for (auto it3 = group()->members().constBegin(); it3 != group()->members().constEnd(); ++it3) {
-                if (*it1 == *it2 || *it2 == *it3 || *it1 == *it3) {
-                    continue;
-                }
-                if ((*it2)->hasTransient(*it1, false) && (*it3)->hasTransient(*it1, false)) {
-                    if ((*it2)->hasTransient(*it3, true)) {
-                        (*it2)->removeTransientFromList(*it1);
-                    }
-                    if ((*it3)->hasTransient(*it2, true)) {
-                        (*it3)->removeTransientFromList(*it1);
-                    }
-                }
+    const auto &members = group()->members();
+    TransientGraph graph;
+    graph.windows.assign(members.begin(), members.end());
+    graph.read();
+    facet_x11_prune(graph.nodes.data(), graph.nodes.size(), graph.links.data(), graph.links.size(), members.size());
+    for (size_t i = 0; i < graph.nodes.size(); ++i) {
+        for (size_t j = graph.nodes[i].begin; j < graph.nodes[i].end; ++j) {
+            if (graph.links[j].removed) {
+                // don't use removeTransient(), that would modify the transient too
+                const_cast<X11Window *>(graph.windows[i])->removeTransientFromList(const_cast<X11Window *>(graph.windows[graph.links[j].child]));
             }
         }
     }
@@ -2494,73 +2149,40 @@ void X11Window::checkGroupTransients()
 /**
  * Check that the window is not transient for itself, and similar nonsense.
  */
-xcb_window_t X11Window::verifyTransientFor(xcb_window_t new_transient_for, bool set)
+xcb_window_t X11Window::verifyTransientFor(xcb_window_t hint, bool set)
 {
-    xcb_window_t new_property_value = new_transient_for;
-    // make sure splashscreens are shown above all their app's windows, even though
-    // they're in Normal layer
-    if (isSplash() && new_transient_for == XCB_WINDOW_NONE) {
-        new_transient_for = kwinApp()->x11RootWindow();
-    }
-    if (new_transient_for == XCB_WINDOW_NONE) {
-        if (set) { // sometimes WM_TRANSIENT_FOR is set to None, instead of root window
-            new_property_value = new_transient_for = kwinApp()->x11RootWindow();
-        } else {
-            return XCB_WINDOW_NONE;
-        }
-    }
-    if (new_transient_for == window()) { // pointing to self
-        // also fix the property itself
+    const auto root = kwinApp()->x11RootWindow();
+    xcb_window_t id = hint;
+    if (id == window()) {
         qCWarning(KWIN_CORE) << "Client " << this << " has WM_TRANSIENT_FOR pointing to itself.";
-        new_property_value = new_transient_for = kwinApp()->x11RootWindow();
+        id = root;
     }
-    //  The transient_for window may be embedded in another application,
-    //  so kwin cannot see it. Try to find the managed client for the
-    //  window and fix the transient_for property if possible.
-    xcb_window_t before_search = new_transient_for;
-    while (new_transient_for != XCB_WINDOW_NONE
-           && new_transient_for != kwinApp()->x11RootWindow()
-           && !workspace()->findClient(new_transient_for)) {
-        Xcb::Tree tree(new_transient_for);
+    // Only the X server knows which top level window contains an embedded window.
+    while (id != XCB_WINDOW_NONE && id != root && !workspace()->findClient(id)) {
+        Xcb::Tree tree(id);
         if (tree.isNull()) {
             break;
         }
-        new_transient_for = tree->parent;
+        id = tree->parent;
     }
-    if (X11Window *new_transient_for_client = workspace()->findClient(new_transient_for)) {
-        if (new_transient_for != before_search) {
-            qCDebug(KWIN_CORE) << "Client " << this << " has WM_TRANSIENT_FOR pointing to non-toplevel window "
-                               << before_search << ", child of " << new_transient_for_client << ", adjusting.";
-            new_property_value = new_transient_for; // also fix the property
-        }
-    } else {
-        new_transient_for = before_search; // nice try
-    }
-    // loop detection
-    // group transients cannot cause loops, because they're considered transient only for non-transient
-    // windows in the group
-    int count = 20;
-    xcb_window_t loop_pos = new_transient_for;
-    while (loop_pos != XCB_WINDOW_NONE && loop_pos != kwinApp()->x11RootWindow()) {
-        X11Window *pos = workspace()->findClient(loop_pos);
-        if (pos == nullptr) {
+    xcb_window_t chain[20];
+    size_t count = 0;
+    while (id != XCB_WINDOW_NONE && id != root && count < std::size(chain)) {
+        auto client = workspace()->findClient(id);
+        if (!client) {
             break;
         }
-        loop_pos = pos->m_transientForId;
-        if (--count == 0 || pos == this) {
-            qCWarning(KWIN_CORE) << "Client " << this << " caused WM_TRANSIENT_FOR loop.";
-            new_transient_for = kwinApp()->x11RootWindow();
-        }
+        chain[count++] = id;
+        id = client->m_transientForId;
     }
-    if (new_transient_for != kwinApp()->x11RootWindow()
-        && workspace()->findClient(new_transient_for) == nullptr) {
-        // it's transient for a specific window, but that window is not mapped
-        new_transient_for = kwinApp()->x11RootWindow();
+    const auto result = facet_x11_verify(window(), root, hint, set, isSplash(), chain, count);
+    if (result.cycle) {
+        qCWarning(KWIN_CORE) << "Client " << this << " caused WM_TRANSIENT_FOR loop.";
     }
-    if (new_property_value != m_originalTransientForId) {
-        Xcb::setTransientFor(window(), new_property_value);
+    if (result.property != m_originalTransientForId) {
+        Xcb::setTransientFor(window(), result.property);
     }
-    return new_transient_for;
+    return result.parent;
 }
 
 void X11Window::addTransient(Window *cl)
@@ -2593,48 +2215,26 @@ bool X11Window::hasTransient(const Window *cl, bool indirect) const
     return false;
 }
 
-bool X11Window::hasTransientInternal(const X11Window *cl, bool indirect, QList<const X11Window *> &set) const
+bool X11Window::hasTransientInternal(const X11Window *cl, bool indirect, QList<const X11Window *> &) const
 {
-    if (const X11Window *t = dynamic_cast<const X11Window *>(cl->transientFor())) {
-        if (t == this) {
-            return true;
+    // A direct query needs no graph. The visited set for indirect searches lives in Rust.
+    if (auto parent = dynamic_cast<const X11Window *>(cl->transientFor())) {
+        if (!indirect || parent == this) {
+            return parent == this;
         }
-        if (!indirect) {
+    } else {
+        if (!cl->isTransient() || cl->group() != group()) {
             return false;
         }
-        if (set.contains(cl)) {
-            return false;
-        }
-        set.append(cl);
-        return hasTransientInternal(t, indirect, set);
-    }
-    if (!cl->isTransient()) {
-        return false;
-    }
-    if (group() != cl->group()) {
-        return false;
-    }
-    // cl is group transient, search from top
-    if (transients().contains(cl)) {
-        return true;
-    }
-    if (!indirect) {
-        return false;
-    }
-    if (set.contains(this)) {
-        return false;
-    }
-    set.append(this);
-    for (auto it = transients().constBegin(); it != transients().constEnd(); ++it) {
-        const X11Window *c = qobject_cast<const X11Window *>(*it);
-        if (!c) {
-            continue;
-        }
-        if (c->hasTransientInternal(cl, indirect, set)) {
-            return true;
+        if (!indirect || transients().contains(cl)) {
+            return transients().contains(cl);
         }
     }
-    return false;
+    TransientGraph graph;
+    const auto parent = graph.add(this);
+    const auto child = graph.add(cl);
+    graph.read();
+    return facet_x11_has(graph.nodes.data(), graph.nodes.size(), graph.links.data(), graph.links.size(), parent, child);
 }
 
 QList<Window *> X11Window::mainWindows() const
@@ -2664,75 +2264,20 @@ void X11Window::checkGroup(Group *set_group, bool force)
     if (old_group != nullptr) {
         old_group->ref(); // turn off automatic deleting
     }
-    if (set_group != nullptr) {
-        if (set_group != in_group) {
-            if (in_group != nullptr) {
-                in_group->removeMember(this);
-            }
-            in_group = set_group;
-            in_group->addMember(this);
+    // A dialog goes where its parent is, even if another program provides it. Without a parent and a group of its own,
+    // a window joins the others with the same client leader.
+    auto parent = qobject_cast<X11Window *>(transientFor());
+    const auto leader = info->groupLeader();
+    Group *new_group = set_group ? set_group : parent ? parent->group() : leader ? workspace()->findGroup(leader) : workspace()->findClientLeaderGroup(this);
+    if (new_group == nullptr) { // doesn't exist yet
+        new_group = new Group(leader);
+    }
+    if (new_group != in_group) {
+        if (in_group != nullptr) {
+            in_group->removeMember(this);
         }
-    } else if (info->groupLeader() != XCB_WINDOW_NONE) {
-        Group *new_group = workspace()->findGroup(info->groupLeader());
-        X11Window *t = qobject_cast<X11Window *>(transientFor());
-        if (t != nullptr && t->group() != new_group) {
-            // move the window to the right group (e.g. a dialog provided
-            // by different app, but transient for this one, so make it part of that group)
-            new_group = t->group();
-        }
-        if (new_group == nullptr) { // doesn't exist yet
-            new_group = new Group(info->groupLeader());
-        }
-        if (new_group != in_group) {
-            if (in_group != nullptr) {
-                in_group->removeMember(this);
-            }
-            in_group = new_group;
-            in_group->addMember(this);
-        }
-    } else {
-        if (X11Window *t = qobject_cast<X11Window *>(transientFor())) {
-            // doesn't have window group set, but is transient for something
-            // so make it part of that group
-            Group *new_group = t->group();
-            if (new_group != in_group) {
-                if (in_group != nullptr) {
-                    in_group->removeMember(this);
-                }
-                in_group = t->group();
-                in_group->addMember(this);
-            }
-        } else if (groupTransient()) {
-            // group transient which actually doesn't have a group :(
-            // try creating group with other windows with the same client leader
-            Group *new_group = workspace()->findClientLeaderGroup(this);
-            if (new_group == nullptr) {
-                new_group = new Group(XCB_WINDOW_NONE);
-            }
-            if (new_group != in_group) {
-                if (in_group != nullptr) {
-                    in_group->removeMember(this);
-                }
-                in_group = new_group;
-                in_group->addMember(this);
-            }
-        } else { // Not transient without a group, put it in its client leader group.
-            // This might be stupid if grouping was used for e.g. taskbar grouping
-            // or minimizing together the whole group, but as long as it is used
-            // only for dialogs it's better to keep windows from one app in one group.
-            Group *new_group = workspace()->findClientLeaderGroup(this);
-            if (in_group != nullptr && in_group != new_group) {
-                in_group->removeMember(this);
-                in_group = nullptr;
-            }
-            if (new_group == nullptr) {
-                new_group = new Group(XCB_WINDOW_NONE);
-            }
-            if (in_group != new_group) {
-                in_group = new_group;
-                in_group->addMember(this);
-            }
-        }
+        in_group = new_group;
+        in_group->addMember(this);
     }
     if (in_group != old_group || force) {
         for (auto it = transients().constBegin(); it != transients().constEnd();) {
@@ -3069,21 +2614,7 @@ RectF X11Window::resizeWithChecks(const RectF &geometry, qreal w, qreal h, xcb_g
 // note coordinates are kwin logical
 void X11Window::NETMoveResizeWindow(int flags, qreal x, qreal y, qreal width, qreal height)
 {
-    int gravity = flags & 0xff;
-    int value_mask = 0;
-    if (flags & (1 << 8)) {
-        value_mask |= XCB_CONFIG_WINDOW_X;
-    }
-    if (flags & (1 << 9)) {
-        value_mask |= XCB_CONFIG_WINDOW_Y;
-    }
-    if (flags & (1 << 10)) {
-        value_mask |= XCB_CONFIG_WINDOW_WIDTH;
-    }
-    if (flags & (1 << 11)) {
-        value_mask |= XCB_CONFIG_WINDOW_HEIGHT;
-    }
-    configureRequest(value_mask, x, y, width, height, gravity, true);
+    configureRequest((flags >> 8) & 15, x, y, width, height, flags & 255, true);
 }
 
 // _GTK_SHOW_WINDOW_MENU
@@ -3095,89 +2626,25 @@ void X11Window::GTKShowWindowMenu(qreal x_root, qreal y_root)
 
 bool X11Window::isMovable() const
 {
-    if (isUnmanaged()) {
-        return false;
-    }
-    if (!hasNETSupport() && !m_motif.move()) {
-        return false;
-    }
-    if (isFullScreen()) {
-        return false;
-    }
-    if (isSpecialWindow() && !isSplash() && !isToolbar()) { // allow moving of splashscreens :)
-        return false;
-    }
-    if (rules()->checkPosition(invalidPoint) != invalidPoint) { // forced position
-        return false;
-    }
-    if (!options->interactiveWindowMoveEnabled()) {
-        return false;
-    }
-    return true;
+    return !isFullScreen() && isMovableAcrossScreens();
 }
 
 bool X11Window::isMovableAcrossScreens() const
 {
-    if (isUnmanaged()) {
-        return false;
-    }
-    if (!hasNETSupport() && !m_motif.move()) {
-        return false;
-    }
-    if (isSpecialWindow() && !isSplash() && !isToolbar()) { // allow moving of splashscreens :)
-        return false;
-    }
-    if (rules()->checkPosition(invalidPoint) != invalidPoint) { // forced position
-        return false;
-    }
-    if (!options->interactiveWindowMoveEnabled()) {
-        return false;
-    }
-    return true;
+    return !isUnmanaged() && facet_x11_movable(windowType(), isSpecialWindow(), hasNETSupport(), m_motif.move(),
+                                               rules()->checkPosition(invalidPoint) != invalidPoint, options->interactiveWindowMoveEnabled());
 }
 
 bool X11Window::isResizable() const
 {
-    if (isUnmanaged()) {
-        return false;
-    }
-    if (!hasNETSupport() && !m_motif.resize()) {
-        return false;
-    }
-    if (isFullScreen()) {
-        return false;
-    }
-    if (isSpecialWindow() && !isAppletPopup()) {
-        return false;
-    }
-    if (rules()->checkSize(QSize()).isValid()) { // forced size
-        return false;
-    }
-    const Gravity gravity = interactiveMoveResizeGravity();
-    if ((gravity == Gravity::Top || gravity == Gravity::TopLeft || gravity == Gravity::TopRight || gravity == Gravity::Left || gravity == Gravity::BottomLeft) && rules()->checkPosition(invalidPoint) != invalidPoint) {
-        return false;
-    }
-
-    QSizeF min = minSize();
-    QSizeF max = maxSize();
-    return min.width() < max.width() || min.height() < max.height();
+    return !isUnmanaged() && facet_x11_resizable({hasNETSupport(), m_motif.resize(), isFullScreen(), isSpecialWindow(), isAppletPopup(),
+                                                 rules()->checkSize(QSize()).isValid(), rules()->checkPosition(invalidPoint) != invalidPoint,
+                                                 interactiveMoveResizeGravity(), minSize(), maxSize()});
 }
 
 bool X11Window::isMaximizable() const
 {
-    if (isUnmanaged()) {
-        return false;
-    }
-    if (!isResizable() || isToolbar()) { // SELI isToolbar() ?
-        return false;
-    }
-    if (isAppletPopup()) {
-        return false;
-    }
-    if (rules()->checkMaximize(MaximizeRestore) == MaximizeRestore && rules()->checkMaximize(MaximizeFull) != MaximizeRestore) {
-        return true;
-    }
-    return false;
+    return !isUnmanaged() && facet_x11_maximizable(windowType(), isResizable(), rules()->checkMaximize(MaximizeRestore), rules()->checkMaximize(MaximizeFull));
 }
 
 void X11Window::blockGeometryUpdates(bool block)
@@ -3264,16 +2731,7 @@ void X11Window::configure(const Rect &nativeGeometry)
         const auto values = property.array<uint32_t>();
         if (values.has_value()) {
             const QPoint xwaylandOutputPos = Xcb::toXNative(m_moveResizeOutput->geometryF().topLeft());
-            for (size_t i = 0; i < values->size() / 4; i++) {
-                // the format of the property is: x,y of the screen + emulated width,height
-                const uint32_t x = (*values)[i * 4];
-                const uint32_t y = (*values)[i * 4 + 1];
-                if (xwaylandOutputPos == QPoint(x, y)) {
-                    effectiveGeometry.setWidth((*values)[i * 4 + 2]);
-                    effectiveGeometry.setHeight((*values)[i * 4 + 3]);
-                    break;
-                }
-            }
+            effectiveGeometry = facet_x11_emulated(nativeGeometry, xwaylandOutputPos.x(), xwaylandOutputPos.y(), values->data(), values->size());
         }
     }
     if (m_client.size() != effectiveGeometry.size()) {
@@ -3510,7 +2968,7 @@ Rect X11Window::fullscreenMonitorsArea(NETFullscreenMonitors requestedTopology) 
 
 bool X11Window::isWaitingForInteractiveResizeSync() const
 {
-    return m_syncRequest.enabled && (m_syncRequest.pending || m_syncRequest.acked);
+    return facet_x11_waiting(syncState(m_syncRequest));
 }
 
 void X11Window::doInteractiveResizeSync(const RectF &rect)
@@ -3711,15 +3169,7 @@ void X11Window::getSkipCloseAnimation()
 
 void X11Window::updateUserTime(xcb_timestamp_t time)
 {
-    // copied in Group::updateUserTime
-    if (time == XCB_TIME_CURRENT_TIME) {
-        time = kwinApp()->x11Time();
-    }
-    if (time != -1U
-        && (m_userTime == XCB_TIME_CURRENT_TIME
-            || NET::timestampCompare(time, m_userTime) > 0)) { // time > user_time
-        m_userTime = time;
-    }
+    m_userTime = facet_x11_update(m_userTime, time, kwinApp()->x11Time());
     group()->updateUserTime(m_userTime);
 }
 
@@ -3732,99 +3182,36 @@ xcb_timestamp_t X11Window::readUserCreationTime() const
 xcb_timestamp_t X11Window::readUserTimeMapTimestamp(const KStartupInfoId *asn_id, const KStartupInfoData *asn_data,
                                                     bool session) const
 {
-    xcb_timestamp_t time = info->userTime();
-    // qDebug() << "User timestamp, initial:" << time;
-    //^^ this deadlocks kwin --replace sometimes.
-
-    // newer ASN timestamp always replaces user timestamp, unless user timestamp is 0
-    // helps e.g. with konqy reusing
-    if (asn_data != nullptr && time != 0) {
-        if (asn_id->timestamp() != 0
-            && (time == -1U || NET::timestampCompare(asn_id->timestamp(), time) > 0)) {
-            time = asn_id->timestamp();
-        }
+    const auto time = facet_x11_startup(info->userTime(), asn_data ? asn_id->timestamp() : 0, false);
+    if (time != -1U) {
+        return time;
     }
-    qCDebug(KWIN_CORE) << "User timestamp, ASN:" << time;
-    if (time == -1U) {
-        // The window doesn't have any timestamp.
-        // If it's the first window for its application
-        // (i.e. there's no other window from the same app),
-        // use the _KDE_NET_WM_USER_CREATION_TIME trick.
-        // Otherwise, refuse activation of a window
-        // from already running application if this application
-        // is not the active one (unless focus stealing prevention is turned off).
-        X11Window *act = dynamic_cast<X11Window *>(workspace()->activeWindow());
-        if (act != nullptr && !belongToSameApplication(act, this, SameApplicationCheck::RelaxedForActive)) {
-            bool first_window = true;
-            auto sameApplicationActiveHackPredicate = [this](const X11Window *cl) {
-                // ignore already existing splashes, toolbars, utilities and menus,
-                // as the app may show those before the main window
-                return !cl->isSplash() && !cl->isToolbar() && !cl->isUtility() && !cl->isMenu()
-                    && cl != this && X11Window::belongToSameApplication(cl, this, SameApplicationCheck::RelaxedForActive);
-            };
-            if (isTransient()) {
-                auto clientMainClients = [this]() {
-                    QList<X11Window *> ret;
-                    const auto mcs = mainWindows();
-                    for (auto mc : mcs) {
-                        if (X11Window *c = dynamic_cast<X11Window *>(mc)) {
-                            ret << c;
-                        }
-                    }
-                    return ret;
-                };
-                if (act->hasTransient(this, true)) {
-                    ; // is transient for currently active window, even though it's not
-                    // the same app (e.g. kcookiejar dialog) -> allow activation
-                } else if (groupTransient() && findInList<X11Window, X11Window>(clientMainClients(), sameApplicationActiveHackPredicate) == nullptr) {
-                    ; // standalone transient
-                } else {
-                    first_window = false;
-                }
-            } else {
-#if KWIN_BUILD_X11
-                if (workspace()->findClient(sameApplicationActiveHackPredicate)) {
-                    first_window = false;
-                }
-#endif
-            }
-            // don't refuse if focus stealing prevention is turned off
-            if (!first_window && rules()->checkFSP(options->focusStealingPreventionLevel()) > FocusStealingPreventionLevel::None) {
-                qCDebug(KWIN_CORE) << "User timestamp, already exists:" << 0;
-                return 0; // refuse activation
-            }
-        }
-        // Creation time would just mess things up during session startup,
-        // as possibly many apps are started up at the same time.
-        // If there's no active window yet, no timestamp will be needed,
-        // as plain Workspace::allowWindowActivation() will return true
-        // in such case. And if there's already active window,
-        // it's better not to activate the new one.
-        // Unless it was the active window at the time
-        // of session saving and there was no user interaction yet,
-        // this check will be done in manage().
-        if (session) {
-            return -1U;
-        }
-        time = readUserCreationTime();
+    const auto active = dynamic_cast<X11Window *>(workspace()->activeWindow());
+    const bool other = active && !belongToSameApplication(active, this, SameApplicationCheck::RelaxedForActive);
+    const auto same = [this](const X11Window *candidate) {
+        return candidate != this && facet_x11_main_window(candidate->windowType())
+            && belongToSameApplication(candidate, this, SameApplicationCheck::RelaxedForActive);
+    };
+    bool running = false;
+    if (other && groupTransient()) {
+        running = std::ranges::any_of(mainWindows(), [&](const Window *parent) {
+            const auto client = dynamic_cast<const X11Window *>(parent);
+            return client && same(client);
+        });
+    } else if (other && !isTransient()) {
+        running = workspace()->findClient(same);
     }
-    qCDebug(KWIN_CORE) << "User timestamp, final:" << this << ":" << time;
-    return time;
+    const bool prevent = rules()->checkFSP(options->focusStealingPreventionLevel()) > FocusStealingPreventionLevel::None;
+    const auto missing = facet_x11_missing(session, prevent, other, isTransient(), other && isTransient() && active->hasTransient(this, true), groupTransient(), running);
+    if (missing == Missing::Creation) {
+        return readUserCreationTime();
+    }
+    return missing == Missing::Refuse ? 0 : -1U;
 }
 
 xcb_timestamp_t X11Window::userTime() const
 {
-    xcb_timestamp_t time = m_userTime;
-    if (time == 0) { // doesn't want focus after showing
-        return 0;
-    }
-    Q_ASSERT(group() != nullptr);
-    if (time == -1U
-        || (group()->userTime() != -1U
-            && NET::timestampCompare(group()->userTime(), time) > 0)) {
-        time = group()->userTime();
-    }
-    return time;
+    return facet_x11_used(m_userTime, m_userTime ? group()->userTime() : 0);
 }
 
 void X11Window::doSetActive()
@@ -3912,45 +3299,28 @@ bool X11Window::allowWindowActivationOnMap(xcb_timestamp_t time)
 void X11Window::restackWindow(xcb_window_t above, int detail, NET::RequestSource src, xcb_timestamp_t timestamp)
 {
     X11Window *other = workspace()->findClient(above);
-    if (detail == XCB_STACK_MODE_OPPOSITE) {
-        if (!other) {
-            workspace()->raiseOrLowerWindow(this);
-            return;
-        }
-        const auto stack = workspace()->stackingOrder();
-        for (Window *window : stack) {
-            if (window == this) {
-                detail = XCB_STACK_MODE_ABOVE;
-                break;
-            } else if (window == other) {
-                detail = XCB_STACK_MODE_BELOW;
-                break;
-            }
-        }
-    } else if (detail == XCB_STACK_MODE_TOP_IF) {
-        if (other && other->frameGeometry().intersects(frameGeometry())) {
-            workspace()->raiseWindowRequest(this, src, timestamp);
-        }
-        return;
-    } else if (detail == XCB_STACK_MODE_BOTTOM_IF) {
-        if (other && other->frameGeometry().intersects(frameGeometry())) {
-            workspace()->lowerWindowRequest(this, src, timestamp);
-        }
-        return;
-    }
-
-    if (detail == XCB_STACK_MODE_ABOVE) {
-        if (other) {
-            workspace()->stackAbove(this, other);
-        } else {
-            workspace()->raiseWindowRequest(this, src, timestamp);
-        }
-    } else if (detail == XCB_STACK_MODE_BELOW) {
-        if (other) {
-            workspace()->stackBelow(this, other);
-        } else {
-            workspace()->lowerWindowRequest(this, src, timestamp);
-        }
+    const bool opposite = detail == XCB_STACK_MODE_OPPOSITE && other;
+    const auto &stack = workspace()->stackingOrder();
+    const auto action = facet_x11_stack(detail, other, other && other->frameGeometry().intersects(frameGeometry()),
+                                        opposite ? stack.indexOf(this) : -1, opposite ? stack.indexOf(other) : -1);
+    switch (action) {
+    case Stack::Toggle:
+        workspace()->raiseOrLowerWindow(this);
+        break;
+    case Stack::Raise:
+        workspace()->raiseWindowRequest(this, src, timestamp);
+        break;
+    case Stack::Lower:
+        workspace()->lowerWindowRequest(this, src, timestamp);
+        break;
+    case Stack::Above:
+        workspace()->stackAbove(this, other);
+        break;
+    case Stack::Below:
+        workspace()->stackBelow(this, other);
+        break;
+    case Stack::Ignore:
+        break;
     }
 }
 
