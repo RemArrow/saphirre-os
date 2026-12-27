@@ -210,8 +210,10 @@ def main():
 
         # Without the graphics driver console mode can't work. People must not end up in front of a black screen.
         vm.run("mkdir /root/icd; mv /usr/share/vulkan/icd.d/virtio* /root/icd/")
+        # Giving up can take less than a second, so a look now and then could miss the time without a desktop.
+        before = vm.run("pgrep -x plasmashell")
         user("saphirre-session switch console")
-        until("the desktop to close again", "pgrep -x plasmashell >/dev/null || echo yes")
+        until("the desktop to close again", f"[[ $(pgrep -x plasmashell) != {shlex.quote(before)} ]] && echo yes")
         until("the desktop after giving up", "pgrep -x plasmashell >/dev/null && echo yes", 90)
         time.sleep(14)
         shot("6-gave-up")
