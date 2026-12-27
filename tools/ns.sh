@@ -27,6 +27,6 @@ exec unshare $users --map-root-user --mount --pid --fork --kill-child bash -euc 
   for d in $shared; do mount --rbind "$MAIN/$d" "$BUILDER/work/$d"; done
   mount --bind "$CACHE/pkg" "$BUILDER/var/cache/pacman/pkg"
   mount --bind /etc/resolv.conf "$BUILDER/etc/resolv.conf"
-  exec env -i ${TARGET:+TARGET="$TARGET"} ${OWN_FACET:+OWN_FACET="$OWN_FACET"} ${STYLE:+STYLE="$STYLE"} ${OUTPUTS:+OUTPUTS="$OUTPUTS"} ${REVERSE:+REVERSE="$REVERSE"} ${LIMIT:+LIMIT="$LIMIT"} ${SEED:+SEED="$SEED"} ${SOFTWARE:+SOFTWARE="$SOFTWARE"} HOME=/root TERM="${TERM:-dumb}" LANG=C.UTF-8 PATH=/usr/bin SAPHIRRE_WORK=/work \
+  exec env -i ${TARGET:+TARGET="$TARGET"} ${OWN_FACET:+OWN_FACET="$OWN_FACET"} ${STYLE:+STYLE="$STYLE"} ${OUTPUTS:+OUTPUTS="$OUTPUTS"} ${LOCKS:+LOCKS="$LOCKS"} ${REVERSE:+REVERSE="$REVERSE"} ${LIMIT:+LIMIT="$LIMIT"} ${SEED:+SEED="$SEED"} ${SOFTWARE:+SOFTWARE="$SOFTWARE"} HOME=/root TERM="${TERM:-dumb}" LANG=C.UTF-8 PATH=/usr/bin SAPHIRRE_WORK=/work \
     chroot "$BUILDER" "$@"
 ' ns "$@"

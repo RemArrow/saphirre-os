@@ -9,7 +9,7 @@ theirs() { pgrep -x kscreenlocker_g > /dev/null; }
 echo root:right | chpasswd
 echo 'auth required pam_unix.so nodelay nullok' > /etc/pam.d/kde
 kwriteconfig6 --file kdeglobals --group KDE --key CursorBlinkRate 0
-kdialog --msgbox "A secret behind the lock" & sleep 2; shot before
+kwrite /etc/os-release > /dev/null 2>&1 & sleep 3; shot before
 ok "open at first" open
 saver Lock; ok "locked" until_ok locked; ok "our window runs" until_ok window; sleep 3; shot locked
 input type wrong -- key enter; sleep 2; ok "a wrong password keeps it locked" locked
