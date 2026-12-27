@@ -118,6 +118,8 @@ static struct
     bool makeOpenGLContextCurrent() { return works; }
 } theEffects, *effects = &theEffects;
 
+// The piece cut out of ours packs its numbers in Rust. Its header wants all of KWin, so only this line of it.
+namespace KWin::Facet { extern "C" void facet_animation_set_meta(uint32_t &meta, uint32_t kind, uint32_t value); }
 #include "scripts-animations.inc"
 struct AnimationEffect : Animations
 {
