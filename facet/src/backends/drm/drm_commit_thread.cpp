@@ -45,10 +45,12 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
         const auto thread = QThread::currentThread();
         gainRealTime();
         while (true) {
+            // The destructor asks for the end with the lock held. Whoever looks without it can get its wake-up between looking
+            // and waiting, and then waits forever.
+            std::unique_lock lock(m_mutex);
             if (thread->isInterruptionRequested()) {
                 return;
             }
-            std::unique_lock lock(m_mutex);
             bool timeout = false;
             if (m_committed) {
                 timeout = m_commitPending.wait_for(lock, DrmGpu::s_pageflipTimeout) == std::cv_status::timeout;
@@ -56,7 +58,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                 m_commitPending.wait(lock);
             }
             if (m_committed) {
-                if (timeout) {
+                if (timeout && !thread->isInterruptionRequested()) {
                     // if the main thread just hung for a while, the pageflip will be processed after the wait
                     // but not if it's a real pageflip timeout
                     m_ping = false;
@@ -190,6 +192,7 @@ void DrmCommitThread::submit()
             m_commitsToDelete.push_back(std::move(commit));
         }
         m_commits.clear();
+        m_failed = true;
         qCWarning(KWIN_DRM, "Atomic commit failed: %s", qPrintable(success.error().message));
     }
     if (!m_commitsToDelete.empty()) {
@@ -317,6 +320,10 @@ void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit
 void DrmCommitThread::clearDroppedCommits()
 {
     std::unique_lock lock(m_mutex);
+    if (std::exchange(m_failed, false)) {
+        // all of them are for the same output
+        m_commitsToDelete.front()->failed();
+    }
     m_commitsToDelete.clear();
 }
 

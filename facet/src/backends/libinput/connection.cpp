@@ -26,6 +26,7 @@
 #include <QDBusConnection>
 #include <QMutexLocker>
 #include <QSocketNotifier>
+#include <QTimer>
 
 #include <libinput.h>
 #include <ranges>
@@ -153,13 +154,24 @@ void Connection::doSetup()
     m_notifier = std::make_unique<QSocketNotifier>(m_input->fileDescriptor(), QSocketNotifier::Read);
     connect(m_notifier.get(), &QSocketNotifier::activated, this, &Connection::handleEvent);
 
-    connect(m_input->session(), &Session::activeChanged, this, [this](bool active) {
+    auto again = new QTimer(this);
+    again->setSingleShot(true);
+    const auto resume = [this, again]() {
+        m_input->resume();
+        if (m_input->isSuspended()) {
+            // without any input device, nobody can leave the session and come back to get another try
+            again->start(std::chrono::seconds(1));
+        }
+    };
+    connect(again, &QTimer::timeout, this, resume);
+    connect(m_input->session(), &Session::activeChanged, this, [this, again, resume](bool active) {
         if (active) {
             if (!m_input->isSuspended()) {
                 return;
             }
-            m_input->resume();
+            resume();
         } else {
+            again->stop();
             deactivate();
         }
     });
@@ -284,6 +296,8 @@ void Connection::processEvents()
             auto device = *it;
             m_devices.erase(it);
             Q_EMIT deviceRemoved(device);
+            // it may come back with the same name before it is deleted
+            device->withdraw();
             device->deleteLater();
             break;
         }

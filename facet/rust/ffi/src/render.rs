@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{slice, slice_mut};
+use crate::{Out, slice, slice_mut};
 use facet_gpu::format::{self, FORMATS, Format};
 use facet_gpu::render::{self, Renderer};
 
@@ -27,15 +27,15 @@ unsafe extern "C" fn facet_render_pretty(name: *mut u8, len: usize) -> usize {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_known_formats(len: &mut usize) -> *const Format {
-    *len = FORMATS.len();
+extern "C" fn facet_known_formats(len: &mut Out<usize>) -> *const Format {
+    len.write(FORMATS.len());
     FORMATS.as_ptr()
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_format_name(format: u32, out: &mut [u8; 40]) -> usize {
+extern "C" fn facet_format_name(format: u32, out: &mut [Out<u8>; 40]) -> usize {
     let name = format::name(format);
     let len = name.len().min(out.len());
-    out[..len].copy_from_slice(&name.as_bytes()[..len]);
+    out[..len].write_copy_of_slice(&name.as_bytes()[..len]);
     len
 }

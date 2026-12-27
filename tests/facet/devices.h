@@ -12,6 +12,7 @@ struct Setting
 using Settings = std::vector<Setting>;
 
 inline libinput_event *theQueue = nullptr;
+inline int refusals = 0; // how often libinput can't open the devices again
 
 struct Side
 {
@@ -22,6 +23,8 @@ struct Side
     virtual void screens() = 0;
     virtual void globalChange(int type, int arg, const Settings &settings) = 0;
     virtual void suspend(bool twice) = 0;
+    // Whether the devices work after the session was away for a moment, at most this long after it is back
+    virtual bool comeBack(int milliseconds) = 0;
     virtual void set(int device, int property, const QVariant &value) = 0;
     virtual void setUuid(int device, const QString &uuid) = 0;
     virtual void setLeds(int device, uint leds) = 0;

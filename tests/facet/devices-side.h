@@ -25,7 +25,7 @@ Session *Context::session() const { return m_session; }
 int Context::fileDescriptor() { return -1; }
 void Context::dispatch() { did("dispatch"); }
 void Context::suspend() { m_suspended = true, did("suspend"); }
-void Context::resume() { m_suspended = false, did("resume"); }
+void Context::resume() { m_suspended = refusals > 0 && refusals--, did("resume"); }
 std::unique_ptr<Event> Context::event()
 {
     return Event::create(std::exchange(theQueue, nullptr));
@@ -147,6 +147,17 @@ struct Driver : ::Side
             connection->deactivate();
         }
         connection->m_input->resume();
+    }
+    bool comeBack(int milliseconds) override
+    {
+        connection->doSetup();
+        Q_EMIT session.activeChanged(false);
+        Q_EMIT session.activeChanged(true);
+        for (QDeadlineTimer end(milliseconds); connection->m_input->isSuspended() && !end.hasExpired();) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            QThread::msleep(5);
+        }
+        return !connection->m_input->isSuspended();
     }
     void set(int device, int property, const QVariant &value) override
     {

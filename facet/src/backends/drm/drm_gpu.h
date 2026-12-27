@@ -109,6 +109,10 @@ public:
     void removeOutputs();
 
     std::expected<void, OutputError> testPendingConfiguration();
+    /**
+     * Takes back what testPendingConfiguration changed, for all outputs that aren't leased
+     */
+    void revertPendingConfiguration();
     void releaseUnusedBuffers();
     bool needsModeset() const;
     void maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFrame> &frame);
@@ -156,6 +160,7 @@ private:
     bool m_isRemoved = false;
     bool m_forceModeset = false;
     bool m_forceLowBandwidthMode = false;
+    bool m_lastLowBandwidthMode = false; // before the last test
     bool m_forceImplicitModifiers = false;
     bool m_sharpnessSupported = false;
     clockid_t m_presentationClock;

@@ -366,9 +366,15 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicModeset(DrmAtomicComm
     m_pending.overscan = wishes.overscan;
     for (const auto &[property, named, value] : plan.steps()) {
         switch (property) {
-        case Facet::OfScreen::HdrMetadata:
-            commit->addBlob(connector->hdrMetadata, createHdrMetadata());
+        case Facet::OfScreen::HdrMetadata: {
+            const auto metadata = createHdrMetadata();
+            if (!metadata && m_pending.hdr && connector->edid()->supportsPQ()) {
+                // without it, the display would show the HDR picture as a normal one
+                return DrmCommit::errnoToError();
+            }
+            commit->addBlob(connector->hdrMetadata, metadata);
             break;
+        }
         case Facet::OfScreen::Mode:
             commit->addBlob(crtc->modeId, m_pending.mode->blob());
             break;
@@ -443,6 +449,7 @@ DrmGpu *DrmPipeline::gpu() const
 
 void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp)
 {
+    m_failedCommits = 0;
     RenderLoopPrivate::get(m_output->renderLoop())->notifyVblank(timestamp);
     const auto safetyMargin = m_commitThread->pageFlipped(timestamp);
     // the commit thread adjusts the safety margin on every commit
@@ -453,12 +460,29 @@ void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp)
     }
 }
 
+void DrmPipeline::commitFailed()
+{
+    // The test of it had worked, so nobody else knows. What was in the commit is lost, and without another one, the old
+    // picture stays until something changes. A driver that keeps refusing isn't asked forever.
+    if (++m_failedCommits > 3) {
+        return;
+    }
+    m_next.needsModesetProperties = m_pending.needsModesetProperties = true;
+    claimLayers();
+}
+
+// Also has all of them painted again.
+void DrmPipeline::claimLayers()
+{
+    for (const auto layer : std::as_const(m_pending.layers)) {
+        layer->setOutput(m_output);
+    }
+}
+
 void DrmPipeline::setOutput(DrmOutput *output)
 {
     m_output = output;
-    for (const auto layer : m_pending.layers) {
-        layer->setOutput(output);
-    }
+    claimLayers();
 }
 
 DrmOutput *DrmPipeline::output() const
@@ -479,6 +503,8 @@ bool DrmPipeline::activePending() const
 void DrmPipeline::revertPendingChanges()
 {
     m_pending = m_next;
+    // the outputs share the layers, and a test may have given them to another one
+    claimLayers();
 }
 
 DrmCommitThread *DrmPipeline::commitThread() const
@@ -569,9 +595,7 @@ void DrmPipeline::setEnable(bool enable)
 void DrmPipeline::setLayers(const QList<DrmPipelineLayer *> &layers)
 {
     m_pending.layers = layers;
-    for (const auto layer : layers) {
-        layer->setOutput(m_output);
-    }
+    claimLayers();
 }
 
 void DrmPipeline::setPresentationMode(PresentationMode mode)

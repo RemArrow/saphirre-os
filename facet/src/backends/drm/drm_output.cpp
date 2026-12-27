@@ -191,7 +191,7 @@ BackendOutput::Capabilities DrmOutput::computeCapabilities() const
         .vrr = screen.vrrCapable.isValid() && screen.vrrCapable.value(),
         .tearing = m_gpu->asyncPageflipSupported(),
         .rgbRange = screen.broadcastRGB.isValid(),
-        .wideColor = screen.colorspace.isValid() && (screen.colorspace.hasEnum(Colorspace::BT2020_RGB) || screen.colorspace.hasEnum(Colorspace::BT2020_YCC)) && edid->supportsBT2020(),
+        .wideColor = screen.colorspace.isValid() && screen.colorspace.hasEnum(Colorspace::BT2020_RGB) && edid->supportsBT2020(),
         .insists = intel ? s_allowColorspaceIntel : s_allowColorspaceNVidia,
         .hdr = screen.hdrMetadata.isValid() && edid->supportsPQ(),
         .internal = screen.isInternal(),

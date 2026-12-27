@@ -440,6 +440,7 @@ std::expected<void, OutputError> DrmGpu::testPendingConfiguration()
         },
     };
     std::vector<int> chosen(connectors.size());
+    m_lastLowBandwidthMode = m_forceLowBandwidthMode;
     const auto answer = Facet::facet_crtcs_assign(connectors.data(), connectors.size(), crtcs.data(), crtcs.size(), rules, driver, chosen.data());
     attempt.apply(chosen.data());
     m_forceLowBandwidthMode = answer.saving;
@@ -457,6 +458,17 @@ std::expected<void, OutputError> DrmGpu::testPendingConfiguration()
     default:
         return attempt.result;
     }
+}
+
+void DrmGpu::revertPendingConfiguration()
+{
+    // The test gave CRTCs and layers to all of them, not only to those that were to change
+    for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
+        if (!pipeline->output()->lease()) {
+            pipeline->revertPendingChanges();
+        }
+    }
+    m_forceLowBandwidthMode = m_lastLowBandwidthMode;
 }
 
 void DrmGpu::releaseUnusedBuffers()
@@ -502,6 +514,10 @@ std::expected<void, OutputError> DrmGpu::testPipelines()
                 layer->setTargetRect(Rect(QPoint(0, 0), pipeline->mode()->size()));
                 layer->setSourceRect(Rect(QPoint(0, 0), pipeline->mode()->size()));
                 layer->setEnabled(true);
+                // the last picture may have been one of a program, with its own rotation and colors
+                layer->setOffloadTransform(OutputTransform::Normal);
+                layer->setColor(pipeline->output()->layerBlendingColor(), RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline{});
+                layer->setRequiredAlphaBits(0);
                 // ensure we have suitable buffers for the test
                 if (!layer->preparePresentationTest()) {
                     return std::unexpected(OutputError{
@@ -616,13 +632,15 @@ void DrmGpu::removeOutput(DrmOutput *output)
     m_drmOutputs.removeOne(output);
     Q_EMIT outputRemoved(output);
     m_pipelines.removeOne(output->pipeline());
+    m_pendingModesetFrames.erase(output->pipeline());
     m_pipelineMap.erase(output->connector());
     output->removePipeline();
     output->unref();
     // force a modeset to make sure unused objects are cleaned up
     m_forceModeset = true;
-    if (m_pipelines.isEmpty()) {
-        // with no pipelines left, no presentation will trigger the modeset
+    if (m_pipelines.isEmpty() || !m_pendingModesetFrames.empty()) {
+        // with no pipelines left, no presentation will trigger the modeset,
+        // and the others may have waited only for this one
         maybeModeset(nullptr, nullptr);
     }
 }
@@ -651,6 +669,9 @@ std::unique_ptr<DrmLease> DrmGpu::leaseOutputs(const QList<DrmOutput *> &outputs
         output->pipeline()->setEnable(true);
         output->pipeline()->setActive(false);
     }
+    auto revert = qScopeGuard([this] {
+        revertPendingConfiguration();
+    });
     const auto ret = testPendingConfiguration();
     if (!ret) {
         qCWarning(KWIN_DRM, "Output configuration for a drm lease failed: %s", qPrintable(ret.error().message));
@@ -678,6 +699,7 @@ std::unique_ptr<DrmLease> DrmGpu::leaseOutputs(const QList<DrmOutput *> &outputs
         for (const uint32_t res : std::as_const(objects)) {
             qCDebug(KWIN_DRM) << res;
         }
+        revert.dismiss();
         return std::make_unique<DrmLease>(this, std::move(fd), lesseeId, outputs);
     }
 }

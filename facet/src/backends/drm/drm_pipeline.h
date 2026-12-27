@@ -60,6 +60,7 @@ public:
     DrmGpu *gpu() const;
 
     void pageFlipped(std::chrono::nanoseconds timestamp);
+    void commitFailed();
     bool modesetPresentPending() const;
     void resetModesetPresentPending();
     DrmCommitThread *commitThread() const;
@@ -105,6 +106,7 @@ public:
     static std::expected<void, OutputError> commitPipelines(const QList<DrmPipeline *> &pipelines, DrmGpu *gpu, CommitMode mode, const QList<DrmObject *> &unusedObjects = {});
 
 private:
+    void claimLayers();
     std::shared_ptr<DrmBlob> createHdrMetadata() const;
 
     // legacy only
@@ -127,6 +129,7 @@ private:
     DrmConnector *m_connector = nullptr;
 
     bool m_modesetPresentPending = false;
+    int m_failedCommits = 0; // since the last page flip
     ColorPipeline m_currentLegacyGamma;
 
     struct State

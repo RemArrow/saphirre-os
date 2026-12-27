@@ -47,7 +47,13 @@ std::expected<void, OutputError> DrmPipeline::presentLegacy(const QList<OutputLa
     }
     // always present on the crtc, for presentation feedback
     const auto primary = findLayer(m_pending.layers, OutputLayerType::Primary);
-    const auto buffer = primary->currentBuffer();
+    const auto buffer = primary ? primary->currentBuffer() : nullptr;
+    if (!buffer) {
+        return std::unexpected(OutputError{
+            .code = OutputErrorCode::InvalidApiUsage,
+            .message = QStringLiteral("Can't present without a buffer"),
+        });
+    }
     if (primary->sourceRect() != primary->targetRect() || primary->targetRect() != Rect(QPoint(0, 0), buffer->buffer()->size())) {
         return std::unexpected(OutputError{
             .code = OutputErrorCode::Scaling,
@@ -74,7 +80,7 @@ void DrmPipeline::forceLegacyModeset()
 std::expected<void, OutputError> DrmPipeline::legacyModeset()
 {
     const auto primary = findLayer(m_pending.layers, OutputLayerType::Primary);
-    const auto buffer = primary->currentBuffer();
+    const auto buffer = primary ? primary->currentBuffer() : nullptr;
     if (!buffer) {
         return std::unexpected(OutputError{
             .code = OutputErrorCode::InvalidApiUsage,
@@ -107,8 +113,13 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(const QList<
     if (!ret) {
         // at least try to revert the config
         for (DrmPipeline *pipeline : pipelines) {
+            const State wanted = pipeline->m_pending;
             pipeline->revertPendingChanges();
             (void)pipeline->applyPendingChangesLegacy();
+            if (mode != CommitMode::CommitModeset) {
+                // the next test only brings other CRTCs and layers. Whoever gives up reverts the rest
+                pipeline->m_pending = wanted;
+            }
         }
     } else {
         for (DrmPipeline *pipeline : pipelines) {
@@ -199,9 +210,11 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
         if (m_connector->maxBpc.isValid()) {
             m_connector->maxBpc.setPropertyLegacy(8);
         }
-        const auto ret = setCursorLegacy(findLayer(m_pending.layers, OutputLayerType::CursorOnly));
-        if (!ret) {
-            return ret;
+        if (const auto cursor = findLayer(m_pending.layers, OutputLayerType::CursorOnly)) {
+            const auto ret = setCursorLegacy(cursor);
+            if (!ret) {
+                return ret;
+            }
         }
     }
     if (!m_connector->dpms.setPropertyLegacy(activePending() ? DRM_MODE_DPMS_ON : DRM_MODE_DPMS_OFF)) {

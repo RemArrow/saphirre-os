@@ -45,13 +45,22 @@ impl Mode {
         dots.wrapping_mul(1_000_000).checked_div(self.clock.into()).unwrap_or(0) as i64
     }
 
+    /// Whether there is a picture at all, and at least one in 500 seconds. Everybody who plans pictures divides by how often
+    /// they come.
+    fn is_real(&self) -> bool {
+        let pixels = u64::from(self.htotal) * u64::from(self.vtotal) * u64::from(self.vscan.max(1));
+        let all_are_shown = (1..=self.htotal).contains(&self.hdisplay) && (1..=self.vtotal).contains(&self.vdisplay);
+        all_are_shown && u64::from(self.clock) * 1_000_000 >= 2 * pixels
+    }
+
     fn is_usable(&self) -> bool { self.kind & PREFERRED != 0 || self.hdisplay >= 640 && self.vdisplay >= 480 }
 }
 
-/// The numbers of the modes to offer: those that aren't tiny, or all of them if there are only such.
+/// The numbers of the modes to offer: those that aren't tiny, or all of them if there are only such. Never one without a
+/// size or a rate.
 pub fn usable(modes: &[Mode]) -> impl Iterator<Item = usize> {
-    let none = !modes.iter().any(Mode::is_usable);
-    (0..modes.len()).filter(move |number| none || modes[*number].is_usable())
+    let none = !modes.iter().any(|mode| mode.is_real() && mode.is_usable());
+    (0..modes.len()).filter(move |number| modes[*number].is_real() && (none || modes[*number].is_usable()))
 }
 
 /// How large, and how often in 1000 seconds.
@@ -167,12 +176,31 @@ mod tests {
 
     #[test]
     fn tiny_modes_only_if_there_is_nothing_else() {
-        let tiny = Mode { hdisplay: 320, vdisplay: 200, ..EMPTY };
+        let tiny = Mode { hdisplay: 320, vdisplay: 200, ..FULL_HD };
         let numbers = |modes: &[Mode]| usable(modes).collect::<Vec<_>>();
         assert_eq!(numbers(&[tiny, FULL_HD, tiny]), [1]);
         assert_eq!(numbers(&[tiny, tiny]), [0, 1]);
         assert_eq!(numbers(&[FULL_HD, Mode { kind: PREFERRED, ..tiny }]), [0, 1]);
         assert_eq!(numbers(&[]), [0; 0]);
+    }
+
+    #[test]
+    fn no_modes_that_cannot_be() {
+        let numbers = |modes: &[Mode]| usable(modes).collect::<Vec<_>>();
+        let broken = [
+            EMPTY,
+            Mode { clock: 0, ..FULL_HD },
+            Mode { clock: 1, vscan: 500, ..FULL_HD },
+            Mode { hdisplay: 0, ..FULL_HD },
+            Mode { vdisplay: 0, kind: PREFERRED, ..FULL_HD },
+            Mode { htotal: 0, ..FULL_HD },
+            Mode { vtotal: 1079, ..FULL_HD },
+        ];
+        assert_eq!(numbers(&broken), [0; 0]);
+        // Even a tiny one is better.
+        let tiny = Mode { hdisplay: 320, vdisplay: 200, ..FULL_HD };
+        assert_eq!(numbers(&[broken[1], tiny, broken[4]]), [1]);
+        assert_eq!(numbers(&[Mode { clock: 5, ..FULL_HD }]), [0]);
     }
 
     #[test]

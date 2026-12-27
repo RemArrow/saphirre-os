@@ -59,6 +59,9 @@ const GAMMA: f64 = 2.2;
 /// Differences below this one are too small to go on for.
 const CLOSE: f64 = 0.001;
 
+/// Goes all the way if nobody would go on for the rest.
+fn settle(value: f64, wish: f64) -> f64 { if (value - wish).abs() <= CLOSE { wish } else { value } }
+
 impl Light {
     /// How bright the next frame is.
     pub fn next(&self) -> Shine {
@@ -76,11 +79,11 @@ impl Light {
             };
             let step = speed * 1000.0 / f64::from(self.refresh_rate);
             let now = self.now.powf(1.0 / GAMMA);
-            between(self.wish.powf(1.0 / GAMMA), now - step, now + step).powf(GAMMA)
+            settle(between(self.wish.powf(1.0 / GAMMA), now - step, now + step).powf(GAMMA), self.wish)
         };
         // It gets light again much faster, because then somebody is back.
         let step = 0.5 * second;
-        Shine { brightness, dimming: between(self.dimming_wish, self.dimming - step, self.dimming + 6.0 * step) }
+        Shine { brightness, dimming: settle(between(self.dimming_wish, self.dimming - step, self.dimming + 6.0 * step), self.dimming_wish) }
     }
 
     /// Whether the backlight can make room for HDR pictures. Those with a cable would show every change of it.
@@ -99,7 +102,7 @@ impl Light {
 
     /// Whether another frame is needed because this one, with `shown`, isn't as bright as it should be.
     pub fn unfinished(&self, shown: Shine, headroom: Headroom) -> bool {
-        (shown.brightness - self.wish).abs() > CLOSE || (headroom.next - headroom.goal).abs() > CLOSE || (shown.dimming - self.dimming).abs() > CLOSE
+        (shown.brightness - self.wish).abs() > CLOSE || (headroom.next - headroom.goal).abs() > CLOSE || (shown.dimming - self.dimming_wish).abs() > CLOSE
     }
 }
 
@@ -172,6 +175,32 @@ mod tests {
         assert_eq!(Light { dimming: 0.99, ..LAPTOP }.next().dimming, 1.0);
         // A display that says it has no refresh rate.
         assert_eq!(Light { dimming_wish: 0.3, refresh_rate: 0, ..LAPTOP }.next().dimming, 0.3);
+    }
+
+    /// Frame after frame, and with what a display knows after it has shown each one.
+    fn play(mut light: Light) -> (Light, usize) {
+        let none = Headroom { goal: f64::NAN, next: 1.0 };
+        for frames in 1..1000 {
+            let shown = light.next();
+            (light.now, light.dimming) = (shown.brightness, shown.dimming);
+            if !light.unfinished(shown, none) {
+                return (light, frames);
+            }
+        }
+        panic!("it never ends")
+    }
+
+    #[test]
+    fn changes_go_all_the_way() {
+        let (dimmed, frames) = play(Light { now: 1.0, dimming_wish: 0.3, ..LAPTOP });
+        assert_eq!((dimmed.dimming, frames), (0.3, 84));
+        assert_eq!(play(Light { now: 1.0, dimming: 0.3, ..LAPTOP }).0.dimming, 1.0);
+        // The last steps in the dark are too small to see, but not for a backlight with many levels.
+        for wish in [0.0, 0.0001, 0.02, 0.999] {
+            for automatic in [false, true] {
+                assert_eq!(play(Light { wish, automatic, ..LAPTOP }).0.now, wish);
+            }
+        }
     }
 
     #[test]

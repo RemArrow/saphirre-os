@@ -6,7 +6,9 @@
 //
 // One thing differs on purpose: a pressure curve with fewer than two points made the original read behind the end of a list
 // when somebody asked for it. compare.sh repairs that in the original too. Not to be seen here: the original asks libinput
-// for the device in udev three times and gives it back once.
+// for the device in udev three times and gives it back once, and a removed device leaves D-Bus at once in ours, see
+// device_test.cpp. When libinput can't open the devices after somebody comes back to the session, ours tries again every
+// second. The original leaves the session without a keyboard.
 #include "devices-world.h"
 #include "devices.h"
 
@@ -649,6 +651,15 @@ int main(int count, char **arguments)
         }
     }
     printf("%d rounds with %zu actions, %zu calls and signals of %zu kinds, %zu looks at a device\n", rounds, taken, all, kinds.size(), looked);
+    for (const auto &[side, tries, works] : {std::tuple(before.get(), 0, true), std::tuple(before.get(), 1, false), std::tuple(after.get(), 0, true), std::tuple(after.get(), 2, true)}) {
+        side->begin({});
+        refusals = tries;
+        if (side->comeBack(works ? 10000 : 1500) != works) {
+            report("coming back to the session", {}, {});
+        }
+        side->end();
+    }
+    refusals = 0;
     printf("%d differ\n", differences);
 
     quiet = true;

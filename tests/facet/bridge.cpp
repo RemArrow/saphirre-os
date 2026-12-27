@@ -11,12 +11,15 @@
 // - When the next drag begins while the last one from X still waits, the original used the last one's deleted source. So that
 //   never happens here.
 // - When Xwayland stops, the original forgets drags that are not over yet. Two seconds after a drop, that ends in a crash.
+// - On a full disk, the original takes a display with an empty lock file, which nobody ever takes away after a crash. Ours
+//   doesn't take any.
 #include "bridge-fake.h"
 #include "bridge.h"
 
 #include "compare.h"
 
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <xcb/xfixes.h>
@@ -302,6 +305,27 @@ static void compareFiles(Side &before, Side &after, int rounds)
         }
         valid += std::ranges::count(found[0], std::string_view("socket"), &Deed::what) > 0;
         compareDeeds("files", round, found[0], found[1]);
+    }
+    // No file may have a single byte any more
+    rlimit usual{};
+    getrlimit(RLIMIT_FSIZE, &usual);
+    signal(SIGXFSZ, SIG_IGN);
+    for (Side *side : {&before, &after}) {
+        QDir("x").removeRecursively();
+        QDir().mkpath("x/run");
+        mkdir("x/.X11-unix", 0777);
+        chmod("x/.X11-unix", 01777);
+        deeds.clear();
+        const rlimit full{0, usual.rlim_max};
+        setrlimit(RLIMIT_FSIZE, &full);
+        side->files({0}, 0);
+        setrlimit(RLIMIT_FSIZE, &usual);
+        const bool leaves = !QDir("x").entryList({".X*-lock"}, QDir::Files | QDir::Hidden).isEmpty();
+        const bool takes = std::ranges::count(deeds, std::string_view("socket"), &Deed::what) > 0;
+        if (leaves || takes != (side == &before)) {
+            ++differences;
+            printf("wrong: %s on a full disk, %d %d\n", side == &before ? "the original" : "ours", leaves, takes);
+        }
     }
     printf("%d times files for a display, %zu with a free one\n", rounds, valid);
 }

@@ -184,11 +184,15 @@ struct DrmPipelineLayer
     OutputLayerType kind;
     DrmOutput *output = nullptr;
     Rect target, source;
-    bool enabled = false;
+    bool enabled = false, plain = true;
     OutputLayerType type() const { return kind; }
     void setTargetRect(const Rect &rect) { target = rect; }
     void setSourceRect(const Rect &rect) { source = rect; }
     void setEnabled(bool on) { enabled = on; }
+    // A program's own picture comes with its own rotation, colors and transparency.
+    void setOffloadTransform(OutputTransform) { plain = true; }
+    void setColor(int, RenderingIntent, ColorPipeline) { }
+    void setRequiredAlphaBits(int) { }
     bool preparePresentationTest() const { return kernel.says(number) % 200 != 0; }
     void setOutput(DrmOutput *to) { output = to; }
     void releaseBuffers() { inAnyOrder += number * number; }
@@ -229,12 +233,20 @@ public:
     void setLayers(const QList<DrmPipelineLayer *> &layers)
     {
         m_pending.layers = layers;
-        for (const auto layer : layers) {
+        claimLayers();
+    }
+    void claimLayers()
+    {
+        for (const auto layer : m_pending.layers) {
             layer->setOutput(m_output);
         }
     }
     void applyPendingChanges() { m_next = m_pending; }
-    void revertPendingChanges() { m_pending = m_next; }
+    void revertPendingChanges()
+    {
+        m_pending = m_next;
+        claimLayers();
+    }
     bool needsModeset() const { return m_pending.needsModeset; }
     bool modesetPresentPending() const { return m_modesetPresentPending; }
     void resetModesetPresentPending() { m_modesetPresentPending = false; }
@@ -309,6 +321,7 @@ public:
         return true;
     }
     BackendOutput::ColorPowerTradeoff colorPowerTradeoff() const { return tradeoff; }
+    int layerBlendingColor() const { return 0; }
 };
 
 struct DrmRenderBackend
@@ -348,7 +361,7 @@ class DrmGpu
 public:
     int m_fd = 3;
     std::unique_ptr<DrmDevice> m_drmDevice = std::make_unique<DrmDevice>();
-    bool m_atomicModeSetting = false, m_addFB2ModifiersSupported = false, m_colorPipelineSupported = false, m_forceModeset = false, m_forceLowBandwidthMode = false;
+    bool m_atomicModeSetting = false, m_addFB2ModifiersSupported = false, m_colorPipelineSupported = false, m_forceModeset = false, m_forceLowBandwidthMode = false, m_lastLowBandwidthMode = false;
     DrmBackend backend, *m_platform = &backend;
     std::vector<std::unique_ptr<DrmPlane>> m_planes;
     std::vector<std::unique_ptr<DrmCrtc>> m_crtcs;
@@ -378,6 +391,7 @@ public:
     DrmOutput *findOutput(quint32 connector);
     std::expected<void, OutputError> checkCrtcAssignment(QList<DrmConnector *> connectors, const QList<DrmCrtc *> &crtcs, std::chrono::steady_clock::time_point deadline);
     std::expected<void, OutputError> testPendingConfiguration();
+    void revertPendingConfiguration();
     std::expected<void, OutputError> testPipelines();
     std::unique_ptr<DrmLease> leaseOutputs(const QList<DrmOutput *> &outputs);
     void releaseUnusedBuffers();
@@ -395,7 +409,7 @@ void DrmPipeline::describe(std::vector<int> &into) const
 {
     into.insert(into.end(), {-9, int(m_connector->number), m_pending.crtc ? int(m_pending.crtc->number) : -1, m_pending.enabled, m_pending.active, m_pending.needsModeset});
     for (const DrmPipelineLayer *layer : m_pending.layers) {
-        into.insert(into.end(), {layer ? layer->number : -99, layer && layer->enabled, layer && layer->output == m_output});
+        into.insert(into.end(), {layer ? layer->number : -99, layer && layer->enabled, layer && layer->output == m_output, layer && layer->plain});
     }
 }
 
@@ -496,12 +510,12 @@ struct Life
         }
         const auto result = gpu->testPendingConfiguration();
         note("configured", {result ? -1 : int(result.error().code), result ? 0 : int(qHash(result.error().message)), gpu->m_forceLowBandwidthMode});
-        for (DrmPipeline *pipeline : std::as_const(gpu->m_pipelines)) {
-            if (result) {
+        if (result) {
+            for (DrmPipeline *pipeline : std::as_const(gpu->m_pipelines)) {
                 pipeline->applyPendingChanges();
-            } else if (!event.keepsWrong) { // as after a lease that didn't work
-                pipeline->revertPendingChanges();
             }
+        } else if (!event.keepsWrong) { // whoever asked forgets it
+            gpu->revertPendingConfiguration();
         }
         gpu->releaseUnusedBuffers();
         return result.has_value();
@@ -561,6 +575,9 @@ struct Life
                 if (event.bits & 1 << frames.size() % 16) {
                     pipeline->thread.pending = !(event.bits >> 20 & 15);
                     pipeline->m_modesetPresentPending = true;
+                    for (DrmPipelineLayer *layer : pipeline->layers()) {
+                        layer->plain = event.bits >> 16 & 1;
+                    }
                     frames.push_back(std::make_shared<OutputFrame>(int(frames.size() % 100)));
                     gpu->maybeModeset(pipeline, frames.back());
                 }

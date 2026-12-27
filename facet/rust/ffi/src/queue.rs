@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{slice, slice_mut};
+use crate::{room, slice};
 use facet_card::pace::Pace;
 use facet_card::queue::{self, Waiting};
 use std::ffi::c_void;
@@ -28,7 +28,7 @@ extern "C" fn facet_pace_sent(pace: &mut Pace, now: i64, vrr: i32, tearing: bool
 /// `waiting` must point to `len` commits, and `joined` needs room for as many answers, which only this function uses.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_queue_join(waiting: *const Waiting, len: usize, joined: *mut bool) {
-    unsafe { slice_mut(joined, len) }.copy_from_slice(&queue::joined(unsafe { slice(waiting, len) }));
+    unsafe { room(joined, len) }.write_copy_of_slice(&queue::joined(unsafe { slice(waiting, len) }));
 }
 
 /// Writes the new order and returns how many at its beginning become one.
@@ -41,6 +41,6 @@ unsafe extern "C" fn facet_queue_reorder(
     waiting: *const Waiting, len: usize, order: *mut usize, context: *mut c_void, test: extern "C" fn(*mut c_void, *const usize, usize, bool) -> bool,
 ) -> usize {
     let (all, front) = queue::reorder(unsafe { slice(waiting, len) }, |numbers, more| test(context, numbers.as_ptr(), numbers.len(), more));
-    unsafe { slice_mut(order, len) }.copy_from_slice(&all);
+    unsafe { room(order, len) }.write_copy_of_slice(&all);
     front
 }

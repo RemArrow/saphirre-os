@@ -9,6 +9,11 @@
 // - Which buffers are ready is looked up before commits get sorted, and not again after each question to the driver. A
 //   buffer that gets ready meanwhile counts the next time. The clock stands still for these questions, so nobody sees it here.
 // - A commit in front that no other joins stays the same. The original copies it and lets the main thread forget the old one.
+// - The thread only looks with the lock held whether it should end, and doesn't ask the main thread about a late page flip
+//   then. The original can miss that and wait forever, and the main thread for it.
+// - When the driver refuses a commit, the output hears of it. The original keeps the old picture until something changes.
+// - With tearing, or with a screen that waits for pictures, a commit that joins others keeps saying so. This one isn't to be
+//   seen here, as both sides have our commits.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <condition_variable>
@@ -45,6 +50,10 @@ static struct
 } theClock;
 static bool mainThread = true;
 static long droppedByThread = 0; // pictures, which only the main thread may forget
+static int failures = 0; // that an output has heard of
+// When the main thread wants the thread to end
+enum class End { Never, WhenAsked, AfterTimeout };
+struct Hangs { };
 static std::optional<int> environmentVariableIntValue(const char *) { return std::nullopt; }
 
 static int64_t number(TimePoint time) { return std::chrono::nanoseconds(time.time_since_epoch()).count(); }
@@ -187,8 +196,43 @@ static void check(const char *what, bool right)
         printf("wrong: %s\n", what);
     }
 }
+template<typename World> static bool ends(End end)
+{
+    World world(Plan{});
+    world.end = end;
+    if (end == End::AfterTimeout) {
+        world.thread->m_committed = world.commit({.number = 1, .planes = 1}); // and no page flip ever comes
+    }
+    try {
+        world.run();
+    } catch (const Hangs &) {
+        return false;
+    }
+    return true;
+}
+static std::optional<PresentationMode> joined(std::optional<PresentationMode> first, std::optional<PresentationMode> second)
+{
+    After::World world(Plan{});
+    const auto one = world.commit({.number = 1, .planes = 1}), other = world.commit({.number = 2, .planes = 1});
+    one->m_mode = first, other->m_mode = second;
+    one->merge(other.get());
+    return one->m_mode;
+}
 static void checkOurs()
 {
+    for (const End end : {End::WhenAsked, End::AfterTimeout}) {
+        check("the original hangs, or this doesn't test anything", !ends<Before::World>(end));
+        check("the thread ends whenever the main thread wants that", ends<After::World>(end));
+    }
+    failures = 0;
+    live<After::World>({.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}, .moody = 100});
+    check("the output hears of a refused commit, once and in the main thread", failures == 1);
+    live<After::World>({.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}});
+    check("and only of refused ones", failures == 1);
+    using enum PresentationMode;
+    check("a picture on top of a pointer keeps its mode", joined({}, AdaptiveSync) == AdaptiveSync && joined(VSync, AdaptiveSync) == AdaptiveSync && joined(AdaptiveSync, VSync) == VSync);
+    check("a pointer on top of a picture changes nothing", joined(AdaptiveSync, {}) == AdaptiveSync && joined(Async, {}) == Async && !joined({}, {}));
+    check("tearing only if both do", joined({}, Async) == VSync && joined(VSync, AdaptiveAsync) == AdaptiveSync && joined(Async, VSync) == VSync && joined(Async, AdaptiveAsync) == AdaptiveAsync);
     for (const bool unknown : {true, false}) {
         const Plan plan{.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}, .refresh = 0, .unknownMode = unknown};
         const auto list = live<After::World>(plan);

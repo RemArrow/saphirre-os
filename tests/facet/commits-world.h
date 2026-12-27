@@ -10,19 +10,25 @@ struct Thread
     bool interrupted = false;
     static Thread *create(auto &&work) { return new Thread{work}; }
     static Thread *currentThread();
-    bool isInterruptionRequested() const { return interrupted; }
+    bool isInterruptionRequested() const;
     void requestInterruption() { interrupted = true; }
     void setObjectName(const QString &) { }
     void start() { }
     void wait() { }
 };
+struct Mutex
+{
+    void lock() { held = true; }
+    void unlock() { held = false; }
+    bool held = false;
+};
 struct Condition
 {
     void notify_all() { woken = true; }
     void notify_one() { woken = true; }
-    void wait(std::unique_lock<std::mutex> &lock);
-    std::cv_status wait_until(std::unique_lock<std::mutex> &lock, TimePoint until);
-    std::cv_status wait_for(std::unique_lock<std::mutex> &lock, std::chrono::nanoseconds time) { return wait_until(lock, now + time); }
+    void wait(std::unique_lock<Mutex> &lock);
+    std::cv_status wait_until(std::unique_lock<Mutex> &lock, TimePoint until);
+    std::cv_status wait_for(std::unique_lock<Mutex> &lock, std::chrono::nanoseconds time) { return wait_until(lock, now + time); }
     bool woken = false;
 };
 static void sleepUntil(TimePoint until);
@@ -81,6 +87,7 @@ DrmCommit::~DrmCommit() = default;
 void DrmCommit::setDefunct() { m_defunct = true; }
 DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines) : DrmCommit(gpu), m_pipelines(pipelines) { }
 void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds) { }
+void DrmAtomicCommit::failed() { failures += mainThread ? 1 : 1000; }
 static std::vector<int64_t> contents(const DrmAtomicCommit &commit)
 {
     std::map<std::pair<uint32_t, uint32_t>, uint64_t> all;
@@ -122,6 +129,8 @@ struct World
     std::deque<std::function<void()>> queue;
     std::vector<std::pair<TimePoint, TimePoint>> flips; // when they are told, and what for
     int64_t interval;
+    End end = End::Never;
+    bool ending = false;
 
     explicit World(const Plan &plan)
         : events(plan.events)
@@ -226,6 +235,17 @@ struct World
         mainThread = before;
         return done;
     }
+    // What the destructor does before it waits for the thread, if it gets the lock
+    void finish()
+    {
+        if (!ending && !thread->m_mutex.held) {
+            ending = true;
+            thread->m_thread->requestInterruption();
+            thread->m_commitPending.notify_all();
+            thread->m_ping = true;
+            thread->m_pong.notify_all();
+        }
+    }
     // Nobody sends anything more, and everything that is still there has had its chance.
     bool over()
     {
@@ -237,18 +257,31 @@ struct World
 };
 
 Thread *Thread::currentThread() { return world->thread->m_thread.get(); }
-void Condition::wait(std::unique_lock<std::mutex> &lock)
+bool Thread::isInterruptionRequested() const
 {
+    const bool answer = interrupted;
+    if (world->end == End::WhenAsked) {
+        world->finish(); // right after the thread has looked
+    }
+    return answer;
+}
+void Condition::wait(std::unique_lock<Mutex> &lock)
+{
+    if (world->ending) {
+        throw Hangs(); // the main thread waits for this one, and nobody else is there to wake it up
+    }
     lock.unlock();
-    if (!world->step(TimePoint::max())) {
+    if (world->end == End::WhenAsked) {
+        world->finish();
+    } else if (!world->step(TimePoint::max())) {
         world->thread->m_thread->interrupted = true;
     }
     lock.lock();
 }
-std::cv_status Condition::wait_until(std::unique_lock<std::mutex> &lock, TimePoint until)
+std::cv_status Condition::wait_until(std::unique_lock<Mutex> &lock, TimePoint until)
 {
     lock.unlock();
-    if (world->over()) {
+    if (world->end == End::Never && world->over()) {
         world->thread->m_thread->interrupted = true;
     }
     woken = false;
@@ -256,6 +289,10 @@ std::cv_status Condition::wait_until(std::unique_lock<std::mutex> &lock, TimePoi
     }
     if (!woken) {
         now = std::max(now, until);
+        if (world->end == End::AfterTimeout) {
+            world->finish(); // before the thread has the lock again
+            woken = false;
+        }
     }
     lock.lock();
     return woken ? std::cv_status::no_timeout : std::cv_status::timeout;

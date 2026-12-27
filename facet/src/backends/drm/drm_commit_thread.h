@@ -63,6 +63,7 @@ private:
     Facet::Pace m_pace;
     TimePoint m_lastCommitTime;
     std::vector<std::unique_ptr<DrmAtomicCommit>> m_commitsToDelete;
+    bool m_failed = false; // the main thread hasn't heard of a refused commit yet
     bool m_ping = false;
     bool m_pageflipTimeoutDetected = false;
 };

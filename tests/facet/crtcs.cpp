@@ -7,9 +7,14 @@
 // - a screen for which no CRTC is left that it can use. The original says that this works, without asking the driver,
 //   and leaves the screen without a CRTC. The next picture for it ends the program. In ours it's one more combination
 //   that doesn't work, and the search goes on.
-// - planes for a screen that is on but has no CRTC, as after a lease that didn't work, end the program. In ours it gets
-//   none.
+// - planes for a screen that is on but has no CRTC end the program. In ours it gets none.
 // - std::sort leaves connectors that are equal in any order if there are more than 16. In ours they keep theirs.
+// - a lease that doesn't work leaves its screens on, with CRTCs that others need, and the others with planes and with less
+//   bandwidth as in the test. Ours takes everything back, as for screens that can't be set up like that.
+// - the picture that a pulled out screen was waiting for stays, and screens that only waited for this one wait forever. In
+//   ours it goes with its screen, and the others go on.
+// - the test uses the main plane with the rotation and the colors of whatever was on it last, and can fail just because of
+//   that. In ours, they are those of a normal picture.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <drm.h>
@@ -41,6 +46,9 @@
 using namespace KWin;
 using namespace std::chrono_literals;
 #include "crtcs-types.inc"
+enum class OutputTransform { Normal };
+enum class RenderingIntent { AbsoluteColorimetricNoAdaptation };
+struct ColorPipeline { };
 
 struct Entry
 {
@@ -235,6 +243,37 @@ static void checkOurs()
     none.connectors[1].possible = 0;
     After::Life other(none, false);
     check("no CRTC at all", !other.configure({0, 0, 077, false, true}));
+
+    // Both get what they want, and then the driver refuses everything else
+    using After::DrmPipeline, After::DrmPipelineLayer;
+    Kernel shared = narrow();
+    shared.connectors[1].possible = 3;
+    After::Life life2(shared, true);
+    const auto &both = life2.gpu->m_pipelines;
+    const auto ownLayers = [&] {
+        return std::ranges::all_of(both, [](const DrmPipeline *pipeline) {
+            return std::ranges::all_of(pipeline->layers(), [&](const DrmPipelineLayer *layer) { return layer->output == pipeline->output(); });
+        });
+    };
+    check("only the first one", life2.configure({0, 0, 007, false, false}) && both[0]->layers().size() == 3 && ownLayers());
+    After::kernel.moody = 100;
+    check("no second one", !life2.configure({0, 0, 077, false, false}));
+    check("the first one has all its layers again", both[0]->layers().size() == 3 && ownLayers());
+    check("and the bandwidth it had", !life2.gpu->m_forceLowBandwidthMode);
+    After::kernel.moody = 0, After::kernel.refusesLeases = true;
+    check("no lease", !life2.gpu->leaseOutputs({life2.gpu->m_drmOutputs[1]}));
+    check("its screen doesn't keep a CRTC", !both[1]->crtc() && !both[1]->enabled() && ownLayers());
+
+    // One screen waits for the other one, which goes away
+    After::kernel.refusesLeases = false;
+    check("both of them", life2.configure({0, 0, 077, false, false}));
+    both[0]->m_pending.needsModeset = both[1]->m_pending.needsModeset = true;
+    life2.happen({6, 0, 1 | 1 << 20, false, false}); // with no page flip on its way
+    check("the first one waits", life2.gpu->m_pendingModesetFrames.size() == 1 && both[0]->m_modesetPresentPending);
+    After::kernel.connectors[1].connected = false;
+    list.clear();
+    life2.happen({1, 9, 0, false, false});
+    check("it isn't waiting any more", both.size() == 1 && life2.gpu->m_pendingModesetFrames.empty() && std::ranges::any_of(list, [](const Entry &entry) { return !strcmp(entry.what, "modeset"); }));
     journal = nullptr;
 }
 

@@ -240,7 +240,7 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
         }
     }
     for (const auto &frame : frames) {
-        frame->presented(timestamp, m_mode);
+        frame->presented(timestamp, m_mode.value_or(PresentationMode::VSync));
     }
     m_frames.clear();
     // Iterate a copy: pageFlipped() can reset DrmCommitThread::m_committed, which
@@ -248,6 +248,13 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
     const auto pipelines = m_pipelines;
     for (const auto pipeline : pipelines) {
         pipeline->pageFlipped(timestamp);
+    }
+}
+
+void DrmAtomicCommit::failed()
+{
+    for (DrmPipeline *pipeline : m_pipelines) {
+        pipeline->commitFailed();
     }
 }
 
@@ -296,6 +303,11 @@ void DrmAtomicCommit::merge(DrmAtomicCommit *onTop)
     }
     if (onTop->m_vrr) {
         m_vrr = onTop->m_vrr;
+    }
+    if (onTop->m_mode) {
+        // nobody has asked the driver whether what is already in here can go with tearing
+        const bool vrr = onTop->m_mode == PresentationMode::AdaptiveSync || onTop->m_mode == PresentationMode::AdaptiveAsync;
+        m_mode = isTearing() ? *onTop->m_mode : vrr ? PresentationMode::AdaptiveSync : PresentationMode::VSync;
     }
     if (!m_targetPageflipTime) {
         m_targetPageflipTime = onTop->m_targetPageflipTime;

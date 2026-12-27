@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::slice;
+use crate::{Out, slice};
 use crate::text::Utf16;
 use facet_devices::kind::{self, GROUPS, Kinds, Traits};
 use facet_devices::screen::{self, Ground};
@@ -46,7 +46,7 @@ extern "C" fn facet_setup_wish(setup: &Setup, setting: Setting, value: f64, want
 extern "C" fn facet_setup_keep(setup: &mut Setup, setting: Setting, value: f64) -> bool { setup.keep(setting, value) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_device_turned(matrix: &Matrix, orientation: i32, to: &mut [f32; 6]) { *to = setting::turned(matrix, orientation); }
+extern "C" fn facet_device_turned(matrix: &Matrix, orientation: i32, to: &mut Out<[f32; 6]>) { to.write(setting::turned(matrix, orientation)); }
 
 #[repr(C)]
 pub struct Surface {

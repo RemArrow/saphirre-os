@@ -39,8 +39,10 @@ static bool tryLockFile(const QString &lockFileName)
         if (lockFile.open(QFile::WriteOnly | QFile::NewOnly)) {
             char buffer[11];
             Facet::facet_xwayland_lock_text(QCoreApplication::applicationPid(), buffer);
-            if (lockFile.write(buffer, sizeof(buffer)) != sizeof(buffer)) {
+            // The number is only in the file after the flush, and an empty lock file is one that nobody ever takes away.
+            if (lockFile.write(buffer, sizeof(buffer)) != sizeof(buffer) || !lockFile.flush()) {
                 qCWarning(KWIN_XWL) << "Failed to write pid to lock file:" << lockFile.errorString();
+                lockFile.close(); // which fails too, and remove() gives up if it is what closes the file
                 lockFile.remove();
                 return false;
             }

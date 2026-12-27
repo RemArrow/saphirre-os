@@ -119,7 +119,7 @@ bool SurfaceInterfacePrivate::moveChild(SubSurfaceInterface *subsurface, Surface
     below.removeOne(subsurface);
     above.removeOne(subsurface);
 
-    Facet::Place place;
+    Facet::Place place{};
     if (!Facet::facet_commit_place(below.constData(), below.size(), above.constData(), above.size(), anchor->subSurface(), anchor == q, inFront, place)) {
         return false; // The anchor belongs to other sub-surface tree.
     }

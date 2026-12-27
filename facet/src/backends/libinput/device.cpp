@@ -276,9 +276,17 @@ Device::Device(libinput_device *device, QObject *parent)
 
 Device::~Device()
 {
-    QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/kde/KWin/InputDevice/") + m_sysName);
+    withdraw();
     libinput_device_set_user_data(m_device, nullptr);
     libinput_device_unref(m_device);
+}
+
+void Device::withdraw()
+{
+    const QString path = QStringLiteral("/org/kde/KWin/InputDevice/") + m_sysName;
+    if (QDBusConnection::sessionBus().objectRegisteredAt(path) == this) {
+        QDBusConnection::sessionBus().unregisterObject(path);
+    }
 }
 
 Device *Device::get(libinput_device *native)

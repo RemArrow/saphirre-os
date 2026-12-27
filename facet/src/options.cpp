@@ -178,7 +178,8 @@ SETTING(KillPingTimeout, int, m_killPingTimeout, wish, killPingTimeoutChanged())
 SETTING(CompositingMode, int, m_compositingMode, wish, compositingModeChanged())
 SETTING(AllowTearing, bool, m_allowTearing, wish, allowTearingChanged())
 SETTING(InteractiveWindowMoveEnabled, bool, m_interactiveWindowMoveEnabled, wish, interactiveWindowMoveEnabledChanged())
-SETTING(PictureInPictureHomeCorner, Qt::Corner, m_pictureInPictureHomeCorner, wish, pictureInPictureHomeCornerChanged())
+// The file may have any number, but Rust only takes those there are.
+SETTING(PictureInPictureHomeCorner, Qt::Corner, m_pictureInPictureHomeCorner, uint(wish) <= Qt::BottomRightCorner ? wish : Qt::BottomRightCorner, pictureInPictureHomeCornerChanged())
 SETTING(PictureInPictureMargin, int, m_pictureInPictureMargin, wish, pictureInPictureMarginChanged())
 SETTING(OverlayVirtualKeyboardOnWindows, bool, m_overlayVirtualKeyboardOnWindows, wish, overlayVirtualKeyboardOnWindowsChanged())
 

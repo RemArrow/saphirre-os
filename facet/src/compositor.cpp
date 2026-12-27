@@ -794,7 +794,8 @@ void Compositor::composite(RenderLoop *renderLoop)
     }
 
     auto totalTimeQuery = std::make_unique<CpuRenderTimeQuery>();
-    auto frame = std::make_shared<OutputFrame>(renderLoop, std::chrono::nanoseconds(1'000'000'000'000 / output->refreshRate()));
+    // 60 Hz for a mode without a refresh rate, as for the commits
+    auto frame = std::make_shared<OutputFrame>(renderLoop, std::chrono::nanoseconds(1'000'000'000'000 / (output->refreshRate() ? output->refreshRate() : 60'000)));
 #if KWIN_BUILD_SCREENLOCKER
     if (const auto generation = ScreenLocker::Locker::self()->acquiring()) {
         frame->addFeedback(std::make_shared<LockFeedback>(generation, output), {});

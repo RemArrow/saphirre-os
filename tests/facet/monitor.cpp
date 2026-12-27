@@ -2,6 +2,11 @@
 // DrmOutput is cut out of both. The screens, their drivers and their profiles are made up. Both sides get the same
 // changes to the settings and the same pictures, and everything that DrmOutput does is written down in order, with all
 // numbers. See tests/facet/compare.sh.
+// Two things differ on purpose:
+// - A screen whose driver only offers wide colors as YCbCr can't show them, because the modeset only ever asks for the RGB
+//   one. The original offers them all the same. compare.sh corrects that in the original too.
+// - When a backlight says that it is at 0 although its lowest level is 1, that's dark. The original takes it for full
+//   brightness. And one with a single level says nothing about its brightness, where the original divides 0 by 0.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <expected>
@@ -120,15 +125,26 @@ struct Event
 };
 static const char *const names[]{"new settings", "test of a frame", "frame", "night light", "sensor for turning", "sensor for light", "backlight gone", "power state", "connector read again", "only a layer", "colours on the CRTC", "no colours on the CRTC"};
 
+// What a backlight says about itself
+struct Backlight
+{
+    bool m_internal;
+    uint32_t m_maxBrightness;
+    std::optional<uint32_t> m_observedBrightness;
+};
 namespace Before
 {
 #define ORIGINAL
 #include "monitor-world.h"
 #undef ORIGINAL
+struct ExternalBrightnessDeviceV1 : Backlight { std::optional<double> observedBrightness() const; };
+#include "monitor-backlight-old.inc"
 }
 namespace After
 {
 #include "monitor-world.h"
+struct ExternalBrightnessDeviceV1 : Backlight { std::optional<double> observedBrightness() const; };
+#include "monitor-backlight-new.inc"
 }
 
 static double fraction() { return dice() / double(dice.max()); }
@@ -195,6 +211,26 @@ static void show(const std::vector<Entry> &there, const std::vector<Entry> &here
     }
 }
 
+static void compareBacklights(int rounds)
+{
+    const auto check = [](const char *what, bool right) {
+        if (!right) {
+            ++differences;
+            printf("wrong: %s\n", what);
+        }
+    };
+    for (int i = 0; i < rounds; ++i) {
+        const bool internal = roll(2);
+        const uint32_t max = 1 + internal + roll(roll(2) ? 100 : 100000);
+        const Backlight now{internal, max, roll(5) ? std::optional<uint32_t>(internal + roll(max + 5)) : std::nullopt};
+        check("a backlight", Before::ExternalBrightnessDeviceV1(now).observedBrightness() == After::ExternalBrightnessDeviceV1(now).observedBrightness());
+    }
+    const auto dark = [](const auto &light) { return light.observedBrightness() == 0.0; };
+    check("only the original takes darkness for light", !dark(Before::ExternalBrightnessDeviceV1({true, 96000, 0})) && dark(After::ExternalBrightnessDeviceV1({true, 96000, 0})));
+    const auto number = [](const auto &light) { return !std::isnan(light.observedBrightness().value_or(0)); };
+    check("only the original divides by zero", !number(Before::ExternalBrightnessDeviceV1({true, 1, 1})) && number(After::ExternalBrightnessDeviceV1({true, 1, 1})) && number(After::ExternalBrightnessDeviceV1({false, 0, 0})));
+}
+
 int main(int argc, char **argv)
 {
     const int rounds = argc > 1 ? atoi(argv[1]) : 100000;
@@ -243,6 +279,7 @@ int main(int argc, char **argv)
             show(there, here);
         }
     }
+    compareBacklights(rounds);
     for (int i = 0; i < 12; ++i) {
         printf("%-24s %7ld times\n", names[i], happened[i]);
     }

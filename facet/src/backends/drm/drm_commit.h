@@ -85,6 +85,10 @@ public:
     std::expected<void, OutputError> commitModeset();
 
     void pageFlipped(std::chrono::nanoseconds timestamp) override;
+    /**
+     * To be called in the main thread if the driver refused this commit for real
+     */
+    void failed();
 
     bool areBuffersReadable() const;
     void setDeadline(std::chrono::steady_clock::time_point deadline);
@@ -120,7 +124,7 @@ private:
     std::unordered_map<uint32_t /* object */, std::unordered_map<uint32_t /* property */, uint64_t /* value */>> m_properties;
     bool m_modeset = false;
     std::optional<uint32_t> m_crtc;
-    PresentationMode m_mode = PresentationMode::VSync;
+    std::optional<PresentationMode> m_mode; // commits for only the cursor have none
 };
 
 class DrmLegacyCommit : public DrmCommit

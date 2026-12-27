@@ -201,6 +201,10 @@ class KWIN_EXPORT Device : public InputDevice
 public:
     explicit Device(libinput_device *device, QObject *parent = nullptr);
     ~Device() override;
+    /**
+     * Takes the device off D-Bus, if it is there, so that one with the same name can take its place
+     */
+    void withdraw();
 
     bool isKeyboard() const override
     {
@@ -876,7 +880,7 @@ private:
     }
 
     libinput_device *m_device;
-    Facet::DeviceKinds m_kinds;
+    Facet::DeviceKinds m_kinds{};
     Facet::DeviceSetup m_setup{};
     QString m_name;
     QString m_sysName;

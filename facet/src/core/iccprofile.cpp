@@ -142,7 +142,7 @@ static std::optional<ColorPipeline> parseBToATag(cmsHPROFILE profile, cmsTagSign
     // this multiplier converts from our [0, 1] encoding to the ICC one
     ret.addMultiplier(65536.0 / (2 * 65535.0));
     auto data = readTagRaw(profile, tag);
-    Facet::ProfileTable table;
+    Facet::ProfileTable table{};
     if (!Facet::facet_profile_table(data.data(), data.size(), table)) {
         qCWarning(KWIN_CORE) << "ICC profile tag is too small or of an unknown type" << data.size() << QByteArrayView(data).first(std::min<size_t>(data.size(), 4));
         return std::nullopt;
@@ -396,7 +396,7 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
     // newer LCMS
     const cmsTagSignature mhc2Signature = stringToSignature("MHC2");
     const auto mhc2 = cmsIsTag(handle, mhc2Signature) ? readTagRaw(handle, mhc2Signature) : std::vector<uint8_t>();
-    if (Facet::ProfileCalibration calibration; Facet::facet_profile_calibration(mhc2.data(), mhc2.size(), calibration)) {
+    if (Facet::ProfileCalibration calibration{}; Facet::facet_profile_calibration(mhc2.data(), mhc2.size(), calibration)) {
         if (calibration.brightest != 0) {
             maxCLL = calibration.brightest;
         }

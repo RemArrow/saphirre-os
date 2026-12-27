@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{slice, slice_mut};
+use crate::{Out, slice, slice_mut};
 use facet_cast::area::{self, Best, Screen};
 use facet_cast::frame::{self, Mark};
 use facet_cast::stream::{Buffer, Choice, Need};
@@ -77,9 +77,9 @@ extern "C" fn facet_cast_agree(stream: &mut Stream, choice: &Choice) { stream.ag
 /// # Safety
 /// The modifiers must be there.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_cast_receive(stream: &mut Stream, modifiers: Modifiers, attempted: &mut Try) -> bool {
+unsafe extern "C" fn facet_cast_receive(stream: &mut Stream, modifiers: Modifiers, attempted: &mut Out<Try>) -> bool {
     let is_time = stream.receive(unsafe { modifiers.list() });
-    *attempted = attempt(stream, stream.received());
+    attempted.write(attempt(stream, stream.received()));
     is_time
 }
 
@@ -88,9 +88,9 @@ extern "C" fn facet_cast_tried(stream: &mut Stream, buffer: Option<&Buffer>) { s
 
 /// Returns how many offers there are.
 #[unsafe(no_mangle)]
-extern "C" fn facet_cast_offers(stream: &Stream, sure: bool, follows: bool, offers: &mut [Offer; 3]) -> usize {
+extern "C" fn facet_cast_offers(stream: &Stream, sure: bool, follows: bool, offers: &mut [Out<Offer>; 3]) -> usize {
     let all = stream.offers(sure, follows).map(|o| Offer { format: o.format, other: o.other, usual: o.usual, min: o.min, max: o.max, modifiers: o.modifiers.into(), sure: o.sure });
-    offers.iter_mut().zip(all).map(|(place, offer)| *place = offer).count()
+    offers.iter_mut().zip(all).map(|(place, offer)| place.write(offer)).count()
 }
 
 #[unsafe(no_mangle)]

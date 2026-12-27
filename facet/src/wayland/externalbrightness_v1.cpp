@@ -71,7 +71,10 @@ std::optional<double> ExternalBrightnessDeviceV1::observedBrightness() const
     std::optional<double> fractional = std::nullopt;
     if (m_observedBrightness.has_value()) {
         const uint32_t minBrightness = m_internal ? 1 : 0; // some laptop screens turn off at brightness 0
-        fractional = std::clamp((*m_observedBrightness - minBrightness) / static_cast<double>(m_maxBrightness - minBrightness), 0.0, 1.0);
+        // a display with only one level, or one that says something below the lowest, must not look like full brightness
+        if (m_maxBrightness > minBrightness) {
+            fractional = std::min((std::max(*m_observedBrightness, minBrightness) - minBrightness) / static_cast<double>(m_maxBrightness - minBrightness), 1.0);
+        }
     }
     return fractional;
 }

@@ -234,7 +234,10 @@ std::optional<OutputConfiguration> readOutputConfig(const QList<BackendOutput *>
                 props->overscan = globalInfo["overscan"].toInt();
             }
             if (const QJsonValue vrrpolicy = globalInfo["vrrpolicy"]; !vrrpolicy.isUndefined()) {
-                props->vrrPolicy = static_cast<VrrPolicy>(vrrpolicy.toInt());
+                // The file may have any number, but Rust only takes those there are.
+                if (const int policy = vrrpolicy.toInt(); policy >= 0 && policy <= int(VrrPolicy::Automatic)) {
+                    props->vrrPolicy = static_cast<VrrPolicy>(policy);
+                }
             }
             if (const QJsonValue rgbrange = globalInfo["rgbrange"]; !rgbrange.isUndefined()) {
                 props->rgbRange = static_cast<BackendOutput::RgbRange>(rgbrange.toInt());

@@ -499,6 +499,11 @@ int drmModeRmFB(int fd, uint32_t bufferId)
     }
 }
 
+int drmModeCloseFB(int fd, uint32_t bufferId)
+{
+    return drmModeRmFB(fd, bufferId);
+}
+
 drmModeCrtcPtr drmModeGetCrtc(int fd, uint32_t crtcId)
 {
     GPU(fd, nullptr);
@@ -627,6 +632,21 @@ drmModeEncoderPtr drmModeGetEncoder(int fd, uint32_t encoder_id)
         gpu->drmEncoders << enc;
         return enc;
     }
+}
+
+// The one of the library would ask the real graphics card for the encoders
+uint32_t drmModeConnectorGetPossibleCrtcs(int fd, const drmModeConnector *connector)
+{
+    uint32_t possible = 0;
+    for (int i = 0; i < connector->count_encoders; ++i) {
+        const auto encoder = drmModeGetEncoder(fd, connector->encoders[i]);
+        if (!encoder) {
+            return 0;
+        }
+        possible |= encoder->possible_crtcs;
+        drmModeFreeEncoder(encoder);
+    }
+    return possible;
 }
 
 // Instance ID of (some) specific connector type, incremented
@@ -994,6 +1014,9 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
         qWarning() << "PAGE_FLIP_ASYNC is currently not supported with AMS";
         return -(errno = EINVAL);
     }
+    if (gpu->refuses && gpu->refuses(flags)) {
+        return -(errno = EINVAL);
+    }
 
     QList<MockConnector> connCopies;
     for (const auto &conn : std::as_const(gpu->connectors)) {
@@ -1227,6 +1250,10 @@ int drmModeCreateLease(int fd, const uint32_t *objects, int num_objects, int fla
     GPU(fd, -EINVAL);
     if (!objects || num_objects <= 0 || !lessee_id || flags != 0) {
         return -(errno = EINVAL);
+    }
+    if (gpu->refusesLeases) {
+        errno = ENOSPC;
+        return -1;
     }
 
     MockLease lease;

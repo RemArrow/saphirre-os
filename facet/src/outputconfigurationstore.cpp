@@ -274,7 +274,7 @@ std::optional<std::pair<OutputConfiguration, OutputConfigurationStore::ConfigTyp
         Facet::facet_displays_invent(m_store.get(), displays.data(), displays.size(), kscreenHints(outputs, isLidClosed).data(), isLidClosed, hasLaptopLid);
     }
     OutputConfiguration config;
-    Facet::WantedDisplay wanted;
+    Facet::WantedDisplay wanted{};
     for (size_t i = 0; Facet::facet_displays_wanted(m_store.get(), i, wanted); ++i) {
         *config.changeSet(outputs[wanted.display]) = toChangeSet(wanted);
     }

@@ -14,6 +14,7 @@
 #include <QList>
 #include <QMap>
 #include <QRect>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -206,5 +207,8 @@ public:
     QList<drmModeObjectPropertiesPtr> drmObjectProperties;
     QList<drmModePlaneResPtr> drmPlaneRes;
     QList<MockLease> leases;
+    // for drivers with moods: says no to an atomic commit with these flags, and to every lease
+    std::function<bool(uint32_t flags)> refuses;
+    bool refusesLeases = false;
     std::mutex m_mutex;
 };

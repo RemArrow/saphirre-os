@@ -8,6 +8,11 @@
 // - two layers at the same height. The original keeps layers sorted by their address in memory, so which one counts as the
 //   lower one changes from start to start. Ours keeps the order of the windows. Those frames are only counted.
 // - a display that can be made less bright than normal at most. std::clamp stops the program then.
+//
+// compare.sh corrects two things in the original:
+// - it asks whether the display gets darker step by step with what the display already knows from this frame, so that the
+//   steps end after the first one. Ours asks whether it is as dark as it should be.
+// - it stops up to 0.001 away from the wanted light, which is a lot in the dark. In ours, the last step goes all the way.
 #include "planes-world.h"
 
 #include "facet/choice.h"
@@ -17,6 +22,7 @@
 #undef QByteArrayLiteral
 using namespace KWin;
 
+static double settled(double value, double wish) { return std::abs(value - wish) <= 0.001 ? wish : value; }
 static int ties = 0;
 static bool tied = false;
 static void noteTies(const QList<OutputLayer *> &sorted)

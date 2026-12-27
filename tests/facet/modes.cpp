@@ -3,6 +3,9 @@
 //
 // Ours does this on purpose:
 // - The time between two pictures is 0 for a mode without a clock. The original divides by it and crashes.
+// - Modes without a size or a rate, or that show more than they have, are left out. compare.sh does that in the original too.
+// - When a screen goes away, its modes go too. In the original, the next one there has them until the kernel knows its own.
+//   compare.sh corrects that.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <drm_mode.h>
@@ -50,6 +53,12 @@ struct Card
     QSize size;
     QByteArray edid, path;
 };
+
+static bool isReal(const drmModeModeInfo &mode)
+{
+    const double pixels = double(mode.htotal) * mode.vtotal * std::max<int>(mode.vscan, 1);
+    return mode.hdisplay && mode.vdisplay && mode.hdisplay <= mode.htotal && mode.vdisplay <= mode.vtotal && mode.clock * 1e6 >= 2 * pixels;
+}
 
 namespace Before
 {
@@ -192,6 +201,36 @@ static void checkOurs()
         ++differences;
         printf("wrong: a mode without a clock\n");
     }
+    Card card;
+    card.type = DRM_MODE_CONNECTOR_DisplayPort;
+    offer(card, "CRTC_ID", DRM_MODE_PROP_RANGE, 0);
+    const auto screen = [&](uint16_t width) { card.modes = {{.clock = 148500, .hdisplay = width, .htotal = 2200, .vdisplay = 1080, .vtotal = 1125}}; };
+    screen(1920);
+    After::Life life(card);
+    const auto width = [&](const char *when, int wanted) {
+        const auto modes = life.connector.modes();
+        if (life.connector.isConnected() != (wanted != 0) || modes.size() != (wanted != 0) || (wanted && modes[0]->size().width() != wanted)) {
+            ++differences;
+            printf("wrong: the modes %s\n", when);
+        }
+    };
+    life.look(card, true);
+    width("of a screen", 1920);
+    card.modes.clear();
+    life.look(card, false);
+    width("of one that is still there, but doesn't say so", 1920);
+    card.connection = DRM_MODE_DISCONNECTED;
+    life.look(card, false);
+    width("after it has gone", 0);
+    card.connection = DRM_MODE_CONNECTED;
+    life.look(card, false);
+    width("of another one that has none yet", 0);
+    screen(1280);
+    life.look(card, false);
+    width("of the other one", 1280);
+    card.modes[0].clock = 0;
+    life.look(card, false);
+    width("without a clock", 0);
 }
 
 int main(int argc, char **argv)

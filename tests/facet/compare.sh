@@ -49,10 +49,22 @@ case $name in
     git -C "$ROOT" show "$original:facet/src/backends/drm/drm_gpu.cpp" > "$out/original/drm_gpu.cpp"
     # What is wrong with it is at the top of crtcs.cpp.
     sed -i 's/^    std::expected<void, OutputError> ret;$/    std::expected<void, OutputError> ret = std::unexpected(OutputError{.code = OutputErrorCode::NotEnoughCrtcs, .message = QStringLiteral("More outputs are enabled than there are CRTCs")});/
-      s/std::sort(connectors/std::stable_sort(connectors/; /^void DrmGpu::assignOutputLayers/,/^}/s/if (!pipeline->enabled())/if (!pipeline->enabled() || !pipeline->crtc())/' "$out/original/drm_gpu.cpp"
+      s/std::sort(connectors/std::stable_sort(connectors/; /^void DrmGpu::assignOutputLayers/,/^}/s/if (!pipeline->enabled())/if (!pipeline->enabled() || !pipeline->crtc())/
+      /^std::expected<void, OutputError> DrmGpu::testPendingConfiguration/,/^}/s/^{$/{\n    m_lastLowBandwidthMode = m_forceLowBandwidthMode;/
+      /^std::unique_ptr<DrmLease> DrmGpu::leaseOutputs/,/^}/{
+        s/^\(.*= testPendingConfiguration();\)$/    auto revert = qScopeGuard([this] { revertPendingConfiguration(); });\n\1/
+        s/^\( *return std::make_unique<DrmLease>\)/        revert.dismiss();\n\1/
+      }
+      /^void DrmGpu::removeOutput(/,/^}/{
+        s/^\( *m_pipelineMap.erase(.*\)$/    m_pendingModesetFrames.erase(output->pipeline());\n\1/
+        s/if (m_pipelines.isEmpty())/if (m_pipelines.isEmpty() || !m_pendingModesetFrames.empty())/
+      }
+      /^std::expected<void, OutputError> DrmGpu::testPipelines/,/^}/s/layer->setEnabled(true);/layer->setEnabled(true); layer->plain = true;/' "$out/original/drm_gpu.cpp"
+    [[ $(grep -c 'revert.dismiss\|qScopeGuard(\[this\] {\|m_lastLow\|Frames.erase(output\|Empty() || !m_p\|plain = true' "$out/original/drm_gpu.cpp") == 6 ]] || die "the original is not what it was"
+    sed -n '/^void DrmGpu::revertPendingConfiguration(/,/^}/p' "$ours/backends/drm/drm_gpu.cpp" >> "$out/original/drm_gpu.cpp"
     sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/crtcs-types.inc"
     functions='/^static std::vector<Facet::Plane> describePlanes(/,/^}/p; /^DrmLease::/,/^}/p; /^[^ ]* DrmLease::/,/^}/p; /^FileDescriptor &DrmLease::/,/^}/p
-      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
+      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|revertPendingConfiguration\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
     clock='s/std::chrono::steady_clock::now()/theClock.now()/'
     sed -n "$functions" "$out/original/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-old.inc"
     sed -n "$functions" "$ours/backends/drm/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-new.inc" ;;
@@ -64,6 +76,10 @@ case $name in
       from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
       { sed -n '/^class DrmProperty$/,$p' "$from/drm_property.h" | sed '$d'
         sed -n '/^DrmProperty::DrmProperty(/,$p' "$from/drm_property.cpp" | sed '$d'; } > "$out/modeset-property-$side.inc"
+      [[ $side == new ]] || sed -i '/^std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(/,/^}/{
+        s/^            pipeline->revertPendingChanges();$/            const State wanted = pipeline->m_pending;\n&/
+        s/^            (void)pipeline->applyPendingChangesLegacy();$/&\n            if (mode != CommitMode::CommitModeset) pipeline->m_pending = wanted;/
+      }' "$from/drm_pipeline_legacy.cpp"
       sed -n '/^    enum class UnderscanOptions/,/^private:/p' "$from/drm_connector.h" | sed '$d' > "$out/modeset-connector-$side.inc"
       sed -n '/^    enum class TypeIndex/,/^private:/p' "$from/drm_plane.h" | sed '$d' > "$out/modeset-plane-$side.inc"
       sed -n '/^    DrmProperty modeId;/,/^private:/p' "$from/drm_crtc.h" | sed '$d' > "$out/modeset-crtc-$side.inc"
@@ -87,11 +103,15 @@ case $name in
       from="$ours/backends/drm/drm_commit_thread"; [[ $side == new ]] || from="$out/original/drm/drm_commit_thread"
       { sed -n '/^class DrmCommitThread : /,/^};/p' "$from.h" | sed 's/^private:/public:/; /Q_OBJECT/d'
         sed '1,/^{$/d' "$from.cpp" | tac | sed '0,/^}$/{//d}' | tac; } |
-        sed "$clock; s/std::condition_variable/Condition/; s/std::this_thread::sleep_until/sleepUntil/; s/QThread/Thread/g; s/QMetaObject::invokeMethod/later/" > "$out/commits-$side.inc"
+        sed "$clock; s/std::condition_variable/Condition/; s/std::mutex/Mutex/; s/std::this_thread::sleep_until/sleepUntil/; s/QThread/Thread/g; s/QMetaObject::invokeMethod/later/" > "$out/commits-$side.inc"
     done ;;
   modes)
     new=core/rect.cpp
     git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
+    # What is wrong with it is at the top of modes.cpp.
+    sed -i 's/^\( *\)const auto modes = std::span(m_conn->modes, m_conn->count_modes);$/\1auto modes = std::span(m_conn->modes, m_conn->count_modes) | std::views::filter(isReal);/
+      s/^    \/\/ update modes$/    if (m_conn->connection != DRM_MODE_CONNECTED) {\n        m_driverModes.clear();\n        m_modes.clear();\n    }/' "$out/original/drm/drm_connector.cpp"
+    [[ $(grep -c 'filter(isReal)\|^        m_driverModes.clear();' "$out/original/drm/drm_connector.cpp") == 3 ]] || die "the original is not what it was"
     sed '1,/^{$/d; /^LogicalOutput::LogicalOutput(/,$d; /^QDebug operator/,/^}$/d' "$ours/core/output.cpp" > "$out/modes-output.inc"
     for side in old new; do
       from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
@@ -106,6 +126,12 @@ case $name in
     sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/monitor-layers.inc"
     sed -n '/^    enum class DpmsMode {/,/^    explicit BackendOutput(/p; /^    struct \(BpcRange\|Information\|State\)$/,/^    };/p' "$ours/core/backendoutput.h" | sed '/^    explicit /d' > "$out/monitor-types.inc"
     sed -n '/^class KWIN_EXPORT OutputChangeSet$/,/^};/p' "$ours/core/outputconfiguration.h" | sed 's/KWIN_EXPORT //' > "$out/monitor-changes.inc"
+    git -C "$ROOT" show "$original:facet/src/wayland/externalbrightness_v1.cpp" > "$out/original/backlight.cpp"
+    backlight='/^std::optional<double> ExternalBrightnessDeviceV1::observedBrightness(/,/^}/p'
+    sed -n "$backlight" "$out/original/backlight.cpp" > "$out/monitor-backlight-old.inc"
+    sed -n "$backlight" "$ours/wayland/externalbrightness_v1.cpp" > "$out/monitor-backlight-new.inc"
+    # See the top of monitor.cpp.
+    sed -i 's/ || \(m_connector->\)\?colorspace\.hasEnum(DrmConnector::Colorspace::BT2020_YCC)//' "$out/original/drm/drm_output.cpp"
     for side in old new; do
       from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
       # Without a function that nobody calls, and with switches from the environment that can change
@@ -829,7 +855,11 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     done
     # See planes.cpp for what is wrong with these.
     sed -i '/^        if (!fallback1) {/,/^        }/s/assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);/assignLayers(primaryView, scenePlusCursor, allowedOutputLayers); if (!idealLayerAssignments) idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);/
-      s/^    .. every item below the scene needs to be treated as an underlay/    noteTies(sortedLayers);/' "$out/planes-old.inc" ;;
+      s/^    .. every item below the scene needs to be treated as an underlay/    noteTies(sortedLayers);/
+      s/frame->setBrightness(\(std::pow(std::clamp(.*, 2\.2)\));/frame->setBrightness(settled(\1, output->brightnessSetting()));/
+      s/frame->setDimmingFactor(\(std::clamp(.*)\));/frame->setDimmingFactor(settled(\1, output->dimming()));/
+      /forceRepaintForDimming = /s/currentDimming()/dimming()/' "$out/planes-old.inc"
+    [[ $(grep -c '(settled(\|- output->dimming())' "$out/planes-old.inc") == 3 ]] || die "the original is not what it was" ;;
   gpu)
     old="opengl/glplatform.cpp utils/version.cpp" new="opengl/glplatform.cpp utils/version.cpp"
     git -C "$ROOT" archive "$original:facet/src" opengl/glplatform.cpp opengl/glplatform.h utils/version.cpp utils/version.h effect/globals.h | tar -x -C "$out/original"

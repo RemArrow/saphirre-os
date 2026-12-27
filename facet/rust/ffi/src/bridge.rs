@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{slice, slice_mut};
+use crate::{Out, room, slice};
 use facet_bridge::files::{self, Directory};
 use facet_bridge::incoming::{Incoming, Next};
 use facet_bridge::outgoing::{self, Outgoing};
@@ -105,7 +105,7 @@ extern "C" fn facet_xwayland_may_hear(mode: u32, key: u32, modifiers: u32) -> bo
 extern "C" fn facet_xwayland_starts_again(restart: bool, crashes: &mut i32, most: i32) -> bool { files::starts_again(restart, crashes, most) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_xwayland_lock_text(process: i64, to: &mut [u8; 11]) { *to = files::lock_text(process); }
+extern "C" fn facet_xwayland_lock_text(process: i64, to: &mut Out<[u8; 11]>) { to.write(files::lock_text(process)); }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_xwayland_directory(mode: u32, owner: u32, us: u32) -> Directory { files::directory(mode, owner, us) }
@@ -118,7 +118,7 @@ extern "C" fn facet_xwayland_directory(mode: u32, owner: u32, us: u32) -> Direct
 unsafe extern "C" fn facet_xwayland_authority(displays: *const i32, count: usize, host: *const u8, length: usize, secret: &[u8; 16], to: *mut u8, space: usize) -> usize {
     let bytes = unsafe { files::authority(slice(displays, count), slice(host, length), secret) };
     if bytes.len() <= space {
-        unsafe { slice_mut(to, bytes.len()) }.copy_from_slice(&bytes);
+        unsafe { room(to, bytes.len()) }.write_copy_of_slice(&bytes);
     }
     bytes.len()
 }

@@ -123,6 +123,9 @@ struct DrmBlob
         // The last two bytes are only there because of the alignment.
         const auto bytes = static_cast<const uint8_t *>(data);
         note("blob", std::vector<uint64_t>(bytes, bytes + size - 2));
+        if (driver.noBlobs) {
+            return answer(ENOMEM), nullptr;
+        }
         return std::make_shared<DrmBlob>(uint32_t(9000 + ++driver.blobs));
     }
 };
@@ -366,7 +369,8 @@ public:
     Rect targetRect() const { return target; }
     const ColorPipeline &colorPipeline() const { return pipeline; }
     const std::shared_ptr<ColorDescription> &colorDescription() const { return color; }
-    void setOutput(DrmOutput *) { }
+    int claimed = 0;
+    void setOutput(DrmOutput *) { ++claimed; }
 };
 class DrmPipelineLayer : public OutputLayer
 {

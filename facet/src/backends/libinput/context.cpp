@@ -201,8 +201,11 @@ void Context::resume()
     if (!m_suspended) {
         return;
     }
-    libinput_resume(m_libinput);
-    m_suspended = false;
+    // it can fail and has closed everything again then, so that somebody can try again
+    m_suspended = libinput_resume(m_libinput) != 0;
+    if (m_suspended) {
+        qCWarning(KWIN_LIBINPUT) << "Failed to open the input devices again";
+    }
 }
 
 }

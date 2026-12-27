@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::slice;
+use crate::{Out, slice};
 use facet_geometry::Point;
 use facet_remote::barrier::{self, Barrier};
 use facet_remote::device::{self, KINDS, Kind};
@@ -27,13 +27,13 @@ extern "C" fn facet_remote_press_key(held: &mut Held, code: u32, down: bool) -> 
 #[unsafe(no_mangle)]
 extern "C" fn facet_remote_press_button(held: &mut Held, code: u32, down: bool) -> bool { held.buttons.change(code, down) }
 
-fn next(code: &mut u32, from: Option<u32>) -> bool { from.map(|next| *code = next).is_some() }
+fn next(code: &mut Out<u32>, from: Option<u32>) -> bool { from.map(|next| code.write(next)).is_some() }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_remote_let_go_key(held: &mut Held, code: &mut u32) -> bool { next(code, held.keys.let_go()) }
+extern "C" fn facet_remote_let_go_key(held: &mut Held, code: &mut Out<u32>) -> bool { next(code, held.keys.let_go()) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_remote_let_go_button(held: &mut Held, code: &mut u32) -> bool { next(code, held.buttons.let_go()) }
+extern "C" fn facet_remote_let_go_button(held: &mut Held, code: &mut Out<u32>) -> bool { next(code, held.buttons.let_go()) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_remote_touch(held: &mut Held, id: i32) { held.touch(id) }
@@ -63,7 +63,7 @@ extern "C" fn facet_remote_scroll(distance: f64, clicks: i32) -> Scroll {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_remote_barrier(id: u32, from: &[i32; 2], to: &[i32; 2], barrier: &mut Barrier) -> bool { Barrier::new(id, *from, *to).map(|new| *barrier = new).is_some() }
+extern "C" fn facet_remote_barrier(id: u32, from: &[i32; 2], to: &[i32; 2], barrier: &mut Out<Barrier>) -> bool { Barrier::new(id, *from, *to).map(|new| barrier.write(new)).is_some() }
 
 /// # Safety
 /// `all` must point to `len` lines.

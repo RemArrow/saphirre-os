@@ -288,6 +288,12 @@ bool DrmConnector::updateProperties()
         m_physicalSize = m_edid.physicalSize();
     }
 
+    // The next display may be another one, and can be there before its modes are
+    if (m_conn->connection != DRM_MODE_CONNECTED) {
+        m_driverModes.clear();
+        m_modes.clear();
+    }
+
     // update modes
     const std::span modes(m_conn->modes, m_conn->count_modes);
     const bool equal = std::ranges::equal(std::as_const(m_driverModes), modes, [](const auto &mode, const drmModeModeInfo &info) {

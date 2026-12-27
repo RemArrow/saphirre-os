@@ -392,6 +392,12 @@ std::expected<void, OutputError> DrmBackend::applyOutputChanges(const OutputConf
             for (DrmOutput *output : std::as_const(toBeDisabled)) {
                 output->revertQueuedChanges();
             }
+            for (const auto &tested : m_gpus) {
+                tested->revertPendingConfiguration();
+                if (tested == gpu) {
+                    break;
+                }
+            }
             return ret;
         }
     }

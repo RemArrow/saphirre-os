@@ -124,7 +124,7 @@ void EisInputCapture::enable(const QList<std::tuple<uint, QPoint, QPoint>> &barr
     m_barriers.clear();
     m_barriers.reserve(barriers.size());
     for (const auto &[id, p1, p2] : barriers) {
-        Facet::RemoteBarrier barrier;
+        Facet::RemoteBarrier barrier{};
         if (Facet::facet_remote_barrier(id, p1, p2, barrier)) {
             m_barriers.push_back(barrier);
         }

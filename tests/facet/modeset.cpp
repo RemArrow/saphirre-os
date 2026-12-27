@@ -7,6 +7,11 @@
 // - A level above 4 for saving power with the backlight isn't told to the driver. The original looks it up in a table
 //   that has none, and reads whatever is there. The settings can't have one, but a broken file with them could.
 // - The flags of a property that the driver doesn't have are 0, instead of whatever was in memory.
+// - When there is no memory for what an HDR display has to know, nothing is told. The original switches HDR off for the
+//   display and sends HDR pictures all the same. The driver here only does that where ours is checked.
+// - When a card without atomic modesetting refuses a test, the screen gets its last settings again, but the next test is
+//   still about the wanted ones. The original goes on with the last ones, and ends with a screen that has a CRTC and no
+//   layers. compare.sh corrects that in the original too.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <drm_mode.h>
@@ -64,6 +69,7 @@ struct Driver
 {
     uint32_t seed = 0, moody = 0; // how many of 100 questions it refuses
     int asked = 0, blobs = 0;
+    bool noBlobs = false;
     int refuses()
     {
         uint64_t x = (uint64_t(++asked) + 77) * 0x9e3779b97f4a7c15 ^ seed * 0xbf58476d1ce4e5b9;
@@ -374,6 +380,46 @@ static void checkOurs()
     };
     check("level 4 is told", told(4) > 0);
     check("there is no level 5", told(5) == 0);
+
+    wish.hdr = true;
+    {
+        Card bright = card;
+        bright.supportsPQ = true;
+        After::Life life(bright);
+        life.want(wish);
+        check("HDR works", life.happen({0, false, 0}));
+        After::driver.noBlobs = true;
+        check("but not without telling the display", !life.happen({0, false, 0}));
+        wish.hdr = false;
+        life.want(wish);
+        check("and it works without HDR", life.happen({0, false, 0}));
+
+        auto &layer = *life.layers[0];
+        for (const int more : {1, 1, 1, 0, 0}) {
+            const int before = layer.claimed;
+            life.pipeline->m_pending.needsModesetProperties = false;
+            life.pipeline->commitFailed();
+            check("everything goes out again after a refused commit, three times", layer.claimed == before + more && life.pipeline->m_pending.needsModesetProperties == (more != 0));
+        }
+        life.pipeline->pageFlipped(1ns);
+        life.pipeline->commitFailed();
+        check("and again after one that worked", life.pipeline->m_pending.needsModesetProperties);
+    }
+    {
+        Card old = card;
+        old.atomic = false, old.moody = 100, old.planes = 2;
+        wish.layers.resize(2);
+        After::Life life(old);
+        life.want(wish);
+        life.pipeline->setEnable(true);
+        check("an old card refuses", !life.happen({0, false, 0}));
+        check("the next test is about the same", life.pipeline->crtc() == life.crtc.get() && life.pipeline->layers().size() == 2);
+        After::driver.moody = 0;
+        life.pipeline->setLayers({});
+        check("a screen without layers is refused", !life.happen({0, false, 0}));
+        life.pipeline->applyPendingChanges();
+        check("also when it has a CRTC already", !life.happen({4, true, 3}));
+    }
 }
 
 int main(int argc, char **argv)

@@ -29,6 +29,7 @@ private Q_SLOTS:
     void initTestCase();
     void testDeviceType_data();
     void testDeviceType();
+    void testSameName();
     void testGestureSupport_data();
     void testGestureSupport();
     void testNames_data();
@@ -245,6 +246,29 @@ void TestLibinputDevice::testDeviceType()
     QCOMPARE(dbusProperty<bool>(d.sysName(), "switchDevice"), switchDevice);
 
     QCOMPARE(d.device(), &device);
+}
+
+void TestLibinputDevice::testSameName()
+{
+    // a device that comes back before the old object is deleted is on D-Bus, and stays there
+    const auto registered = []() {
+        return QDBusConnection::sessionBus().objectRegisteredAt(QStringLiteral("/org/kde/KWin/InputDevice/event77"));
+    };
+    QVERIFY(QDBusConnection::sessionBus().isConnected());
+    libinput_device before;
+    before.sysName = QByteArrayLiteral("event77");
+    libinput_device after;
+    after.sysName = QByteArrayLiteral("event77");
+    auto old = std::make_unique<Device>(&before);
+    QCOMPARE(registered(), old.get());
+    old->withdraw();
+    QVERIFY(!registered());
+    auto device = std::make_unique<Device>(&after);
+    QCOMPARE(registered(), device.get());
+    old.reset();
+    QCOMPARE(registered(), device.get());
+    device.reset();
+    QVERIFY(!registered());
 }
 
 void TestLibinputDevice::testGestureSupport_data()

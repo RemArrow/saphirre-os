@@ -603,7 +603,7 @@ void ScreenCastStream::invalidateCursor()
 
 QList<const spa_pod *> ScreenCastStream::buildFormats(bool fixate, char buffer[2048])
 {
-    Facet::CastOffer offers[3];
+    Facet::CastOffer offers[3]{};
     const size_t count = Facet::facet_cast_offers(*m_cast, fixate, m_source->followsStreamSize(), offers);
     const spa_fraction maxFramerate = SPA_FRACTION(m_source->refreshRate(), 1000);
 
