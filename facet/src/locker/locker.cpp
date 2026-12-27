@@ -179,6 +179,10 @@ void Locker::dispatch(Event event)
     if (plan.emergency) {
         m_emergency = std::make_unique<EmergencyWindow>();
     }
+    if (plan.launch) {
+        // One more try after the text: a program that comes up must not stand behind it.
+        m_emergency.reset();
+    }
     if (plan.unlock) {
         m_emergency.reset();
         KNotification::event(QStringLiteral("unlocked"), i18n("Screen unlocked"), QPixmap(), KNotification::CloseOnTimeout, QStringLiteral("ksmserver"));

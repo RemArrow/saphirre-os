@@ -550,6 +550,16 @@ fn own_ways_in() -> Result<()> {
         ensure!(screen.is_running() && screen.said("main failed").len() == 1, "{}", screen.log());
     }
     {
+        // A yes, and before the program is gone the lid closes. What was locked after the yes stays locked.
+        let _turn = rules(QUICK, ABSENT)?;
+        let stays = format!("if (name === 'visible') {{ on = true; authenticator.startAuthenticating() }}\nif (name === 'secret' && value) authenticator.respond({})", serde_json::to_string(PASSWORD)?);
+        let mut screen = Screen::new(OURS, Scene { script: &stays, ..SCENE })?;
+        screen.wait_for("main succeeded")?;
+        screen.signal("USR1")?;
+        let code = screen.end()?;
+        ensure!(code == 1, "{code}: {}", screen.log());
+    }
+    {
         // PAM says no without a question, and then it's fine again. KDE's gives up after a few times.
         let _turn = rules("auth required questions.so error\n", ABSENT)?;
         let mut screen = Screen::new(OURS, Scene { script: &right, ..SCENE })?;

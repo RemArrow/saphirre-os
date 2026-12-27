@@ -153,15 +153,35 @@ pub async fn claim(bus: &Connection, command: &[String], words: &Words, asks: Se
     if bus.request_name_with_flags(NAME, flags).await? == RequestNameReply::PrimaryOwner {
         return Ok(None);
     }
+    // Whoever has the name now gets the message, by their own address. The name could be ours a moment later,
+    // and then we would ask ourselves and wait for our own window.
+    let names = zbus::fdo::DBusProxy::new(bus).await?;
+    let owner = names.get_name_owner(NAME.try_into()?).await.ok().map(|o| o.to_string());
+    if owner.is_some() && owner.as_deref() == bus.unique_name().map(|o| o.as_str()) {
+        return Ok(None);
+    }
+    let Some(owner) = owner else {
+        // Gone in this moment: the name is on its way to us.
+        return if wait(bus, &mut owners).await { Ok(None) } else { bail!("another krunner is running and doesn't answer") };
+    };
+    let (service, program): (Place, Place) = ([&owner, SERVICE[1], SERVICE[2]], [&owner, PROGRAM[1], PROGRAM[2]]);
     if words.replaces {
-        service::tell(bus, PROGRAM, "quit", &()).await?;
+        service::tell(bus, program, "quit", &()).await?;
     } else {
         let folder = env::current_dir().unwrap_or_default().to_string_lossy().into_owned();
         let options: HashMap<_, _> = env::var("XDG_ACTIVATION_TOKEN").ok().map(|t| ("activation-token", Value::from(t))).into_iter().collect();
-        if let Ok(reply) = service::ask(bus, SERVICE, "CommandLine", &(command, folder, options)).await {
+        if let Ok(reply) = service::ask(bus, service, "CommandLine", &(command, folder, options)).await {
             return Ok(Some(u8::try_from(reply.body().deserialize::<i32>()?).unwrap_or(1)));
         }
     }
+    if !wait(bus, &mut owners).await {
+        bail!("another krunner is running and doesn't answer");
+    }
+    Ok(None)
+}
+
+/// Until the name is ours, or too long.
+async fn wait(bus: &Connection, owners: &mut service::Owners) -> bool {
     let ours = async {
         while let Some(change) = owners.next().await {
             if change.args().is_ok_and(|a| a.new_owner().as_ref().map(|o| o.as_str()) == bus.unique_name().map(|o| o.as_str())) {
@@ -174,10 +194,7 @@ pub async fn claim(bus: &Connection, command: &[String], words: &Words, asks: Se
         Timer::after(END).await;
         false
     };
-    if !future::or(ours, late).await {
-        bail!("another krunner is running and doesn't answer");
-    }
-    Ok(None)
+    future::or(ours, late).await
 }
 
 /// Where somebody is working. At the upper edge, the compositor decides that by itself.
@@ -194,7 +211,8 @@ async fn screen(bus: &Connection) -> String {
 async fn follow(bus: &Connection, ui: &CxxQtThread<Talk>) -> Result<()> {
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(ACTIVITIES[0])?.interface(ACTIVITIES[2])?.member("CurrentActivityChanged")?.build();
     let changes = service::listen(bus, rule).await?.map(|_| ());
-    let starts = service::owners(bus, &[(0, ACTIVITIES[0])]).await?.map(|_| ());
+    // Only when it comes: asking after it has gone would start it again each time.
+    let starts = service::owners(bus, &[(0, ACTIVITIES[0])]).await?.filter(|c| c.args().is_ok_and(|a| a.new_owner().is_some())).map(|_| ());
     let mut news = stream::or(changes, starts);
     loop {
         // The bus starts the service if it has to.

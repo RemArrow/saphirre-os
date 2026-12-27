@@ -190,10 +190,12 @@ impl qobject::Talk {
         }
         self.as_mut().rust_mut().pinned = pinned;
         self.pinned_changed();
-        let mut state = state();
-        state.set("General", "Pinned", &pinned);
-        // A thread of its own writes it, and says if that doesn't work.
-        drop(state.save_soon());
+        // A thread of its own reads and writes it, one click after the other, so that the last one wins.
+        drop(saphirre_kde::config::soon(move || {
+            let mut state = state();
+            state.set("General", "Pinned", &pinned);
+            state.save()
+        }));
     }
 
     fn selection(&self) -> QString { qobject::selected() }

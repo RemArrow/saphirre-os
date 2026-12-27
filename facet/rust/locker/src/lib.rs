@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// So long may the window take to appear, in milliseconds. A busy computer needs a while.
 const PATIENCE: u64 = 30_000;
+/// Each try after a failed one gets twice the time: a computer that swaps after hibernation is slow for minutes, and the text at the end is final.
+fn patience(failures: u32) -> u64 { PATIENCE << failures.min(3) }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -143,7 +145,7 @@ impl Locker {
         let dark = on.is_empty();
         // Without a screen the program may have no window, and that isn't its fault. It gets its time once there is one.
         if self.dark != dark && self.active() && !self.shown && !self.stopping && self.failures < 4 {
-            self.watchdog = (!dark).then(|| now.saturating_add(PATIENCE));
+            self.watchdog = (!dark).then(|| now.saturating_add(patience(self.failures as u32)));
         }
         self.dark = dark;
         if self.state != State::Acquiring { return; }
@@ -179,7 +181,7 @@ impl Locker {
         self.launched = now;
         self.shown = false;
         self.tell = false;
-        self.watchdog = (!self.dark).then(|| now.saturating_add(PATIENCE));
+        self.watchdog = (!self.dark).then(|| now.saturating_add(patience(self.failures as u32)));
         Plan { launch: true, ours: self.ours, immediate, grace: self.grace.max(0),
             no_lock: self.grace == -1 || !self.settings.password, software: self.failures > 0, ..Plan::default() }
     }
@@ -238,6 +240,11 @@ impl Locker {
                 if matches!(event, Disconnected) { self.connected = false; }
                 self.sleeping = false;
                 self.release_at = None;
+                // Four failures may have come in one moment without memory. Whoever opens the lid gets one more try.
+                if matches!(event, Wake) && self.active() && self.failures >= 4 {
+                    self.failures = 3;
+                    return self.launch(now, true, installed);
+                }
             }
             Sleep if self.settings.resume && !self.sleeping => {
                 self.sleeping = true;

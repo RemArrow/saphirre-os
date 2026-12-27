@@ -426,7 +426,11 @@ void setup(const Order &order)
         signalfd_siginfo signal;
         while (read(fd, &signal, sizeof(signal)) == sizeof(signal)) {
             if (signal.ssi_signo == SIGTERM) _exit(1);
-            if (signal.ssi_signo == SIGUSR1) windows->lock();
+            if (signal.ssi_signo == SIGUSR1) {
+                // A yes from before this request must not open what was locked after it, for example on the way to sleep.
+                if (unlocked()) _exit(1);
+                windows->lock();
+            }
         }
     });
     if (order.grace > 0) QTimer::singleShot(order.grace, windows, &Windows::lock);

@@ -48,6 +48,10 @@ impl Worker {
                 if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // Ours are blocked for the descriptor. PAM and whatever it starts must get theirs.
+                let mut none = std::mem::zeroed();
+                libc::sigemptyset(&mut none);
+                libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
                 Ok(())
             });
         }

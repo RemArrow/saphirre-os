@@ -97,6 +97,14 @@ impl Options {
     }
 }
 
+fn asked_again(signals: &File) -> bool {
+    use std::io::Read;
+    let mut one = [0u8; size_of::<libc::signalfd_siginfo>()];
+    let mut signals: &File = signals;
+    // The descriptor does not block: an empty one says so at once.
+    signals.read(&mut one).is_ok_and(|n| n == one.len())
+}
+
 fn signals() -> Result<File> {
     // Safety: block before Qt creates threads. A signal that arrives during setup waits in the descriptor.
     unsafe {
@@ -149,6 +157,8 @@ fn run() -> Result<()> {
     let code = app.as_mut().context("no application")?.exec();
     ensure!(code == 0 && unlocked(), "lock screen ended");
     auth::remember();
+    // A lock request that came since the yes counts more than the yes.
+    ensure!(!asked_again(&signals), "locked again");
     // Safety: a successful PAM exchange is the only way here. No plugin can delay the unlock.
     unsafe { libc::_exit(0) }
 }

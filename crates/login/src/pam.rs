@@ -96,7 +96,8 @@ unsafe extern "C" fn talk(count: c_int, lines: *mut *const Message, answers: *mu
             QUESTION => (Line::Question(&text), true),
             TROUBLE => (Line::Trouble(&text), false),
             INFO => (Line::Info(&text), false),
-            _ => return NO_ANSWER,
+            // Kinds nobody can show. KDE's skips them too, and a module that sends one as an extra goes on.
+            _ => { given.push(None); continue }
         };
         let answer = talk(line);
         if is_question && answer.as_ref().is_none_or(|a| a.contains('\0')) {

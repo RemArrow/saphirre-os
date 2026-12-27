@@ -83,7 +83,8 @@ fn a_program_without_a_window() {
     l.outputs(0, &[1]);
     let again = l.event(Timer, PATIENCE, true);
     assert!(again.kill && again.ours && !again.unlock);
-    let other = l.event(Timer, 2 * PATIENCE, true);
+    assert!(!l.event(Timer, 2 * PATIENCE, true).kill);
+    let other = l.event(Timer, 3 * PATIENCE, true);
     assert!(other.kill && other.launch && !other.ours);
 }
 
@@ -196,4 +197,29 @@ fn late_power_reply() {
     assert_eq!(l.take_power(a), Some(0));
     assert_eq!(l.take_power(b), None);
     assert!(!l.power_reply(b, 99));
+}
+
+#[test]
+fn the_text_gets_one_more_try_at_wake() {
+    let mut l = locker();
+    l.event(Immediate, 0, true);
+    l.outputs(0, &[1]);
+    let mut last = Plan::default();
+    for at in 1..=4 { last = l.event(Failure, at, true); }
+    assert!(last.emergency && l.active());
+    let again = l.event(Wake, 10, true);
+    assert!(again.launch && !again.unlock && !again.emergency);
+    assert!(l.event(Failure, 11, true).emergency);
+    assert!(l.active());
+}
+
+#[test]
+fn slow_tries_get_more_time() {
+    let mut l = locker();
+    l.event(Immediate, 0, false);
+    l.outputs(0, &[1]);
+    assert!(l.event(Timer, PATIENCE, false).launch);
+    assert!(!l.event(Timer, 2 * PATIENCE + PATIENCE - 1, false).kill);
+    assert!(l.event(Timer, 3 * PATIENCE, false).launch);
+    assert!(!l.event(Timer, 7 * PATIENCE - 1, false).kill);
 }

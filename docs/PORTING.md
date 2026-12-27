@@ -31,7 +31,8 @@ The locker of the screen isn't KWin's: it was KDE's library `libKScreenLocker`, 
 - If the program can't be started, KDE's opens the screen. Ours tries again, and at last shows the text for emergencies.
 - The computer sleeps once every screen that is on has shown a picture without the desktop, or after three seconds. KDE's library doesn't wait. A right password or `loginctl unlock-session` on the way to sleep doesn't open the screen any more.
 - A program that shows no window for 30 seconds is started again, unless no screen is on. One that hangs is ended two seconds after `loginctl unlock-session`. With KDE's, nobody gets in then.
-- Somebody who locks the screen again while it's about to open finds it locked.
+- Somebody who locks the screen again while it's about to open finds it locked. That holds for a password that was right a moment before, too: our lock window ends with a failure when the request comes after the yes, and the compositor starts a new one.
+- Each try to start the lock window gets twice the time of the one before (30, 60, 120 and 240 seconds), and after the text that is shown when nothing can be started, waking up from sleep tries once more. A computer that is slow or out of memory for a moment doesn't shut its owner out for good.
 - KDE's tells a program that has just started to lock at once with a signal that ends it, for example when the lid closes right after `loginctl lock-session`, and counts that as a crash. Ours waits for the window. With the text for emergencies on the screen, KDE's sends that signal to the compositor itself, which ends.
 - When the power service or logind ends and starts again, locking after a while goes on, signals come once, and logind hears that the screen is locked.
 
@@ -370,7 +371,8 @@ Different on purpose:
 ## In place of krunner
 `crates/krunner` is the search field that opens with Alt+Space or when somebody types on the desktop. What it finds still comes from KDE's runners, and the list with that from Milou. Only the program around them is ours. The bus starts it when somebody needs it for the first time, and then it stays.
 
-- `words.rs` reads the options. A second start sends its words to the first one, so both read them there.
+- `words.rs` reads the options. A second start sends its words to the first one, so both read them there. `--author`, `--license`, `--desktopfile` and Qt's own options such as `-platform` and `-style` are unknown options here.
+- A second start writes to the first one by its address on the bus, not by the name, and the activity service is asked only when it comes, not when it goes. KDE's can wait five minutes for itself when the first one leaves in that moment, and ours started the activity service again whenever it ended.
 - `bus.rs` answers all calls, knows the settings and the activity, and makes sure that there is only one of us. Calls are done one after the other, and whoever asked gets the answer when the window has done it. Until there is a window, they wait.
 - `talk.rs` is what the window knows. `qml/Main.qml` is the window: where it is, when it opens and when it closes. `qml/RunCommand.qml` is KDE's file with other names for the settings; compare it with KDE's after an update.
 - `kde.h` has what has no interface for QML: Plasma's shared engine, the names of the runners, the selected text, the screen by its name, and the slide out of the edge.
