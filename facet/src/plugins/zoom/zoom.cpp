@@ -14,7 +14,6 @@
 #include "core/renderviewport.h"
 #include "cursor.h"
 #include "effect/effecthandler.h"
-#include "facet/motion.h"
 #include "focustracker.h"
 #include "opengl/glutils.h"
 #include "textcarettracker.h"
@@ -27,7 +26,9 @@
 #include <KStandardActions>
 
 #include <QAction>
+#include <QTime>
 #include <QTimer>
+#include <QVarLengthArray>
 
 using namespace std::chrono_literals;
 
@@ -68,21 +69,13 @@ ZoomEffect::ZoomEffect()
 
     m_touchpadAction = std::make_unique<QAction>();
     connect(m_touchpadAction.get(), &QAction::triggered, this, [this]() {
-        const double threshold = 1.15;
-        if (m_targetZoom < threshold) {
-            zoomTo(1.0);
-        }
-        m_lastPinchProgress = 0;
+        wish(Facet::ZoomWish::LetGo);
     });
     effects->registerTouchpadPinchShortcut(PinchDirection::Expanding, 3, m_touchpadAction.get(), [this](qreal progress) {
-        const qreal delta = progress - m_lastPinchProgress;
-        m_lastPinchProgress = progress;
-        realtimeZoom(delta);
+        wish(Facet::ZoomWish::Spread, progress);
     });
     effects->registerTouchpadPinchShortcut(PinchDirection::Contracting, 3, m_touchpadAction.get(), [this](qreal progress) {
-        const qreal delta = progress - m_lastPinchProgress;
-        m_lastPinchProgress = progress;
-        realtimeZoom(-delta);
+        wish(Facet::ZoomWish::Squeeze, progress);
     });
 
     a = new QAction(this);
@@ -132,7 +125,7 @@ ZoomEffect::ZoomEffect()
 
     const double initialZoom = ZoomConfig::initialZoom();
     if (initialZoom > 1.0) {
-        zoomTo(initialZoom);
+        wish(Facet::ZoomWish::To, initialZoom);
     }
 }
 
@@ -145,15 +138,10 @@ ZoomEffect::~ZoomEffect()
 void ZoomEffect::reconfigure(ReconfigureFlags)
 {
     ZoomConfig::self()->read();
-    // when mouse is set to centered on-screen, turning this on lets the zoom area extend beyond workspace bounds
-    // On zoom-in and zoom-out change the zoom by the defined zoom-factor.
-    m_zoomFactor = std::max(0.1, ZoomConfig::zoomFactor());
     m_pixelGridZoom = ZoomConfig::pixelGridZoom();
-    // Track moving of the mouse.
-    m_mouseTracking = MouseTrackingType(ZoomConfig::mouseTracking());
 
     if (ZoomConfig::enableFocusTracking()) {
-        if (m_targetZoom > 1) {
+        if (m_state.target > 1) {
             trackFocus();
         }
     } else {
@@ -163,21 +151,20 @@ void ZoomEffect::reconfigure(ReconfigureFlags)
     }
 
     if (ZoomConfig::enableTextCaretTracking()) {
-        if (m_targetZoom > 1) {
+        if (m_state.target > 1) {
             trackTextCaret();
         }
     } else {
         m_textCaretTracker.reset();
     }
 
-    if (!ZoomConfig::enableFocusTracking() && !ZoomConfig::enableTextCaretTracking()) {
-        m_focusPoint.reset();
-    }
-
-    // The time in milliseconds to wait before a focus-event takes away a mouse-move.
-    m_focusDelay = std::max(uint(0), ZoomConfig::focusDelay());
-    // The factor the zoom-area will be moved on touching an edge on push-mode or using the navigation KAction's.
-    m_moveFactor = std::max(0.1, ZoomConfig::moveFactor());
+    const Facet::ZoomSettings settings{
+        .factor = ZoomConfig::zoomFactor(),
+        .moving = ZoomConfig::moveFactor(),
+        .tracking = ZoomConfig::mouseTracking(),
+        .delay = int32_t(ZoomConfig::focusDelay()),
+    };
+    Facet::facet_zoom_configure(m_state, settings, ZoomConfig::enableFocusTracking() || ZoomConfig::enableTextCaretTracking());
 
     const Qt::KeyboardModifiers pointerAxisModifiers = stringToKeyboardModifiers(ZoomConfig::pointerAxisGestureModifiers());
     if (m_axisModifiers != pointerAxisModifiers) {
@@ -206,63 +193,17 @@ void ZoomEffect::reconfigure(ReconfigureFlags)
 void ZoomEffect::prePaintScreen(ScreenPrePaintData &data)
 {
     data.mask |= PAINT_SCREEN_TRANSFORMED;
-    if (m_zoom != m_targetZoom) {
-        const int time = m_clock.tick(data.view).count();
+    const int time = m_state.zoom != m_state.target ? m_clock.tick(data.view).count() : 0;
+    const auto total = animationTime(std::chrono::milliseconds(Facet::facet_zoom_duration(m_state)));
 
-        const auto total = animationTime(std::chrono::milliseconds(int(150 * m_zoomFactor)));
-        m_zoom = Facet::facet_zoom_step(m_zoom, m_targetZoom, m_sourceZoom, time, total.count());
-    }
-
-    if (m_zoom == 1.0) {
-        m_focusPoint.reset();
-    }
-
-    const QSize screenSize = effects->virtualScreenSize();
-
-    QPoint trackPoint = m_cursorPoint;
-
-    // use the focusPoint if focus tracking is enabled
-    if (m_focusPoint) {
-        bool acceptFocus = true;
-        if (m_mouseTracking != MouseTrackingDisabled && m_focusDelay > 0) {
-            // Wait some time for the mouse before doing the switch. This serves as threshold
-            // to prevent the focus from jumping around to much while working with the mouse.
-            acceptFocus = m_lastMouseEvent.isNull() || m_lastMouseEvent.msecsTo(m_lastFocusEvent) > m_focusDelay;
-        }
-        if (acceptFocus) {
-            trackPoint = *m_focusPoint;
-            if (m_mouseTracking == MouseTrackingDisabled) {
-                m_prevPoint = trackPoint;
-            }
+    QVarLengthArray<Rect, 8> screens;
+    if (Facet::facet_zoom_pushes(m_state)) {
+        const auto outputs = effects->screens();
+        for (const LogicalOutput *output : outputs) {
+            screens.append(output->geometry());
         }
     }
-
-    // mouse-tracking allows navigation of the zoom-area using the mouse.
-    QPoint translation;
-    if (m_mouseTracking == MouseTrackingPush) {
-        Facet::Push push{m_prevZoom, m_prevPoint, QPoint(m_xMove, m_yMove)};
-        const QPoint at = Facet::facet_zoom_aim(push, m_zoom, trackPoint, screenSize);
-        const Rect screen = effects->screenAt(at)->geometry();
-        // We pan within the screen in directions where there are no adjacent screens.
-        const Facet::Neighbours neighbours{
-            .left = screenExistsAt(QPoint(screen.left() - 1, at.y())),
-            .top = screenExistsAt(QPoint(at.x(), screen.top() - 1)),
-            .right = screenExistsAt(QPoint(screen.right() + 1, at.y())),
-            .bottom = screenExistsAt(QPoint(at.x(), screen.bottom() + 1)),
-        };
-        translation = Facet::facet_zoom_push(push, at, screen, neighbours);
-        m_prevZoom = push.zoom;
-        m_prevPoint = push.fixed;
-        m_xMove = push.movement.x();
-        m_yMove = push.movement.y();
-    } else {
-        translation = Facet::facet_zoom_translation(m_mouseTracking, m_zoom, m_mouseTracking == MouseTrackingDisabled ? m_prevPoint : trackPoint, screenSize);
-        if (m_mouseTracking != MouseTrackingDisabled) {
-            m_prevPoint = m_cursorPoint;
-        }
-    }
-    m_xTranslation = translation.x();
-    m_yTranslation = translation.y();
+    Facet::facet_zoom_frame(m_state, time, total.count(), effects->virtualScreenSize(), screens.constData(), screens.size());
 
     effects->prePaintScreen(data);
 }
@@ -339,13 +280,13 @@ bool ZoomEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewp
     glClearColor(0.0, 0.0, 0.0, 0.0);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    GLShader *shader = shaderForZoom(m_zoom);
+    GLShader *shader = shaderForZoom(m_state.zoom);
     ShaderManager::instance()->pushShader(shader);
-    shader->setUniform("zoomLevel", this->m_zoom);
+    shader->setUniform("zoomLevel", m_state.zoom);
     for (auto &[screen, offscreen] : m_offscreenData) {
         QMatrix4x4 matrix;
-        matrix.translate(m_xTranslation * scale, m_yTranslation * scale);
-        matrix.scale(m_zoom, m_zoom);
+        matrix.translate(m_state.translation.x() * scale, m_state.translation.y() * scale);
+        matrix.scale(m_state.zoom, m_state.zoom);
         matrix.translate(offscreen.viewport.x() * scale, offscreen.viewport.y() * scale);
 
         shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix() * matrix);
@@ -361,11 +302,11 @@ bool ZoomEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewp
 
 void ZoomEffect::postPaintScreen()
 {
-    if (m_zoom == m_targetZoom) {
+    if (m_state.zoom == m_state.target) {
         m_clock.reset();
     }
 
-    if (m_zoom == 1.0 || m_zoom != m_targetZoom) {
+    if (m_state.zoom == 1.0 || m_state.zoom != m_state.target) {
         // Either animation is running or the zoom effect has stopped.
         effects->addRepaintFull();
     }
@@ -373,49 +314,49 @@ void ZoomEffect::postPaintScreen()
     effects->postPaintScreen();
 }
 
-void ZoomEffect::zoomIn()
+void ZoomEffect::wish(Facet::ZoomWish wish, double number)
 {
-    zoomTo(-1.0);
+    const Facet::ZoomChange change = Facet::facet_zoom_wish(m_state, wish, number, effects->cursorPos().toPoint());
+    if (change == Facet::ZoomChange::Nothing) {
+        return;
+    }
+    if (change == Facet::ZoomChange::Begins) {
+        if (ZoomConfig::enableTextCaretTracking()) {
+            trackTextCaret();
+        }
+        if (ZoomConfig::enableFocusTracking()) {
+            trackFocus();
+        }
+        connect(effects, &EffectsHandler::mouseChanged, this, &ZoomEffect::slotMouseChanged);
+    } else if (change == Facet::ZoomChange::Ends) {
+        m_textCaretTracker.reset();
+#if KWIN_BUILD_QACCESSIBILITYCLIENT
+        m_focusTracker.reset();
+#endif
+        disconnect(effects, &EffectsHandler::mouseChanged, this, &ZoomEffect::slotMouseChanged);
+    }
+    m_configurationTimer->start();
+    effects->addRepaintFull();
 }
 
-void ZoomEffect::zoomTo(double to)
+void ZoomEffect::zoomIn()
 {
-    m_sourceZoom = m_zoom;
-    if (to < 0.0) {
-        setTargetZoom(m_targetZoom * m_zoomFactor);
-    } else {
-        setTargetZoom(to);
-    }
-    m_cursorPoint = effects->cursorPos().toPoint();
-    if (m_mouseTracking == MouseTrackingDisabled) {
-        m_prevPoint = m_cursorPoint;
-    }
+    wish(Facet::ZoomWish::In);
 }
 
 void ZoomEffect::zoomOut()
 {
-    m_sourceZoom = m_zoom;
-    setTargetZoom(m_targetZoom / m_zoomFactor);
-    if ((m_zoomFactor > 1 && m_targetZoom < 1.01) || (m_zoomFactor < 1 && m_targetZoom > 0.99)) {
-        setTargetZoom(1);
-    }
-    if (m_mouseTracking == MouseTrackingDisabled) {
-        m_prevPoint = effects->cursorPos().toPoint();
-    }
+    wish(Facet::ZoomWish::Out);
 }
 
 void ZoomEffect::actualSize()
 {
-    m_sourceZoom = m_zoom;
-    setTargetZoom(1);
+    wish(Facet::ZoomWish::Off);
 }
 
 void ZoomEffect::timelineFrameChanged(int /* frame */)
 {
-    const QSize screenSize = effects->virtualScreenSize();
-    m_prevPoint.setX(std::max(0, std::min(screenSize.width(), m_prevPoint.x() + m_xMove)));
-    m_prevPoint.setY(std::max(0, std::min(screenSize.height(), m_prevPoint.y() + m_yMove)));
-    m_cursorPoint = m_prevPoint;
+    Facet::facet_zoom_glide(m_state, effects->virtualScreenSize());
     effects->addRepaintFull();
 }
 
@@ -424,24 +365,7 @@ void ZoomEffect::moveZoom(int x, int y)
     if (m_timeline.state() == QTimeLine::Running) {
         m_timeline.stop();
     }
-
-    const QSize screenSize = effects->virtualScreenSize();
-    if (x < 0) {
-        m_xMove = -std::max(1.0, screenSize.width() / m_zoom / m_moveFactor);
-    } else if (x > 0) {
-        m_xMove = std::max(1.0, screenSize.width() / m_zoom / m_moveFactor);
-    } else {
-        m_xMove = 0;
-    }
-
-    if (y < 0) {
-        m_yMove = -std::max(1.0, screenSize.height() / m_zoom / m_moveFactor);
-    } else if (y > 0) {
-        m_yMove = std::max(1.0, screenSize.height() / m_zoom / m_moveFactor);
-    } else {
-        m_yMove = 0;
-    }
-
+    Facet::facet_zoom_shove(m_state, x, y, effects->virtualScreenSize());
     m_timeline.start();
 }
 
@@ -467,12 +391,7 @@ void ZoomEffect::moveZoomDown()
 
 void ZoomEffect::slotMouseChanged(const QPointF &pos, const QPointF &old)
 {
-    if (m_zoom == 1.0) {
-        return;
-    }
-    if (pos != old) {
-        m_cursorPoint = pos.toPoint();
-        m_lastMouseEvent = QTime::currentTime();
+    if (pos != old && Facet::facet_zoom_pointer(m_state, pos.toPoint(), QTime::currentTime().msecsSinceStartOfDay())) {
         effects->addRepaintFull();
     }
 }
@@ -484,7 +403,7 @@ void ZoomEffect::slotWindowAdded(EffectWindow *w)
 
 void ZoomEffect::slotWindowDamaged()
 {
-    if (m_zoom != 1.0) {
+    if (m_state.zoom != 1.0) {
         effects->addRepaintFull();
     }
 }
@@ -499,17 +418,14 @@ void ZoomEffect::slotScreenRemoved(LogicalOutput *screen)
 
 void ZoomEffect::moveFocus(const QPointF &point)
 {
-    if (m_zoom == 1.0) {
-        return;
+    if (Facet::facet_zoom_focus(m_state, point.toPoint(), QTime::currentTime().msecsSinceStartOfDay())) {
+        effects->addRepaintFull();
     }
-    m_focusPoint = point.toPoint();
-    m_lastFocusEvent = QTime::currentTime();
-    effects->addRepaintFull();
 }
 
 bool ZoomEffect::isActive() const
 {
-    return m_zoom != 1.0 || m_zoom != m_targetZoom;
+    return Facet::facet_zoom_active(m_state);
 }
 
 int ZoomEffect::requestedEffectChainPosition() const
@@ -519,83 +435,33 @@ int ZoomEffect::requestedEffectChainPosition() const
 
 qreal ZoomEffect::configuredZoomFactor() const
 {
-    return m_zoomFactor;
+    return m_state.settings.factor;
 }
 
 int ZoomEffect::configuredMouseTracking() const
 {
-    return m_mouseTracking;
+    return m_state.settings.tracking;
 }
 
 int ZoomEffect::configuredFocusDelay() const
 {
-    return m_focusDelay;
+    return m_state.settings.delay;
 }
 
 qreal ZoomEffect::configuredMoveFactor() const
 {
-    return m_moveFactor;
+    return m_state.settings.moving;
 }
 
 qreal ZoomEffect::targetZoom() const
 {
-    return m_targetZoom;
+    return m_state.target;
 }
 
 void ZoomEffect::saveInitialZoom()
 {
-    ZoomConfig::setInitialZoom(m_targetZoom);
+    ZoomConfig::setInitialZoom(m_state.target);
     ZoomConfig::self()->save();
-}
-
-bool ZoomEffect::screenExistsAt(const QPoint &point) const
-{
-    const LogicalOutput *output = effects->screenAt(point);
-    return output && output->geometry().contains(point);
-}
-
-void ZoomEffect::setTargetZoom(double value)
-{
-    value = std::clamp(value, 1.0, 100.0);
-    if (m_targetZoom == value) {
-        return;
-    }
-    const bool newActive = value != 1.0;
-    const bool oldActive = m_targetZoom != 1.0;
-    if (newActive && !oldActive) {
-        if (ZoomConfig::enableTextCaretTracking()) {
-            trackTextCaret();
-        }
-        if (ZoomConfig::enableFocusTracking()) {
-            trackFocus();
-        }
-
-        connect(effects, &EffectsHandler::mouseChanged, this, &ZoomEffect::slotMouseChanged);
-        m_cursorPoint = effects->cursorPos().toPoint();
-        if (m_zoom == 1.0) {
-            // start at the pointer rather than where the previous zoom ended
-            m_prevPoint = m_cursorPoint;
-        }
-    } else if (!newActive && oldActive) {
-        m_textCaretTracker.reset();
-#if KWIN_BUILD_QACCESSIBILITYCLIENT
-        m_focusTracker.reset();
-#endif
-        disconnect(effects, &EffectsHandler::mouseChanged, this, &ZoomEffect::slotMouseChanged);
-    }
-    m_targetZoom = value;
-    m_configurationTimer->start();
-    effects->addRepaintFull();
-}
-
-void ZoomEffect::realtimeZoom(double delta)
-{
-    // for the change speed to feel roughly linear,
-    // we have to increase the delta at higher zoom levels
-    delta *= m_targetZoom / 2;
-    setTargetZoom(m_targetZoom + delta);
-    // skip the animation, we want this to be real time
-    m_zoom = m_targetZoom;
 }
 
 void ZoomEffect::trackTextCaret()

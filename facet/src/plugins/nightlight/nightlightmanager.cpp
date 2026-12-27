@@ -7,7 +7,6 @@
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
-#include "facet/night.h"
 #include "nightlightmanager.h"
 #include "core/backendoutput.h"
 #include "core/colorspace.h"
@@ -29,10 +28,22 @@
 #include <QDBusMessage>
 #include <QDBusPendingReply>
 #include <QDBusReply>
-#include <QTimer>
+
+#include <span>
 
 namespace KWin
 {
+
+static void showText(const QString &iconName, const QString &text)
+{
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.plasmashell"),
+        QStringLiteral("/org/kde/osdService"),
+        QStringLiteral("org.kde.osdService"),
+        QStringLiteral("showText"));
+    message.setArguments({iconName, text});
+    QDBusConnection::sessionBus().asyncCall(message);
+}
 
 NightLightManager::NightLightManager()
 {
@@ -46,22 +57,21 @@ NightLightManager::NightLightManager()
     connect(this, &NightLightManager::inhibitedChanged, this, [this] {
         const QString iconName = isInhibited()
             ? QStringLiteral("redshift-status-off")
-            : m_daylight && m_targetTemperature != DEFAULT_DAY_TEMPERATURE ? QStringLiteral("redshift-status-day")
+            : daylight() && targetTemperature() != DEFAULT_DAY_TEMPERATURE ? QStringLiteral("redshift-status-day")
                                                                            : QStringLiteral("redshift-status-on");
-
-        const QString text = isInhibited()
-            ? i18nc("Night Light was temporarily disabled", "Night Light Suspended")
-            : i18nc("Night Light was reenabled from temporary suspension", "Night Light Resumed");
-
-        QDBusMessage message = QDBusMessage::createMethodCall(
-            QStringLiteral("org.kde.plasmashell"),
-            QStringLiteral("/org/kde/osdService"),
-            QStringLiteral("org.kde.osdService"),
-            QStringLiteral("showText"));
-        message.setArguments({iconName, text});
-
-        QDBusConnection::sessionBus().asyncCall(message);
+        showText(iconName, isInhibited() ? i18nc("Night Light was temporarily disabled", "Night Light Suspended")
+                                         : i18nc("Night Light was reenabled from temporary suspension", "Night Light Resumed"));
     });
+
+    using enum Facet::NightEvent;
+    const Facet::NightEvent due[] = {NextDue, SlowDue, QuickDue, EndPreview};
+    for (int i = 0; i < 4; ++i) {
+        // The ones between two steps go on.
+        m_timers[i].setSingleShot(due[i] == NextDue || due[i] == EndPreview);
+        connect(&m_timers[i], &QTimer::timeout, this, [this, event = due[i]] {
+            handle(event);
+        });
+    }
 
     m_configWatcher = KConfigWatcher::create(kwinApp()->config());
     connect(m_configWatcher.data(), &KConfigWatcher::configChanged, this, &NightLightManager::reconfigure);
@@ -82,7 +92,7 @@ NightLightManager::NightLightManager()
         if (active) {
             hardReset();
         } else {
-            cancelAllTimers();
+            handle(Facet::NightEvent::Leave);
         }
     });
     connect(kwinApp()->session(), &Session::awoke, this, &NightLightManager::hardReset);
@@ -94,123 +104,190 @@ NightLightManager::~NightLightManager()
 {
 }
 
+Facet::NightSky NightLightManager::sky() const
+{
+    const QDateTime now = QDateTime::currentDateTime();
+    Facet::NightSky sky{.now = now.toMSecsSinceEpoch()};
+    if (m_darkLightScheduler) {
+        const KDarkLightSchedule schedule = m_darkLightScheduler->schedule();
+        const auto change = [&now](const std::optional<KDarkLightTransition> &transition) {
+            if (!transition) {
+                return Facet::NightChange{};
+            }
+            return Facet::NightChange{
+                .span = {transition->startDateTime().toMSecsSinceEpoch(), transition->endDateTime().toMSecsSinceEpoch(), true},
+                .morning = transition->type() == KDarkLightTransition::Morning,
+                .started = transition->test(now) != KDarkLightTransition::Upcoming,
+            };
+        };
+        sky.previous = change(schedule.previousTransition(now));
+        sky.next = change(schedule.nextTransition(now));
+    }
+    return sky;
+}
+
+void NightLightManager::handle(Facet::NightEvent event)
+{
+    follow(Facet::facet_night_event(m_night.get(), event, sky()));
+}
+
+void NightLightManager::follow(const Facet::NightSteps &steps)
+{
+    for (int i = 0; i < 4; ++i) {
+        if (steps.timers[i] == -1) {
+            m_timers[i].stop();
+        } else if (steps.timers[i] >= 0) {
+            m_timers[i].start(steps.timers[i]);
+        }
+    }
+
+    for (const auto &[deed, facts] : std::span(steps.data, steps.len)) {
+        m_facts = facts;
+        switch (deed) {
+        case Facet::NightDeed::Apply: {
+            // TODO this list should ideally be filtered by workspace
+            const QList<BackendOutput *> outputs = kwinApp()->outputBackend()->outputs();
+            const QVector3D rgbFactors = nightLightFactors(facts.current);
+            for (BackendOutput *output : outputs) {
+                output->setChannelFactors(rgbFactors);
+            }
+            break;
+        }
+        case Facet::NightDeed::Wrong:
+            qCCritical(KWIN_NIGHTLIGHT) << "Error in time calculation. Deactivating Night Light.";
+            break;
+        case Facet::NightDeed::Enabled:
+            m_skewNotifier->setActive(facts.enabled);
+            Q_EMIT enabledChanged();
+            break;
+        case Facet::NightDeed::Running:
+            Q_EMIT runningChanged();
+            break;
+        case Facet::NightDeed::Inhibited:
+            Q_EMIT inhibitedChanged();
+            break;
+        case Facet::NightDeed::Mode:
+            Q_EMIT modeChanged();
+            break;
+        case Facet::NightDeed::Daylight:
+            Q_EMIT daylightChanged();
+            break;
+        case Facet::NightDeed::Current:
+            Q_EMIT currentTemperatureChanged();
+            break;
+        case Facet::NightDeed::Target:
+            Q_EMIT targetTemperatureChanged();
+            break;
+        case Facet::NightDeed::Previous:
+            Q_EMIT previousTransitionTimingsChanged();
+            break;
+        case Facet::NightDeed::Next:
+            Q_EMIT scheduledTransitionTimingsChanged();
+            break;
+        }
+    }
+    // Two people who want a pause change something without a step.
+    m_facts = Facet::facet_night_facts(m_night.get());
+}
+
 void NightLightManager::hardReset()
 {
-    cancelAllTimers();
-
-    updateTransitionTimings(QDateTime::currentDateTime());
-    updateTargetTemperature();
-
-    if (isEnabled() && !isInhibited()) {
-        setRunning(true);
-        commitGammaRamps(currentTargetTemperature());
-    }
-    resetAllTimers();
+    handle(Facet::NightEvent::Begin);
 }
 
 void NightLightManager::reconfigure()
 {
-    cancelAllTimers();
     readConfig();
     resetAllTimers();
 }
 
 void NightLightManager::toggle()
 {
-    m_isGloballyInhibited = !m_isGloballyInhibited;
-    m_isGloballyInhibited ? inhibit() : uninhibit();
+    handle(Facet::NightEvent::Toggle);
 }
 
 bool NightLightManager::isInhibited() const
 {
-    return m_inhibitReferenceCount;
+    return m_facts.inhibited;
 }
 
 void NightLightManager::inhibit()
 {
-    m_inhibitReferenceCount++;
-
-    if (m_inhibitReferenceCount == 1) {
-        resetAllTimers();
-        Q_EMIT inhibitedChanged();
-    }
+    handle(Facet::NightEvent::Inhibit);
 }
 
 void NightLightManager::uninhibit()
 {
-    m_inhibitReferenceCount--;
-
-    if (!m_inhibitReferenceCount) {
-        resetAllTimers();
-        Q_EMIT inhibitedChanged();
-    }
+    handle(Facet::NightEvent::Release);
 }
 
 bool NightLightManager::isEnabled() const
 {
-    return m_active;
+    return m_facts.enabled;
 }
 
 bool NightLightManager::isRunning() const
 {
-    return m_running;
+    return m_facts.running;
 }
 
 int NightLightManager::currentTemperature() const
 {
-    return m_currentTemperature;
+    return m_facts.current;
 }
 
 int NightLightManager::targetTemperature() const
 {
-    return m_targetTemperature;
+    return m_facts.target;
 }
 
 NightLightMode NightLightManager::mode() const
 {
-    return m_mode;
+    return m_facts.constant ? NightLightMode::Constant : NightLightMode::DarkLight;
+}
+
+bool NightLightManager::daylight() const
+{
+    return m_facts.daylight;
+}
+
+static QDateTime startOf(const Facet::NightSpan &span)
+{
+    return span.valid ? QDateTime::fromMSecsSinceEpoch(span.start) : QDateTime();
 }
 
 QDateTime NightLightManager::previousTransitionDateTime() const
 {
-    return m_prev.first;
+    return startOf(m_facts.previous);
 }
 
 qint64 NightLightManager::previousTransitionDuration() const
 {
-    return m_prev.first.msecsTo(m_prev.second);
+    return m_facts.previous.end - m_facts.previous.start;
 }
 
 QDateTime NightLightManager::scheduledTransitionDateTime() const
 {
-    return m_next.first;
+    return startOf(m_facts.next);
 }
 
 qint64 NightLightManager::scheduledTransitionDuration() const
 {
-    return m_next.first.msecsTo(m_next.second);
+    return m_facts.next.end - m_facts.next.start;
 }
 
 void NightLightManager::readConfig()
 {
     NightLightSettings *settings = NightLightSettings::self();
     settings->load();
+    follow(Facet::facet_night_settings(m_night.get(), {
+                                                          .enabled = settings->active(),
+                                                          .mode = settings->mode(),
+                                                          .day = settings->dayTemperature(),
+                                                          .night = settings->nightTemperature(),
+                                                      }));
 
-    setEnabled(settings->active());
-
-    const NightLightMode mode = settings->mode();
-    switch (settings->mode()) {
-    case NightLightMode::Constant:
-    case NightLightMode::DarkLight:
-        setMode(mode);
-        break;
-    default:
-        // Fallback for invalid setting values.
-        setMode(NightLightMode::DarkLight);
-        break;
-    }
-
-    if (m_active && m_mode == NightLightMode::DarkLight) {
+    if (isEnabled() && mode() == NightLightMode::DarkLight) {
         if (!m_stateConfig) {
             m_stateConfig = std::make_unique<NightLightState>();
         }
@@ -226,283 +303,22 @@ void NightLightManager::readConfig()
         m_stateConfig.reset();
         m_darkLightScheduler.reset();
     }
-
-    m_dayTargetTemperature = Facet::facet_night_limit(settings->dayTemperature());
-    m_nightTargetTemperature = Facet::facet_night_limit(settings->nightTemperature());
 }
 
 void NightLightManager::resetAllTimers()
 {
-    cancelAllTimers();
-    setRunning(isEnabled() && !isInhibited());
-    // we do this also for active being false in order to reset the temperature back to the day value
-    updateTransitionTimings(QDateTime::currentDateTime());
-    updateTargetTemperature();
-    resetQuickAdjustTimer(currentTargetTemperature());
-}
-
-void NightLightManager::cancelAllTimers()
-{
-    m_slowUpdateStartTimer.reset();
-    m_slowUpdateTimer.reset();
-    m_quickAdjustTimer.reset();
-}
-
-void NightLightManager::resetQuickAdjustTimer(int targetTemperature)
-{
-    if (const int interval = Facet::facet_night_quick(m_currentTemperature, targetTemperature, bool(m_previewTimer))) {
-        cancelAllTimers();
-        m_quickAdjustTimer = std::make_unique<QTimer>();
-        m_quickAdjustTimer->setSingleShot(false);
-        connect(m_quickAdjustTimer.get(), &QTimer::timeout, this, [this, targetTemperature]() {
-            quickAdjust(targetTemperature);
-        });
-
-        m_quickAdjustTimer->start(interval);
-    } else {
-        resetSlowUpdateTimers();
-    }
-}
-
-void NightLightManager::quickAdjust(int targetTemperature)
-{
-    if (!m_quickAdjustTimer) {
-        return;
-    }
-
-    const int nextTemperature = Facet::facet_night_step(m_currentTemperature, targetTemperature);
-    commitGammaRamps(nextTemperature);
-
-    if (nextTemperature == targetTemperature) {
-        // stop timer, we reached the target temp
-        m_quickAdjustTimer.reset();
-        resetSlowUpdateTimers();
-    }
-}
-
-void NightLightManager::resetSlowUpdateTimers()
-{
-    m_slowUpdateStartTimer.reset();
-
-    if (!m_running || m_quickAdjustTimer) {
-        // only reenable the slow update start timer when quick adjust is not active anymore
-        return;
-    }
-
-    // If a preview is currently running, do not reset the update timer as it
-    // would change the temperature back to the normal value.
-    if (m_previewTimer) {
-        return;
-    }
-
-    // There is no need for starting the slow update timer. Screen color temperature
-    // will be constant all the time now.
-    if (m_mode == NightLightMode::Constant) {
-        return;
-    }
-
-    const QDateTime dateTime = QDateTime::currentDateTime();
-    updateTransitionTimings(dateTime);
-    updateTargetTemperature();
-
-    const int diff = dateTime.msecsTo(m_next.first);
-    if (diff <= 0) {
-        qCCritical(KWIN_NIGHTLIGHT) << "Error in time calculation. Deactivating Night Light.";
-        return;
-    }
-    m_slowUpdateStartTimer = std::make_unique<QTimer>();
-    m_slowUpdateStartTimer->setSingleShot(true);
-    connect(m_slowUpdateStartTimer.get(), &QTimer::timeout, this, &NightLightManager::resetSlowUpdateTimers);
-    m_slowUpdateStartTimer->start(diff);
-
-    // start the current slow update
-    m_slowUpdateTimer.reset();
-
-    const int interval = Facet::facet_night_slow(m_currentTemperature, m_targetTemperature, dateTime.msecsTo(m_prev.second));
-    if (interval < 0) {
-        return;
-    }
-    if (interval > 0) {
-        m_slowUpdateTimer = std::make_unique<QTimer>();
-        m_slowUpdateTimer->setSingleShot(false);
-        connect(m_slowUpdateTimer.get(), &QTimer::timeout, this, [this]() {
-            slowUpdate(m_targetTemperature);
-        });
-
-        m_slowUpdateTimer->start(interval);
-    } else {
-        commitGammaRamps(m_targetTemperature);
-    }
-}
-
-void NightLightManager::slowUpdate(int targetTemperature)
-{
-    if (!m_slowUpdateTimer) {
-        return;
-    }
-    const int nextTemperature = Facet::facet_night_step(m_currentTemperature, targetTemperature);
-    commitGammaRamps(nextTemperature);
-    if (nextTemperature == targetTemperature) {
-        // stop timer, we reached the target temp
-        m_slowUpdateTimer.reset();
-    }
+    handle(Facet::NightEvent::Refresh);
 }
 
 void NightLightManager::preview(uint previewTemp)
 {
-    previewTemp = Facet::facet_night_limit(previewTemp);
-    resetQuickAdjustTimer((int)previewTemp);
-    if (m_previewTimer) {
-        m_previewTimer.reset();
-    }
-    m_previewTimer = std::make_unique<QTimer>();
-    m_previewTimer->setSingleShot(true);
-    connect(m_previewTimer.get(), &QTimer::timeout, this, &NightLightManager::stopPreview);
-    m_previewTimer->start(15000);
-
-    QDBusMessage message = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.plasmashell"),
-        QStringLiteral("/org/kde/osdService"),
-        QStringLiteral("org.kde.osdService"),
-        QStringLiteral("showText"));
-    message.setArguments(
-        {QStringLiteral("redshift-status-on"),
-         i18n("Color Temperature Preview")});
-    QDBusConnection::sessionBus().asyncCall(message);
+    follow(Facet::facet_night_preview(m_night.get(), previewTemp, sky()));
+    showText(QStringLiteral("redshift-status-on"), i18n("Color Temperature Preview"));
 }
 
 void NightLightManager::stopPreview()
 {
-    if (m_previewTimer) {
-        m_previewTimer.reset();
-        updateTransitionTimings(QDateTime::currentDateTime());
-        updateTargetTemperature();
-        resetQuickAdjustTimer(currentTargetTemperature());
-    }
-}
-
-void NightLightManager::updateTargetTemperature()
-{
-    const int targetTemperature = Facet::facet_night_target(m_dayTargetTemperature, m_nightTargetTemperature, mode() == NightLightMode::Constant, daylight());
-
-    if (m_targetTemperature == targetTemperature) {
-        return;
-    }
-
-    m_targetTemperature = targetTemperature;
-
-    Q_EMIT targetTemperatureChanged();
-}
-
-void NightLightManager::updateTransitionTimings(const QDateTime &dateTime)
-{
-    const auto oldPrev = m_prev;
-    const auto oldNext = m_next;
-
-    if (!m_active) {
-        setDaylight(true);
-        m_next = DateTimes();
-        m_prev = DateTimes();
-    } else {
-        switch (m_mode) {
-        case NightLightMode::Constant: {
-            setDaylight(false);
-            m_next = DateTimes();
-            m_prev = DateTimes();
-            break;
-        }
-
-        case NightLightMode::DarkLight: {
-            const auto previousTransition = m_darkLightScheduler->schedule().previousTransition(dateTime);
-            const auto nextTransition = m_darkLightScheduler->schedule().nextTransition(dateTime);
-
-            setDaylight(Facet::facet_night_daylight(previousTransition->test(dateTime) != KDarkLightTransition::Upcoming,
-                                                   previousTransition->type() == KDarkLightTransition::Morning,
-                                                   nextTransition->test(dateTime) != KDarkLightTransition::Upcoming,
-                                                   nextTransition->type() == KDarkLightTransition::Morning));
-            m_prev = DateTimes(previousTransition->startDateTime(), previousTransition->endDateTime());
-            m_next = DateTimes(nextTransition->startDateTime(), nextTransition->endDateTime());
-            break;
-        }
-        }
-    }
-
-    if (oldPrev != m_prev) {
-        Q_EMIT previousTransitionTimingsChanged();
-    }
-    if (oldNext != m_next) {
-        Q_EMIT scheduledTransitionTimingsChanged();
-    }
-}
-
-bool NightLightManager::daylight() const
-{
-    return m_daylight;
-}
-
-int NightLightManager::currentTargetTemperature() const
-{
-    const QDateTime dateTime = QDateTime::currentDateTime();
-    return Facet::facet_night_temperature(m_dayTargetTemperature, m_nightTargetTemperature, m_running, m_mode == NightLightMode::Constant,
-                                          daylight(), m_prev.first.msecsTo(dateTime), previousTransitionDuration());
-}
-
-void NightLightManager::commitGammaRamps(int temperature)
-{
-    // TODO this list should ideally be filtered by workspace
-    const QList<BackendOutput *> outputs = kwinApp()->outputBackend()->outputs();
-    const QVector3D rgbFactors = nightLightFactors(temperature);
-    for (BackendOutput *output : outputs) {
-        output->setChannelFactors(rgbFactors);
-    }
-
-    setCurrentTemperature(temperature);
-}
-
-void NightLightManager::setEnabled(bool enabled)
-{
-    if (m_active == enabled) {
-        return;
-    }
-    m_active = enabled;
-    m_skewNotifier->setActive(enabled);
-    Q_EMIT enabledChanged();
-}
-
-void NightLightManager::setRunning(bool running)
-{
-    if (m_running == running) {
-        return;
-    }
-    m_running = running;
-    Q_EMIT runningChanged();
-}
-
-void NightLightManager::setCurrentTemperature(int temperature)
-{
-    if (m_currentTemperature == temperature) {
-        return;
-    }
-    m_currentTemperature = temperature;
-    Q_EMIT currentTemperatureChanged();
-}
-
-void NightLightManager::setMode(NightLightMode mode)
-{
-    if (m_mode == mode) {
-        return;
-    }
-    m_mode = mode;
-    Q_EMIT modeChanged();
-}
-
-void NightLightManager::setDaylight(bool daylight)
-{
-    if (m_daylight == daylight) {
-        return;
-    }
-    m_daylight = daylight;
-    Q_EMIT daylightChanged();
+    handle(Facet::NightEvent::EndPreview);
 }
 
 } // namespace KWin

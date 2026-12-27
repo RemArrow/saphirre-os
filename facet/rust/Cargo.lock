@@ -82,6 +82,7 @@ dependencies = [
 name = "facet-effects"
 version = "0.1.0"
 dependencies = [
+ "facet-displays",
  "facet-geometry",
 ]
 

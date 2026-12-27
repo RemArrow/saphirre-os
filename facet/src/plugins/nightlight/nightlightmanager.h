@@ -11,25 +11,23 @@
 #pragma once
 
 #include "constants.h"
+#include "facet/night.h"
 #include "plugin.h"
 
 #include <KConfigWatcher>
 
 #include <QDateTime>
 #include <QObject>
-#include <QPair>
+#include <QTimer>
 
 class KDarkLightScheduleProvider;
 class KSystemClockSkewNotifier;
 class NightLightState;
-class QTimer;
 
 namespace KWin
 {
 
 class NightLightDBusInterface;
-
-typedef QPair<QDateTime, QDateTime> DateTimes;
 
 /**
  * This enum type is used to specify operation mode of the night light manager.
@@ -175,9 +173,6 @@ public:
      */
     void stopPreview();
 
-public Q_SLOTS:
-    void quickAdjust(int targetTemperature);
-
 Q_SIGNALS:
     /**
      * Emitted whenever the night light manager is blocked or unblocked.
@@ -227,29 +222,13 @@ Q_SIGNALS:
 private:
     void readConfig();
     void hardReset();
-    void slowUpdate(int targetTemperature);
     void resetAllTimers();
-    int currentTargetTemperature() const;
-    void cancelAllTimers();
+    Facet::NightSky sky() const;
+    void handle(Facet::NightEvent event);
     /**
-     * Quick shift on manual change to current target Temperature
+     * Does what Rust has decided.
      */
-    void resetQuickAdjustTimer(int targetTemperature);
-    /**
-     * Slow shift to daytime target Temperature
-     */
-    void resetSlowUpdateTimers();
-
-    void updateTargetTemperature();
-    void updateTransitionTimings(const QDateTime &dateTime);
-
-    void commitGammaRamps(int temperature);
-
-    void setEnabled(bool enabled);
-    void setRunning(bool running);
-    void setCurrentTemperature(int temperature);
-    void setMode(NightLightMode mode);
-    void setDaylight(bool daylight);
+    void follow(const Facet::NightSteps &steps);
 
     NightLightDBusInterface *m_iface;
     KSystemClockSkewNotifier *m_skewNotifier;
@@ -257,35 +236,10 @@ private:
     std::unique_ptr<NightLightState> m_stateConfig;
     std::unique_ptr<KDarkLightScheduleProvider> m_darkLightScheduler;
 
-    // Specifies whether Night Light is enabled.
-    bool m_active = false;
-
-    // Specifies whether Night Light is currently running.
-    bool m_running = false;
-
-    // Specifies whether Night Light is inhibited globally.
-    bool m_isGloballyInhibited = false;
-
-    NightLightMode m_mode = NightLightMode::DarkLight;
-
-    // the previous and next sunrise/sunset intervals - in UTC time
-    DateTimes m_prev = DateTimes();
-    DateTimes m_next = DateTimes();
-
-    // whether it is currently day or night
-    bool m_daylight = true;
-
-    std::unique_ptr<QTimer> m_slowUpdateStartTimer;
-    std::unique_ptr<QTimer> m_slowUpdateTimer;
-    std::unique_ptr<QTimer> m_quickAdjustTimer;
-    std::unique_ptr<QTimer> m_previewTimer;
-
-    int m_currentTemperature = DEFAULT_DAY_TEMPERATURE;
-    int m_targetTemperature = DEFAULT_DAY_TEMPERATURE;
-    int m_dayTargetTemperature = DEFAULT_DAY_TEMPERATURE;
-    int m_nightTargetTemperature = DEFAULT_NIGHT_TEMPERATURE;
-
-    int m_inhibitReferenceCount = 0;
+    const std::unique_ptr<Facet::Night, decltype(&Facet::facet_night_free)> m_night{Facet::facet_night_new(), Facet::facet_night_free};
+    Facet::NightFacts m_facts = Facet::facet_night_facts(m_night.get());
+    // As in Facet::NightSteps
+    QTimer m_timers[4];
     KConfigWatcher::Ptr m_configWatcher;
 };
 

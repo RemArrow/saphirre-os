@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 pub mod access;
+pub mod gamepad;
 pub mod mouse;
+pub mod rebinds;
 pub mod symbols;
 #[cfg(test)]
 mod tests;

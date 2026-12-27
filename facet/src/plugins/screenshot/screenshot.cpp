@@ -12,11 +12,11 @@
 
 #include "compositor.h"
 #include "core/output.h"
-#include "core/pixelgrid.h"
 #include "core/renderdevice.h"
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effect.h"
+#include "facet/shot.h"
 #include "opengl/eglbackend.h"
 #include "opengl/glplatform.h"
 #include "opengl/glutils.h"
@@ -30,8 +30,6 @@
 #include "screenshotlayer.h"
 #include "window.h"
 #include "workspace.h"
-
-#include <QPainter>
 
 namespace KWin
 {
@@ -52,7 +50,8 @@ ScreenShotManager::~ScreenShotManager()
 
 // TODO share code with the screencast plugin?
 
-std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, ScreenShotFlags flags, std::optional<pid_t> pidToHide)
+// The screen is the one that the picture is for, or any if it's of a part of the desktop.
+static std::optional<QImage> takeScreenShot(const Facet::Shot &shot, LogicalOutput *screen, ScreenShotFlags flags, std::optional<pid_t> pidToHide)
 {
     RenderDevice *device = Compositor::self()->primaryDevice();
     const auto context = device->eglContext();
@@ -60,13 +59,7 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, S
         return std::nullopt;
     }
 
-    qreal scale = 1.0;
-    if (flags & ScreenShotNativeResolution) {
-        scale = screen->scale();
-    }
-    const QSize nativeSize = (screen->geometryF().size() * scale).toSize();
-
-    const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, nativeSize);
+    const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, shot.size);
     if (!offscreenTexture) {
         return std::nullopt;
     }
@@ -93,8 +86,8 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, S
         return shouldFilterWindowFromCapture(window, pidToHide);
     });
     const Rect fullDamage = Rect(QPoint(), target->size());
-    sceneView.setViewport(screen->geometryF());
-    sceneView.setScale(scale);
+    sceneView.setViewport(shot.area);
+    sceneView.setScale(shot.scale);
 
     sceneView.prePaint();
     const auto _ = qScopeGuard([&sceneView]() {
@@ -115,78 +108,23 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, S
     context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
     GLFramebuffer::popFramebuffer();
 
-    snapshot.setDevicePixelRatio(scale);
+    snapshot.setDevicePixelRatio(shot.scale);
     return snapshot;
+}
+
+std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, ScreenShotFlags flags, std::optional<pid_t> pidToHide)
+{
+    return KWin::takeScreenShot(Facet::facet_shot_screen(screen->geometryF(), screen->scale(), flags), screen, flags, pidToHide);
 }
 
 std::optional<QImage> ScreenShotManager::takeScreenShot(const Rect &area, ScreenShotFlags flags, std::optional<pid_t> pidToHide)
 {
-    RenderDevice *device = Compositor::self()->primaryDevice();
-    const auto context = device->eglContext();
-    if (!context || !context->makeCurrent()) {
-        return std::nullopt;
+    const auto outputs = workspace()->outputs();
+    QVarLengthArray<double, 8> scales;
+    for (const LogicalOutput *output : outputs) {
+        scales.append(output->scale());
     }
-
-    qreal scale = 1.0;
-    if (flags & ScreenShotNativeResolution) {
-        const auto outputs = workspace()->outputs();
-        for (LogicalOutput *output : outputs) {
-            scale = std::max(scale, output->scale());
-        }
-    }
-    const QSize nativeSize = area.size() * scale;
-
-    const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, nativeSize);
-    if (!offscreenTexture) {
-        return std::nullopt;
-    }
-    offscreenTexture->setContentTransform(OutputTransform::FlipY);
-    offscreenTexture->setFilter(GL_LINEAR);
-    offscreenTexture->setWrapMode(GL_CLAMP_TO_EDGE);
-    const auto target = std::make_unique<GLFramebuffer>(offscreenTexture.get());
-    if (!target->valid()) {
-        return std::nullopt;
-    }
-
-    ScreenshotLayer layer(workspace()->outputs().front(), target.get());
-    if (!layer.preparePresentationTest()) {
-        return std::nullopt;
-    }
-
-    SceneView sceneView(kwinApp()->scene(), workspace()->outputs().front(), nullptr, &layer, device);
-    std::unique_ptr<ItemTreeView> cursorView;
-    if (!(flags & ScreenShotIncludeCursor)) {
-        cursorView = std::make_unique<ItemTreeView>(&sceneView, kwinApp()->scene()->cursorItem(), workspace()->outputs().front(), nullptr, nullptr);
-        cursorView->setExclusive(true);
-    }
-    sceneView.addWindowFilter([pidToHide](Window *window) {
-        return shouldFilterWindowFromCapture(window, pidToHide);
-    });
-    const Rect fullDamage = Rect(QPoint(), target->size());
-    sceneView.setViewport(area);
-    sceneView.setScale(scale);
-
-    sceneView.prePaint();
-    const auto _ = qScopeGuard([&sceneView]() {
-        sceneView.postPaint();
-    });
-
-    const auto beginInfo = layer.beginFrame();
-    if (!beginInfo) {
-        return std::nullopt;
-    }
-    sceneView.paint(beginInfo->renderTarget, QPoint(), fullDamage);
-    if (!layer.endFrame(fullDamage, fullDamage, nullptr)) {
-        return std::nullopt;
-    }
-
-    GLFramebuffer::pushFramebuffer(target.get());
-    QImage snapshot = QImage(offscreenTexture->size(), QImage::Format_RGBX8888);
-    context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
-    GLFramebuffer::popFramebuffer();
-
-    snapshot.setDevicePixelRatio(scale);
-    return snapshot;
+    return KWin::takeScreenShot(Facet::facet_shot_part(area, scales.data(), scales.size(), flags), outputs.front(), flags, pidToHide);
 }
 
 std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenShotFlags flags)
@@ -201,15 +139,9 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
         return std::nullopt;
     }
 
-    const qreal scale = window->targetScale();
-    RectF geometry = window->visibleGeometry();
-    if (window->windowItem()->decorationItem() && !(flags & ScreenShotIncludeDecoration)) {
-        geometry = window->clientGeometry();
-    } else if (!(flags & ScreenShotIncludeShadow)) {
-        geometry = window->frameGeometry();
-    }
-    const QSize nativeSize = (geometry.size() * scale).toSize();
-    const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, nativeSize);
+    WindowItem *item = window->windowItem();
+    const auto shot = Facet::facet_shot_window({window->visibleGeometry(), window->frameGeometry(), window->clientGeometry()}, item->decorationItem(), window->targetScale(), flags);
+    const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, shot.size);
     if (!offscreenTexture) {
         return std::nullopt;
     }
@@ -218,7 +150,7 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
     GLFramebuffer offscreenTarget(offscreenTexture.get());
 
     RenderTarget renderTarget(&offscreenTarget);
-    RenderViewport viewport(geometry, scale, renderTarget, QPoint());
+    RenderViewport viewport(shot.area, shot.scale, renderTarget, QPoint());
 
     WorkspaceScene *scene = kwinApp()->scene();
     auto renderer = scene->renderer(device);
@@ -228,11 +160,9 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
     }
     glClearColor(0.0, 0.0, 0.0, 0.0);
     glClear(GL_COLOR_BUFFER_BIT);
-    const bool windowRender = renderer->renderItem(renderTarget, viewport, window->windowItem(), Scene::PAINT_WINDOW_TRANSFORMED, Region::infinite(), WindowPaintData{}, [flags, w = window->windowItem()](Item *item) {
-        const bool deco = flags & ScreenShotFlag::ScreenShotIncludeDecoration;
-        const bool shadow = deco && (flags & ScreenShotFlag::ScreenShotIncludeShadow);
-        return (!deco && item == w->decorationItem())
-            || (!shadow && item == w->shadowItem());
+    const bool withDecoration = flags & ScreenShotIncludeDecoration, withShadow = Facet::facet_shot_has_shadow(flags);
+    const bool windowRender = renderer->renderItem(renderTarget, viewport, item, Scene::PAINT_WINDOW_TRANSFORMED, Region::infinite(), WindowPaintData{}, [=](Item *part) {
+        return (!withDecoration && part == item->decorationItem()) || (!withShadow && part == item->shadowItem());
     }, {});
     if (!windowRender) {
         return std::nullopt;
@@ -249,7 +179,7 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
     context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
     GLFramebuffer::popFramebuffer();
 
-    snapshot.setDevicePixelRatio(scale);
+    snapshot.setDevicePixelRatio(shot.scale);
     return snapshot;
 }
 

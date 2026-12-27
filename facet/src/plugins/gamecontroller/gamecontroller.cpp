@@ -125,7 +125,8 @@ void GameController::handleEvdevEvent()
 
         input()->simulateUserActivity();
 
-        if (m_usageCount == 0 || isTestEnvironment) {
+        // There is none while a game uses the controller, also not in tests.
+        if (m_inputdevice) {
             m_inputdevice->emulateInputDevice(ev);
         }
     }

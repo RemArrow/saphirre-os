@@ -10,6 +10,7 @@ qt_add_dbus_adaptor(screenshot_SOURCES org.kde.KWin.ScreenShot2.xml screenshotdb
 kcoreaddons_add_plugin(screenshot SOURCES ${screenshot_SOURCES} INSTALL_NAMESPACE "kwin/plugins")
 target_link_libraries(screenshot PRIVATE
     kwin
+    facet
 
     KF6::I18n
 

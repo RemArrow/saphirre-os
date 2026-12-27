@@ -11,6 +11,7 @@
 pub mod area;
 pub mod format;
 pub mod frame;
+pub mod shot;
 pub mod stream;
 
 pub use stream::Stream;

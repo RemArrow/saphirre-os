@@ -14,12 +14,9 @@
 #include "core/output.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
-#include "facet/motion.h"
 
 // KConfigSkeleton
 #include "slideconfig.h"
-
-#include <cmath>
 
 namespace KWin
 {
@@ -27,8 +24,13 @@ namespace KWin
 SlideEffectScreen::SlideEffectScreen(SlideEffect *parent, LogicalOutput *screen)
     : m_parent(parent)
     , m_screen(screen)
+    , m_slide(Facet::facet_desktop_slide_new(effects->animationTimeFactor()))
 {
-    reconfigure();
+}
+
+static Facet::SlideDesktops allDesktops()
+{
+    return {QPoint(effects->desktopGridWidth(), effects->desktopGridHeight()), effects->virtualScreenSize(), effects->optionRollOverDesktops()};
 }
 
 SlideEffect::SlideEffect()
@@ -94,30 +96,7 @@ void SlideEffect::reconfigure(ReconfigureFlags)
 
 void SlideEffectScreen::reconfigure()
 {
-    const qreal springConstant = 300.0 / effects->animationTimeFactor();
-    const qreal dampingRatio = 1.1;
-
-    m_motionX = SpringMotion(springConstant, dampingRatio);
-    m_motionY = SpringMotion(springConstant, dampingRatio);
-}
-
-inline Region buildClipRegion(const QPoint &pos, int w, int h)
-{
-    const QSize screenSize = effects->virtualScreenSize();
-    Region r = Rect(pos, screenSize);
-    if (effects->optionRollOverDesktops()) {
-        r += (r & Rect(-w, 0, w, h)).translated(w, 0); // W
-        r += (r & Rect(w, 0, w, h)).translated(-w, 0); // E
-
-        r += (r & Rect(0, -h, w, h)).translated(0, h); // N
-        r += (r & Rect(0, h, w, h)).translated(0, -h); // S
-
-        r += (r & Rect(-w, -h, w, h)).translated(w, h); // NW
-        r += (r & Rect(w, -h, w, h)).translated(-w, h); // NE
-        r += (r & Rect(w, h, w, h)).translated(-w, -h); // SE
-        r += (r & Rect(-w, h, w, h)).translated(w, -h); // SW
-    }
-    return r;
+    Facet::facet_desktop_slide_configure(m_slide, effects->animationTimeFactor());
 }
 
 void SlideEffect::prePaintScreen(ScreenPrePaintData &data)
@@ -133,118 +112,28 @@ void SlideEffect::prePaintScreen(ScreenPrePaintData &data)
 
 void SlideEffectScreen::prePaintScreen(ScreenPrePaintData &data)
 {
-    if (m_state == State::Inactive) {
+    const auto all = allDesktops();
+    const bool springs = Facet::facet_desktop_slide_way(m_slide) == Facet::SlideWay::Springs;
+    Facet::facet_desktop_slide_frame(m_slide, springs ? m_clock.tick(data.view).count() : 0, all);
+    if (!isActive()) {
         return;
     }
+
     const QList<VirtualDesktop *> desktops = effects->desktops();
-    const int w = effects->desktopGridWidth();
-    const int h = effects->desktopGridHeight();
-
-    switch (m_state) {
-    case State::Inactive:
-        Q_UNREACHABLE();
-
-    case State::ActiveAnimation: {
-        const std::chrono::milliseconds timeDelta = m_clock.tick(data.view);
-
-        m_motionX.advance(timeDelta);
-        m_motionY.advance(timeDelta);
-
-        const QSize virtualSpaceSize = effects->virtualScreenSize();
-        m_paintCtx.position = QPointF(m_motionX.position() / virtualSpaceSize.width(), m_motionY.position() / virtualSpaceSize.height());
-        break;
-    }
-    case State::ActiveGesture:
-        m_paintCtx.position = m_gesturePos;
-        break;
-    }
-
-    // Clipping
-    m_paintCtx.visibleDesktops.clear();
-    m_paintCtx.visibleDesktops.reserve(4); // 4 - maximum number of visible desktops
-    bool includedX = false, includedY = false;
+    QVarLengthArray<QPoint, 20> places;
     for (VirtualDesktop *desktop : desktops) {
-        const QPoint coords = effects->desktopGridCoords(desktop);
-        if (coords.x() % w == (int)(m_paintCtx.position.x()) % w) {
-            includedX = true;
-        } else if (coords.x() % w == ((int)(m_paintCtx.position.x()) + 1) % w) {
-            includedX = true;
-        }
-        if (coords.y() % h == (int)(m_paintCtx.position.y()) % h) {
-            includedY = true;
-        } else if (coords.y() % h == ((int)(m_paintCtx.position.y()) + 1) % h) {
-            includedY = true;
-        }
-
-        if (includedX && includedY) {
-            m_paintCtx.visibleDesktops << desktop;
+        places.append(effects->desktopGridCoords(desktop));
+    }
+    QVarLengthArray<bool, 20> inView(places.size(), false);
+    Facet::facet_desktop_slide_in_view(m_slide, places.data(), inView.data(), places.size(), all.grid);
+    m_visibleDesktops.clear();
+    for (int i = 0; i < desktops.size(); ++i) {
+        if (inView[i]) {
+            m_visibleDesktops << desktops[i];
         }
     }
 
     data.mask |= Effect::PAINT_SCREEN_TRANSFORMED;
-}
-
-bool SlideEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen)
-{
-    if (SlideEffectScreen *slideScreen = getSlideEffectScreen(screen)) {
-        slideScreen->paintScreen();
-    }
-    return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-}
-
-void SlideEffectScreen::paintScreen()
-{
-    m_paintCtx.wrap = effects->optionRollOverDesktops();
-}
-
-QPoint SlideEffectScreen::getDrawCoords(QPointF pos, LogicalOutput *screen)
-{
-    QPoint c = QPoint();
-    c.setX(pos.x() * (screen->geometry().width() + m_parent->horizontalGap()));
-    c.setY(pos.y() * (screen->geometry().height() + m_parent->verticalGap()));
-    return c;
-}
-
-/**
- * Decide whether given window @p w should be transformed/translated.
- * @returns @c true if given window @p w should be transformed, otherwise @c false
- */
-bool SlideEffectScreen::isTranslated(const EffectWindow *w) const
-{
-    if (m_state == State::Inactive) {
-        return false;
-    }
-    if (w->isOnAllDesktops()) {
-        if (w->isDesktop()) {
-            return m_parent->slideBackground();
-        }
-        return false;
-    } else if (w == m_movingWindow) {
-        return false;
-    }
-    return true;
-}
-
-/**
- * Will a window be painted during this frame?
- */
-bool SlideEffectScreen::willBePainted(const EffectWindow *w) const
-{
-    if (m_state == State::Inactive) {
-        return true;
-    }
-    if (w->isOnAllDesktops()) {
-        return true;
-    }
-    if (w == m_movingWindow) {
-        return true;
-    }
-    for (VirtualDesktop *desktop : std::as_const(m_paintCtx.visibleDesktops)) {
-        if (w->isOnDesktop(desktop)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 void SlideEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPrePaintData &data)
@@ -264,41 +153,29 @@ bool SlideEffect::paintWindow(const RenderTarget &renderTarget, const RenderView
 
 bool SlideEffectScreen::paintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceGeometry, WindowPaintData &data)
 {
-    if (!willBePainted(w)) {
+    const bool inView = std::ranges::any_of(std::as_const(m_visibleDesktops), [w](VirtualDesktop *desktop) {
+        return w->isOnDesktop(desktop);
+    });
+    switch (Facet::facet_desktop_slide_window(m_slide, {w->isOnAllDesktops(), w->isDesktop(), w == m_movingWindow, inView}, m_parent->slideBackground())) {
+    case Facet::SlidePaint::Nothing:
         return true;
-    }
-
-    if (!isTranslated(w)) {
+    case Facet::SlidePaint::AsAlways:
         return effects->paintWindow(renderTarget, viewport, w, mask, deviceGeometry, data);
+    case Facet::SlidePaint::WithDesktops:
+        break;
     }
 
-    const int gridWidth = effects->desktopGridWidth();
-    const int gridHeight = effects->desktopGridHeight();
-
-    QPointF drawPosition = Facet::facet_slide_within(m_paintCtx.position, QPoint(gridWidth, gridHeight), true);
-    drawPosition = m_paintCtx.wrap ? constrainToDrawableRange(drawPosition) : drawPosition;
-
-    // If we're wrapping, draw the desktop in the second position.
-    const bool wrappingX = drawPosition.x() > gridWidth - 1;
-    const bool wrappingY = drawPosition.y() > gridHeight - 1;
-
+    const QPoint grid(effects->desktopGridWidth(), effects->desktopGridHeight());
+    const QSize gap(m_parent->horizontalGap(), m_parent->verticalGap());
     const auto screens = effects->screens();
 
-    for (VirtualDesktop *desktop : std::as_const(m_paintCtx.visibleDesktops)) {
+    for (VirtualDesktop *desktop : std::as_const(m_visibleDesktops)) {
         if (!w->isOnDesktop(desktop)) {
             continue;
         }
-        QPointF desktopTranslation = QPointF(effects->desktopGridCoords(desktop)) - drawPosition;
-        // Decide if that first desktop should be drawn at 0 or the higher position used for wrapping.
-        if (effects->desktopGridCoords(desktop).x() == 0 && wrappingX) {
-            desktopTranslation = QPointF(desktopTranslation.x() + gridWidth, desktopTranslation.y());
-        }
-        if (effects->desktopGridCoords(desktop).y() == 0 && wrappingY) {
-            desktopTranslation = QPointF(desktopTranslation.x(), desktopTranslation.y() + gridHeight);
-        }
-
+        const QPoint place = effects->desktopGridCoords(desktop);
         for (LogicalOutput *screen : screens) {
-            QPoint drawTranslation = getDrawCoords(desktopTranslation, screen);
+            const QPoint drawTranslation = Facet::facet_desktop_slide_shift(m_slide, place, grid, screen->geometry().size() + gap);
             data += drawTranslation;
 
             const Rect screenArea = screen->geometry();
@@ -338,14 +215,11 @@ void SlideEffect::postPaintScreen()
 
 void SlideEffectScreen::postPaintScreen()
 {
-    if (m_state == State::ActiveAnimation && !m_motionX.isMoving() && !m_motionY.isMoving()) {
+    if (Facet::facet_desktop_slide_has_arrived(m_slide)) {
         finishedSwitching();
     }
 }
 
-/*
- * Negative desktop positions aren't allowed.
- */
 bool SlideEffectScreen::shouldElevate(const EffectWindow *w) const
 {
     // Static docks(i.e. this effect doesn't slide docks) should be elevated
@@ -355,31 +229,17 @@ bool SlideEffectScreen::shouldElevate(const EffectWindow *w) const
 }
 
 /*
- * This function is called when the desktop changes.
- * Called AFTER the gesture is released.
+ * This function is called when the desktop changes, and AFTER the gesture is released.
  * Sets up animation to round off to the new current desktop.
  */
-void SlideEffectScreen::startAnimation(const QPointF &oldPos, VirtualDesktop *current, EffectWindow *movingWindow)
+void SlideEffectScreen::startAnimation(const QPoint &from, VirtualDesktop *current, EffectWindow *movingWindow)
 {
-    if (m_state == State::Inactive) {
+    if (!isActive()) {
         prepareSwitching();
     }
 
-    m_state = State::ActiveAnimation;
     m_movingWindow = movingWindow;
-
-    Facet::SlidePath path{oldPos, effects->desktopGridCoords(current)};
-    if (effects->optionRollOverDesktops()) {
-        path = Facet::facet_slide_shortest(path, QPoint(effects->desktopGridWidth(), effects->desktopGridHeight()));
-    }
-    m_startPos = path.start;
-    m_endPos = path.end;
-
-    const QSize virtualSpaceSize = effects->virtualScreenSize();
-    m_motionX.setAnchor(m_endPos.x() * virtualSpaceSize.width());
-    m_motionX.setPosition(m_startPos.x() * virtualSpaceSize.width());
-    m_motionY.setAnchor(m_endPos.y() * virtualSpaceSize.height());
-    m_motionY.setPosition(m_startPos.y() * virtualSpaceSize.height());
+    Facet::facet_desktop_slide_go(m_slide, from, effects->desktopGridCoords(current), allDesktops());
     m_clock.reset();
 
     effects->addRepaint(m_screen->geometry());
@@ -421,7 +281,7 @@ void SlideEffect::finishedSwitching()
 
 void SlideEffectScreen::finishedSwitching()
 {
-    if (m_state == State::Inactive) {
+    if (!isActive()) {
         return;
     }
 
@@ -432,7 +292,7 @@ void SlideEffectScreen::finishedSwitching()
 
     m_windowData.clear();
     m_movingWindow = nullptr;
-    m_state = State::Inactive;
+    Facet::facet_desktop_slide_stop(m_slide);
 }
 
 void SlideEffect::desktopChanged(VirtualDesktop *old, VirtualDesktop *current, EffectWindow *with, LogicalOutput *screen)
@@ -455,24 +315,8 @@ void SlideEffect::desktopChanged(VirtualDesktop *old, VirtualDesktop *current, E
 
 void SlideEffectScreen::desktopChanged(VirtualDesktop *old, VirtualDesktop *current, EffectWindow *with)
 {
-    QPointF previousPos;
-    switch (m_state) {
-    case State::Inactive:
-        previousPos = effects->desktopGridCoords(old);
-        break;
-
-    case State::ActiveAnimation: {
-        const QSize virtualSpaceSize = effects->virtualScreenSize();
-        previousPos = QPointF(m_motionX.position() / virtualSpaceSize.width(), m_motionY.position() / virtualSpaceSize.height());
-        break;
-    }
-
-    case State::ActiveGesture:
-        previousPos = m_gesturePos;
-        break;
-    }
-
-    startAnimation(previousPos, current, with);
+    // The old one only matters if nothing slides yet.
+    startAnimation(isActive() ? QPoint() : effects->desktopGridCoords(old), current, with);
 }
 
 void SlideEffect::desktopChanging(VirtualDesktop *old, QPointF desktopOffset, EffectWindow *with, LogicalOutput *output)
@@ -495,17 +339,12 @@ void SlideEffect::desktopChanging(VirtualDesktop *old, QPointF desktopOffset, Ef
 
 void SlideEffectScreen::desktopChanging(VirtualDesktop *old, QPointF desktopOffset, EffectWindow *with)
 {
-    if (m_state == State::Inactive) {
+    if (!isActive()) {
         prepareSwitching();
     }
 
-    m_state = State::ActiveGesture;
     m_movingWindow = with;
-
-    // Find desktop position based on animationDelta
-    QPoint gridPos = effects->desktopGridCoords(old);
-    const QPoint grid(effects->desktopGridWidth(), effects->desktopGridHeight());
-    m_gesturePos = Facet::facet_slide_within(gridPos + desktopOffset, grid, effects->optionRollOverDesktops());
+    Facet::facet_desktop_slide_hold(m_slide, effects->desktopGridCoords(old), desktopOffset, allDesktops());
 
     effects->addRepaint(m_screen->geometry());
 }
@@ -523,8 +362,8 @@ void SlideEffect::desktopChangingCancelled()
 
 void SlideEffectScreen::desktopChangingCancelled()
 {
-    if (m_state == State::ActiveGesture) {
-        startAnimation(m_gesturePos, effects->currentDesktop(m_screen), nullptr);
+    if (Facet::facet_desktop_slide_way(m_slide) == Facet::SlideWay::Held) {
+        startAnimation(QPoint(), effects->currentDesktop(m_screen), nullptr);
     }
 }
 
@@ -541,7 +380,7 @@ void SlideEffect::windowAdded(EffectWindow *w)
 
 void SlideEffectScreen::windowAdded(EffectWindow *w)
 {
-    if (m_state == State::Inactive) {
+    if (!isActive()) {
         return;
     }
     if (shouldElevate(w)) {
@@ -565,7 +404,7 @@ void SlideEffect::windowDeleted(EffectWindow *w)
 
 void SlideEffectScreen::windowDeleted(EffectWindow *w)
 {
-    if (m_state == State::Inactive) {
+    if (!isActive()) {
         return;
     }
     if (w == m_movingWindow) {
@@ -573,19 +412,6 @@ void SlideEffectScreen::windowDeleted(EffectWindow *w)
     }
     m_elevatedWindows.removeAll(w);
     m_windowData.remove(w);
-}
-
-/*
- * Takes the point and uses modulus to keep draw position within [0, desktopGridWidth]
- * The render loop will draw the first desktop (0) after the last one (at position desktopGridWidth) for the wrap animation.
- * This function finds the true fastest path, regardless of which direction the animation is already going;
- * I was a little upset about this limitation until I realized that MacOS can't even wrap desktops :)
- */
-QPointF SlideEffectScreen::constrainToDrawableRange(QPointF p)
-{
-    p.setX(fmod(p.x(), effects->desktopGridWidth()));
-    p.setY(fmod(p.y(), effects->desktopGridHeight()));
-    return p;
 }
 
 SlideEffectScreen *SlideEffect::getSlideEffectScreen(LogicalOutput *screen)

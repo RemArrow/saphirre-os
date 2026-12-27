@@ -14,9 +14,9 @@
 #include "core/colorspace.h"
 #include "effect/effect.h"
 #include "effect/timeline.h"
+#include "facet/zoom.h"
 
 #include <QAction>
-#include <QTime>
 #include <QTimeLine>
 
 namespace KWin
@@ -59,7 +59,6 @@ public:
 private Q_SLOTS:
     void saveInitialZoom();
     void zoomIn();
-    void zoomTo(double to);
     void zoomOut();
     void actualSize();
     void moveZoomLeft();
@@ -72,17 +71,8 @@ private Q_SLOTS:
     void slotWindowAdded(EffectWindow *w);
     void slotWindowDamaged();
     void slotScreenRemoved(LogicalOutput *screen);
-    void setTargetZoom(double value);
 
 private:
-    enum MouseTrackingType {
-        MouseTrackingProportional = 0,
-        MouseTrackingCentered = 1,
-        MouseTrackingPush = 2,
-        MouseTrackingDisabled = 3,
-        MouseTrackingCenteredStrict = 4,
-    };
-
     struct OffscreenData
     {
         std::unique_ptr<GLTexture> texture;
@@ -91,9 +81,8 @@ private:
         std::shared_ptr<ColorDescription> color = ColorDescription::sRGB;
     };
 
+    void wish(Facet::ZoomWish wish, double number = 0);
     void moveZoom(int x, int y);
-    bool screenExistsAt(const QPoint &point) const;
-    void realtimeZoom(double delta);
 
     OffscreenData *ensureOffscreenData(const RenderTarget &renderTarget, const RenderViewport &viewport, LogicalOutput *screen);
 
@@ -102,21 +91,8 @@ private:
     void trackFocus();
 
     std::unique_ptr<QTimer> m_configurationTimer;
-    double m_zoom = 1.0;
-    double m_targetZoom = 1.0;
-    double m_sourceZoom = 1.0;
-    double m_prevZoom = 1.0;
-    double m_zoomFactor = 1.25;
-    MouseTrackingType m_mouseTracking = MouseTrackingProportional;
-    QPoint m_cursorPoint;
-    QPoint m_prevPoint;
-    QTime m_lastMouseEvent;
+    Facet::Zoom m_state = Facet::facet_zoom_new();
     QTimeLine m_timeline;
-    int m_xMove = 0;
-    int m_yMove = 0;
-    int m_xTranslation = 0;
-    int m_yTranslation = 0;
-    double m_moveFactor = 20.0;
     AnimationClock m_clock;
     std::map<LogicalOutput *, OffscreenData> m_offscreenData;
     std::unique_ptr<GLShader> m_upscalerShader;
@@ -126,16 +102,12 @@ private:
     std::unique_ptr<QAction> m_zoomOutAxisAction;
     Qt::KeyboardModifiers m_axisModifiers;
     std::unique_ptr<QAction> m_touchpadAction;
-    double m_lastPinchProgress = 0;
     bool m_usePatternUpscaler = true;
 
     std::unique_ptr<TextCaretTracker> m_textCaretTracker;
 #if KWIN_BUILD_QACCESSIBILITYCLIENT
     std::unique_ptr<FocusTracker> m_focusTracker;
 #endif
-    std::optional<QPoint> m_focusPoint = std::nullopt;
-    QTime m_lastFocusEvent;
-    int m_focusDelay = 350; // in milliseconds
 };
 
 } // namespace

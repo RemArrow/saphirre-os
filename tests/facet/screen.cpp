@@ -1,7 +1,10 @@
 // Blurring what is behind a window, turning the screen, the frame counter and Window View's gesture: KWin's lines, with
-// stand-ins for OpenGL and the windows, against what the effects do now.
+// stand-ins for OpenGL and the windows, against what the effects do now. Also which view of a quick effect is next to another
+// one. KWin crashes there if no view is active, and ours says that there is none.
 #include <QtGui>
 #include <deque>
+#include <map>
+#include <memory>
 #include <optional>
 #include "compare.h"
 #include "core/region.h"
@@ -100,14 +103,38 @@ struct BlurConfig
         bool shouldBlur(const EffectWindow *, int, const WindowPaintData &) const; \
         void blur(const Viewport &, const EffectWindow *, const Region &, const WindowPaintData &); \
     };
+struct QuickSceneView
+{
+    Rect place;
+    Rect geometry() const { return place; }
+};
+struct QuickSceneEffect
+{
+    struct Private
+    {
+        std::map<int, std::unique_ptr<QuickSceneView>> views;
+    };
+    std::unique_ptr<Private> d = std::make_unique<Private>();
+    QuickSceneView *active = nullptr;
+    QuickSceneView *activeView() const { return active; }
+};
+#define VIEWS \
+    struct QuickSceneEffect : KWin::QuickSceneEffect \
+    { \
+        KWin::QuickSceneView *getView(Qt::Edge edge); \
+    };
 namespace Old
 {
+VIEWS
+#include "views-old.inc"
 BLUR
 #include "blur-old.inc"
 #include "rotate-old.inc"
 }
 namespace New
 {
+VIEWS
+#include "views-new.inc"
 BLUR
 #include "blur-new.inc"
 #include "rotate-new.inc"
@@ -220,11 +247,39 @@ int main()
         check(QRect(view.x() + view.width() - 300, view.y(), 300, 150) == QRect(counter.area) && counter.frames == i + 1, "frame counter");
         check(std::max(1u, uint32_t(std::round(rate / 1000.0))) == counter.maximum, "refresh rate");
     }
-    printf("%d windows: %ld to blur, %ld corners, %ld without any, %ld too small for KWin: %d differ\n", rounds, blurred, corners, clipped, nothing, differences);
+    // ---- the next view
+    long found = 0;
+    for (int i = 0; i < rounds; ++i) {
+        Old::QuickSceneEffect before;
+        New::QuickSceneEffect after;
+        for (int count = roll(6), one = 0; one < count; ++one) {
+            const Rect place((roll(4) - 2) * 100, (roll(4) - 2) * 100, (1 + roll(3)) * 100, (1 + roll(3)) * 100);
+            before.d->views[one] = std::make_unique<QuickSceneView>(place);
+            after.d->views[one] = std::make_unique<QuickSceneView>(place);
+        }
+        const int active = roll(6);
+        if (!before.d->views.contains(active)) {
+            check(!after.getView(Qt::LeftEdge), "no view");
+            continue;
+        }
+        before.active = before.d->views[active].get();
+        after.active = after.d->views[active].get();
+        for (const Qt::Edge edge : {Qt::TopEdge, Qt::LeftEdge, Qt::RightEdge, Qt::BottomEdge, Qt::Edge(0)}) {
+            const auto which = [&](auto &effect) {
+                const auto *view = effect.getView(edge);
+                const auto it = std::ranges::find_if(effect.d->views, [view](const auto &one) { return one.second.get() == view; });
+                return it == effect.d->views.end() ? -1 : it->first;
+            };
+            const int one = which(before);
+            check(one == which(after), "next view");
+            found += one >= 0;
+        }
+    }
+    printf("%d windows: %ld to blur, %ld corners, %ld without any, %ld too small for KWin, %ld views next to others: %d differ\n", rounds, blurred, corners, clipped, nothing, found, differences);
     printTimesHeader();
     const EffectWindow window{RectF(100, 100, 900, 700), RegionF(RectF(0, 0, 900, 30)) + RegionF(RectF(0, 30, 200, 670)), false, false};
     const Region clip = Region(Rect(0, 0, 1200, 300)) + Region(Rect(100, 300, 300, 300));
     const WindowPaintData data{QPointF(1, 1), QPointF(0, 0)};
     printTimes("corners of a blurred window", nanoseconds([&] { old.blur({1.25}, &window, clip, data); keep(buffer); }), nanoseconds([&] { ours.blur({1.25}, &window, clip, data); keep(buffer); }));
-    return differences != 0 || !blurred;
+    return differences != 0 || !blurred || !found;
 }

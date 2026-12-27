@@ -19,11 +19,11 @@ target_sources(gamecontroller PRIVATE
 
 target_link_libraries(gamecontroller PRIVATE
     kwin
+    facet
 
     KF6::I18n
 
     UDev::UDev
     PkgConfig::libevdev
-    XKB::XKB
 )
 

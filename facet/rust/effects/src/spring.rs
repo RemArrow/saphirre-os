@@ -47,3 +47,39 @@ impl Spring {
         State { position: velocity, velocity: (self.anchor - position) * self.strength + -velocity * self.damping }
     }
 }
+
+/// Something that a spring pulls to its anchor, and that rests once it's closer than one pixel.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pulled {
+    last: [State; 2],
+    part: f64,
+    spring: Spring,
+}
+
+impl Pulled {
+    pub fn new(strength: f64, ratio: f64) -> Self {
+        Pulled { last: [State::default(); 2], part: 1.0, spring: Spring { step: 1.0 / 100.0, anchor: 0.0, strength, damping: 2.0 * strength.sqrt() * ratio } }
+    }
+
+    fn between(&self, of: fn(&State) -> f64) -> f64 { of(&self.last[0]) * (1.0 - self.part) + of(&self.last[1]) * self.part }
+    pub fn position(&self) -> f64 { self.between(|state| state.position) }
+    fn velocity(&self) -> f64 { self.between(|state| state.velocity) }
+    pub fn is_moving(&self) -> bool { (self.position() - self.spring.anchor).abs() > 1.0 || self.velocity().abs() > 1.0 }
+
+    /// It keeps its speed.
+    pub fn pull(&mut self, from: f64, to: f64) {
+        self.last[1] = State { position: from, velocity: self.velocity() };
+        (self.part, self.spring.anchor) = (1.0, to);
+    }
+
+    pub fn advance(&mut self, milliseconds: i64) {
+        if !self.is_moving() { return; }
+        if self.spring.strength.is_infinite() {
+            // Animations are off.
+            self.last[1] = State { position: self.spring.anchor, velocity: 0.0 };
+        } else {
+            self.spring.advance(&mut self.last, &mut self.part, milliseconds);
+        }
+    }
+}

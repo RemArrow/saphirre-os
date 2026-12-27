@@ -14,8 +14,8 @@
 // kwineffects
 #include "effect/effect.h"
 #include "effect/effectwindow.h"
-#include "effect/springmotion.h"
 #include "effect/timeline.h"
+#include "facet/slide.h"
 
 namespace KWin
 {
@@ -28,20 +28,7 @@ namespace KWin
  *
  * When responding to desktopChanging(), the draw position is only affected by what's received from there.
  * After desktopChanging() is done, or without desktopChanging() having been called at all, desktopChanged() is called.
- * The desktopChanged() function configures the m_startPos and m_endPos for the animation, and the duration.
- *
- * m_currentPosition and everything else not labeled "drawCoordinate" uses desktops as a unit.
- * Exmp: 1.2 means the desktop at index 1 shifted over by .2 desktops.
- * All coords must be positive.
- *
- * For the wrapping effect, the render loop has to handle desktop coordinates larger than the total grid's width.
- * 1. It uses modulus to keep the desktop coords in the range [0, gridWidth].
- * 2. It will draw the desktop at index 0 at index gridWidth if it has to.
- * I will not draw any thing farther outside the range than that.
- *
- * I've put an explanation of all the important private vars down at the bottom.
- *
- * Good luck :)
+ * Where the desktops are is computed in facet/rust/effects/src/slide.rs. This class knows the windows and draws them.
  */
 
 class SlideEffect;
@@ -54,7 +41,6 @@ public:
     void reconfigure();
 
     void prePaintScreen(ScreenPrePaintData &data);
-    void paintScreen();
     void postPaintScreen();
 
     bool paintWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w, int mask, const Region &deviceGeometry, WindowPaintData &data);
@@ -68,42 +54,16 @@ public:
     void finishedSwitching();
 
 private:
-    QPoint getDrawCoords(QPointF pos, LogicalOutput *screen);
-    bool isTranslated(const EffectWindow *w) const;
-    bool willBePainted(const EffectWindow *w) const;
     bool shouldElevate(const EffectWindow *w) const;
-    QPointF constrainToDrawableRange(QPointF p);
 
-    void startAnimation(const QPointF &oldPos, VirtualDesktop *current, EffectWindow *movingWindow = nullptr);
+    void startAnimation(const QPoint &from, VirtualDesktop *current, EffectWindow *movingWindow = nullptr);
     void prepareSwitching();
 
 private:
-    enum class State {
-        Inactive,
-        ActiveAnimation,
-        ActiveGesture,
-    };
-
-    State m_state = State::Inactive;
-    SpringMotion m_motionX;
-    SpringMotion m_motionY;
-
-    // When the desktop isn't desktopChanging(), these two variables are used to control the animation path.
-    // They use desktops as a unit.
-    QPointF m_startPos;
-    QPointF m_endPos;
-
-    QPointF m_gesturePos;
-
     EffectWindow *m_movingWindow = nullptr;
     AnimationClock m_clock;
 
-    struct
-    {
-        QPointF position;
-        bool wrap;
-        QList<VirtualDesktop *> visibleDesktops;
-    } m_paintCtx;
+    QList<VirtualDesktop *> m_visibleDesktops;
 
     struct WindowData
     {
@@ -114,6 +74,7 @@ private:
     QHash<EffectWindow *, WindowData> m_windowData;
     SlideEffect *m_parent;
     LogicalOutput *m_screen;
+    Facet::DesktopSlide m_slide;
 };
 
 class SlideEffect : public Effect
@@ -130,7 +91,6 @@ public:
     void reconfigure(ReconfigureFlags) override;
 
     void prePaintScreen(ScreenPrePaintData &data) override;
-    bool paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen) override;
     void postPaintScreen() override;
 
     void prePaintWindow(RenderView *view, EffectWindow *w, WindowPrePaintData &data) override;
@@ -187,7 +147,7 @@ inline bool SlideEffect::isActive() const
 
 inline bool SlideEffectScreen::isActive() const
 {
-    return m_state != State::Inactive;
+    return Facet::facet_desktop_slide_way(m_slide) != Facet::SlideWay::Rests;
 }
 
 inline int SlideEffect::requestedEffectChainPosition() const

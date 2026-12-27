@@ -46,8 +46,6 @@ private:
     void logEvent(input_event *ev);
     void enableInputEmulation();
 
-    bool isTestEnvironment = qEnvironmentVariableIsSet("KWIN_GAMECONTROLLER_TEST");
-
     const QString m_path;
     FileDescriptor m_fd;
     int m_usageCount = 0;

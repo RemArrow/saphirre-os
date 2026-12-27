@@ -50,7 +50,7 @@ impl Default for Frames {
 }
 
 /// Like `QSizeF::toSize()`.
-fn round(value: f64) -> i32 { (value + 0.5_f64.copysign(value)) as i32 }
+pub(crate) fn round(value: f64) -> i32 { (value + 0.5_f64.copysign(value)) as i32 }
 
 impl Frames {
     /// Whether it matters where the pointer is before a frame for these news: if it only moved outside, nothing is new.

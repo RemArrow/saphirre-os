@@ -166,6 +166,24 @@ pub fn progress(border: i32, delta: Point) -> f64 {
     (along.abs() / 500.0).min(1.0)
 }
 
+/// The closest of the views that end further on one side than another one does. The side is that of `Qt::Edge`. If two are
+/// as close, the one that starts further down counts, or further to the right for the top and the bottom, then the first one.
+pub fn next_view(views: &[Rect<i32>], from: &Rect<i32>, side: u32) -> Option<usize> {
+    let place = |view: &Rect<i32>| {
+        let [left, top, right, bottom] = [view.left, view.top, view.right, view.bottom].map(i64::from);
+        match side {
+            1 => Some((-top, left)),
+            2 => Some((-left, top)),
+            4 => Some((right, top)),
+            8 => Some((bottom, left)),
+            _ => None,
+        }
+    };
+    let (start, _) = place(from)?;
+    let further = views.iter().enumerate().filter_map(|(i, view)| place(view).filter(|(way, _)| *way > start).map(|(way, across)| ((way, -across), i)));
+    further.min().map(|(_, i)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +215,15 @@ mod tests {
         assert!(next.update);
         assert_eq!((next.frames, next.maximum), (12,1));
         assert_eq!(progress(4, Point { x: 0.0, y: -550.0 }), 1.0);
+    }
+    #[test]
+    fn views_next_to_each_other() {
+        let at = |x, y| Rect::new(x, y, x + 100, y + 100);
+        let views = [at(0, 0), at(100, 0), at(200, 0), at(200, 100), at(200, 100)];
+        let next = |from: usize, side| next_view(&views, &views[from], side);
+        assert_eq!((next(0, 4), next(1, 4), next(2, 4)), (Some(1), Some(3), None));
+        assert_eq!((next(2, 2), next(0, 2)), (Some(1), None));
+        assert_eq!((next(3, 1), next(0, 8), next(3, 8)), (Some(2), Some(3), None));
+        assert_eq!((next(1, 0), next_view(&[], &at(0, 0), 1)), (None, None));
     }
 }

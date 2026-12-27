@@ -200,20 +200,55 @@ case $name in
     sed -n '/    m_angle = /p; /void TrackMouseEffect::toggle()/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/toggle.inc"
     sed -n '/void TrackMouseEffect::slotMouseChanged/,/^}/{/switch (m_state)/,/^    }/p}' "$out/trackmouse" > "$out/track.inc" ;;
   night)
-    git -C "$ROOT" show "$original:facet/src/plugins/nightlight/nightlightmanager.cpp" > "$out/original/night.cpp"
+    git -C "$ROOT" archive "$original:facet/src/plugins" nightlight | tar -x -C "$out/original"
     for side in old new; do
-      file="$out/original/night.cpp"; [[ $side == new ]] && file="$ours/plugins/nightlight/nightlightmanager.cpp"
-      sed -n '/^static const int QUICK_ADJUST/p; /^static const int TEMPERATURE_STEP/p
-        /^[a-z]* NightLightManager::\(cancelAllTimers\|resetQuickAdjustTimer\|quickAdjust\|resetSlowUpdateTimers\|slowUpdate\|updateTargetTemperature\|updateTransitionTimings\|currentTargetTemperature\)(/,/^}/p' "$file" |
-        sed 's/QDateTime::currentDateTime()/now/' > "$out/night-$side.inc"
+      from="$ours/plugins/nightlight"; [[ $side == new ]] || from="$out/original/nightlight"
+      { sed -n '/^typedef QPair/p; /^class KWIN_EXPORT NightLightManager /,/^};/p' "$from/nightlightmanager.h" | sed 's/KWIN_EXPORT //; /Q_OBJECT/d; s/^\(private\|public Q_SLOTS\|Q_SIGNALS\):/public:/'
+        sed '1,/^{$/d; /^} .. namespace KWin$/,$d; s/QDateTime::currentDateTime()/world->now()/' "$from/nightlightmanager.cpp"; } > "$out/night-$side.inc"
+    done
+    inside='flags+=" -I/usr/include/KNightTime" libs=-lKNightTime' ;;
+  zoom)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src/plugins" zoom | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins/zoom/zoom"; [[ $side == new ]] || from="$out/original/zoom/zoom"
+      # Without what draws
+      { sed -n '/^class ZoomEffect : /,/^};/p' "$from.h" | sed '/Q_OBJECT/d; s/^private\( Q_SLOTS\)\?:/public:/'
+        sed '1,/^namespace KWin$/d; /^} .. namespace/,$d' "$from.cpp" | sed '0,/^{$/d; /^    ensureResources();/d; s/QTime::currentTime()/world->time/
+          /^[^ ].* \*\?ZoomEffect::\(ensureOffscreenData\|shaderForZoom\|paintScreen\)(/,/^}/d'; } > "$out/zoom-$side.inc"
     done ;;
+  shot)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src/plugins" screenshot | tar -x -C "$out/original"
+    sed -n '/^enum ScreenShotFlag {/,/^Q_DECLARE_FLAGS/p' "$ours/plugins/screenshot/screenshot.h" > "$out/shot-flags.inc"
+    for side in old new; do
+      from="$ours/plugins/screenshot"; [[ $side == new ]] || from="$out/original/screenshot"
+      sed -n '/^static bool shouldFilterWindowFromCapture(/,/^}/p; /^static .* takeScreenShot(/,/^}/p; /^std::optional<QImage> ScreenShotManager::/,/^}/p' "$from/screenshot.cpp" |
+        sed 's/KWin::takeScreenShot(/New::takeScreenShot(/' > "$out/shot-$side.inc"
+    done ;;
+  gamepad)
+    git -C "$ROOT" archive "$original:facet/src/plugins" gamecontroller | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins/gamecontroller"; [[ $side == new ]] || from="$out/original/gamecontroller"
+      cat "$from"/emulatedinputdevice.{h,cpp} | sed '/^#/d; /Q_OBJECT/d; /^namespace KWin$/,/^{/d; /^} \/\/ namespace KWin/d; s/^private:/public:/' > "$out/gamepad-$side.inc"
+    done ;;
+  rebinds)
+    git -C "$ROOT" archive "$original:facet/src/plugins" buttonrebinds | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins/buttonrebinds"; [[ $side == new ]] || from="$out/original/buttonrebinds"
+      # Everything but the constructor, which waits for changes of the file
+      cat "$from"/buttonrebindsfilter.{h,cpp} | sed '/^#/d; /Q_OBJECT/d; /Q_ENUM/d; s/^private:/public:/; /^ButtonRebindsFilter::ButtonRebindsFilter()/,/^}/d' > "$out/rebinds-$side.inc"
+    done
+    inside='flags+=" -I/usr/include/KF6/KConfig -I/usr/include/KF6/KConfigCore" libs=-lKF6ConfigCore' ;;
   screen)
     new="core/rect.cpp core/region.cpp"
     for effect in blur/blur screentransform/screentransform windowview/windowvieweffect showfps/showfpseffect; do
       git -C "$ROOT" show "$original:facet/src/plugins/$effect.cpp" > "$out/original/$(basename "$effect").cpp"
     done
+    git -C "$ROOT" show "$original:facet/src/effect/quickeffect.cpp" > "$out/original/quickeffect.cpp"
     for side in old new; do
-      dir="$out/original"; [[ $side == new ]] && dir="$out/new" && mkdir "$dir" && command cp "$ours"/plugins/{blur/blur,screentransform/screentransform,windowview/windowvieweffect,showfps/showfpseffect}.cpp "$dir"
+      dir="$out/original"; [[ $side == new ]] && dir="$out/new" && mkdir "$dir" && command cp "$ours"/{plugins/{blur/blur,screentransform/screentransform,windowview/windowvieweffect,showfps/showfpseffect},effect/quickeffect}.cpp "$dir"
+      sed -n '/^KWin::QuickSceneView \*QuickSceneEffect::getView(/,/^}/p' "$dir/quickeffect.cpp" > "$out/views-$side.inc"
       { sed -n '/^static QMatrix4x4 colorTransformMatrix(/,/^}/p; /^void BlurEffect::initBlurStrengthValues()/,/^}/p; /^bool BlurEffect::shouldBlur(/,/^}/p' "$dir/blur.cpp"
         echo 'void BlurEffect::reconfigure() {'
         [[ $side == new ]] || echo '    initBlurStrengthValues();'
@@ -226,6 +261,14 @@ case $name in
       { sed -n '/^qreal transformAngle(/,/^}/p; /^static GLVertexBuffer \*texturedRectVbo(/,/^}/p; /^static [a-zA-Z]* lerp(/,/^}/p' "$dir/screentransform.cpp"
         echo 'static void gesture(ElectricBorder border, const QPointF &deltaProgress) {'
         sed -n '/const int maxDelta/,/^    };/{/^    };/!p}; /partialActivate(Facet/p' "$dir/windowvieweffect.cpp"; echo '}'; } > "$out/rotate-$side.inc"
+    done ;;
+  slide)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src" effect/springmotion.{cpp,h} plugins/slide/slide.{cpp,h} | tar -x -C "$out/original"
+    for side in old new; do
+      { files="$ours/plugins/slide"
+        if [[ $side == old ]]; then files="$out/original/plugins/slide"; cat "$out"/original/effect/springmotion.{h,cpp}; fi
+        cat "$files"/slide.{h,cpp}; } | sed '/^#/d; /Q_OBJECT/d; /Q_PROPERTY/d; /^namespace KWin$/,/^{/d; /^} \/\/ namespace KWin/d; s/^private\( Q_SLOTS\)\?:/public:/; s/KWIN_EXPORT //' > "$out/slide-$side.inc"
     done ;;
   slideback)
     git -C "$ROOT" archive "$original:facet/src/plugins/slideback" motionmanager.{h,cpp} slideback.cpp | tar -x -C "$out/original"
@@ -796,19 +839,14 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -i 's/m_chipset = tokens.at(3).mid(1, -1);/const QByteArray kept = tokens.at(3).mid(1, -1); m_chipset = kept;/' "$out/original/opengl/glplatform.cpp" ;;
   motion)
     old="effect/springmotion.cpp effect/timeline.cpp shakedetector.cpp" new="core/rect.cpp core/region.cpp effect/springmotion.cpp" here="timeline.cpp shakedetector.cpp"
-    git -C "$ROOT" archive "$original:facet/src" effect/{springmotion,timeline}.{cpp,h} plugins/{slide/slide,zoom/zoom}.cpp | tar -x -C "$out/original"
+    git -C "$ROOT" archive "$original:facet/src" effect/{springmotion,timeline}.{cpp,h} | tar -x -C "$out/original"
     git -C "$ROOT" archive "$original:facet/src/plugins/shakecursor" shakedetector.cpp shakedetector.h | tar -x -C "$out/original"
     command cp -f "$ours"/effect/timeline.cpp "$ours"/plugins/shakecursor/shakedetector.{cpp,h} "$out"
     # Without the functions that ask a display for the time.
     sed -i '/(const RenderView \*view)$/,/^}/d; /#include "\(core\/renderdevice\|scene\/scene\)\.h"/d' "$out/original/effect/timeline.cpp" "$out/timeline.cpp"
     sed -i 's/"effect\/springmotion.h"/"original\/effect\/springmotion.h"/' "$out/original/effect/springmotion.cpp"
     # All that a shaken pointer needs to know about events, once for each side.
-    printf '#include <QPointF>\n#include <chrono>\nnamespace KWin {\nstruct PointerMotionEvent { QPointF position; std::chrono::microseconds timestamp; };\n}\n' > "$out/input_event.h"
-    sed -n '/^void ZoomEffect::prePaintScreen/,/^}/p' "$out/original/plugins/zoom/zoom.cpp" > "$out/zoom-old.inc"
-    sed -n '/^void ZoomEffect::prePaintScreen/,/^}/p' "$ours/plugins/zoom/zoom.cpp" > "$out/zoom-new.inc"
-    slide='/^[a-zA-Z]* SlideEffectScreen::\(startAnimation\|desktopChang[a-zA-Z]*\|moveInsideDesktopGrid\|forcePositivePosition\|optimizePath\)(/,/^}/p'
-    sed -n "$slide" "$out/original/plugins/slide/slide.cpp" > "$out/slide-old.inc"
-    sed -n "$slide" "$ours/plugins/slide/slide.cpp" > "$out/slide-new.inc" ;;
+    printf '#include <QPointF>\n#include <chrono>\nnamespace KWin {\nstruct PointerMotionEvent { QPointF position; std::chrono::microseconds timestamp; };\n}\n' > "$out/input_event.h" ;;
   *) die "nothing to compare for $name, only for: $pieces" ;;
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet

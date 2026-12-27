@@ -62,3 +62,12 @@ extern "C" fn facet_frame_counter(view: &Rect<f64>, refresh: u32, frames: i32, e
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_view_progress(border: i32, delta: &Point) -> f64 { screen::progress(border, *delta) }
+
+/// Returns -1 if there is none.
+///
+/// # Safety
+/// `views` must point to `count` of them.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_view_next(views: *const Rect<i32>, count: usize, from: &Rect<i32>, side: u32) -> isize {
+    screen::next_view(unsafe { slice(views, count) }, from, side).map_or(-1, |i| i as isize)
+}

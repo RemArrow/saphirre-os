@@ -7,6 +7,7 @@
 #include "effect/quickeffect.h"
 #include "core/output.h"
 #include "effect/effecthandler.h"
+#include "facet/screen.h"
 #include "input_event.h"
 #include "virtualdesktops.h"
 
@@ -362,45 +363,18 @@ QuickSceneView *QuickSceneEffect::activeView() const
 
 KWin::QuickSceneView *QuickSceneEffect::getView(Qt::Edge edge)
 {
-    auto screenView = activeView();
-
-    QuickSceneView *candidate = nullptr;
-
-    for (const auto &[screen, view] : d->views) {
-        switch (edge) {
-        case Qt::LeftEdge:
-            if (view->geometry().left() < screenView->geometry().left()) {
-                // Look for the nearest view from the current
-                if (!candidate || view->geometry().left() > candidate->geometry().left() || (view->geometry().left() == candidate->geometry().left() && view->geometry().top() > candidate->geometry().top())) {
-                    candidate = view.get();
-                }
-            }
-            break;
-        case Qt::TopEdge:
-            if (view->geometry().top() < screenView->geometry().top()) {
-                if (!candidate || view->geometry().top() > candidate->geometry().top() || (view->geometry().top() == candidate->geometry().top() && view->geometry().left() > candidate->geometry().left())) {
-                    candidate = view.get();
-                }
-            }
-            break;
-        case Qt::RightEdge:
-            if (view->geometry().right() > screenView->geometry().right()) {
-                if (!candidate || view->geometry().right() < candidate->geometry().right() || (view->geometry().right() == candidate->geometry().right() && view->geometry().top() > candidate->geometry().top())) {
-                    candidate = view.get();
-                }
-            }
-            break;
-        case Qt::BottomEdge:
-            if (view->geometry().bottom() > screenView->geometry().bottom()) {
-                if (!candidate || view->geometry().bottom() < candidate->geometry().bottom() || (view->geometry().bottom() == candidate->geometry().bottom() && view->geometry().left() > candidate->geometry().left())) {
-                    candidate = view.get();
-                }
-            }
-            break;
-        }
+    const QuickSceneView *from = activeView();
+    if (!from) {
+        return nullptr;
     }
-
-    return candidate;
+    QVarLengthArray<Rect, 8> places;
+    QVarLengthArray<QuickSceneView *, 8> views;
+    for (const auto &[screen, view] : d->views) {
+        places.append(view->geometry());
+        views.append(view.get());
+    }
+    const auto next = Facet::facet_view_next(places.data(), places.size(), from->geometry(), edge);
+    return next < 0 ? nullptr : views[next];
 }
 
 void QuickSceneEffect::activateView(QuickSceneView *view)

@@ -1,25 +1,41 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use facet_effects::night;
+use facet_effects::night::{Event, Facts, Night, Sky, Step, Wishes};
+
+/// `data` stays valid until the next call with the same Night.
+#[repr(C)]
+pub struct Steps {
+    data: *const Step,
+    len: usize,
+    timers: [i32; 4],
+}
+
+fn steps(night: &Night) -> Steps { Steps { data: night.steps.as_ptr(), len: night.steps.len(), timers: night.timers } }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_night_limit(kelvin: i64) -> i32 { night::limit(kelvin) }
+extern "C" fn facet_night_new() -> Box<Night> { Box::default() }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_night_step(current: i32, target: i32) -> i32 { night::step(current, target) }
+extern "C" fn facet_night_free(_night: Option<Box<Night>>) {}
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_night_quick(current: i32, target: i32, preview: bool) -> i32 { night::quick(current, target, preview) }
+extern "C" fn facet_night_facts(night: &Night) -> Facts { night.facts }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_night_slow(current: i32, target: i32, remaining: i64) -> i32 { night::slow(current, target, remaining) }
+extern "C" fn facet_night_settings(night: &mut Night, wishes: Wishes) -> Steps {
+    night.settings(wishes);
+    steps(night)
+}
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_night_daylight(started: bool, morning: bool, next_started: bool, next_morning: bool) -> bool { night::daylight(started, morning, next_started, next_morning) }
+extern "C" fn facet_night_event(night: &mut Night, event: Event, sky: &Sky) -> Steps {
+    night.event(event, sky);
+    steps(night)
+}
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_night_target(day: i32, night: i32, constant: bool, daylight: bool) -> i32 { night::target(day, night, constant, daylight) }
-
-#[unsafe(no_mangle)]
-extern "C" fn facet_night_temperature(day: i32, night: i32, running: bool, constant: bool, daylight: bool, elapsed: i64, duration: i64) -> i32 { night::temperature(day, night, running, constant, daylight, elapsed, duration) }
+extern "C" fn facet_night_preview(night: &mut Night, kelvin: u32, sky: &Sky) -> Steps {
+    night.preview(kelvin, sky);
+    steps(night)
+}

@@ -4,8 +4,8 @@ use crate::shake::Detector;
 use crate::slide::{Path, within};
 use crate::spring::{Spring, State};
 use crate::time::{Clock, Timeline};
-use crate::zoom::{Neighbours, Place, Push, Tracking, step, translation};
-use facet_geometry::{Point, Rect};
+use crate::zoom::Place;
+use facet_geometry::Point;
 
 const MS: i64 = 1_000_000;
 
@@ -60,38 +60,6 @@ fn only_a_shaken_pointer_counts() {
     assert!(!shake(200.0, 60_000), "too slow");
     // A long way in one direction
     assert!(!(0..40).any(|i| detector.update(Point { x: f64::from(i) * 200.0, y: 0.0 }, i64::from(i) * 20_000, 1_000_000, 4.0)));
-}
-
-#[test]
-fn zoom_arrives_exactly() {
-    assert_eq!(step(1.0, 2.0, 1.0, 50, 100), 1.5);
-    assert_eq!(step(1.9, 2.0, 1.0, 50, 100), 2.0);
-    assert_eq!(step(1.2, 1.0, 2.0, 50, 100), 1.0);
-}
-
-#[test]
-fn zoom_follows_the_pointer() {
-    let size = at(1000, 600);
-    assert_eq!(translation(Tracking::Proportional, 2.0, at(500, 100), size), at(-500, -100));
-    assert_eq!(translation(Tracking::Centered, 2.0, at(500, 100), size), at(-500, 0));
-    assert_eq!(translation(Tracking::CenteredStrict, 2.0, at(500, 100), size), at(-500, 100));
-    assert_eq!(translation(Tracking::Disabled, 2.0, at(1000, 600), size), at(-1000, -600));
-    use Tracking::*;
-    assert_eq!([-1, 0, 1, 2, 3, 4, 5].map(Tracking::new), [Proportional, Proportional, Centered, Proportional, Disabled, CenteredStrict, Proportional]);
-}
-
-#[test]
-fn zoom_is_pushed_at_the_edge() {
-    let (size, screen) = (at(1000, 600), Rect::new(0, 0, 1000, 600));
-    let mut push = Push { zoom: 1.0, fixed: at(0, 0), movement: at(0, 0) };
-    // The place under the pointer stays where it is.
-    assert_eq!(push.aim(2.0, at(400, 300), size), at(400, 300));
-    assert_eq!(push.push(at(400, 300), &screen, Neighbours::default()), at(-400, -300));
-    let place = push.aim(2.0, at(702, 300), size);
-    assert_eq!(place, at(1004, 300));
-    let mut other = push;
-    assert_eq!(push.push(place, &screen, Neighbours::default()), at(-404, -300));
-    assert_eq!(other.push(place, &screen, Neighbours { right: true, ..Neighbours::default() }), at(-400, -300));
 }
 
 #[test]

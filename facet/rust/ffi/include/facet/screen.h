@@ -58,5 +58,7 @@ void facet_saturation(int value, float (&matrix)[16]);
 Vertices facet_blur_vertices(const Background &background, const RectF *shape, size_t shapeLen, const Rect *clips, size_t clipsLen, bool everywhere);
 Counter facet_frame_counter(const RectF &view, uint32_t refresh, int frames, int64_t elapsed);
 double facet_view_progress(int border, const QPointF &delta);
+// The closest view on one side of another one, or -1. The side is that of Qt::Edge.
+ptrdiff_t facet_view_next(const Rect *views, size_t count, const Rect &from, uint32_t side);
 }
 }
