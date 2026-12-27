@@ -36,6 +36,27 @@ pub fn adjust(points: &[Point], new: Point) -> (Range<usize>, bool) {
     (first..last, is_needed)
 }
 
+/// How bright the display should be. Between two points, it's in between.
+pub fn sample(points: &[Point], light: f64) -> f64 {
+    let next = points.partition_point(|p| p.light < light);
+    match (next.checked_sub(1).map(|before| points[before]), points.get(next)) {
+        (Some(before), Some(after)) => mix(before.brightness, after.brightness, (light - before.light) / (after.light - before.light)),
+        (one, other) => one.as_ref().or(other).map_or(0.0, |p| p.brightness),
+    }
+}
+
+/// C++'s `std::lerp`, to the last digit: never past `b` on the way there.
+fn mix(a: f64, b: f64, t: f64) -> f64 {
+    if a <= 0.0 && b >= 0.0 || a >= 0.0 && b <= 0.0 {
+        return t * b + (1.0 - t) * a;
+    }
+    if t == 1.0 {
+        return b;
+    }
+    let mixed = a + t * (b - a);
+    if (t > 1.0) == (b > a) { if b < mixed { mixed } else { b } } else if b > mixed { mixed } else { b }
+}
+
 /// From a file. In old ones there is only the light, for steps of the same size.
 pub fn read(all: &[Value]) -> Option<Vec<Point>> {
     let mut points = Vec::new();
@@ -75,6 +96,14 @@ mod tests {
         // Three with the same brightness are one too many.
         assert_eq!(learn(&[(10.0, 0.3), (100.0, 0.3), (50.0, 0.3)]), [(10.0, 0.3), (100.0, 0.3)]);
         assert_eq!(learn(&[(10.0, 0.3), (100.0, 0.3), (200.0, 0.3)]), [(10.0, 0.3), (200.0, 0.3)]);
+    }
+
+    #[test]
+    fn in_between() {
+        let points = [(10.0, 0.25), (20.0, 0.75), (40.0, 0.75)].map(|(light, brightness)| Point { light, brightness });
+        assert_eq!([0.0, 10.0, 15.0, 20.0, 30.0, 40.0, 99.0].map(|light| sample(&points, light)), [0.25, 0.25, 0.5, 0.75, 0.75, 0.75, 0.75]);
+        assert_eq!((sample(&points[..1], 5.0), sample(&[], 5.0)), (0.25, 0.0));
+        assert_eq!([(0.0, 1.0, 0.25), (0.1, 0.7, 1.0), (0.7, 0.1, 1.0), (0.2, 0.2, 0.3)].map(|(a, b, t)| mix(a, b, t)), [0.25, 0.7, 0.1, 0.2]);
     }
 
     #[test]

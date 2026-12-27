@@ -14,6 +14,7 @@ pub mod file;
 pub mod json;
 pub mod modes;
 pub mod neighbors;
+pub mod quirks;
 pub mod store;
 #[cfg(test)]
 mod tests;

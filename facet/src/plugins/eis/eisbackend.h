@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core/inputbackend.h"
+#include "facet/remote.h"
 #include "utils/ramfile.h"
 
 #include <QDBusContext>
@@ -45,10 +46,7 @@ public:
     Q_INVOKABLE QDBusUnixFileDescriptor connectToEIS(const int &capabilities, int &cookie);
     Q_INVOKABLE void disconnect(int cookie);
 
-    eis_device *createKeyboard(eis_seat *seat);
-    eis_device *createPointer(eis_seat *seat);
-    eis_device *createAbsoluteDevice(eis_seat *seat);
-    eis_device *createText(eis_seat *seat);
+    eis_device *createDevice(eis_seat *seat, uint32_t kind);
 
 private:
     QDBusServiceWatcher *m_serviceWatcher;

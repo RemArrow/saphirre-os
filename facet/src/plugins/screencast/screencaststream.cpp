@@ -40,81 +40,6 @@
 namespace KWin
 {
 
-static const struct
-{
-    uint32_t drmFormat;
-    spa_video_format spaFormat;
-} supportedFormats[] = {
-    {
-        .drmFormat = DRM_FORMAT_ARGB8888,
-        .spaFormat = SPA_VIDEO_FORMAT_BGRA,
-    },
-    {
-        .drmFormat = DRM_FORMAT_XRGB8888,
-        .spaFormat = SPA_VIDEO_FORMAT_BGRx,
-    },
-    {
-        .drmFormat = DRM_FORMAT_RGBA8888,
-        .spaFormat = SPA_VIDEO_FORMAT_ABGR,
-    },
-    {
-        .drmFormat = DRM_FORMAT_RGBX8888,
-        .spaFormat = SPA_VIDEO_FORMAT_xBGR,
-    },
-    {
-        .drmFormat = DRM_FORMAT_ABGR8888,
-        .spaFormat = SPA_VIDEO_FORMAT_RGBA,
-    },
-    {
-        .drmFormat = DRM_FORMAT_XBGR8888,
-        .spaFormat = SPA_VIDEO_FORMAT_RGBx,
-    },
-    {
-        .drmFormat = DRM_FORMAT_BGRA8888,
-        .spaFormat = SPA_VIDEO_FORMAT_ARGB,
-    },
-    {
-        .drmFormat = DRM_FORMAT_BGRX8888,
-        .spaFormat = SPA_VIDEO_FORMAT_xRGB,
-    },
-    {
-        .drmFormat = DRM_FORMAT_NV12,
-        .spaFormat = SPA_VIDEO_FORMAT_NV12,
-    },
-    {
-        .drmFormat = DRM_FORMAT_RGB888,
-        .spaFormat = SPA_VIDEO_FORMAT_BGR,
-    },
-    {
-        .drmFormat = DRM_FORMAT_BGR888,
-        .spaFormat = SPA_VIDEO_FORMAT_RGB,
-    },
-};
-
-static spa_video_format drmFormatToSpaVideoFormat(quint32 drmFormat)
-{
-    for (const auto &info : supportedFormats) {
-        if (info.drmFormat == drmFormat) {
-            return info.spaFormat;
-        }
-    }
-
-    qCDebug(KWIN_SCREENCAST) << "cannot convert drm format to spa format:" << drmFormat;
-    return SPA_VIDEO_FORMAT_UNKNOWN;
-}
-
-static uint32_t spaVideoFormatToDrmFormat(spa_video_format spaFormat)
-{
-    for (const auto &info : supportedFormats) {
-        if (info.spaFormat == spaFormat) {
-            return info.drmFormat;
-        }
-    }
-
-    qCDebug(KWIN_SCREENCAST) << "cannot convert spa format to drm format:" << spaFormat;
-    return DRM_FORMAT_INVALID;
-}
-
 void ScreenCastStream::onStreamStateChanged(pw_stream_state old, pw_stream_state state, const char *error_message)
 {
     qCDebug(KWIN_SCREENCAST) << objectName() << "state changed" << pw_stream_state_as_string(old) << " -> " << pw_stream_state_as_string(state) << error_message;
@@ -132,7 +57,7 @@ void ScreenCastStream::onStreamStateChanged(pw_stream_state old, pw_stream_state
             Q_EMIT ready(nodeId(), objectSerial());
         }
         m_vsync->disarm();
-        m_pendingContents = Contents();
+        Facet::facet_cast_forget(*m_cast);
         m_source->pause();
         break;
     case PW_STREAM_STATE_STREAMING:
@@ -148,14 +73,14 @@ void ScreenCastStream::onStreamStateChanged(pw_stream_state old, pw_stream_state
 
 #define CURSOR_BPP 4
 #define CURSOR_META_SIZE(w, h) (sizeof(struct spa_meta_cursor) + sizeof(struct spa_meta_bitmap) + w * h * CURSOR_BPP)
+static const int cursorBitmapSize = 256;
 static const int videoDamageRegionCount = 16;
 
 void ScreenCastStream::newStreamParams()
 {
-    qCDebug(KWIN_SCREENCAST) << objectName() << "announcing stream params. with dmabuf:" << m_dmabufParams.has_value();
-    const int buffertypes = m_dmabufParams ? (1 << SPA_DATA_DmaBuf) : (1 << SPA_DATA_MemFd);
-    const int bpp = m_videoFormat.format == SPA_VIDEO_FORMAT_RGB || m_videoFormat.format == SPA_VIDEO_FORMAT_BGR ? 3 : 4;
-    const int stride = SPA_ROUND_UP_N(m_resolution.width() * bpp, 4);
+    const auto need = Facet::facet_cast_need(*m_cast);
+    qCDebug(KWIN_SCREENCAST) << objectName() << "announcing stream params. with dmabuf:" << need.onCard;
+    const int buffertypes = 1 << (need.onCard ? SPA_DATA_DmaBuf : SPA_DATA_MemFd);
 
     struct spa_pod_dynamic_builder pod_builder;
     struct spa_pod_frame f;
@@ -168,12 +93,12 @@ void ScreenCastStream::newStreamParams()
 
     // Buffer parameters for explicit sync. It requires two extra blocks to hold acquire and
     // release syncobjs.
-    if (m_dmabufParams && m_dmabufParams->supportsSyncObj) {
+    if (need.timeline) {
         spa_pod_builder_push_object(&pod_builder.b, &f, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers);
         spa_pod_builder_add(&pod_builder.b,
                             SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(3, 2, 4),
                             SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(buffertypes),
-                            SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(m_dmabufParams->planeCount + 2), 0);
+                            SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(need.blocks + 2), 0);
         spa_pod_builder_prop(&pod_builder.b, SPA_PARAM_BUFFERS_metaType, SPA_POD_PROP_FLAG_MANDATORY);
         spa_pod_builder_int(&pod_builder.b, 1 << SPA_META_SyncTimeline);
         params.append((spa_pod *)spa_pod_builder_pop(&pod_builder.b, &f));
@@ -183,16 +108,13 @@ void ScreenCastStream::newStreamParams()
     spa_pod_builder_push_object(&pod_builder.b, &f, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers);
     spa_pod_builder_add(&pod_builder.b,
                         SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(3, 2, 4),
-                        SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(buffertypes), 0);
-    if (!m_dmabufParams) {
+                        SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(buffertypes),
+                        SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(need.blocks), 0);
+    if (!need.onCard) {
         spa_pod_builder_add(&pod_builder.b,
-                            SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
-                            SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * m_resolution.height()),
-                            SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride),
+                            SPA_PARAM_BUFFERS_size, SPA_POD_Int(need.size),
+                            SPA_PARAM_BUFFERS_stride, SPA_POD_Int(need.stride),
                             SPA_PARAM_BUFFERS_align, SPA_POD_Int(16), 0);
-    } else {
-        spa_pod_builder_add(&pod_builder.b,
-                            SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(m_dmabufParams->planeCount), 0);
     }
     params.append((spa_pod *)spa_pod_builder_pop(&pod_builder.b, &f));
 
@@ -201,7 +123,7 @@ void ScreenCastStream::newStreamParams()
         (spa_pod *)spa_pod_builder_add_object(&pod_builder.b,
                                               SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
                                               SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Cursor),
-                                              SPA_PARAM_META_size, SPA_POD_Int(CURSOR_META_SIZE(m_cursor.bitmapSize.width(), m_cursor.bitmapSize.height()))));
+                                              SPA_PARAM_META_size, SPA_POD_Int(CURSOR_META_SIZE(cursorBitmapSize, cursorBitmapSize))));
     params.append(
         (spa_pod *)spa_pod_builder_add_object(&pod_builder.b,
                                               SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
@@ -212,7 +134,7 @@ void ScreenCastStream::newStreamParams()
                                               SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
                                               SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Header),
                                               SPA_PARAM_META_size, SPA_POD_Int(sizeof(struct spa_meta_header))));
-    if (m_dmabufParams && m_dmabufParams->supportsSyncObj) {
+    if (need.timeline) {
         params.append(
             (spa_pod *)spa_pod_builder_add_object(&pod_builder.b,
                                                   SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
@@ -238,51 +160,28 @@ void ScreenCastStream::onStreamParamChanged(uint32_t id, const struct spa_pod *f
     const QSize negotiatedSize(m_videoFormat.size.width, m_videoFormat.size.height);
 
     qCDebug(KWIN_SCREENCAST) << objectName() << "negotiated stream size to" << negotiatedSize;
-    m_resolution = negotiatedSize;
+    Facet::facet_cast_agree(*m_cast, {negotiatedSize, m_videoFormat.format, {m_videoFormat.max_framerate.num, m_videoFormat.max_framerate.denom}});
 
     if (m_source && m_source->followsStreamSize()) {
         m_source->resize(negotiatedSize);
     }
 
-    m_vsync->setRefreshRate(framerate());
+    m_vsync->setRefreshRate(Facet::facet_cast_rate(*m_cast));
 
-    auto modifierProperty = spa_pod_find_prop(format, nullptr, SPA_FORMAT_VIDEO_modifier);
-    if (modifierProperty) {
-        const uint32_t valueCount = SPA_POD_CHOICE_N_VALUES(&modifierProperty->value);
-        const uint64_t *values = (uint64_t *)SPA_POD_CHOICE_VALUES(&modifierProperty->value); // values[0] is the preferred choice
-
-        // Note that we don't need to search for duplicates in values[1...] but we do that anyway as a
-        // sanity check because the DRM modifier negotiation logic can be easily tripped by bad input.
-        ModifierList receivedModifiers;
-        for (uint32_t i = 0; i < valueCount; ++i) {
-            receivedModifiers.insert(values[i]);
-        }
-
-        if (!m_dmabufParams || m_dmabufParams->width != m_resolution.width() || m_dmabufParams->height != m_resolution.height() || !receivedModifiers.contains(m_dmabufParams->modifier)) {
-            // DRM_MOD_INVALID should be used as a last option. Do not just remove it it's the only
-            // item on the list
-            if (receivedModifiers.size() > 1) {
-                receivedModifiers.erase(DRM_FORMAT_MOD_INVALID);
-            }
-            m_dmabufParams = testCreateDmaBuf(m_source->renderDevice(), m_resolution, m_drmFormat, receivedModifiers);
-
-            // In case we fail to use any modifier from the list of offered ones, remove these
-            // from our all future offerings, otherwise there will be no indication that it cannot
-            // be used and clients can go for it over and over
-            if (!m_dmabufParams.has_value()) {
-                for (uint64_t modifier : receivedModifiers) {
-                    m_modifiers.erase(modifier);
-                }
-            }
-
-            qCDebug(KWIN_SCREENCAST) << objectName() << "Stream dmabuf modifiers received, offering our best suited modifier" << m_dmabufParams.has_value();
-            char buffer[2048];
-            auto params = buildFormats(m_dmabufParams.has_value(), buffer);
-            pw_stream_update_params(m_pwStream, params.data(), params.count());
-            return;
-        }
-    } else {
-        m_dmabufParams.reset();
+    Facet::CastModifiers modifiers;
+    if (auto property = spa_pod_find_prop(format, nullptr, SPA_FORMAT_VIDEO_modifier)) {
+        // Usually a list, but it can be a single one too, and then its size is only that of the number
+        const spa_pod *value = &property->value;
+        const size_t before = spa_pod_is_choice(value) ? sizeof(spa_pod_choice_body) : 0;
+        modifiers = {(uint64_t *)((char *)SPA_POD_BODY(value) + before), (SPA_POD_BODY_SIZE(value) - before) / sizeof(uint64_t)};
+    }
+    Facet::CastTry attempt;
+    if (!Facet::facet_cast_receive(*m_cast, modifiers, attempt)) {
+        const auto works = testCreateDmaBuf(attempt);
+        Facet::facet_cast_tried(*m_cast, works ? &*works : nullptr);
+        qCDebug(KWIN_SCREENCAST) << objectName() << "Stream dmabuf modifiers received, offering our best suited modifier" << works.has_value();
+        updateFormats(works.has_value());
+        return;
     }
 
     qCDebug(KWIN_SCREENCAST) << objectName() << "Stream format found, defining buffers";
@@ -299,13 +198,13 @@ void ScreenCastStream::onStreamAddBuffer(pw_buffer *pwBuffer)
     if (spa_data[0].type & (1 << SPA_DATA_DmaBuf)) {
         GraphicsBufferOptions options{
             .size = QSize(m_videoFormat.size.width, m_videoFormat.size.height),
-            .format = spaVideoFormatToDrmFormat(m_videoFormat.format),
+            .format = Facet::facet_cast_format(m_videoFormat.format),
             .modifiers = {m_videoFormat.modifier},
             .scanout = false,
         };
         if (auto dmabuf = DmaBufScreenCastBuffer::create(m_source->renderDevice(), pwBuffer, options)) {
             pwBuffer->user_data = dmabuf;
-            m_allBuffers.push_back(dmabuf);
+            Facet::facet_cast_add_buffer(*m_cast, uintptr_t(static_cast<ScreenCastBuffer *>(dmabuf)));
             return;
         }
     }
@@ -313,12 +212,12 @@ void ScreenCastStream::onStreamAddBuffer(pw_buffer *pwBuffer)
     if (spa_data[0].type & (1 << SPA_DATA_MemFd)) {
         if (auto memfd = MemFdScreenCastBuffer::create(pwBuffer, GraphicsBufferOptions{
                                                                      .size = QSize(m_videoFormat.size.width, m_videoFormat.size.height),
-                                                                     .format = spaVideoFormatToDrmFormat(m_videoFormat.format),
+                                                                     .format = Facet::facet_cast_format(m_videoFormat.format),
                                                                      .software = true,
                                                                      .scanout = false,
                                                                  })) {
             pwBuffer->user_data = memfd;
-            m_allBuffers.push_back(memfd);
+            Facet::facet_cast_add_buffer(*m_cast, uintptr_t(static_cast<ScreenCastBuffer *>(memfd)));
             return;
         }
     }
@@ -327,9 +226,9 @@ void ScreenCastStream::onStreamAddBuffer(pw_buffer *pwBuffer)
 void ScreenCastStream::onStreamRemoveBuffer(pw_buffer *pwBuffer)
 {
     if (ScreenCastBuffer *buffer = static_cast<ScreenCastBuffer *>(pwBuffer->user_data)) {
+        Facet::facet_cast_remove_buffer(*m_cast, uintptr_t(buffer));
         delete buffer;
         pwBuffer->user_data = nullptr;
-        m_allBuffers.removeOne(buffer);
     }
 
     m_dequeuedBuffers.removeOne(pwBuffer);
@@ -339,7 +238,7 @@ ScreenCastStream::ScreenCastStream(ScreenCastSource *source, std::shared_ptr<Pip
     : QObject(parent)
     , m_pwCore(pwCore)
     , m_source(source)
-    , m_resolution(source->textureSize())
+    , m_cast(Facet::facet_cast_new(source->textureSize()), Facet::facet_cast_free)
     , m_vsync(std::make_unique<VsyncSource>())
 {
     connect(source, &ScreenCastSource::frame, this, [this]() {
@@ -370,10 +269,10 @@ ScreenCastStream::ScreenCastStream(ScreenCastSource *source, std::shared_ptr<Pip
         _this->onStreamParamChanged(id, param);
     };
 
-    m_vsync->setRefreshRate(framerate());
+    m_vsync->setRefreshRate(Facet::facet_cast_rate(*m_cast));
     connect(m_vsync.get(), &VsyncSource::vblankOccurred, this, [this](std::chrono::nanoseconds timestamp) {
-        record(timestamp, m_pendingContents);
-        m_pendingContents = Contents();
+        record(timestamp);
+        Facet::facet_cast_forget(*m_cast);
     });
 }
 
@@ -408,16 +307,6 @@ bool ScreenCastStream::init()
     return true;
 }
 
-uint ScreenCastStream::framerate()
-{
-    constexpr uint32_t maxFramerate = 1'000'000;
-    if (m_pwStream && m_videoFormat.max_framerate.num != 0 && m_videoFormat.max_framerate.denom != 0) {
-        return std::min((1000 * m_videoFormat.max_framerate.num) / m_videoFormat.max_framerate.denom, maxFramerate);
-    }
-
-    return maxFramerate;
-}
-
 uint ScreenCastStream::nodeId()
 {
     return m_pwNodeId;
@@ -434,24 +323,14 @@ bool ScreenCastStream::createStream()
     m_pwStream = pw_stream_new(m_pwCore->pwCore, objname, nullptr);
 
     const auto supported = Compositor::self()->backend()->supportedFormats();
-    auto itModifiers = supported.constFind(m_source->drmFormat());
-
-    // If the offered format is not available for dmabuf, prefer converting to another one than resorting to memfd
-    if (itModifiers == supported.constEnd() && !supported.isEmpty()) {
-        itModifiers = supported.constFind(DRM_FORMAT_ARGB8888);
-        if (itModifiers != supported.constEnd()) {
-            m_drmFormat = itModifiers.key();
-        }
-    }
-
-    if (itModifiers == supported.constEnd()) {
-        m_drmFormat = m_source->drmFormat();
-        m_modifiers = {DRM_FORMAT_MOD_INVALID};
-    } else {
-        m_drmFormat = itModifiers.key();
-        m_modifiers = *itModifiers;
-    }
-    m_hasDmaBuf = testCreateDmaBuf(m_source->renderDevice(), m_resolution, m_drmFormat, m_modifiers).has_value();
+    const auto modifiers = [&supported](uint32_t format) {
+        static const uint64_t nothing = 0; // An empty list isn't the same as none, but has no address
+        const auto it = supported.constFind(format);
+        return it == supported.constEnd() ? Facet::CastModifiers{} : Facet::CastModifiers{it->isEmpty() ? &nothing : it->constData(), size_t(it->size())};
+    };
+    const auto attempt = Facet::facet_cast_choose(*m_cast, m_source->drmFormat(), modifiers(m_source->drmFormat()), modifiers(DRM_FORMAT_ARGB8888));
+    const bool hasDmaBuf = testCreateDmaBuf(attempt).has_value();
+    Facet::facet_cast_set_on_card(*m_cast, hasDmaBuf);
 
     char buffer[2048];
     QList<const spa_pod *> params = buildFormats(false, buffer);
@@ -466,21 +345,22 @@ bool ScreenCastStream::createStream()
         return false;
     }
 
-    switch (m_cursor.mode) {
+    switch (m_cursorMode) {
     case ScreencastV1Interface::Hidden:
         break;
     case ScreencastV1Interface::Embedded:
     case ScreencastV1Interface::Metadata:
-        m_cursor.changedConnection = connect(Cursors::self(), &Cursors::currentCursorChanged, this, &ScreenCastStream::invalidateCursor);
-        m_cursor.positionChangedConnection = connect(Cursors::self(), &Cursors::positionChanged, this, [this] {
+        m_cursorChangedConnection = connect(Cursors::self(), &Cursors::currentCursorChanged, this, &ScreenCastStream::invalidateCursor);
+        m_cursorPositionChangedConnection = connect(Cursors::self(), &Cursors::positionChanged, this, [this] {
             scheduleRecord(Content::Cursor);
         });
         break;
     }
 
-    qCDebug(KWIN_SCREENCAST) << objectName() << "stream created, drm format:" << FormatInfo::drmFormatName(m_drmFormat) << "with DMA-BUF:" << m_hasDmaBuf;
+    qCDebug(KWIN_SCREENCAST) << objectName() << "stream created, drm format:" << FormatInfo::drmFormatName(attempt.format) << "with DMA-BUF:" << hasDmaBuf;
     return true;
 }
+
 void ScreenCastStream::coreFailed(const QString &errorMessage)
 {
     m_error = errorMessage;
@@ -496,10 +376,10 @@ void ScreenCastStream::close()
     m_closed = true;
     m_vsync->disarm();
 
-    disconnect(m_cursor.changedConnection);
-    m_cursor.changedConnection = {};
-    disconnect(m_cursor.positionChangedConnection);
-    m_cursor.positionChangedConnection = {};
+    disconnect(m_cursorChangedConnection);
+    m_cursorChangedConnection = {};
+    disconnect(m_cursorPositionChangedConnection);
+    m_cursorPositionChangedConnection = {};
 
     m_source.reset();
 
@@ -519,13 +399,11 @@ void ScreenCastStream::scheduleRecord(Contents contents)
         return;
     }
 
-    if (contents == Content::Cursor) {
-        if (!m_cursor.visible && !m_source->includesCursor(Cursors::self()->currentCursor())) {
-            return;
-        }
+    if (Facet::facet_cast_depends_on_pointer(*m_cast, contents) && !m_source->includesCursor(Cursors::self()->currentCursor())) {
+        return;
     }
 
-    m_pendingContents |= contents;
+    Facet::facet_cast_add(*m_cast, contents);
 
     m_vsync->arm(std::chrono::steady_clock::now().time_since_epoch());
 }
@@ -581,34 +459,30 @@ pw_buffer *ScreenCastStream::dequeueBuffer()
     return pwBuffer;
 }
 
-void ScreenCastStream::record(std::chrono::nanoseconds timestamp, Contents contents)
+void ScreenCastStream::record(std::chrono::nanoseconds timestamp)
 {
     struct pw_buffer *pwBuffer = dequeueBuffer();
     if (!pwBuffer) {
         return;
     }
 
-    m_source->setNextPresentationTimestamp(timestamp, framerate());
+    m_source->setNextPresentationTimestamp(timestamp, Facet::facet_cast_rate(*m_cast));
 
     struct spa_buffer *spa_buffer = pwBuffer->buffer;
     struct spa_data *spa_data = spa_buffer->datas;
 
     ScreenCastBuffer *buffer = static_cast<ScreenCastBuffer *>(pwBuffer->user_data);
 
-    Contents effectiveContents = contents;
-    switch (m_cursor.mode) {
+    const bool hasPicture = Facet::facet_cast_has_picture(*m_cast, m_cursorMode);
+    switch (m_cursorMode) {
     case ScreencastV1Interface::Hidden:
         m_source->setRenderCursor(false);
         break;
     case ScreencastV1Interface::Metadata:
-        effectiveContents |= Content::Cursor;
         m_source->setRenderCursor(false);
-        if (effectiveContents & Content::Cursor) {
-            addCursorMetadata(spa_buffer, Cursors::self()->currentCursor());
-        }
+        addCursorMetadata(spa_buffer, Cursors::self()->currentCursor());
         break;
     case ScreencastV1Interface::Embedded:
-        effectiveContents |= Content::Cursor | Content::Video;
         m_source->setRenderCursor(m_source->includesCursor(Cursors::self()->currentCursor()));
         break;
     }
@@ -623,10 +497,10 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp, Contents conte
 
     spa_meta_sync_timeline *synctmeta = nullptr;
     Region damage;
-    if (effectiveContents & Content::Video) {
+    if (hasPicture) {
+        const int age = Facet::facet_cast_draw(*m_cast, uintptr_t(buffer));
         if (auto memfd = dynamic_cast<MemFdScreenCastBuffer *>(buffer)) {
-            damage = m_source->render(memfd->view.image(), m_damageJournal.accumulate(memfd->m_age, Region::infinite()));
-            bumpBufferAge(memfd);
+            damage = m_source->render(memfd->view.image(), m_damageJournal.accumulate(age, Region::infinite()));
         } else if (auto dmabuf = dynamic_cast<DmaBufScreenCastBuffer *>(buffer)) {
             if (dmabuf->synctimeline) {
                 synctmeta = static_cast<spa_meta_sync_timeline *>(spa_buffer_find_meta_data(spa_buffer,
@@ -639,8 +513,7 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp, Contents conte
                 }
             }
 
-            damage = m_source->render(dmabuf->framebuffer.get(), m_damageJournal.accumulate(dmabuf->m_age, Region::infinite()));
-            bumpBufferAge(dmabuf);
+            damage = m_source->render(dmabuf->framebuffer.get(), m_damageJournal.accumulate(age, Region::infinite()));
         }
         m_damageJournal.add(damage);
     }
@@ -667,7 +540,7 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp, Contents conte
     addDamage(spa_buffer, damage);
     addHeader(spa_buffer, timestamp);
 
-    if (effectiveContents & Content::Video) {
+    if (hasPicture) {
         spa_data->chunk->flags = SPA_CHUNK_FLAG_NONE;
     } else {
         // in pipewire terms, corrupted means "do not look at the frame contents" and here they're empty.
@@ -681,26 +554,17 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp, Contents conte
     }
 }
 
-void ScreenCastStream::bumpBufferAge(ScreenCastBuffer *renderedBuffer)
+void ScreenCastStream::updateStreamSize(const QSize &resolution)
 {
-    for (ScreenCastBuffer *buffer : std::as_const(m_allBuffers)) {
-        if (buffer == renderedBuffer) {
-            buffer->m_age = 1;
-        } else if (buffer->m_age > 0) {
-            buffer->m_age++;
-        }
+    if (Facet::facet_cast_resize(*m_cast, resolution)) {
+        updateFormats(false);
     }
 }
 
-void ScreenCastStream::updateStreamSize(const QSize &resolution)
+void ScreenCastStream::updateFormats(bool fixate)
 {
-    if (m_resolution == resolution) {
-        return;
-    }
-    m_resolution = resolution;
-
     char buffer[2048];
-    auto params = buildFormats(false, buffer);
+    auto params = buildFormats(fixate, buffer);
     pw_stream_update_params(m_pwStream, params.data(), params.count());
 }
 
@@ -726,68 +590,39 @@ void ScreenCastStream::corruptHeader(spa_buffer *spaBuffer)
 void ScreenCastStream::addDamage(spa_buffer *spaBuffer, const Region &damagedRegion)
 {
     if (spa_meta *vdMeta = spa_buffer_find_meta(spaBuffer, SPA_META_VideoDamage)) {
-        struct spa_meta_region *r = (spa_meta_region *)spa_meta_first(vdMeta);
-
-        // If there's too many rectangles, we just send the bounding rect
-        if (damagedRegion.rects().size() > videoDamageRegionCount - 1) {
-            if (spa_meta_check(r, vdMeta)) {
-                auto rect = damagedRegion.boundingRect();
-                r->region = SPA_REGION(rect.x(), rect.y(), quint32(rect.width()), quint32(rect.height()));
-                r++;
-            }
-        } else {
-            for (const Rect &rect : damagedRegion.rects()) {
-                if (spa_meta_check(r, vdMeta)) {
-                    r->region = SPA_REGION(rect.x(), rect.y(), quint32(rect.width()), quint32(rect.height()));
-                    r++;
-                }
-            }
-        }
-
-        if (spa_meta_check(r, vdMeta)) {
-            r->region = SPA_REGION(0, 0, 0, 0);
-        }
+        const Rect bounds = damagedRegion.boundingRect();
+        Facet::facet_cast_news(damagedRegion.rects().data(), damagedRegion.rects().size(), bounds, videoDamageRegionCount - 1,
+                               spa_meta_first(vdMeta), vdMeta->size / sizeof(spa_meta_region));
     }
 }
 
 void ScreenCastStream::invalidateCursor()
 {
-    m_cursor.invalid = true;
+    Facet::facet_cast_pointer_changed(*m_cast);
 }
 
 QList<const spa_pod *> ScreenCastStream::buildFormats(bool fixate, char buffer[2048])
 {
-    const auto dmabufFormat = drmFormatToSpaVideoFormat(m_drmFormat);
-    const auto shmFormat = drmFormatToSpaVideoFormat(DRM_FORMAT_ARGB8888);
+    Facet::CastOffer offers[3];
+    const size_t count = Facet::facet_cast_offers(*m_cast, fixate, m_source->followsStreamSize(), offers);
+    const spa_fraction maxFramerate = SPA_FRACTION(m_source->refreshRate(), 1000);
 
     spa_pod_builder podBuilder = SPA_POD_BUILDER_INIT(buffer, 2048);
-    spa_fraction defFramerate = SPA_FRACTION(0, 1);
-    spa_fraction minFramerate = SPA_FRACTION(0, 1);
-    spa_fraction maxFramerate = SPA_FRACTION(m_source->refreshRate(), 1000);
-
-    constexpr spa_rectangle streamMinSize = SPA_RECTANGLE(200, 200);
-    constexpr spa_rectangle streamMaxSize = SPA_RECTANGLE(10000, 10000);
-
-    spa_rectangle defaultSize = SPA_RECTANGLE(uint32_t(m_resolution.width()), uint32_t(m_resolution.height()));
-    spa_rectangle minSize = m_source->followsStreamSize() ? streamMinSize : defaultSize;
-    spa_rectangle maxSize = m_source->followsStreamSize() ? streamMaxSize : defaultSize;
-
     QList<const spa_pod *> params;
-    if (m_hasDmaBuf) {
-        if (fixate) {
-            params.append(buildFormat(&podBuilder, dmabufFormat, defaultSize, minSize, maxSize, &defFramerate, &minFramerate, &maxFramerate, {m_dmabufParams->modifier}, SPA_POD_PROP_FLAG_MANDATORY));
-        }
-        params.append(buildFormat(&podBuilder, dmabufFormat, defaultSize, minSize, maxSize, &defFramerate, &minFramerate, &maxFramerate, m_modifiers, SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE));
+    for (const auto &offer : std::span(offers, count)) {
+        params.append(buildFormat(&podBuilder, offer, maxFramerate));
     }
-    params.append(buildFormat(&podBuilder, shmFormat, defaultSize, minSize, maxSize, &defFramerate, &minFramerate, &maxFramerate, {}, 0));
     return params;
 }
 
-spa_pod *ScreenCastStream::buildFormat(struct spa_pod_builder *b, enum spa_video_format format,
-                                       struct spa_rectangle defaultSize, struct spa_rectangle minSize, struct spa_rectangle maxSize,
-                                       struct spa_fraction *defaultFramerate, struct spa_fraction *minFramerate, struct spa_fraction *maxFramerate,
-                                       const ModifierList &modifiers, quint32 modifiersFlags)
+spa_pod *ScreenCastStream::buildFormat(struct spa_pod_builder *b, const Facet::CastOffer &offer, struct spa_fraction maxFramerate)
 {
+    const auto rectangle = [](const QSize &size) {
+        return SPA_RECTANGLE(uint32_t(size.width()), uint32_t(size.height()));
+    };
+    const spa_rectangle defaultSize = rectangle(offer.usual), minSize = rectangle(offer.min), maxSize = rectangle(offer.max);
+    const spa_fraction variable = SPA_FRACTION(0, 1);
+
     struct spa_pod_frame f[2];
     spa_pod_builder_push_object(b, &f[0], SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
     spa_pod_builder_add(b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), 0);
@@ -795,30 +630,26 @@ spa_pod *ScreenCastStream::buildFormat(struct spa_pod_builder *b, enum spa_video
 
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(SPA_POD_Rectangle(&defaultSize), SPA_POD_Rectangle(&minSize), SPA_POD_Rectangle(&maxSize)), 0);
 
-    spa_pod_builder_add(b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(defaultFramerate), 0);
+    spa_pod_builder_add(b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&variable), 0);
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_maxFramerate,
                         SPA_POD_CHOICE_RANGE_Fraction(
-                            SPA_POD_Fraction(maxFramerate),
-                            SPA_POD_Fraction(minFramerate),
-                            SPA_POD_Fraction(maxFramerate)),
+                            SPA_POD_Fraction(&maxFramerate),
+                            SPA_POD_Fraction(&variable),
+                            SPA_POD_Fraction(&maxFramerate)),
                         0);
 
-    if (format == SPA_VIDEO_FORMAT_BGRA) {
-        /* announce equivalent format without alpha */
-        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, format, format, SPA_VIDEO_FORMAT_BGRx), 0);
-    } else if (format == SPA_VIDEO_FORMAT_RGBA) {
-        /* announce equivalent format without alpha */
-        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, format, format, SPA_VIDEO_FORMAT_RGBx), 0);
+    if (offer.other) {
+        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, offer.format, offer.format, offer.other), 0);
     } else {
-        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format, SPA_POD_Id(format), 0);
+        spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format, SPA_POD_Id(offer.format), 0);
     }
 
-    if (!modifiers.empty()) {
-        spa_pod_builder_prop(b, SPA_FORMAT_VIDEO_modifier, modifiersFlags);
+    if (offer.modifiers.len) {
+        spa_pod_builder_prop(b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY | (offer.sure ? 0 : SPA_POD_PROP_FLAG_DONT_FIXATE));
         spa_pod_builder_push_choice(b, &f[1], SPA_CHOICE_Enum, 0);
 
         int c = 0;
-        for (uint64_t modifier : modifiers) {
+        for (uint64_t modifier : std::span(offer.modifiers.data, offer.modifiers.len)) {
             spa_pod_builder_long(b, modifier);
             if (c++ == 0) {
                 spa_pod_builder_long(b, modifier);
@@ -840,39 +671,27 @@ void ScreenCastStream::addCursorMetadata(spa_buffer *spaBuffer, Cursor *cursor)
         return;
     }
 
-    if (!m_source->includesCursor(cursor)) {
-        spaMetaCursor->id = 0;
-        m_cursor.visible = false;
-        return;
-    }
-    m_cursor.visible = true;
-
-    const qreal scale = m_source->devicePixelRatio();
-    const auto position = m_source->mapFromGlobal(cursor->pos()) * scale;
-
-    spaMetaCursor->id = 1;
-    spaMetaCursor->position.x = position.x();
-    spaMetaCursor->position.y = position.y();
-    spaMetaCursor->hotspot.x = cursor->hotspot().x() * scale;
-    spaMetaCursor->hotspot.y = cursor->hotspot().y() * scale;
-    spaMetaCursor->bitmap_offset = 0;
-
-    if (!m_cursor.invalid) {
+    const bool visible = m_source->includesCursor(cursor);
+    Facet::facet_cast_show_pointer(*m_cast, visible);
+    spaMetaCursor->id = visible;
+    if (!visible) {
         return;
     }
 
-    m_cursor.invalid = false;
-    spaMetaCursor->bitmap_offset = sizeof(struct spa_meta_cursor);
-
-    const QSize targetSize = (cursor->rect().size() * scale).toSize();
+    const auto mark = Facet::facet_cast_mark(*m_cast, m_source->mapFromGlobal(cursor->pos()), cursor->hotspot(), cursor->rect().size(), m_source->devicePixelRatio(), cursorBitmapSize);
+    spaMetaCursor->position = SPA_POINT(mark.at.x(), mark.at.y());
+    spaMetaCursor->hotspot = SPA_POINT(mark.tip.x(), mark.tip.y());
+    spaMetaCursor->bitmap_offset = mark.isNew ? sizeof(struct spa_meta_cursor) : 0;
+    if (!mark.isNew) {
+        return;
+    }
 
     struct spa_meta_bitmap *spaMetaBitmap = SPA_MEMBER(spaMetaCursor,
                                                        spaMetaCursor->bitmap_offset,
                                                        struct spa_meta_bitmap);
     spaMetaBitmap->format = SPA_VIDEO_FORMAT_RGBA;
     spaMetaBitmap->offset = sizeof(struct spa_meta_bitmap);
-    spaMetaBitmap->size.width = std::min(m_cursor.bitmapSize.width(), targetSize.width());
-    spaMetaBitmap->size.height = std::min(m_cursor.bitmapSize.height(), targetSize.height());
+    spaMetaBitmap->size = SPA_RECTANGLE(uint32_t(mark.size.width()), uint32_t(mark.size.height()));
     spaMetaBitmap->stride = spaMetaBitmap->size.width * 4;
 
     uint8_t *bitmap_data = SPA_MEMBER(spaMetaBitmap, spaMetaBitmap->offset, uint8_t);
@@ -887,21 +706,22 @@ void ScreenCastStream::addCursorMetadata(spa_buffer *spaBuffer, Cursor *cursor)
     if (!image.isNull()) {
         QPainter painter(&dest);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        painter.drawImage(Rect({0, 0}, targetSize), image);
+        painter.drawImage(Rect({0, 0}, mark.whole), image);
     }
 }
 
 void ScreenCastStream::setCursorMode(ScreencastV1Interface::CursorMode mode)
 {
-    m_cursor.mode = mode;
+    m_cursorMode = mode;
 }
 
-std::optional<ScreenCastDmaBufTextureParams> ScreenCastStream::testCreateDmaBuf(RenderDevice *device, const QSize &size, quint32 format, const ModifierList &modifiers)
+std::optional<Facet::CastBuffer> ScreenCastStream::testCreateDmaBuf(const Facet::CastTry &attempt)
 {
+    RenderDevice *device = m_source->renderDevice();
     GraphicsBuffer *buffer = device->allocator()->allocate(GraphicsBufferOptions{
-        .size = size,
-        .format = format,
-        .modifiers = modifiers,
+        .size = attempt.size,
+        .format = attempt.format,
+        .modifiers = QList<uint64_t>(attempt.modifiers.data, attempt.modifiers.data + attempt.modifiers.len),
         .scanout = false,
     });
     if (!buffer) {
@@ -933,13 +753,11 @@ std::optional<ScreenCastDmaBufTextureParams> ScreenCastStream::testCreateDmaBuf(
         return std::nullopt;
     }
 
-    return ScreenCastDmaBufTextureParams{
-        .planeCount = attrs->planeCount,
-        .width = attrs->width,
-        .height = attrs->height,
-        .format = attrs->format,
+    return Facet::CastBuffer{
+        .planes = attrs->planeCount,
+        .size = QSize(attrs->width, attrs->height),
         .modifier = attrs->modifier,
-        .supportsSyncObj = device->drmDevice() && device->drmDevice()->supportsSyncObjTimelines(),
+        .timeline = device->drmDevice() && device->drmDevice()->supportsSyncObjTimelines(),
     };
 }
 

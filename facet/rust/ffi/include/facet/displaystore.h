@@ -180,6 +180,9 @@ void facet_displays_invent(DisplayStore *store, const ConnectedDisplay *displays
 bool facet_displays_wanted(const DisplayStore *store, size_t number, WantedDisplay &wanted);
 bool facet_displays_remember(DisplayStore *store, const ConnectedDisplay *displays, const DisplayState *now, size_t len, bool lidClosed, NewUuid newUuid);
 uint32_t facet_timings_refresh(const CvtModeline &timings);
+double facet_curve_sample(const CurvePoint *points, size_t len, double light);
+// Whether changing the brightness through the cable doesn't work although the monitor claims it.
+bool facet_display_has_broken_brightness(const char *manufacturer, size_t len, const char *name, size_t nameLen);
 // The points from first to last have to go. Returns whether the new one comes to their place.
 bool facet_curve_adjust(const CurvePoint *points, size_t len, CurvePoint added, size_t &first, size_t &last);
 }

@@ -8,6 +8,7 @@
 #pragma once
 
 #include "core/inputdevice.h"
+#include "facet/remote.h"
 #include "xkb.h"
 
 #include <memory>
@@ -16,6 +17,9 @@ struct eis_device;
 
 namespace KWin
 {
+
+// Of now, for an event.
+std::chrono::microseconds currentTime();
 
 class EisDevice : public InputDevice
 {
@@ -35,9 +39,7 @@ public:
 
     void setEmulating(bool emulating);
 
-    QSet<quint32> pressedButtons;
-    QSet<quint32> pressedKeys;
-    std::vector<int> activeTouches;
+    const std::unique_ptr<Facet::RemoteHeld, decltype(&Facet::facet_remote_held_free)> held{Facet::facet_remote_held_new(), Facet::facet_remote_held_free};
 
     QString name() const override;
 
@@ -57,6 +59,8 @@ public:
     void sendKeySym(xkb_keysym_t keySym, KeyboardKeyState state);
 
 private:
+    void releaseKeys();
+
     eis_device *m_device;
     std::unique_ptr<QTimer> m_releaseTimer;
     bool m_enabled;

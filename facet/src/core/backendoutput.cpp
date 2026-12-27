@@ -29,27 +29,28 @@ AutoBrightnessCurve::AutoBrightnessCurve(Qt::Initialization)
 {
 }
 
+static std::vector<Facet::CurvePoint> points(const std::map<double, double> &luxToBrightness)
+{
+    std::vector<Facet::CurvePoint> ret;
+    ret.reserve(luxToBrightness.size());
+    for (const auto &[lux, brightness] : luxToBrightness) {
+        ret.push_back({lux, brightness});
+    }
+    return ret;
+}
+
 double AutoBrightnessCurve::sample(double lux) const
 {
     Q_ASSERT(!m_luxToBrightness.empty());
-    if (const auto higher = m_luxToBrightness.lower_bound(lux); higher == m_luxToBrightness.begin()) {
-        return higher->second;
-    } else if (const auto lower = std::prev(higher); higher == m_luxToBrightness.end()) {
-        return lower->second;
-    } else {
-        return std::lerp(lower->second, higher->second, (lux - lower->first) / (higher->first - lower->first));
-    }
+    const auto all = points(m_luxToBrightness);
+    return Facet::facet_curve_sample(all.data(), all.size(), lux);
 }
 
 void AutoBrightnessCurve::adjust(double brightness, double lux)
 {
-    std::vector<Facet::CurvePoint> points;
-    points.reserve(m_luxToBrightness.size());
-    for (const auto &[light, brightness] : m_luxToBrightness) {
-        points.push_back({light, brightness});
-    }
+    const auto all = points(m_luxToBrightness);
     size_t first, last;
-    const bool added = Facet::facet_curve_adjust(points.data(), points.size(), {lux, brightness}, first, last);
+    const bool added = Facet::facet_curve_adjust(all.data(), all.size(), {lux, brightness}, first, last);
     const auto begin = m_luxToBrightness.begin();
     const auto pos = m_luxToBrightness.erase(std::next(begin, first), std::next(begin, last));
     if (added) {
@@ -412,15 +413,7 @@ void BackendOutput::setState(const State &state)
 
 QSize BackendOutput::orientateSize(const QSize &size) const
 {
-    switch (m_state.transform.kind()) {
-    case OutputTransform::Rotate90:
-    case OutputTransform::Rotate270:
-    case OutputTransform::FlipX90:
-    case OutputTransform::FlipX270:
-        return size.transposed();
-    default:
-        return size;
-    }
+    return m_state.transform.map(size);
 }
 
 BackendOutput::DpmsMode BackendOutput::dpmsMode() const
@@ -704,17 +697,12 @@ QPoint BackendOutput::deviceOffset() const
 }
 
 // TODO move these quirks to libdisplay-info?
-static const std::array s_brokenDdcCi = {
-    std::make_pair(QByteArrayLiteral("SAM"), QByteArrayLiteral("Odyssey G5")),
-    std::make_pair(QByteArrayLiteral("SAM"), QByteArrayLiteral("LS24D60xU")),
-};
-
 bool BackendOutput::isDdcCiKnownBroken() const
 {
-    return m_information.edid.isValid() && std::ranges::any_of(s_brokenDdcCi, [this](const auto &pair) {
-        return m_information.edid.eisaId() == pair.first
-            && m_information.edid.monitorName() == pair.second;
-    });
+    const Edid &edid = m_information.edid;
+    const QByteArray manufacturer = edid.eisaId();
+    const QByteArray name = edid.monitorName();
+    return edid.isValid() && Facet::facet_display_has_broken_brightness(manufacturer.constData(), manufacturer.size(), name.constData(), name.size());
 }
 
 bool BackendOutput::recommendsOverlayUse() const

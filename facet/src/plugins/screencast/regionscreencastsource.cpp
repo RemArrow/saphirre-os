@@ -24,6 +24,15 @@
 namespace KWin
 {
 
+Facet::CastBest bestScreens(const Rect &region)
+{
+    std::vector<Facet::CastScreen> screens;
+    for (const LogicalOutput *output : workspace()->outputs()) {
+        screens.push_back({output->geometry(), output->refreshRate(), output->scale()});
+    }
+    return Facet::facet_cast_best(region, screens.data(), screens.size());
+}
+
 RegionScreenCastSource::RegionScreenCastSource(const Rect &region, qreal scale, std::optional<pid_t> pidToHide)
     : ScreenCastSource()
     , m_region(region)
@@ -118,14 +127,7 @@ Region RegionScreenCastSource::render(QImage *target, const Region &bufferRepair
 
 uint RegionScreenCastSource::refreshRate() const
 {
-    uint ret = 0;
-    const auto allOutputs = workspace()->outputs();
-    for (auto output : allOutputs) {
-        if (output->geometry().intersects(m_region)) {
-            ret = std::max<uint>(ret, output->refreshRate());
-        }
-    }
-    return ret;
+    return bestScreens(m_region).refresh;
 }
 
 void RegionScreenCastSource::close()

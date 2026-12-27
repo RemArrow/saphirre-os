@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 facet-bridge = { path = "../bridge" }
 facet-card = { path = "../card" }
+facet-cast = { path = "../cast" }
 facet-color = { path = "../color" }
 facet-cursor = { path = "../cursor" }
 facet-devices = { path = "../devices" }
@@ -29,6 +30,7 @@ facet-locker = { path = "../locker" }
 facet-placement = { path = "../placement" }
 facet-tiles = { path = "../tiles" }
 facet-policy = { path = "../policy" }
+facet-remote = { path = "../remote" }
 facet-scene = { path = "../scene" }
 facet-shell = { path = "../shell" }
 facet-timing = { path = "../timing" }

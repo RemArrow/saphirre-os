@@ -113,6 +113,10 @@ case $name in
         sed -n '/^static const auto s_disableTripleBuffering/,$p' "$from/drm_output.cpp" | sed '/^#include/d; /^DrmPlane::Transformations outputToPlaneTransform(/,/^}/d
           s/^static const bool s_allow/static bool s_allow/' | tac | sed '0,/^}$/{//d}' | tac; } > "$out/monitor-$side.inc"
     done ;;
+  cast) . "$ROOT/tests/facet/cast.sh" ;;
+  remote) . "$ROOT/tests/facet/remote.sh" ;;
+  render) . "$ROOT/tests/facet/render.sh" ;;
+  profile) . "$ROOT/tests/facet/profile.sh" ;;
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
   color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
   pipeline) old="core/colorspace.cpp core/colorpipeline.cpp" new="core/colorspace.cpp core/colorpipeline.cpp" ;;

@@ -26,16 +26,6 @@ class BarrierSpy;
 class EisInputCapture;
 class EisInputCaptureFilter;
 
-struct EisInputCaptureBarrier
-{
-    const uint id;
-    const Qt::Orientation orientation;
-    const int position;
-    const int start;
-    const int end;
-    bool hitTest(const QPointF &point) const;
-};
-
 class EisInputCaptureManager : public QObject, public QDBusContext
 {
     Q_OBJECT

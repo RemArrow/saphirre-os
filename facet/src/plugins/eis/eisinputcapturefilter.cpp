@@ -37,223 +37,120 @@ void EisInputCaptureFilter::clearTouches()
     m_touches.clear();
 }
 
+// The device of the capture that is going on, if it has one
+eis_device *EisInputCaptureFilter::device(Facet::RemoteDevice kind) const
+{
+    const auto capture = m_manager->activeCapture();
+    return capture ? capture->device(kind) : nullptr;
+}
+
+static uint64_t milliseconds(std::chrono::nanoseconds time = std::chrono::steady_clock::now().time_since_epoch())
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
+}
+
 bool EisInputCaptureFilter::pointerMotion(PointerMotionEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    if (const auto pointer = m_manager->activeCapture()->pointer()) {
+    if (const auto pointer = device(Facet::RemotePointer)) {
         eis_device_pointer_motion(pointer, event->delta.x(), event->delta.y());
     }
-    return true;
+    return isActive();
 }
 
 bool EisInputCaptureFilter::pointerButton(PointerButtonEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    if (const auto pointer = m_manager->activeCapture()->pointer()) {
+    if (const auto pointer = device(Facet::RemotePointer)) {
         eis_device_button_button(pointer, event->nativeButton, event->state == PointerButtonState::Pressed);
     }
-    return true;
+    return isActive();
 }
 
 bool EisInputCaptureFilter::pointerFrame()
 {
-    if (!m_manager->activeCapture()) {
-        return false;
+    if (const auto pointer = device(Facet::RemotePointer)) {
+        eis_device_frame(pointer, milliseconds());
     }
-    if (const auto pointer = m_manager->activeCapture()->pointer()) {
-        eis_device_frame(pointer, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    }
-    return true;
+    return isActive();
 }
 
 bool EisInputCaptureFilter::pointerAxis(PointerAxisEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    if (const auto pointer = m_manager->activeCapture()->pointer()) {
-        if (event->delta) {
-            if (event->deltaV120) {
-                if (event->orientation == Qt::Horizontal) {
-                    eis_device_scroll_discrete(pointer, event->deltaV120, 0);
-                } else {
-                    eis_device_scroll_discrete(pointer, 0, event->deltaV120);
-                }
-            } else {
-                if (event->orientation == Qt::Horizontal) {
-                    eis_device_scroll_delta(pointer, event->delta, 0);
-                } else {
-                    eis_device_scroll_delta(pointer, 0, event->delta);
-                }
-            }
-        } else {
-            if (event->orientation == Qt::Horizontal) {
-                eis_device_scroll_stop(pointer, true, false);
-            } else {
-                eis_device_scroll_stop(pointer, false, true);
-            }
+    if (const auto pointer = device(Facet::RemotePointer)) {
+        const auto [how, amount] = Facet::facet_remote_scroll(event->delta, event->deltaV120);
+        const double x = event->orientation == Qt::Horizontal ? amount : 0;
+        const double y = event->orientation == Qt::Horizontal ? 0 : amount;
+        switch (how) {
+        case Facet::RemoteHow::Smooth:
+            eis_device_scroll_delta(pointer, x, y);
+            break;
+        case Facet::RemoteHow::Wheel:
+            eis_device_scroll_discrete(pointer, x, y);
+            break;
+        case Facet::RemoteHow::Stop:
+            eis_device_scroll_stop(pointer, x, y);
+            break;
         }
     }
-    return true;
+    return isActive();
 }
 
 bool EisInputCaptureFilter::keyboardKey(KeyboardKeyEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    if (const auto keyboard = m_manager->activeCapture()->keyboard()) {
+    if (const auto keyboard = device(Facet::RemoteKeyboard)) {
         eis_device_keyboard_key(keyboard, event->nativeScanCode, event->state != KeyboardKeyState::Released);
-        eis_device_frame(keyboard, std::chrono::duration_cast<std::chrono::milliseconds>(event->timestamp).count());
+        eis_device_frame(keyboard, milliseconds(event->timestamp));
         if (m_hasPendingModifierChange) {
-            const auto modifierState = input()->keyboard()->xkb()->modifierState();
-            eis_device_keyboard_send_xkb_modifiers(keyboard, modifierState.depressed, modifierState.latched, modifierState.locked, input()->keyboard()->xkb()->currentLayout());
+            m_manager->activeCapture()->sendModifiers();
         }
     }
-    return true;
+    return isActive();
 }
 
 bool EisInputCaptureFilter::touchDown(TouchDownEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    if (const auto abs = m_manager->activeCapture()->absoluteDevice()) {
-        auto touch = eis_device_touch_new(abs);
+    if (const auto absolute = device(Facet::RemoteAbsolute)) {
+        auto touch = eis_device_touch_new(absolute);
         m_touches.insert(event->id, touch);
         eis_touch_down(touch, event->pos.x(), event->pos.y());
     }
-    return true;
+    return isActive();
 }
+
+// Without a capture there are no touches
 
 bool EisInputCaptureFilter::touchMotion(TouchMotionEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
     if (auto touch = m_touches.value(event->id)) {
         eis_touch_motion(touch, event->pos.x(), event->pos.y());
     }
-    return true;
+    return isActive();
 }
 
 bool EisInputCaptureFilter::touchUp(TouchUpEvent *event)
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
     if (auto touch = m_touches.take(event->id)) {
         eis_touch_up(touch);
         eis_touch_unref(touch);
     }
-    return true;
+    return isActive();
 }
+
 bool EisInputCaptureFilter::touchCancel()
 {
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
     for (const auto touch : m_touches) {
         eis_touch_cancel(touch);
         eis_touch_unref(touch);
     }
     m_touches.clear();
-    return true;
+    return isActive();
 }
+
 bool EisInputCaptureFilter::touchFrame()
 {
-    if (!m_manager->activeCapture()) {
-        return false;
+    if (const auto absolute = device(Facet::RemoteAbsolute)) {
+        eis_device_frame(absolute, milliseconds());
     }
-    if (const auto abs = m_manager->activeCapture()->absoluteDevice()) {
-        eis_device_frame(abs, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    }
-    return true;
-}
-
-bool EisInputCaptureFilter::pinchGestureBegin(PointerPinchGestureBeginEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::pinchGestureUpdate(PointerPinchGestureUpdateEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-
-bool EisInputCaptureFilter::pinchGestureEnd(PointerPinchGestureEndEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::pinchGestureCancelled(PointerPinchGestureCancelEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-
-bool EisInputCaptureFilter::swipeGestureBegin(PointerSwipeGestureBeginEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::swipeGestureUpdate(PointerSwipeGestureUpdateEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::swipeGestureEnd(PointerSwipeGestureEndEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::swipeGestureCancelled(PointerSwipeGestureCancelEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-
-bool EisInputCaptureFilter::holdGestureBegin(PointerHoldGestureBeginEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::holdGestureEnd(PointerHoldGestureEndEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
-}
-bool EisInputCaptureFilter::holdGestureCancelled(PointerHoldGestureCancelEvent *event)
-{
-    if (!m_manager->activeCapture()) {
-        return false;
-    }
-    return true;
+    return isActive();
 }
 
 }

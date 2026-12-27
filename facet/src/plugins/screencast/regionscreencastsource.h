@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core/rect.h"
+#include "facet/cast.h"
 #include "screencastsource.h"
 
 namespace KWin
@@ -16,6 +17,9 @@ class FilteredSceneView;
 class ItemTreeView;
 class RegionScreenCastSource;
 class ScreencastLayer;
+
+// The best of what the screens below a region have.
+Facet::CastBest bestScreens(const Rect &region);
 
 class RegionScreenCastSource : public ScreenCastSource
 {

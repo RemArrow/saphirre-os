@@ -7,6 +7,7 @@
 #pragma once
 
 #include "config-kwin.h"
+#include "facet/remote.h"
 
 #include <QFlag>
 #include <QSocketNotifier>
@@ -44,6 +45,7 @@ protected:
     EisBackend *m_backend;
 
 private:
+    void renewDevices(uint32_t kind);
     void handleEvents();
 
     QFlags<eis_device_capability> m_allowedCapabilities;

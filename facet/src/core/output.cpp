@@ -354,15 +354,7 @@ QSize LogicalOutput::pixelSize() const
 
 QSize LogicalOutput::orientateSize(const QSize &size) const
 {
-    switch (transform().kind()) {
-    case OutputTransform::Rotate90:
-    case OutputTransform::Rotate270:
-    case OutputTransform::FlipX90:
-    case OutputTransform::FlipX270:
-        return size.transposed();
-    default:
-        return size;
-    }
+    return transform().map(size);
 }
 
 bool LogicalOutput::canResize() const

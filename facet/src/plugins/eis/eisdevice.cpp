@@ -16,7 +16,7 @@
 namespace KWin
 {
 
-static std::chrono::microseconds currentTime()
+std::chrono::microseconds currentTime()
 {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch());
 }
@@ -36,24 +36,30 @@ EisDevice::EisDevice(eis_device *device, QObject *parent)
 EisDevice::~EisDevice()
 {
     releasePressedAndTouches();
+    // Events that are already on their way would come here otherwise
+    eis_device_set_user_data(m_device, nullptr);
     eis_device_remove(m_device);
     eis_device_unref(m_device);
 }
 
 void EisDevice::releasePressedAndTouches()
 {
-    for (const auto button : pressedButtons) {
+    quint32 button;
+    while (Facet::facet_remote_let_go_button(*held, button)) {
         Q_EMIT pointerButtonChanged(button, PointerButtonState::Released, currentTime(), this);
     }
-    pressedButtons.clear();
-    for (const auto key : pressedKeys) {
-        Q_EMIT keyChanged(key, KeyboardKeyState::Released, currentTime(), this);
-    }
-    pressedKeys.clear();
-    if (!activeTouches.empty()) {
+    releaseKeys();
+    if (Facet::facet_remote_lift_all(*held)) {
         Q_EMIT touchCanceled(this);
     }
-    activeTouches.clear();
+}
+
+void EisDevice::releaseKeys()
+{
+    quint32 key;
+    while (Facet::facet_remote_let_go_key(*held, key)) {
+        Q_EMIT keyChanged(key, KeyboardKeyState::Released, currentTime(), this);
+    }
 }
 
 void EisDevice::changeDevice(eis_device *device)
@@ -136,80 +142,42 @@ bool EisDevice::isLidSwitch() const
 
 void EisDevice::sendKey(uint32_t keyCode, KeyboardKeyState state)
 {
-    switch (state) {
-    case KeyboardKeyState::Pressed:
-        if (pressedKeys.contains(keyCode)) {
-            return;
-        }
-        pressedKeys.insert(keyCode);
-        break;
-
-    case KeyboardKeyState::Released:
-        if (!pressedKeys.remove(keyCode)) {
-            return;
-        }
-        break;
-    default:
-        return;
+    if (Facet::facet_remote_press_key(*held, keyCode, state == KeyboardKeyState::Pressed)) {
+        Q_EMIT keyChanged(keyCode, state, currentTime(), this);
     }
-
-    Q_EMIT keyChanged(keyCode, state, currentTime(), this);
 }
 
 void EisDevice::sendKeySym(xkb_keysym_t keySym, KeyboardKeyState keyState)
 {
-    std::optional<Xkb::KeyCode> keyCode = input()->keyboard()->xkb()->keycodeFromKeysym(keySym);
-    // grab the current modifier state, cache it, send our key with our own modifiers at a known state, then reset back
-    xkb_state *state = input()->keyboard()->xkb()->state();
-    xkb_mod_mask_t formerDepressed = xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED);
-    xkb_mod_mask_t formerLatched = xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED);
-    xkb_mod_mask_t formerLocked = xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED);
-    xkb_layout_index_t formerLayout = xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE);
-    if (keyCode) {
-        // if the keysym is "F" we need to temporarily depress shift before the F key and most importantly unset it after
-        // however we still want modifiers like pressing control and alt to still work.
-
-        // In addition if a modifier key is received we want that modifier state to persist until released, so don't set/unset modifiers when forwarding
-        static const QSet<xkb_keysym_t> modifierKeySyms = {
-            XKB_KEY_Shift_L,
-            XKB_KEY_Shift_R,
-            XKB_KEY_Control_L,
-            XKB_KEY_Control_R,
-            XKB_KEY_Alt_L,
-            XKB_KEY_Alt_R,
-            XKB_KEY_Meta_L,
-            XKB_KEY_Meta_R,
-            XKB_KEY_Super_L,
-            XKB_KEY_Super_R,
-        };
-
-        const bool isModifier = modifierKeySyms.contains(keySym);
-        if (isModifier) {
-            sendKey(keyCode->keyCode, keyState);
-        } else {
-            input()->keyboard()->xkb()->updateModifiers(formerDepressed | keyCode->modifiers, formerLatched, formerLocked, formerLayout);
-            sendKey(keyCode->keyCode, keyState);
-            input()->keyboard()->xkb()->updateModifiers(formerDepressed, formerLatched, formerLocked, formerLayout);
-        }
-        return;
-    }
-
-    // otherwise create a new keymap and send that one key
-    // clients don't seem to like having a keymap change whilst a key is pressed
-    // for now send a fake release with every press and ignore other releases. We can make the keymap resetting more lazy if it's an issue IRL
-    if (keyState == KeyboardKeyState::Pressed) {
-        bool keymapUpdated = input()->keyboard()->xkb()->updateToKeymapForKeySym(Xkb::scratchKeycode, keySym);
-        if (!keymapUpdated) {
-            return;
+    Xkb *const xkb = input()->keyboard()->xkb();
+    const std::optional<Xkb::KeyCode> keyCode = xkb->keycodeFromKeysym(keySym);
+    const auto typing = Facet::facet_remote_typing(keySym, keyState == KeyboardKeyState::Pressed, keyCode.has_value());
+    // The modifiers are set to a known state for our key and then back to what they are now.
+    xkb_state *state = xkb->state();
+    const xkb_mod_mask_t depressed = xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED);
+    const xkb_mod_mask_t latched = xkb_state_serialize_mods(state, XKB_STATE_MODS_LATCHED);
+    const xkb_mod_mask_t locked = xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED);
+    const xkb_layout_index_t layout = xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE);
+    switch (typing) {
+    case Facet::RemoteTyping::Nothing:
+        break;
+    case Facet::RemoteTyping::Plain:
+        sendKey(keyCode->keyCode, keyState);
+        break;
+    case Facet::RemoteTyping::WithModifiers:
+        xkb->updateModifiers(depressed | keyCode->modifiers, latched, locked, layout);
+        sendKey(keyCode->keyCode, keyState);
+        xkb->updateModifiers(depressed, latched, locked, layout);
+        break;
+    case Facet::RemoteTyping::OwnKeymap:
+        if (!xkb->updateToKeymapForKeySym(Xkb::scratchKeycode, keySym)) {
+            break;
         }
         sendKey(Xkb::scratchKeycode, KeyboardKeyState::Pressed);
-
-        for (quint32 key : std::as_const(pressedKeys)) {
-            sendKey(key, KeyboardKeyState::Released);
-        }
-        // reset keyboard back
-        input()->keyboard()->xkb()->reconfigure();
-        input()->keyboard()->xkb()->updateModifiers(formerDepressed, formerLatched, formerLocked, formerLayout);
+        releaseKeys();
+        xkb->reconfigure();
+        xkb->updateModifiers(depressed, latched, locked, layout);
+        break;
     }
 }
 

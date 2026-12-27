@@ -8,6 +8,8 @@
 */
 #include "gpumanager.h"
 #include "drmdevice.h"
+#include "facet/choice.h"
+#include "facet/render.h"
 #include "opengl/egldisplay.h"
 #include "utils/common.h"
 #include "utils/envvar.h"
@@ -55,24 +57,11 @@ static std::optional<dev_t> getDevId(const FileDescriptor &fd)
 
 QStringList GpuManager::splitPathList(const QString &input)
 {
-    const QChar delimiter = ':';
+    const QByteArray paths = input.toUtf8();
     QStringList ret;
-    QString tmp;
-    for (int i = 0; i < input.size(); i++) {
-        if (input[i] == delimiter) {
-            if (i > 0 && input[i - 1] == '\\') {
-                tmp[tmp.size() - 1] = delimiter;
-            } else if (!tmp.isEmpty()) {
-                ret.append(tmp);
-                tmp = QString();
-            }
-        } else {
-            tmp.append(input[i]);
-        }
-    }
-    if (!tmp.isEmpty()) {
-        ret.append(tmp);
-    }
+    Facet::facet_paths_split(paths.constData(), paths.size(), &ret, [](void *list, const char *path, size_t length) {
+        static_cast<QStringList *>(list)->append(QString::fromUtf8(path, length));
+    });
     return ret;
 }
 
@@ -170,58 +159,23 @@ void GpuManager::updateCompatibilityMap()
 
 RenderDevice *GpuManager::findCompatibleRenderDevice(drmDevicePtr device) const
 {
-    auto candidates = m_renderDevices | std::views::filter([device](const auto &renderDevice) {
-        if (!renderDevice->drmDevice()) {
-            return true;
+    std::vector<Facet::Renderer> candidates;
+    for (const auto &candidate : m_renderDevices) {
+        Facet::Renderer renderer{.id = candidate->deviceId(), .software = candidate->eglDisplay()->isSoftwareRenderer()};
+        if (const auto vulkan = candidate->vulkanDevice()) {
+            renderer.hasVulkan = true;
+            renderer.vulkanSoftware = vulkan->isSoftwareRenderer();
         }
-        if (device->bustype == DRM_BUS_PLATFORM) {
-            // devices with bus "platform" can be assumed to be compatible.
-            return renderDevice->drmDevice()->busType() == DRM_BUS_PLATFORM;
-        } else {
-            // "normal" GPUs are only compatible if there's a direct match
-            return drmDevicesEqual(device, renderDevice->drmDevice()->libdrmDevice()) == 1;
+        if (const auto drmDevice = candidate->drmDevice()) {
+            renderer.hasDevice = true;
+            renderer.platform = drmDevice->busType() == DRM_BUS_PLATFORM;
+            renderer.same = drmDevicesEqual(device, drmDevice->libdrmDevice()) == 1;
+            renderer.shows = drmDevice->isKMS();
         }
-    });
-    if (candidates.empty()) {
-        return nullptr;
+        candidates.push_back(renderer);
     }
-    // With split display/render devices, there can be multiple render nodes,
-    // and with "normal" GPUs we want to avoid using the fallback KMS RenderDevice
-    return std::ranges::min_element(candidates, [device](const auto &left, const auto &right) {
-        // most important: we want hardware acceleration
-        if (left->eglDisplay()->isSoftwareRenderer() != right->eglDisplay()->isSoftwareRenderer()) {
-            return !left->eglDisplay()->isSoftwareRenderer();
-        }
-        // if possible, we want Vulkan support as well
-        if (bool(left->vulkanDevice()) != bool(right->vulkanDevice())) {
-            return bool(left->vulkanDevice());
-        }
-        // (also with hardware acceleration)
-        if (left->vulkanDevice() && right->vulkanDevice()
-            && left->vulkanDevice()->isSoftwareRenderer() != right->vulkanDevice()->isSoftwareRenderer()) {
-            return !left->vulkanDevice()->isSoftwareRenderer();
-        }
-        if (bool(left->drmDevice()) != bool(right->drmDevice())) {
-            // prefer udmabuf over software rendering on dumb buffers,
-            // since the latter is usually slower
-            return left->drmDevice() == nullptr;
-        }
-        if (left->drmDevice()) {
-            // if both have hardware acceleration, prefer a matching device
-            const bool sameDeviceLeft = drmDevicesEqual(device, left->drmDevice()->libdrmDevice()) == 1;
-            const bool sameDeviceRight = drmDevicesEqual(device, right->drmDevice()->libdrmDevice()) == 1;
-            if (sameDeviceLeft != sameDeviceRight) {
-                return sameDeviceLeft;
-            }
-            // prefer render nodes over KMS nodes
-            if (left->drmDevice()->isKMS() != right->drmDevice()->isKMS()) {
-                return !left->drmDevice()->isKMS();
-            }
-        }
-        // fallback: if both are equally good,
-        // make sure we always get the same device
-        return left->deviceId() < right->deviceId();
-    })->get();
+    const size_t best = Facet::facet_render_compatible(device->bustype == DRM_BUS_PLATFORM, candidates.data(), candidates.size());
+    return best < candidates.size() ? m_renderDevices[best].get() : nullptr;
 }
 
 void GpuManager::scanForRenderDevices()

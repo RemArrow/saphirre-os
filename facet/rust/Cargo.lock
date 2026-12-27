@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "facet-bridge",
  "facet-card",
+ "facet-cast",
  "facet-color",
  "facet-cursor",
  "facet-devices",
@@ -21,6 +22,7 @@ dependencies = [
  "facet-locker",
  "facet-placement",
  "facet-policy",
+ "facet-remote",
  "facet-scene",
  "facet-shell",
  "facet-tiles",
@@ -37,6 +39,14 @@ name = "facet-card"
 version = "0.1.0"
 dependencies = [
  "facet-color",
+]
+
+[[package]]
+name = "facet-cast"
+version = "0.1.0"
+dependencies = [
+ "facet-geometry",
+ "facet-gpu",
 ]
 
 [[package]]
@@ -110,6 +120,13 @@ dependencies = [
 [[package]]
 name = "facet-policy"
 version = "0.1.0"
+
+[[package]]
+name = "facet-remote"
+version = "0.1.0"
+dependencies = [
+ "facet-geometry",
+]
 
 [[package]]
 name = "facet-scene"

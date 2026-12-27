@@ -14,6 +14,7 @@
 
 #include "eisbackend.h"
 #include "eisdevice.h"
+#include "eisseat.h"
 #include "libeis_logging.h"
 
 namespace KWin
@@ -54,12 +55,7 @@ public:
     }
     eis_client *handle;
     eis_seat *seat;
-    std::unique_ptr<EisDevice> absoluteDevice;
-    std::unique_ptr<EisDevice> pointer;
-    std::unique_ptr<EisDevice> keyboard;
-#if EIS_HAVE_16
-    std::unique_ptr<EisDevice> text;
-#endif
+    std::array<std::unique_ptr<EisDevice>, Facet::RemoteDevices> devices;
 };
 
 DbusEisContext::DbusEisContext(KWin::EisBackend *backend, QFlags<eis_device_capability> allowedCapabilities, int cookie, const QString &dbusService)
@@ -91,20 +87,11 @@ EisContext::EisContext(KWin::EisBackend *backend, QFlags<eis_device_capability> 
 EisContext::~EisContext()
 {
     for (const auto &client : m_clients) {
-        if (client->absoluteDevice) {
-            Q_EMIT m_backend->deviceRemoved(client->absoluteDevice.get());
+        for (const auto &device : client->devices) {
+            if (device) {
+                Q_EMIT m_backend->deviceRemoved(device.get());
+            }
         }
-        if (client->pointer) {
-            Q_EMIT m_backend->deviceRemoved(client->pointer.get());
-        }
-        if (client->keyboard) {
-            Q_EMIT m_backend->deviceRemoved(client->keyboard.get());
-        }
-#if EIS_HAVE_16
-        if (client->text) {
-            Q_EMIT m_backend->deviceRemoved(client->text.get());
-        }
-#endif
     }
 
     eis_unref(m_eisContext);
@@ -112,23 +99,19 @@ EisContext::~EisContext()
 
 void EisContext::updateScreens()
 {
-    for (const auto &client : m_clients) {
-        if (client->absoluteDevice) {
-            client->absoluteDevice->changeDevice(m_backend->createAbsoluteDevice(client->seat));
-        }
-    }
-}
-
-static std::chrono::microseconds currentTime()
-{
-    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch());
+    renewDevices(Facet::RemoteAbsolute);
 }
 
 void EisContext::updateKeymap()
 {
+    renewDevices(Facet::RemoteKeyboard);
+}
+
+void EisContext::renewDevices(uint32_t kind)
+{
     for (const auto &client : m_clients) {
-        if (client->keyboard) {
-            client->keyboard->changeDevice(m_backend->createKeyboard(client->seat));
+        if (const auto &device = client->devices[kind]) {
+            device->changeDevice(m_backend->createDevice(client->seat, kind));
         }
     }
 }
@@ -136,8 +119,8 @@ void EisContext::updateKeymap()
 void EisContext::forwardModifiers(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group)
 {
     for (const auto &client : m_clients) {
-        if (client->keyboard) {
-            eis_device_keyboard_send_xkb_modifiers(client->keyboard->handle(), depressed, latched, locked, group);
+        if (const auto &keyboard = client->devices[Facet::RemoteKeyboard]) {
+            eis_device_keyboard_send_xkb_modifiers(keyboard->handle(), depressed, latched, locked, group);
         }
     }
 }
@@ -146,27 +129,18 @@ void EisContext::connectClient(eis_client *client)
 {
     const char *clientName = eis_client_get_name(client);
     eis_client_connect(client);
-    auto seat = eis_client_new_seat(client, QByteArrayLiteral(" seat").prepend(clientName));
-    constexpr std::array allCapabilities{
-        EIS_DEVICE_CAP_POINTER,
-        EIS_DEVICE_CAP_POINTER_ABSOLUTE,
-        EIS_DEVICE_CAP_KEYBOARD,
-        EIS_DEVICE_CAP_TOUCH,
-        EIS_DEVICE_CAP_SCROLL,
-        EIS_DEVICE_CAP_BUTTON,
-#if EIS_HAVE_16
-        EIS_DEVICE_CAP_TEXT,
-#endif
-    };
-    for (auto capability : allCapabilities) {
-        if (m_allowedCapabilities & capability) {
-            eis_seat_configure_capability(seat, capability);
+    m_clients.emplace_back(std::make_unique<EisClient>(client, newSeat(client, " seat", m_allowedCapabilities)));
+    qCDebug(KWIN_EIS) << "New eis client" << clientName;
+}
+
+static void scroll(EisDevice *device, Facet::RemoteHow how, double x, double y)
+{
+    for (const auto &[axis, amount] : {std::pair(PointerAxis::Horizontal, x), std::pair(PointerAxis::Vertical, y)}) {
+        const auto move = Facet::facet_remote_scrolled(how, amount);
+        if (move.there) {
+            Q_EMIT device->pointerAxisChanged(axis, move.distance, move.clicks, PointerAxisSource::Unknown, false, false, currentTime(), device);
         }
     }
-
-    eis_seat_add(seat);
-    m_clients.emplace_back(std::make_unique<EisClient>(client, seat));
-    qCDebug(KWIN_EIS) << "New eis client" << clientName;
 }
 
 void EisContext::handleEvents()
@@ -207,10 +181,11 @@ void EisContext::handleEvents()
             auto seat = eis_event_get_seat(event);
             auto clientSeat = static_cast<EisClient *>(eis_seat_get_user_data(seat));
             qCDebug(KWIN_EIS) << "Client" << eis_client_get_name(eis_event_get_client(event)) << "bound to seat" << eis_seat_get_name(seat);
-            auto updateDevice = [event, this](std::unique_ptr<EisDevice> &device, auto &&createFunc, bool shouldHave) {
-                if (shouldHave) {
+            for (uint32_t kind = 0; kind < Facet::RemoteDevices; ++kind) {
+                auto &device = clientSeat->devices[kind];
+                if (wantsDevice(event, Facet::facet_remote_kinds()[kind])) {
                     if (!device) {
-                        device = std::make_unique<EisDevice>(std::invoke(createFunc, m_backend, (eis_event_get_seat(event))));
+                        device = std::make_unique<EisDevice>(m_backend->createDevice(seat, kind));
                         device->setEnabled(true);
                         Q_EMIT m_backend->deviceAdded(device.get());
                     }
@@ -218,30 +193,16 @@ void EisContext::handleEvents()
                     Q_EMIT m_backend->deviceRemoved(device.get());
                     device.reset();
                 }
-            };
-            updateDevice(clientSeat->absoluteDevice, &EisBackend::createAbsoluteDevice, eis_event_seat_has_capability(event, EIS_DEVICE_CAP_POINTER_ABSOLUTE) || eis_event_seat_has_capability(event, EIS_DEVICE_CAP_TOUCH));
-            updateDevice(clientSeat->pointer, &EisBackend::createPointer, eis_event_seat_has_capability(event, EIS_DEVICE_CAP_POINTER));
-            updateDevice(clientSeat->keyboard, &EisBackend::createKeyboard, eis_event_seat_has_capability(event, EIS_DEVICE_CAP_KEYBOARD));
-#if EIS_HAVE_16
-            updateDevice(clientSeat->text, &EisBackend::createText, eis_event_seat_has_capability(event, EIS_DEVICE_CAP_TEXT));
-#endif
-
+            }
             break;
         }
         case EIS_EVENT_DEVICE_CLOSED: {
             qCDebug(KWIN_EIS) << "Device" << device->name() << "closed by client";
             Q_EMIT m_backend->deviceRemoved(device);
             auto seat = static_cast<EisClient *>(eis_seat_get_user_data(eis_device_get_seat(device->handle())));
-            if (device == seat->absoluteDevice.get()) {
-                seat->absoluteDevice.reset();
-            } else if (device == seat->keyboard.get()) {
-                seat->keyboard.reset();
-            } else if (device == seat->pointer.get()) {
-                seat->pointer.reset();
-#if EIS_HAVE_16
-            } else if (device == seat->text.get()) {
-                seat->text.reset();
-#endif
+            const auto gone = std::ranges::find(seat->devices, device, &std::unique_ptr<EisDevice>::get);
+            if (gone != seat->devices.end()) {
+                gone->reset();
             }
             break;
         }
@@ -284,15 +245,8 @@ void EisContext::handleEvents()
             const quint32 button = eis_event_button_get_button(event);
             const bool press = eis_event_button_get_is_press(event);
             qCDebug(KWIN_EIS) << device->name() << "button" << button << press;
-            if (press) {
-                if (device->pressedButtons.contains(button)) {
-                    continue;
-                }
-                device->pressedButtons.insert(button);
-            } else {
-                if (!device->pressedButtons.remove(button)) {
-                    continue;
-                }
+            if (!Facet::facet_remote_press_button(*device->held, button, press)) {
+                continue;
             }
             Q_EMIT device->pointerButtonChanged(button, press ? PointerButtonState::Pressed : PointerButtonState::Released, currentTime(), device);
             break;
@@ -301,38 +255,22 @@ void EisContext::handleEvents()
             const auto x = eis_event_scroll_get_dx(event);
             const auto y = eis_event_scroll_get_dy(event);
             qCDebug(KWIN_EIS) << device->name() << "scroll" << x << y;
-            if (x != 0) {
-                Q_EMIT device->pointerAxisChanged(PointerAxis::Horizontal, x, 0, PointerAxisSource::Unknown, false, false, currentTime(), device);
-            }
-            if (y != 0) {
-                Q_EMIT device->pointerAxisChanged(PointerAxis::Vertical, y, 0, PointerAxisSource::Unknown, false, false, currentTime(), device);
-            }
+            scroll(device, Facet::RemoteHow::Smooth, x, y);
             break;
         }
         case EIS_EVENT_SCROLL_STOP:
         case EIS_EVENT_SCROLL_CANCEL: {
-            if (eis_event_scroll_get_stop_x(event)) {
-                qCDebug(KWIN_EIS) << device->name() << "scroll x" << (eis_event_get_type(event) == EIS_EVENT_SCROLL_STOP ? "stop" : "cancel");
-                Q_EMIT device->pointerAxisChanged(PointerAxis::Horizontal, 0, 0, PointerAxisSource::Unknown, false, false, currentTime(), device);
-            }
-            if (eis_event_scroll_get_stop_y(event)) {
-                qCDebug(KWIN_EIS) << device->name() << "scroll y" << (eis_event_get_type(event) == EIS_EVENT_SCROLL_STOP ? "stop" : "cancel");
-                Q_EMIT device->pointerAxisChanged(PointerAxis::Vertical, 0, 0, PointerAxisSource::Unknown, false, false, currentTime(), device);
-            }
+            const bool x = eis_event_scroll_get_stop_x(event);
+            const bool y = eis_event_scroll_get_stop_y(event);
+            qCDebug(KWIN_EIS) << device->name() << "scroll" << (eis_event_get_type(event) == EIS_EVENT_SCROLL_STOP ? "stop" : "cancel") << x << y;
+            scroll(device, Facet::RemoteHow::Stop, x, y);
             break;
         }
         case EIS_EVENT_SCROLL_DISCRETE: {
             const double x = eis_event_scroll_get_discrete_dx(event);
             const double y = eis_event_scroll_get_discrete_dy(event);
             qCDebug(KWIN_EIS) << device->name() << "scroll discrete" << x << y;
-            // otherwise no scroll event
-            constexpr auto anglePer120Step = 15 / 120.0;
-            if (x != 0) {
-                Q_EMIT device->pointerAxisChanged(PointerAxis::Horizontal, x * anglePer120Step, x, PointerAxisSource::Unknown, false, false, currentTime(), device);
-            }
-            if (y != 0) {
-                Q_EMIT device->pointerAxisChanged(PointerAxis::Vertical, y * anglePer120Step, y, PointerAxisSource::Unknown, false, false, currentTime(), device);
-            }
+            scroll(device, Facet::RemoteHow::Wheel, x, y);
             break;
         }
         case EIS_EVENT_KEYBOARD_KEY: {
@@ -346,14 +284,14 @@ void EisContext::handleEvents()
             const auto y = eis_event_touch_get_y(event);
             const auto id = eis_event_touch_get_id(event);
             qCDebug(KWIN_EIS) << device->name() << "touch down" << id << x << y;
-            device->activeTouches.push_back(id);
+            Facet::facet_remote_touch(*device->held, id);
             Q_EMIT device->touchDown(id, {x, y}, currentTime(), device);
             break;
         }
         case EIS_EVENT_TOUCH_UP: {
             const auto id = eis_event_touch_get_id(event);
             qCDebug(KWIN_EIS) << device->name() << "touch up" << id;
-            std::erase(device->activeTouches, id);
+            Facet::facet_remote_lift(*device->held, id);
             if (eis_event_touch_get_is_cancel(event)) {
                 Q_EMIT device->touchCanceled(device);
                 break;

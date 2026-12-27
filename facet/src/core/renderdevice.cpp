@@ -9,6 +9,7 @@
 #include "renderdevice.h"
 
 #include "drmdevice.h"
+#include "facet/render.h"
 #include "gpumanager.h"
 #include "graphicsbuffer.h"
 #include "opengl/eglcontext.h"
@@ -424,11 +425,9 @@ bool RenderDevice::isNvidia() const
 
 static QString prettify(const QString &name)
 {
-    QString ret = name;
-    ret.replace(QStringLiteral("(TM)"), QChar(8482));
-    ret.replace(QStringLiteral("(R)"), QChar(174));
-    ret = ret.mid(0, ret.indexOf('('));
-    return ret.trimmed();
+    QByteArray ret = name.toUtf8();
+    ret.truncate(Facet::facet_render_pretty(ret.data(), ret.size()));
+    return QString::fromUtf8(ret);
 }
 
 void RenderDevice::fetchName()

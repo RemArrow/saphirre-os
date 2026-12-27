@@ -3,6 +3,7 @@ use facet_displays::curve::{self, Point};
 use facet_displays::file::Outside;
 use facet_displays::json::Text;
 use facet_displays::modes::{Modeline, Offered, Timings};
+use facet_displays::quirks;
 use facet_displays::store::{Answer, Config, Display, Hint, Name, Settings, Spot, Store, Values};
 use std::ffi::c_void;
 use std::ptr::null;
@@ -195,6 +196,18 @@ unsafe extern "C" fn facet_displays_remember(store: &mut Store, connected: *cons
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_timings_refresh(timings: &Timings) -> u32 { timings.refresh() }
+
+/// # Safety
+/// `points` must point to `len` points.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_curve_sample(points: *const Point, len: usize, light: f64) -> f64 { curve::sample(unsafe { slice(points, len) }, light) }
+
+/// # Safety
+/// The names must be there.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_display_has_broken_brightness(manufacturer: *const u8, len: usize, name: *const u8, name_len: usize) -> bool {
+    unsafe { quirks::has_broken_brightness(slice(manufacturer, len), slice(name, name_len)) }
+}
 
 /// The points from `first` to `last` have to go. Says whether the new one comes to their place.
 ///

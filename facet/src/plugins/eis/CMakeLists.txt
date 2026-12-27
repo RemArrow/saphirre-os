@@ -23,12 +23,13 @@ target_sources(eis PRIVATE
     eisbackend.cpp
     eiscontext.cpp
     eisplugin.cpp
+    eisseat.cpp
     eisinputcapture.cpp
     eisinputcapturemanager.cpp
     eisinputcapturefilter.cpp
 )
 
-target_link_libraries(eis PRIVATE kwin KF6::I18n KF6::GlobalAccel KF6::ConfigGui Libeis::Libeis XKB::XKB)
+target_link_libraries(eis PRIVATE facet kwin KF6::I18n KF6::GlobalAccel KF6::ConfigGui Libeis::Libeis XKB::XKB)
 
 if(KWIN_BUILD_X11)
     target_sources(eis PRIVATE xwaylandeiscontext.cpp)

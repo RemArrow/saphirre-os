@@ -7,14 +7,11 @@
 #include "eisinputcapture.h"
 
 #include "eisinputcapturemanager.h"
+#include "eisseat.h"
 #include "inputcapture_logging.h"
 
-#include "core/output.h"
 #include "input.h"
-#include "input_event.h"
-#include "input_event_spy.h"
 #include "keyboard_input.h"
-#include "workspace.h"
 #include "xkb.h"
 
 #include <QDBusConnection>
@@ -41,68 +38,6 @@ static void eis_log_handler(eis *eis, eis_log_priority priority, const char *mes
     }
 }
 
-static eis_device *createDevice(eis_seat *seat, const QByteArray &name)
-{
-    auto device = eis_seat_new_device(seat);
-
-    auto client = eis_seat_get_client(seat);
-    const char *clientName = eis_client_get_name(client);
-    const QByteArray deviceName = clientName + (' ' + name);
-    eis_device_configure_name(device, deviceName);
-    return device;
-}
-
-static eis_device *createPointer(eis_seat *seat)
-{
-    auto device = createDevice(seat, "capture pointer");
-    eis_device_configure_capability(device, EIS_DEVICE_CAP_POINTER);
-    eis_device_configure_capability(device, EIS_DEVICE_CAP_SCROLL);
-    eis_device_configure_capability(device, EIS_DEVICE_CAP_BUTTON);
-    eis_device_add(device);
-    eis_device_resume(device);
-    return device;
-}
-
-static eis_device *createAbsoluteDevice(eis_seat *seat)
-{
-    auto device = createDevice(seat, "capture absolute device");
-    auto eisDevice = device;
-    eis_device_configure_capability(eisDevice, EIS_DEVICE_CAP_POINTER_ABSOLUTE);
-    eis_device_configure_capability(eisDevice, EIS_DEVICE_CAP_SCROLL);
-    eis_device_configure_capability(eisDevice, EIS_DEVICE_CAP_BUTTON);
-    eis_device_configure_capability(eisDevice, EIS_DEVICE_CAP_TOUCH);
-
-    const auto outputs = workspace()->outputs();
-    for (const auto output : outputs) {
-        auto region = eis_device_new_region(eisDevice);
-        const Rect outputGeometry = output->geometry();
-        eis_region_set_offset(region, outputGeometry.x(), outputGeometry.y());
-        eis_region_set_size(region, outputGeometry.width(), outputGeometry.height());
-        eis_region_set_physical_scale(region, output->scale());
-        eis_region_add(region);
-        eis_region_unref(region);
-    };
-    eis_device_add(device);
-    eis_device_resume(device);
-    return device;
-}
-
-static eis_device *createKeyboard(eis_seat *seat, const RamFile &keymap)
-{
-    auto device = createDevice(seat, "capture keyboard");
-    eis_device_configure_capability(device, EIS_DEVICE_CAP_KEYBOARD);
-
-    if (keymap.isValid()) {
-        auto eisKeymap = eis_device_new_keymap(device, EIS_KEYMAP_TYPE_XKB, keymap.fd(), keymap.size());
-        eis_keymap_add(eisKeymap);
-        eis_keymap_unref(eisKeymap);
-    }
-
-    eis_device_add(device);
-    eis_device_resume(device);
-    return device;
-}
-
 EisInputCapture::EisInputCapture(EisInputCaptureManager *manager, const QString &dbusService, QFlags<eis_device_capability> allowedCapabilities)
     : dbusService(dbusService)
     , m_manager(manager)
@@ -121,14 +56,10 @@ EisInputCapture::EisInputCapture(EisInputCaptureManager *manager, const QString 
 
 EisInputCapture::~EisInputCapture()
 {
-    if (m_absoluteDevice) {
-        eis_device_unref(m_absoluteDevice);
-    }
-    if (m_pointer) {
-        eis_device_unref(m_pointer);
-    }
-    if (m_keyboard) {
-        eis_device_unref(m_keyboard);
+    for (eis_device *device : m_devices) {
+        if (device) {
+            eis_device_unref(device);
+        }
     }
     if (m_seat) {
         eis_seat_unref(m_seat);
@@ -144,54 +75,47 @@ QString EisInputCapture::dbusPath() const
     return m_dbusPath;
 }
 
-QList<EisInputCaptureBarrier> EisInputCapture::barriers() const
+const QList<Facet::RemoteBarrier> &EisInputCapture::barriers() const
 {
     return m_barriers;
 }
 
-eis_device *EisInputCapture::pointer() const
+eis_device *EisInputCapture::device(Facet::RemoteDevice kind) const
 {
-    return m_pointer;
+    return m_devices[kind];
 }
 
-eis_device *EisInputCapture::keyboard() const
-{
-    return m_keyboard;
-}
-
-eis_device *EisInputCapture::absoluteDevice() const
-{
-    return m_absoluteDevice;
-}
+// libei hears of them in this order
+constexpr std::array activationOrder{Facet::RemotePointer, Facet::RemoteKeyboard, Facet::RemoteAbsolute};
 
 void EisInputCapture::activate(uint id, const QPointF &position)
 {
     Q_EMIT activated(++m_activationId, id, position);
-    if (m_pointer) {
-        eis_device_start_emulating(m_pointer, m_activationId);
+    for (const auto kind : activationOrder) {
+        if (m_devices[kind]) {
+            eis_device_start_emulating(m_devices[kind], m_activationId);
+            if (kind == Facet::RemoteKeyboard) {
+                sendModifiers();
+            }
+        }
     }
-    if (m_keyboard) {
-        eis_device_start_emulating(m_keyboard, m_activationId);
-        const auto modifierState = input()->keyboard()->xkb()->modifierState();
-        eis_device_keyboard_send_xkb_modifiers(m_keyboard, modifierState.depressed, modifierState.latched, modifierState.locked, input()->keyboard()->xkb()->currentLayout());
-    }
-    if (m_absoluteDevice) {
-        eis_device_start_emulating(m_absoluteDevice, m_activationId);
-    }
+}
+
+void EisInputCapture::sendModifiers()
+{
+    const auto xkb = input()->keyboard()->xkb();
+    const auto state = xkb->modifierState();
+    eis_device_keyboard_send_xkb_modifiers(m_devices[Facet::RemoteKeyboard], state.depressed, state.latched, state.locked, xkb->currentLayout());
 }
 
 void EisInputCapture::deactivate(const std::optional<QPointF> &releasePosition)
 {
     m_manager->deactivate(releasePosition);
     Q_EMIT deactivated(m_activationId);
-    if (m_pointer) {
-        eis_device_stop_emulating(m_pointer);
-    }
-    if (m_keyboard) {
-        eis_device_stop_emulating(m_keyboard);
-    }
-    if (m_absoluteDevice) {
-        eis_device_stop_emulating(m_absoluteDevice);
+    for (const auto kind : activationOrder) {
+        if (m_devices[kind]) {
+            eis_device_stop_emulating(m_devices[kind]);
+        }
     }
 }
 
@@ -200,10 +124,9 @@ void EisInputCapture::enable(const QList<std::tuple<uint, QPoint, QPoint>> &barr
     m_barriers.clear();
     m_barriers.reserve(barriers.size());
     for (const auto &[id, p1, p2] : barriers) {
-        if (p1.x() == p2.x()) {
-            m_barriers.push_back({.id = id, .orientation = Qt::Vertical, .position = p1.x(), .start = p1.y(), .end = p2.y()});
-        } else if (p1.y() == p2.y()) {
-            m_barriers.push_back({.id = id, .orientation = Qt::Horizontal, .position = p1.y(), .start = p1.x(), .end = p2.x()});
+        Facet::RemoteBarrier barrier;
+        if (Facet::facet_remote_barrier(id, p1, p2, barrier)) {
+            m_barriers.push_back(barrier);
         }
     }
 }
@@ -251,15 +174,7 @@ void EisInputCapture::handleEvents()
             eis_client_connect(client);
 
             m_client = client;
-            m_seat = eis_client_new_seat(client, QByteArrayLiteral(" input capture seat").prepend(clientName));
-            constexpr std::array allCapabilities{EIS_DEVICE_CAP_POINTER, EIS_DEVICE_CAP_POINTER_ABSOLUTE, EIS_DEVICE_CAP_KEYBOARD, EIS_DEVICE_CAP_TOUCH, EIS_DEVICE_CAP_SCROLL, EIS_DEVICE_CAP_BUTTON};
-            for (auto capability : allCapabilities) {
-                if (m_allowedCapabilities & capability) {
-                    eis_seat_configure_capability(m_seat, capability);
-                }
-            }
-
-            eis_seat_add(m_seat);
+            m_seat = newSeat(client, " input capture seat", m_allowedCapabilities);
             qCDebug(KWIN_INPUTCAPTURE) << "New eis client" << clientName;
             break;
         }
@@ -278,44 +193,31 @@ void EisInputCapture::handleEvents()
         case EIS_EVENT_SEAT_BIND: {
             auto seat = eis_event_get_seat(event);
             qCDebug(KWIN_INPUTCAPTURE) << "Client" << eis_client_get_name(eis_event_get_client(event)) << "bound to seat" << eis_seat_get_name(seat);
-            if (eis_event_seat_has_capability(event, EIS_DEVICE_CAP_POINTER_ABSOLUTE) || eis_event_seat_has_capability(event, EIS_DEVICE_CAP_TOUCH)) {
-                if (!m_absoluteDevice) {
-                    m_absoluteDevice = createAbsoluteDevice(seat);
+            for (uint32_t kind = 0; kind < m_devices.size(); ++kind) {
+                auto &device = m_devices[kind];
+                if (wantsDevice(event, Facet::facet_remote_kinds()[kind])) {
+                    if (!device) {
+                        device = newDevice(seat, "capture", Facet::facet_remote_kinds()[kind], m_manager->keyMap(), false);
+                        eis_device_add(device);
+                        eis_device_resume(device);
+                    }
+                } else if (device) {
+                    eis_device_remove(device);
+                    eis_device_unref(std::exchange(device, nullptr));
                 }
-            } else if (m_absoluteDevice) {
-                eis_device_remove(m_absoluteDevice);
-                eis_device_unref(std::exchange(m_absoluteDevice, nullptr));
-            }
-            if (eis_event_seat_has_capability(event, EIS_DEVICE_CAP_POINTER)) {
-                if (!m_pointer) {
-                    m_pointer = createPointer(seat);
-                }
-            } else if (m_pointer) {
-                eis_device_remove(m_pointer);
-                eis_device_unref(std::exchange(m_pointer, nullptr));
-            }
-            if (eis_event_seat_has_capability(event, EIS_DEVICE_CAP_KEYBOARD)) {
-                if (!m_keyboard) {
-                    m_keyboard = createKeyboard(seat, m_manager->keyMap());
-                }
-            } else if (m_keyboard) {
-                eis_device_remove(m_keyboard);
-                eis_device_unref(std::exchange(m_keyboard, nullptr));
             }
             break;
         }
         case EIS_EVENT_DEVICE_CLOSED: {
             auto device = eis_event_get_device(event);
             qCDebug(KWIN_INPUTCAPTURE) << "Device" << eis_device_get_name(device) << "closed by client";
-            if (device == m_pointer) {
-                m_pointer = nullptr;
-            } else if (device == m_keyboard) {
-                m_keyboard = nullptr;
-            } else if (device == m_absoluteDevice) {
-                m_absoluteDevice = nullptr;
+            // It may have been given back a moment ago
+            const auto ours = std::ranges::find(m_devices, device);
+            if (ours != m_devices.end()) {
+                *ours = nullptr;
+                eis_device_remove(device);
+                eis_device_unref(device);
             }
-            eis_device_remove(device);
-            eis_device_unref(device);
             break;
         }
         default:

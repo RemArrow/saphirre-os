@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "core/drm_formats.h"
+#include "facet/cast.h"
 #include "utils/damagejournal.h"
 #include "utils/vsyncsource.h"
 #include "wayland/screencast_v1.h"
@@ -33,17 +33,6 @@ class PipeWireCore;
 class Region;
 class ScreenCastBuffer;
 class ScreenCastSource;
-class RenderDevice;
-
-struct ScreenCastDmaBufTextureParams
-{
-    int planeCount = 0;
-    int width = 0;
-    int height = 0;
-    uint32_t format = 0;
-    uint64_t modifier = 0;
-    bool supportsSyncObj = false;
-};
 
 class KWIN_EXPORT ScreenCastStream : public QObject
 {
@@ -90,27 +79,19 @@ private:
 
     bool createStream();
     QList<const spa_pod *> buildFormats(bool fixate, char buffer[2048]);
-    void updateParams();
     void updateStreamSize(const QSize &resolution);
+    void updateFormats(bool fixate);
     void coreFailed(const QString &errorMessage);
     void addCursorMetadata(spa_buffer *spaBuffer, Cursor *cursor);
     void addHeader(spa_buffer *spaBuffer, std::chrono::nanoseconds timestamp);
     void corruptHeader(spa_buffer *spaBuffer);
     void addDamage(spa_buffer *spaBuffer, const Region &damagedRegion);
     void newStreamParams();
-    spa_pod *buildFormat(struct spa_pod_builder *b, enum spa_video_format format,
-                         struct spa_rectangle defaultSize, struct spa_rectangle minSize, struct spa_rectangle maxSize,
-                         struct spa_fraction *defaultFramerate, struct spa_fraction *minFramerate, struct spa_fraction *maxFramerate,
-                         const ModifierList &modifiers, quint32 modifiersFlags);
+    spa_pod *buildFormat(struct spa_pod_builder *b, const Facet::CastOffer &offer, struct spa_fraction maxFramerate);
     pw_buffer *dequeueBuffer();
-    void record(std::chrono::nanoseconds timestamp, Contents contents);
-    void bumpBufferAge(ScreenCastBuffer *renderedBuffer);
-    /**
-     * @returns the framerate in mHz
-     */
-    uint framerate();
+    void record(std::chrono::nanoseconds timestamp);
 
-    std::optional<ScreenCastDmaBufTextureParams> testCreateDmaBuf(RenderDevice *device, const QSize &size, quint32 format, const ModifierList &modifiers);
+    std::optional<Facet::CastBuffer> testCreateDmaBuf(const Facet::CastTry &attempt);
 
     std::shared_ptr<PipeWireCore> m_pwCore;
     std::unique_ptr<ScreenCastSource> m_source;
@@ -120,33 +101,21 @@ private:
 
     uint32_t m_pwNodeId = 0;
 
-    QSize m_resolution;
+    const std::unique_ptr<Facet::Cast, decltype(&Facet::facet_cast_free)> m_cast;
     bool m_closed = false;
 
-    spa_video_info_raw m_videoFormat;
+    spa_video_info_raw m_videoFormat = {};
     QString m_error;
-    ModifierList m_modifiers;
-    std::optional<ScreenCastDmaBufTextureParams> m_dmabufParams; // when fixated
 
-    struct
-    {
-        ScreencastV1Interface::CursorMode mode = ScreencastV1Interface::Hidden;
-        const QSize bitmapSize = QSize(256, 256);
-        bool visible = false;
-        bool invalid = true;
-        QMetaObject::Connection changedConnection = QMetaObject::Connection();
-        QMetaObject::Connection positionChangedConnection = QMetaObject::Connection();
-    } m_cursor;
+    ScreencastV1Interface::CursorMode m_cursorMode = ScreencastV1Interface::Hidden;
+    QMetaObject::Connection m_cursorChangedConnection;
+    QMetaObject::Connection m_cursorPositionChangedConnection;
 
     quint64 m_sequential = 0;
-    bool m_hasDmaBuf = false;
-    quint32 m_drmFormat = 0;
 
     std::unique_ptr<VsyncSource> m_vsync;
-    Contents m_pendingContents = Content::None;
     QList<pw_buffer *> m_dequeuedBuffers;
 
-    QList<ScreenCastBuffer *> m_allBuffers;
     DamageJournal m_damageJournal;
 };
 

@@ -12,7 +12,7 @@
 #include <QSocketNotifier>
 
 #include "eisinputcapturemanager.h"
-#include "input_event_spy.h"
+#include "facet/remote.h"
 
 #include <libeis.h>
 
@@ -20,8 +20,6 @@
 
 namespace KWin
 {
-
-class BarrierSpy;
 
 class EisInputCapture : public QObject
 {
@@ -34,14 +32,14 @@ public:
 
     const QString dbusService;
 
-    QList<EisInputCaptureBarrier> barriers() const;
+    const QList<Facet::RemoteBarrier> &barriers() const;
     QString dbusPath() const;
 
-    eis_device *pointer() const;
-    eis_device *keyboard() const;
-    eis_device *absoluteDevice() const;
+    eis_device *device(Facet::RemoteDevice kind) const;
 
     void activate(uint id, const QPointF &position);
+    // The keyboard must be there.
+    void sendModifiers();
 
     Q_INVOKABLE QDBusUnixFileDescriptor connectToEIS();
     Q_INVOKABLE void enable(const QList<std::tuple<uint, QPoint, QPoint>> &barriers);
@@ -54,20 +52,17 @@ Q_SIGNALS:
 
 private:
     void handleEvents();
-    void createDevice();
     void deactivate(const std::optional<QPointF> &releasePosition);
 
     EisInputCaptureManager *m_manager;
-    QList<EisInputCaptureBarrier> m_barriers;
+    QList<Facet::RemoteBarrier> m_barriers;
     QString m_dbusPath;
     QFlags<eis_device_capability> m_allowedCapabilities;
     eis *m_eis;
     QSocketNotifier m_socketNotifier;
     eis_client *m_client = nullptr;
     eis_seat *m_seat = nullptr;
-    eis_device *m_pointer = nullptr;
-    eis_device *m_keyboard = nullptr;
-    eis_device *m_absoluteDevice = nullptr;
+    std::array<eis_device *, Facet::RemoteText> m_devices{}; // all but text
     uint m_activationId = 0;
 };
 

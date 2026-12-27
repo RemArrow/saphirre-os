@@ -1,0 +1,13 @@
+[package]
+name = "facet-remote"
+description = "Input that comes from other programs, and input that goes to them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+facet-geometry = { path = "../geometry" }
+
+[lints]
+workspace = true

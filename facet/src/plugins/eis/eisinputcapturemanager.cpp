@@ -8,16 +8,15 @@
 
 #include "eisinputcapture.h"
 #include "eisinputcapturefilter.h"
+#include "eisseat.h"
 #include "inputcapture_logging.h"
 
-#include "core/output.h"
 #include "cursor.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "keyboard_input.h"
 #include "keyboard_layout.h"
 #include "pointer_input.h"
-#include "workspace.h"
 #include "xkb.h"
 
 #include <KGlobalAccel>
@@ -49,16 +48,12 @@ public:
             return;
         }
         for (const auto &capture : manager->m_inputCaptures) {
-            for (const auto &barrier : capture->barriers()) {
-                // Detect the user trying to move out of the workArea and across the barrier:
-                // Both current and previous positions are on the barrier but there was an orthogonal delta
-                if (barrier.hitTest(event->position) && barrier.hitTest(previousPos) && ((barrier.orientation == Qt::Vertical && event->delta.x() != 0) || (barrier.orientation == Qt::Horizontal && event->delta.y() != 0))) {
-                    qCDebug(KWIN_INPUTCAPTURE) << "Activating input capture, crossing"
-                                               << "barrier(" << barrier.orientation << barrier.position << "[" << barrier.start << "," << barrier.end << "] barrier id" << barrier.id << ")"
-                                               << "at" << event->position << "with" << event->delta;
-                    manager->barrierHit(capture.get(), barrier.id, event->position + event->delta);
-                    break;
-                }
+            const auto &barriers = capture->barriers();
+            if (const auto barrier = Facet::facet_remote_crossed(barriers.data(), barriers.size(), previousPos, event->position, event->delta)) {
+                qCDebug(KWIN_INPUTCAPTURE) << "Activating input capture, crossing"
+                                           << "barrier(" << (barrier->upright ? Qt::Vertical : Qt::Horizontal) << barrier->position << "[" << barrier->start << "," << barrier->end << "] barrier id" << barrier->id << ")"
+                                           << "at" << event->position << "with" << event->delta;
+                manager->barrierHit(capture.get(), barrier->id, event->position + event->delta);
             }
         }
         previousPos = event->position;
@@ -79,18 +74,9 @@ public:
     }
 
 private:
-    QKeyCombination currentCombination;
     EisInputCaptureManager *manager;
     QPointF previousPos;
 };
-
-bool EisInputCaptureBarrier::hitTest(const QPointF &point) const
-{
-    if (orientation == Qt::Vertical) {
-        return point.x() == position && start <= point.y() && point.y() <= end;
-    }
-    return point.y() == position && start <= point.x() && point.x() <= end;
-}
 
 EisInputCaptureManager::EisInputCaptureManager()
     : m_serviceWatcher(new QDBusServiceWatcher(this))
@@ -100,17 +86,9 @@ EisInputCaptureManager::EisInputCaptureManager()
     qDBusRegisterMetaType<std::tuple<uint, QPoint, QPoint>>();
     qDBusRegisterMetaType<QList<std::tuple<uint, QPoint, QPoint>>>();
 
-    const auto keymap = input()->keyboard()->xkb()->keymapContents();
-    if (!keymap.isEmpty()) {
-        m_keymapFile = RamFile("input capture keymap", keymap.data(), keymap.size(), RamFile::Flag::SealWrite);
-    }
+    m_keymapFile = currentKeymap("input capture keymap");
     connect(input()->keyboard()->keyboardLayout(), &KeyboardLayout::layoutChanged, this, [this] {
-        const auto keymap = input()->keyboard()->xkb()->keymapContents();
-        if (!keymap.isEmpty()) {
-            m_keymapFile = RamFile("input capture keymap", keymap.data(), keymap.size(), RamFile::Flag::SealWrite);
-        } else {
-            m_keymapFile = RamFile();
-        }
+        m_keymapFile = currentKeymap("input capture keymap");
     });
 
     connect(input()->keyboard()->xkb(), &Xkb::modifierStateChanged, this, [this] {
@@ -173,30 +151,13 @@ void EisInputCaptureManager::removeInputCapture(const QDBusObjectPath &capture)
 
 QDBusObjectPath EisInputCaptureManager::addInputCapture(uint capabilities)
 {
-    constexpr uint keyboardPortal = 1;
-    constexpr uint pointerPortal = 2;
-    constexpr uint touchPortal = 4;
-    QFlags<eis_device_capability> eisCapabilities;
-    if (capabilities & keyboardPortal) {
-        eisCapabilities |= EIS_DEVICE_CAP_KEYBOARD;
-    }
-    if (capabilities & pointerPortal) {
-        eisCapabilities |= EIS_DEVICE_CAP_POINTER;
-        eisCapabilities |= EIS_DEVICE_CAP_POINTER_ABSOLUTE;
-        eisCapabilities |= EIS_DEVICE_CAP_BUTTON;
-        eisCapabilities |= EIS_DEVICE_CAP_SCROLL;
-    }
-    if (capabilities & touchPortal) {
-        eisCapabilities |= EIS_DEVICE_CAP_TOUCH;
-    }
-
     const QString dbusService = message().service();
     m_serviceWatcher->addWatchedService(dbusService);
 
     if (m_inputCaptures.empty()) {
         input()->installInputEventSpy(m_barrierSpy.get());
     }
-    auto &capture = m_inputCaptures.emplace_back(std::make_unique<EisInputCapture>(this, dbusService, eisCapabilities));
+    auto &capture = m_inputCaptures.emplace_back(std::make_unique<EisInputCapture>(this, dbusService, allowedCapabilities(capabilities, false)));
     return QDBusObjectPath(capture->dbusPath());
 }
 

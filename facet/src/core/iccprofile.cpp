@@ -7,13 +7,12 @@
 #include "colorlut3d.h"
 #include "colorpipelinestage.h"
 #include "colortransformation.h"
+#include "facet/profile.h"
 #include "utils/common.h"
 
 #include <KLocalizedString>
 #include <QFileInfo>
 #include <lcms2.h>
-#include <span>
-#include <tuple>
 
 namespace KWin
 {
@@ -125,62 +124,10 @@ static std::vector<uint8_t> readTagRaw(cmsHPROFILE profile, cmsTagSignature tag)
     return data;
 }
 
-template<typename T>
-static T read(std::span<const uint8_t> data, size_t index)
+static QMatrix4x4 matrix(const std::array<float, 16> &columns)
 {
-    // ICC profile data is big-endian
-    T ret;
-    for (size_t i = 0; i < sizeof(T); i++) {
-        *(reinterpret_cast<uint8_t *>(&ret) + i) = data[index + sizeof(T) - i - 1];
-    }
-    return ret;
-}
-
-static float readS15Fixed16(std::span<const uint8_t> data, size_t index)
-{
-    return read<int32_t>(data, index) / 65536.0;
-}
-
-static std::optional<std::tuple<size_t, size_t, size_t>> parseBToACLUTSize(std::span<const uint8_t> data)
-{
-    const uint32_t tagType = read<uint32_t>(data, 0);
-    const bool isLutTag = tagType == cmsSigLut8Type || tagType == cmsSigLut16Type;
-    if (isLutTag) {
-        const uint8_t size = data[10];
-        return std::make_tuple(size, size, size);
-    } else {
-        const uint32_t clutOffset = read<uint32_t>(data, 24);
-        if (data.size() < clutOffset + 19) {
-            qCWarning(KWIN_CORE, "CLut offset points to invalid position %u", clutOffset);
-            return std::nullopt;
-        }
-        return std::make_tuple(data[clutOffset + 0], data[clutOffset + 1], data[clutOffset + 2]);
-    }
-}
-
-static std::optional<QMatrix4x4> parseMatrix(std::span<const uint8_t> data, bool hasOffset)
-{
-    const size_t matrixSize = hasOffset ? 12 : 9;
-    std::vector<float> floats;
-    floats.reserve(matrixSize);
-    for (size_t i = 0; i < matrixSize; i++) {
-        floats.push_back(readS15Fixed16(data, i * 4));
-    }
-    QMatrix4x4 ret;
-    ret(0, 0) = floats[0];
-    ret(0, 1) = floats[1];
-    ret(0, 2) = floats[2];
-    ret(1, 0) = floats[3];
-    ret(1, 1) = floats[4];
-    ret(1, 2) = floats[5];
-    ret(2, 0) = floats[6];
-    ret(2, 1) = floats[7];
-    ret(2, 2) = floats[8];
-    if (hasOffset) {
-        ret(0, 3) = floats[9];
-        ret(1, 3) = floats[10];
-        ret(2, 3) = floats[11];
-    }
+    QMatrix4x4 ret(Qt::Uninitialized);
+    std::ranges::copy(columns, ret.data());
     return ret;
 }
 
@@ -195,23 +142,9 @@ static std::optional<ColorPipeline> parseBToATag(cmsHPROFILE profile, cmsTagSign
     // this multiplier converts from our [0, 1] encoding to the ICC one
     ret.addMultiplier(65536.0 / (2 * 65535.0));
     auto data = readTagRaw(profile, tag);
-    const uint32_t tagType = read<uint32_t>(data, 0);
-    switch (tagType) {
-    case cmsSigLut8Type:
-    case cmsSigLut16Type:
-        if (data.size() < 48) {
-            qCWarning(KWIN_CORE) << "ICC profile tag is too small" << data.size();
-            return std::nullopt;
-        }
-        break;
-    case cmsSigLutBtoAType:
-        if (data.size() < 32) {
-            qCWarning(KWIN_CORE) << "ICC profile tag is too small" << data.size();
-            return std::nullopt;
-        }
-        break;
-    default:
-        qCWarning(KWIN_CORE).nospace() << "unknown lut type " << (char)data[0] << (char)data[1] << (char)data[2] << (char)data[3];
+    Facet::ProfileTable table;
+    if (!Facet::facet_profile_table(data.data(), data.size(), table)) {
+        qCWarning(KWIN_CORE) << "ICC profile tag is too small or of an unknown type" << data.size() << QByteArrayView(data).first(std::min<size_t>(data.size(), 4));
         return std::nullopt;
     }
     for (auto stage = cmsPipelineGetPtrToFirstStage(bToAPipeline); stage != nullptr; stage = cmsStageNext(stage)) {
@@ -229,29 +162,22 @@ static std::optional<ColorPipeline> parseBToATag(cmsHPROFILE profile, cmsTagSign
             });
         } break;
         case cmsStageSignature::cmsSigMatrixElemType: {
-            const bool isLutTag = tagType == cmsSigLut8Type || tagType == cmsSigLut16Type;
-            const uint32_t matrixOffset = isLutTag ? 12 : read<uint32_t>(data, 16);
-            const uint32_t matrixSize = isLutTag ? 9 : 12;
-            if (data.size() < matrixOffset + matrixSize * 4) {
-                qCWarning(KWIN_CORE, "matrix offset points to invalid position %u", matrixOffset);
-                return std::nullopt;
-            }
-            const auto mat = parseMatrix(std::span(data).subspan(matrixOffset), !isLutTag);
-            if (!mat) {
+            if (!table.hasMatrix) {
+                qCWarning(KWIN_CORE, "matrix offset points to invalid position");
                 return std::nullopt;
             }
             ret.add(ColorOp{
                 .input = ValueRange{},
-                .operation = ColorMatrix(*mat),
+                .operation = ColorMatrix(matrix(table.matrix)),
                 .output = ValueRange{},
             });
         }; break;
         case cmsStageSignature::cmsSigCLutElemType: {
-            const auto size = parseBToACLUTSize(data);
-            if (!size) {
+            if (!table.hasSize) {
+                qCWarning(KWIN_CORE, "CLut offset points to invalid position");
                 return std::nullopt;
             }
-            const auto [x, y, z] = *size;
+            const auto [x, y, z] = table.size;
             std::vector<std::unique_ptr<ColorPipelineStage>> stages;
             stages.push_back(std::make_unique<ColorPipelineStage>(cmsStageDup(stage)));
             ret.add(ColorOp{
@@ -268,121 +194,33 @@ static std::optional<ColorPipeline> parseBToATag(cmsHPROFILE profile, cmsTagSign
     return ret;
 }
 
-struct MHC2
-{
-    double minLuminance;
-    double maxLuminance;
-    QMatrix4x4 xyzMatrix;
-    std::vector<float> red;
-    std::vector<float> green;
-    std::vector<float> blue;
-};
-std::optional<MHC2> parseMhc2Tag(cmsHPROFILE profile)
-{
-    // see https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc
-    // for documentation of the tag
-    // NOTE that cmsTagSignature::cmsSigMHC2Tag isn't used here, because that requires
-    // newer LCMS
-    const cmsTagSignature tagSignature = stringToSignature("MHC2");
-    if (!cmsIsTag(profile, tagSignature)) {
-        return std::nullopt;
-    }
-    auto data = readTagRaw(profile, tagSignature);
-    if (data.size() < 36) {
-        qCWarning(KWIN_CORE, "MHC2 tag smaller than expected");
-        return std::nullopt;
-    }
-    MHC2 ret;
-    ret.minLuminance = readS15Fixed16(data, 12);
-    ret.maxLuminance = readS15Fixed16(data, 16);
-    const uint32_t lutSize = read<uint32_t>(data, 8);
-    const uint32_t matrixOffset = read<uint32_t>(data, 20);
-    const uint32_t redOffset = read<uint32_t>(data, 24);
-    const uint32_t greenOffset = read<uint32_t>(data, 28);
-    const uint32_t blueOffset = read<uint32_t>(data, 32);
-    if (matrixOffset != 0) {
-        if (data.size() < matrixOffset + 48) {
-            qCWarning(KWIN_CORE, "Parsing MHC2 tag failed");
-            return std::nullopt;
-        }
-        // NOTE That this technically also has an offset.
-        // Windows ignores it though, so it's best to ignore it too.
-        for (int row = 0; row < 3; ++row) {
-            for (int column = 0; column < 3; ++column) {
-                ret.xyzMatrix(row, column) = readS15Fixed16(data, matrixOffset + (row * 4 + column) * 4);
-            }
-        }
-    }
-    if (lutSize > 0) {
-        const uint32_t lutHeaderSize = 8;
-        const uint32_t lutDataSize = lutHeaderSize + lutSize * 4;
-        if (data.size() < std::max({redOffset, greenOffset, blueOffset}) + lutDataSize) {
-            qCWarning(KWIN_CORE, "Parsing MHC2 tag failed");
-            return std::nullopt;
-        }
-        for (uint32_t i = 0; i < lutSize; i++) {
-            ret.red.push_back(readS15Fixed16(data, redOffset + lutHeaderSize + i * 4));
-            ret.green.push_back(readS15Fixed16(data, greenOffset + lutHeaderSize + i * 4));
-            ret.blue.push_back(readS15Fixed16(data, blueOffset + lutHeaderSize + i * 4));
-        }
-    }
-    return ret;
-}
-
-static constexpr size_t trcSize = 4096;
-
-static uint16_t findToneCurveInput(cmsToneCurve *curve, uint16_t desiredOutput, uint16_t begin, uint16_t end)
-{
-    if (begin == end || begin + 1 == end) {
-        return begin;
-    }
-    const uint16_t middle = std::midpoint(begin, end);
-    const uint16_t v = cmsEvalToneCurve16(curve, middle);
-    if (desiredOutput == v) {
-        return middle;
-    } else if (desiredOutput < v) {
-        return findToneCurveInput(curve, desiredOutput, begin, middle);
-    } else {
-        return findToneCurveInput(curve, desiredOutput, middle, end);
-    }
-}
+static constexpr size_t trcSize = Facet::profileSteps;
 
 /**
  * NOTE this is different from cmsReverseToneCurve, which does not handle
  *      100% segments at the end in the way we require
  */
-static std::optional<std::array<uint16_t, trcSize>> inverseToneCurve(cmsToneCurve *curve)
+static cmsToneCurve *inverseToneCurve(cmsToneCurve *curve)
 {
     if (!cmsIsToneCurveMonotonic(curve) || cmsIsToneCurveDescending(curve)) {
-        return std::nullopt;
+        return nullptr;
     }
-    constexpr uint16_t max = std::numeric_limits<uint16_t>::max();
+    const auto values = std::make_unique<std::array<uint16_t, 65536>>();
+    for (size_t i = 0; i < values->size(); i++) {
+        (*values)[i] = cmsEvalToneCurve16(curve, i);
+    }
+    std::array<uint16_t, trcSize> inverted;
+    return Facet::facet_profile_invert(*values, inverted) ? cmsBuildTabulatedToneCurve16(nullptr, inverted.size(), inverted.data()) : nullptr;
+}
 
-    uint16_t peakInput = max;
-    const uint16_t peakValue = cmsEvalToneCurve16(curve, max);
-    if (!peakValue) {
-        return std::nullopt;
+static std::shared_ptr<ColorTransformation> toTransformation(const std::array<cmsToneCurve *, 3> &curves)
+{
+    std::vector<std::unique_ptr<ColorPipelineStage>> stages;
+    stages.push_back(std::make_unique<ColorPipelineStage>(cmsStageAllocToneCurves(nullptr, curves.size(), curves.data())));
+    for (auto curve : curves) {
+        cmsFreeToneCurve(curve);
     }
-    // some TRCs have a segment at 100% at the end,
-    // find the first non-100% value
-    for (int32_t i = trcSize - 2; i > 0; i--) {
-        const uint16_t in = std::clamp<double>(std::round(max * (i / double(trcSize - 1))), 0, max);
-        const uint16_t out = cmsEvalToneCurve16(curve, in);
-        if (out < peakValue) {
-            break;
-        } else {
-            peakInput = in;
-        }
-    }
-
-    // now calculate the curve, but ignore everything above peakInput
-    std::array<uint16_t, trcSize> ret;
-    for (uint16_t i = 0; i < trcSize; i++) {
-        const uint16_t desiredOut = std::clamp<double>(std::round(max * (i / double(trcSize - 1))), 0, max);
-        const uint16_t input = findToneCurveInput(curve, desiredOut, 0, peakInput);
-        ret[i] = input;
-    }
-    return ret;
+    return std::make_shared<ColorTransformation>(std::move(stages));
 }
 
 static constexpr XYZ D50{
@@ -436,12 +274,12 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
     if (cmsIsTag(handle, cmsSigChromaticAdaptationTag)) {
         // the chromatic adaptation tag is a 3x3 matrix that converts from the actual whitepoint to D50
         const auto data = readTagRaw(handle, cmsSigChromaticAdaptationTag);
-        const auto mat = parseMatrix(std::span(data).subspan(8), false);
-        if (!mat) {
+        std::array<float, 16> toD50;
+        if (!Facet::facet_profile_adaptation(data.data(), data.size(), toD50.data())) {
             return std::unexpected(i18n("ICC profile \"%1\" is broken, parsing chromatic adaptation matrix failed", path));
         }
         bool invertable = false;
-        chromaticAdaptationMatrix = mat->inverted(&invertable);
+        chromaticAdaptationMatrix = matrix(toD50).inverted(&invertable);
         if (!invertable) {
             return std::unexpected(i18n("ICC profile \"%1\" is broken, inverting chromatic adaptation matrix failed", path));
         }
@@ -462,14 +300,11 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
         if (!r || !g || !b) {
             return std::unexpected(i18n("ICC profile \"%1\" is broken, it has no primaries", path));
         }
+        XYZ red, green, blue;
         if (chromaticAdaptationMatrix) {
-            const XYZ red = XYZ::fromVector(*chromaticAdaptationMatrix * QVector3D(r->X, r->Y, r->Z));
-            const XYZ green = XYZ::fromVector(*chromaticAdaptationMatrix * QVector3D(g->X, g->Y, g->Z));
-            const XYZ blue = XYZ::fromVector(*chromaticAdaptationMatrix * QVector3D(b->X, b->Y, b->Z));
-            if (red.Y == 0 || green.Y == 0 || blue.Y == 0 || !Colorimetry::isValid(red.toxy(), green.toxy(), blue.toxy(), white.toxy())) {
-                return std::unexpected(i18n("ICC profile \"%1\" is broken, its primaries are invalid", path));
-            }
-            colorimetry = Colorimetry{red.toxy(), green.toxy(), blue.toxy(), white.toxy()};
+            red = XYZ::fromVector(*chromaticAdaptationMatrix * QVector3D(r->X, r->Y, r->Z));
+            green = XYZ::fromVector(*chromaticAdaptationMatrix * QVector3D(g->X, g->Y, g->Z));
+            blue = XYZ::fromVector(*chromaticAdaptationMatrix * QVector3D(b->X, b->Y, b->Z));
         } else {
             // if the chromatic adaptation tag isn't available, fall back to using the media whitepoint instead
             cmsCIEXYZ adaptedR{};
@@ -481,14 +316,14 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
             if (!success) {
                 return std::unexpected(i18n("ICC profile \"%1\" is broken, couldn't calculate its primaries", path));
             }
-            const XYZ red = XYZ(adaptedR.X, adaptedR.Y, adaptedR.Z);
-            const XYZ green = XYZ(adaptedG.X, adaptedG.Y, adaptedG.Z);
-            const XYZ blue = XYZ(adaptedB.X, adaptedB.Y, adaptedB.Z);
-            if (red.Y == 0 || green.Y == 0 || blue.Y == 0 || !Colorimetry::isValid(red.toxy(), green.toxy(), blue.toxy(), white.toxy())) {
-                return std::unexpected(i18n("ICC profile \"%1\" is broken, its primaries are invalid", path));
-            }
-            colorimetry = Colorimetry{red.toxy(), green.toxy(), blue.toxy(), white.toxy()};
+            red = XYZ(adaptedR.X, adaptedR.Y, adaptedR.Z);
+            green = XYZ(adaptedG.X, adaptedG.Y, adaptedG.Z);
+            blue = XYZ(adaptedB.X, adaptedB.Y, adaptedB.Z);
         }
+        if (red.Y == 0 || green.Y == 0 || blue.Y == 0 || !Colorimetry::isValid(red.toxy(), green.toxy(), blue.toxy(), white.toxy())) {
+            return std::unexpected(i18n("ICC profile \"%1\" is broken, its primaries are invalid", path));
+        }
+        colorimetry = Colorimetry{red.toxy(), green.toxy(), blue.toxy(), white.toxy()};
     }
 
     std::optional<double> maxFALL;
@@ -545,52 +380,46 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
             return std::unexpected(i18n("Color profile is missing TRC tags"));
         }
 
-        const auto redCurve = inverseToneCurve(r);
-        const auto greenCurve = inverseToneCurve(g);
-        const auto blueCurve = inverseToneCurve(b);
-        if (!redCurve || !greenCurve || !blueCurve) {
+        toneCurves = {inverseToneCurve(r), inverseToneCurve(g), inverseToneCurve(b)};
+        if (std::ranges::contains(toneCurves, nullptr)) {
+            std::ranges::for_each(toneCurves, cmsFreeToneCurve);
             return std::unexpected(i18n("Couldn't invert tone curves of ICC profile \"%1\"", qPrintable(path)));
         }
-
-        toneCurves = {
-            cmsBuildTabulatedToneCurve16(nullptr, redCurve->size(), redCurve->data()),
-            cmsBuildTabulatedToneCurve16(nullptr, greenCurve->size(), greenCurve->data()),
-            cmsBuildTabulatedToneCurve16(nullptr, blueCurve->size(), blueCurve->data()),
-        };
     }
-    std::vector<std::unique_ptr<ColorPipelineStage>> stages;
-    stages.push_back(std::make_unique<ColorPipelineStage>(cmsStageAllocToneCurves(nullptr, toneCurves.size(), toneCurves.data())));
-    for (auto toneCurve : toneCurves) {
-        cmsFreeToneCurve(toneCurve);
-    }
-    const auto inverseEOTF = std::make_shared<ColorTransformation>(std::move(stages));
+    const auto inverseEOTF = toTransformation(toneCurves);
 
     QMatrix4x4 xyzMatrix;
     std::optional<double> maxCLL = maxFALL;
-    if (auto mhc2 = parseMhc2Tag(handle)) {
-        if (mhc2->maxLuminance != 0) {
-            maxCLL = mhc2->maxLuminance;
+    // see https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc
+    // for documentation of the tag
+    // NOTE that cmsTagSignature::cmsSigMHC2Tag isn't used here, because that requires
+    // newer LCMS
+    const cmsTagSignature mhc2Signature = stringToSignature("MHC2");
+    const auto mhc2 = cmsIsTag(handle, mhc2Signature) ? readTagRaw(handle, mhc2Signature) : std::vector<uint8_t>();
+    if (Facet::ProfileCalibration calibration; Facet::facet_profile_calibration(mhc2.data(), mhc2.size(), calibration)) {
+        if (calibration.brightest != 0) {
+            maxCLL = calibration.brightest;
         }
-        if (mhc2->minLuminance != 0 && maxFALL.has_value()) {
-            relativeBlackPoint = mhc2->minLuminance / *maxFALL;
+        if (calibration.darkest != 0 && maxFALL.has_value()) {
+            relativeBlackPoint = calibration.darkest / *maxFALL;
         }
-        if (!mhc2->red.empty()) {
-            std::array<cmsToneCurve *, 3> toneCurves = {
-                cmsBuildTabulatedToneCurveFloat(nullptr, mhc2->red.size(), mhc2->red.data()),
-                cmsBuildTabulatedToneCurveFloat(nullptr, mhc2->green.size(), mhc2->green.data()),
-                cmsBuildTabulatedToneCurveFloat(nullptr, mhc2->blue.size(), mhc2->blue.data()),
-            };
-            std::vector<std::unique_ptr<ColorPipelineStage>> stages;
-            stages.push_back(std::make_unique<ColorPipelineStage>(cmsStageAllocToneCurves(nullptr, toneCurves.size(), toneCurves.data())));
-            vcgt = std::make_shared<ColorTransformation>(std::move(stages));
-            for (auto toneCurve : toneCurves) {
-                cmsFreeToneCurve(toneCurve);
+        if (calibration.curveLen > 0) {
+            std::array<cmsToneCurve *, 3> curves;
+            std::vector<float> values(calibration.curveLen);
+            for (uint32_t channel = 0; channel < curves.size(); channel++) {
+                Facet::facet_profile_calibration_curve(mhc2.data(), mhc2.size(), channel, values.data());
+                curves[channel] = cmsBuildTabulatedToneCurveFloat(nullptr, values.size(), values.data());
             }
+            vcgt = toTransformation(curves);
         }
         // NOTE that this matrix is usually used for bad hacks Windows needs
         // like "sRGB clamping", which are completely unnecessary with KWin.
         // Maybe warn the user about this in KScreen?
-        xyzMatrix = mhc2->xyzMatrix;
+        if (calibration.hasMatrix) {
+            xyzMatrix = matrix(calibration.matrix);
+        }
+    } else if (!mhc2.empty()) {
+        qCWarning(KWIN_CORE, "Parsing MHC2 tag failed");
     }
 
     return std::make_unique<IccProfile>(handle, colorimetry, std::move(bToA0), std::move(bToA1), inverseEOTF, xyzMatrix, vcgt, relativeBlackPoint, maxFALL, maxCLL);

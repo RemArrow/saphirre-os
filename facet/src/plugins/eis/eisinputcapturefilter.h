@@ -6,16 +6,17 @@
 
 #pragma once
 
+#include "eisinputcapturemanager.h"
+#include "facet/remote.h"
 #include "input.h"
 
 extern "C" {
+struct eis_device;
 struct eis_touch;
 };
 
 namespace KWin
 {
-
-class EisInputCaptureManager;
 
 class EisInputCaptureFilter : public InputEventFilter
 {
@@ -38,21 +39,25 @@ public:
     bool touchCancel() override;
     bool touchFrame() override;
 
-    bool pinchGestureBegin(PointerPinchGestureBeginEvent *event) override;
-    bool pinchGestureUpdate(PointerPinchGestureUpdateEvent *event) override;
-    bool pinchGestureEnd(PointerPinchGestureEndEvent *event) override;
-    bool pinchGestureCancelled(PointerPinchGestureCancelEvent *event) override;
+    // Nobody can send gestures, so they are only kept away from everything else
+    bool pinchGestureBegin(PointerPinchGestureBeginEvent *) override { return isActive(); }
+    bool pinchGestureUpdate(PointerPinchGestureUpdateEvent *) override { return isActive(); }
+    bool pinchGestureEnd(PointerPinchGestureEndEvent *) override { return isActive(); }
+    bool pinchGestureCancelled(PointerPinchGestureCancelEvent *) override { return isActive(); }
 
-    bool swipeGestureBegin(PointerSwipeGestureBeginEvent *event) override;
-    bool swipeGestureUpdate(PointerSwipeGestureUpdateEvent *event) override;
-    bool swipeGestureEnd(PointerSwipeGestureEndEvent *event) override;
-    bool swipeGestureCancelled(PointerSwipeGestureCancelEvent *event) override;
+    bool swipeGestureBegin(PointerSwipeGestureBeginEvent *) override { return isActive(); }
+    bool swipeGestureUpdate(PointerSwipeGestureUpdateEvent *) override { return isActive(); }
+    bool swipeGestureEnd(PointerSwipeGestureEndEvent *) override { return isActive(); }
+    bool swipeGestureCancelled(PointerSwipeGestureCancelEvent *) override { return isActive(); }
 
-    bool holdGestureBegin(PointerHoldGestureBeginEvent *event) override;
-    bool holdGestureEnd(PointerHoldGestureEndEvent *event) override;
-    bool holdGestureCancelled(PointerHoldGestureCancelEvent *event) override;
+    bool holdGestureBegin(PointerHoldGestureBeginEvent *) override { return isActive(); }
+    bool holdGestureEnd(PointerHoldGestureEndEvent *) override { return isActive(); }
+    bool holdGestureCancelled(PointerHoldGestureCancelEvent *) override { return isActive(); }
 
 private:
+    bool isActive() const { return m_manager->activeCapture(); }
+    eis_device *device(Facet::RemoteDevice kind) const;
+
     EisInputCaptureManager *m_manager;
     QHash<qint32, eis_touch *> m_touches;
     bool m_hasPendingModifierChange = false;
