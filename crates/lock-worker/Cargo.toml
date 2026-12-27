@@ -1,0 +1,14 @@
+[package]
+name = "saphirre-lock-worker"
+description = "Asks PAM for the lock screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libc = "0.2"
+rustix = { workspace = true, features = ["net", "process", "stdio"] }
+saphirre-login = { path = "../login" }
+zeroize = "1"

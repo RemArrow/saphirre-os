@@ -5,7 +5,7 @@
 
 //! Opens one session and stays until it's over. It's a process of its own, because systemd takes whoever opens a session
 //! into it, and because whatever PAM loads can crash.
-use crate::pam::{Line, Pam, Verdict};
+use saphirre_login::pam::{Line, Pam, Verdict};
 use crate::person::Person;
 use crate::terminal::{self, Terminal};
 use crate::words::{Kind, News, Order};
@@ -47,8 +47,9 @@ impl Daemon {
 
 fn answer(daemon: &Daemon, order: &Order, line: Line) -> Option<Zeroizing<String>> {
     match line {
-        Line::Secret => Some(order.password.clone()),
-        Line::Question => Some(order.user.clone().into()),
+        Line::Secret(_) => Some(order.password.clone()),
+        Line::Question(_) => Some(order.user.clone().into()),
+        Line::Delay(_) => None,
         Line::Info(text) | Line::Trouble(text) => {
             eprintln!("saphirre-login: PAM says: {text}");
             daemon.say(text);

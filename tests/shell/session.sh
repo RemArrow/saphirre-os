@@ -29,4 +29,4 @@ export SCRIPT=$script
 export W="${size%x*}" H="${size#*x}" ARGS="$*"
 timeout "${LIMIT:-100}" dbus-run-session -- bash -c '
   pipewire >/dev/null 2>&1 & wireplumber >/dev/null 2>&1 &
-  exec kwin_wayland --virtual --output-count "${OUTPUTS:-1}" --width "$W" --height "$H" --no-lockscreen --exit-with-session "bash /tmp/inner.sh $ARGS"' >"$OUT/$TAG.log" 2>&1
+  exec kwin_wayland --virtual --output-count "${OUTPUTS:-1}" --width "$W" --height "$H" $([[ -n "${LOCKS:-}" ]] || echo --no-lockscreen) --exit-with-session "bash /tmp/inner.sh $ARGS"' >"$OUT/$TAG.log" 2>&1

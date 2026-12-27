@@ -26,7 +26,7 @@ impl Bus {
         let config = folder.join(format!("{name}.conf"));
         fs::write(&config, format!(
             "<busconfig><type>session</type><listen>unix:path={}</listen><policy context='default'><allow send_destination='*' eavesdrop='true'/>\
-             <allow eavesdrop='true'/><allow own='*'/></policy><servicedir>{}</servicedir></busconfig>", folder.join(name).display(), folder.join("services").display()))?;
+             <allow eavesdrop='true'/><allow own='*'/><allow user='*'/></policy><servicedir>{}</servicedir></busconfig>", folder.join(name).display(), folder.join("services").display()))?;
         let mut daemon = Command::new("dbus-daemon").arg("--nofork").arg("--print-address").arg("--config-file").arg(config).stdout(Stdio::piped()).spawn()?;
         let mut address = String::new();
         BufReader::new(daemon.stdout.take().context("no output")?).read_line(&mut address)?;

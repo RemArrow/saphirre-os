@@ -13,8 +13,9 @@ use zeroize::Zeroizing;
 /// What PAM says while it decides
 pub enum Line<'a> {
     /// Nobody may see the answer to this.
-    Secret,
-    Question,
+    Secret(&'a str),
+    Question(&'a str),
+    Delay(u32),
     Info(&'a str),
     Trouble(&'a str),
 }
@@ -77,6 +78,9 @@ const MOST: usize = 32;
 
 /// PAM calls this while one of its functions runs.
 unsafe extern "C" fn talk(count: c_int, lines: *mut *const Message, answers: *mut *mut Response, data: *mut c_void) -> c_int {
+    if lines.is_null() || answers.is_null() || data.is_null() {
+        return NO_ANSWER;
+    }
     let Some(count) = usize::try_from(count).ok().filter(|c| (1..=MOST).contains(c)) else { return NO_ANSWER };
     // Safety: `data` is what `Pam::start` gave, and nobody else uses it while PAM runs.
     let talk = unsafe { &mut *data.cast::<Talk>() };
@@ -84,12 +88,12 @@ unsafe extern "C" fn talk(count: c_int, lines: *mut *const Message, answers: *mu
     for i in 0..count {
         // Safety: Linux's PAM gives an array of `count` pointers to messages with a text that ends in 0.
         let (style, text) = unsafe {
-            let line = &**lines.add(i);
+            let Some(line) = (*lines.add(i)).as_ref() else { return NO_ANSWER };
             (line.style, if line.text.is_null() { c"" } else { CStr::from_ptr(line.text) }.to_string_lossy())
         };
         let (line, is_question) = match style {
-            SECRET => (Line::Secret, true),
-            QUESTION => (Line::Question, true),
+            SECRET => (Line::Secret(&text), true),
+            QUESTION => (Line::Question(&text), true),
             TROUBLE => (Line::Trouble(&text), false),
             INFO => (Line::Info(&text), false),
             _ => return NO_ANSWER,
@@ -121,6 +125,15 @@ unsafe extern "C" fn talk(count: c_int, lines: *mut *const Message, answers: *mu
         *answers = all;
     }
     SUCCESS
+}
+
+/// Installing a callback replaces PAM's sleep. The worker must still wait the whole time.
+unsafe extern "C" fn delay(result: c_int, micros: u32, data: *mut c_void) {
+    if result != SUCCESS {
+        // Safety: the same conversation as in talk.
+        (unsafe { &mut *data.cast::<Talk>() })(Line::Delay(micros));
+        std::thread::sleep(std::time::Duration::from_micros(micros.into()));
+    }
 }
 
 /// One login, from the password to the end of the session
@@ -167,6 +180,27 @@ impl<'a> Pam<'a> {
         }
         Ok(())
     }
+
+    /// For an existing session. No account or password expiry check, no new session.
+    pub fn unlock(&mut self) -> Result<()> {
+        const FAIL_DELAY: c_int = 10;
+        const REFRESH: c_int = 16;
+        // Safety: the callback lives as long as the program. PAM supplies our conversation data.
+        unsafe {
+            pam_set_item(self.handle, FAIL_DELAY, delay as *const c_void);
+            let result = pam_authenticate(self.handle, 0);
+            self.check("authenticate", result)?;
+            // The old credentials are still valid if the refresh fails.
+            pam_setcred(self.handle, REFRESH);
+        }
+        Ok(())
+    }
+
+    pub fn unavailable(&self) -> bool {
+        matches!(self.last, 9 | 28) // PAM_AUTHINFO_UNAVAIL or PAM_MODULE_UNKNOWN
+    }
+
+    pub fn no_information(&self) -> bool { self.last == 9 }
 
     /// Whether this is the user, and whether they may log in now
     pub fn verdict(&mut self) -> Verdict {
@@ -259,7 +293,7 @@ mod tests {
 
     #[test]
     fn conversation() {
-        let mut reply: Talk = Box::new(|line| matches!(line, Line::Secret).then(|| String::new().into()));
+        let mut reply: Talk = Box::new(|line| matches!(line, Line::Secret(_)).then(|| String::new().into()));
         let lines = [INFO, TROUBLE, SECRET].map(|style| Message { style, text: c"".as_ptr() });
         let mut messages = lines.each_ref().map(ptr::from_ref);
         let mut answers = ptr::null_mut();

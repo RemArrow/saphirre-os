@@ -24,6 +24,9 @@ install -Dm755 "$programs/saphirre-login-window" "$dest/usr/lib/saphirre/login-w
 mkdir -p "$dest/usr/lib/systemd/user/plasma-"{login,wallpaper}.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/login-window\n' > "$dest/usr/lib/systemd/user/plasma-login.service.d/saphirre.conf"
 printf '[Unit]\nConditionPathExists=!/usr/lib/saphirre/login-window\n' > "$dest/usr/lib/systemd/user/plasma-wallpaper.service.d/saphirre.conf"
+# The lock screen, and the part of it that asks PAM. Our compositor starts it if it is there, in place of KDE's.
+install -Dm755 "$programs/saphirre-lock-window" "$dest/usr/lib/saphirre/lock-window"
+install -Dm755 "$programs/saphirre-lock-worker" "$dest/usr/lib/saphirre/lock-worker"
 # Messages for these wait until they are there. The bus looks in /usr/local/share before /usr/share, where KDE's files are.
 mkdir -p "$dest/usr/local/share/dbus-1/services"
 for name in org.kde.KSplash org.freedesktop.Notifications; do

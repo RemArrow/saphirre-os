@@ -1638,6 +1638,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-lock-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "libc",
+ "rustix",
+ "saphirre-kde",
+ "saphirre-lock-worker",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "saphirre-lock-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "rustix",
+ "saphirre-login",
+ "zeroize",
+]
+
+[[package]]
 name = "saphirre-login"
 version = "0.1.0"
 dependencies = [

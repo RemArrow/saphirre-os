@@ -6,7 +6,6 @@
 //! It runs as root for as long as the computer does. The login screen is KDE's, and runs as a user without rights.
 mod helper;
 mod logind;
-mod pam;
 mod screen;
 mod seat;
 mod terminal;

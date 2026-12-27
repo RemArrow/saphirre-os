@@ -331,6 +331,35 @@ Different on purpose:
 
 The comparison (`tests/services/compare.sh login`) has real users and passwords and a made-up logind. A script that says what it got takes the place of the login screen and of the sessions. Terminals and everything else are tested in the virtual machines, where every test begins with a login.
 
+## In place of kscreenlocker_greet
+`crates/lock-window` is the program of the lock screen. The compositor starts it, ours or KDE's: options, environment, signals, the line on its output and exit codes are the same. The look comes from the shell, and other people's lock screens for Plasma find the same names as before. KDE's package stays for its texts, its settings page and the rules for PAM.
+
+| File | What it does |
+|---|---|
+| `main.rs` | options and signals. It is the only place that ends with 0, which means "unlocked" |
+| `auth.rs` | which way to unlock is asked, and what its answers mean |
+| `crates/lock-worker` | a process of its own for each question to PAM, without Qt. `crates/login/src/pam.rs` has the calls |
+| `kde.cpp`, `types.h` | the windows, the wallpaper, and the names for QML |
+| `Fallback.qml` | a plain lock screen, in case the theme doesn't load |
+
+**Secrets.** Only the window and its worker have the two ends of their socket. KDE's has a D-Bus server for that, with an address. No other program of the user can look into either of them, and the worker dies with the window. It's opened once at the start, so an update can't put another one in its place while the screen is locked.
+
+With our theme, the window needs 55 to 60 MB. KDE's needs 54 MB at best and 95 MB in other runs. Its two workers need 3.2 MB all the time, ours 1.2 MB while somebody is there. Both cover the screen after 0.3 to 1.2 seconds, depending on what else the computer does, and ours is a little earlier most of the time.
+
+Different on purpose:
+- Any exit of the program but the one after PAM's yes counts as locked, also if a library calls `exit(0)`.
+- Whoever knows the password gets in, also after PAM has failed a few times without asking, or after the worker has crashed. KDE's gives up on the password then, until the next time the screen locks. Ours asks again after a second.
+- A password that somebody has typed before PAM asks for it counts. KDE's loses it.
+- If the way that somebody has chosen doesn't work, the password is back. Not every theme has a list to choose from.
+- After a right password, the program ends after 1.5 seconds even if the theme forgets to. Without a question, for somebody who has no password, the theme's button decides, as with KDE's.
+- Ctrl+F10 brings the plain lock screen, for a theme that loads and then doesn't work.
+- A worker only runs while somebody is there, and there is a new one for each question to PAM. KDE's two are there from the beginning, and wait.
+- Themes hear when the pause after a wrong password begins and ends (`inPasswordDelay`).
+- A theme may answer or choose another way in the same moment in which it hears the question. KDE's loses such an answer, and crashes with the other.
+- Each screen has its own `wallpaper`. With KDE's, all of them get the last one's.
+
+The comparison (`tests/services/compare.sh lock-window`) has real users and passwords, and a theme that writes down what it hears. `own_random` does everything in any order and looks whether the screen opens. `tests/shell/lock.sh` presses the same keys in both programs and compares the pictures. `OUTPUTS=2` adds a second screen that goes away and comes back.
+
 ## Which screens to use
 `crates/screens-window` is the panel that comes with the key for screens (or Meta+P), in place of KScreen's `kscreen_osd_service`. The bus starts it. `displays.rs` knows the screens, plans the change and sends it to the compositor with KDE's own protocol. `tests/shell/displays.sh` compares every choice with KDE's.
 
