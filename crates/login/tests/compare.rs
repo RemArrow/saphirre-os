@@ -337,7 +337,9 @@ fn evening(program: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for object in ["/org/freedesktop/DisplayManager", SEAT] {
         // Only the parts that belong to it. Qt has a signal of its own in there.
-        out.extend(interface(&computer.bus, NAME, object)?.into_iter().filter(|l| l.starts_with(NAME)));
+        // The seat is there once systemd has told about it, a moment after the name.
+        let all = until(object, || interface(&computer.bus, NAME, object).ok())?;
+        out.extend(all.into_iter().filter(|l| l.starts_with(NAME)));
     }
     let screen = computer.next("greeter")?;
     out.push(screen.text.clone());
@@ -353,7 +355,9 @@ fn evening(program: &str) -> Result<Vec<String>> {
     out.push(session.text.clone());
     let start = Instant::now();
     until("the login screen goes", || (!screen.is_running()).then_some(()))?;
-    out.push(format!("the login screen stays for {} s", (start.elapsed().as_secs_f64()).round().min(5.)));
+    // Five seconds after the session began, which was a moment before this test saw it.
+    let stay = start.elapsed().as_secs_f64();
+    out.push(if (3.5..=6.).contains(&stay) { "the login screen stays for about 5 s".into() } else { format!("the login screen stays for {stay:.1} s") });
     computer.end("session", 0)?;
     until("the session ends", || (!session.is_running()).then_some(()))?;
     out.push(computer.next("greeter")?.text);
