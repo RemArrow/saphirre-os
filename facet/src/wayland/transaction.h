@@ -103,6 +103,7 @@ class KWIN_EXPORT Transaction
 {
 public:
     Transaction();
+    ~Transaction();
 
     /**
      * Returns the next transaction for the specified \a surface. If this transaction does
@@ -120,6 +121,12 @@ public:
      * Amends already committed state.
      */
     void amend(SurfaceInterface *surface, std::function<void(SurfaceState *state)> mutator);
+
+    /**
+     * Amends every state of the surface that waits somewhere. It may also be with a surface further up, which has
+     * taken it over with merge().
+     */
+    static void amendAll(SurfaceInterface *surface, const std::function<void(SurfaceState *state)> &mutator);
 
     /**
      * Merge the given \a other transaction with this transaction. The other transaction must be
@@ -158,6 +165,7 @@ private:
     void watchDmaBuf(TransactionEntry *entry);
 
     std::vector<TransactionEntry> m_entries;
+    static std::vector<Transaction *> s_all;
 };
 
 } // namespace KWin

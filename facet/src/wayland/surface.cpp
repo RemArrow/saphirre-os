@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -9,8 +10,10 @@
 #include "colormanagement_v1.h"
 #include "colorrepresentation_v1.h"
 #include "compositor.h"
+#include "core/regionbridge.h"
 #include "core/syncobjtimeline.h"
 #include "display.h"
+#include "facet/commit.h"
 #include "fractionalscale_v1_p.h"
 #include "fractionalscale_v2.h"
 #include "idleinhibit_v1_p.h"
@@ -29,7 +32,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <drm_fourcc.h>
 #include <wayland-server.h>
 
 namespace KWin
@@ -91,25 +93,14 @@ void SurfaceInterfacePrivate::addChild(SubSurfaceInterface *child)
 void SurfaceInterfacePrivate::removeChild(SubSurfaceInterface *child)
 {
     // protocol is not precise on how to handle the addition of new sub surfaces
-    current->subsurface.below.removeAll(child);
-    current->subsurface.above.removeAll(child);
-
-    pending->subsurface.below.removeAll(child);
-    pending->subsurface.above.removeAll(child);
-
-    if (subsurface.transaction) {
-        subsurface.transaction->amend(q, [child](SurfaceState *state) {
-            state->subsurface.below.removeOne(child);
-            state->subsurface.above.removeOne(child);
-        });
-    }
-
-    for (auto transaction = firstTransaction; transaction; transaction = transaction->next(q)) {
-        transaction->amend(q, [child](SurfaceState *state) {
-            state->subsurface.below.removeOne(child);
-            state->subsurface.above.removeOne(child);
-        });
-    }
+    const auto forget = [child](SurfaceState *state) {
+        state->subsurface.below.removeAll(child);
+        state->subsurface.above.removeAll(child);
+        state->subsurface.position.remove(child); // or the next one at this address gets it
+    };
+    forget(current.get());
+    forget(pending.get());
+    Transaction::amendAll(q, forget);
 
     if (!child->surface() || child->surface()->inhibitsIdle()) {
         // TODO solve this in a better way
@@ -119,56 +110,20 @@ void SurfaceInterfacePrivate::removeChild(SubSurfaceInterface *child)
     Q_EMIT q->childSubSurfacesChanged();
 }
 
-bool SurfaceInterfacePrivate::raiseChild(SubSurfaceInterface *subsurface, SurfaceInterface *anchor)
+bool SurfaceInterfacePrivate::moveChild(SubSurfaceInterface *subsurface, SurfaceInterface *anchor, bool inFront)
 {
     Q_ASSERT(subsurface->parentSurface() == q);
 
-    QList<SubSurfaceInterface *> *anchorList;
-    int anchorIndex;
+    auto &below = pending->subsurface.below;
+    auto &above = pending->subsurface.above;
+    below.removeOne(subsurface);
+    above.removeOne(subsurface);
 
-    pending->subsurface.below.removeOne(subsurface);
-    pending->subsurface.above.removeOne(subsurface);
-
-    if (anchor == q) {
-        // Pretend as if the parent surface were before the first child in the above list.
-        anchorList = &pending->subsurface.above;
-        anchorIndex = -1;
-    } else if (anchorIndex = pending->subsurface.above.indexOf(anchor->subSurface()); anchorIndex != -1) {
-        anchorList = &pending->subsurface.above;
-    } else if (anchorIndex = pending->subsurface.below.indexOf(anchor->subSurface()); anchorIndex != -1) {
-        anchorList = &pending->subsurface.below;
-    } else {
+    Facet::Place place;
+    if (!Facet::facet_commit_place(below.constData(), below.size(), above.constData(), above.size(), anchor->subSurface(), anchor == q, inFront, place)) {
         return false; // The anchor belongs to other sub-surface tree.
     }
-
-    anchorList->insert(anchorIndex + 1, subsurface);
-    pending->committed |= SurfaceState::Field::SubsurfaceOrder;
-    return true;
-}
-
-bool SurfaceInterfacePrivate::lowerChild(SubSurfaceInterface *subsurface, SurfaceInterface *anchor)
-{
-    Q_ASSERT(subsurface->parentSurface() == q);
-
-    QList<SubSurfaceInterface *> *anchorList;
-    int anchorIndex;
-
-    pending->subsurface.below.removeOne(subsurface);
-    pending->subsurface.above.removeOne(subsurface);
-
-    if (anchor == q) {
-        // Pretend as if the parent surface were after the last child in the below list.
-        anchorList = &pending->subsurface.below;
-        anchorIndex = pending->subsurface.below.count();
-    } else if (anchorIndex = pending->subsurface.above.indexOf(anchor->subSurface()); anchorIndex != -1) {
-        anchorList = &pending->subsurface.above;
-    } else if (anchorIndex = pending->subsurface.below.indexOf(anchor->subSurface()); anchorIndex != -1) {
-        anchorList = &pending->subsurface.below;
-    } else {
-        return false; // The anchor belongs to other sub-surface tree.
-    }
-
-    anchorList->insert(anchorIndex, subsurface);
+    (place.above ? above : below).insert(place.index, subsurface);
     pending->committed |= SurfaceState::Field::SubsurfaceOrder;
     return true;
 }
@@ -295,54 +250,16 @@ void SurfaceInterfacePrivate::surface_commit(Resource *resource)
 
     // unless a protocol overrides the properties, we need to assume some YUV->RGB conversion
     // matrix and color space to be attached to YUV formats
-    const bool hasColorManagementProtocol = colorSurface != nullptr;
-    const bool hasColorRepresentation = colorRepresentation != nullptr;
-    if (pending->buffer && pending->buffer->dmabufAttributes()) {
-        switch (pending->buffer->dmabufAttributes()->format) {
-        case DRM_FORMAT_NV12:
-        case DRM_FORMAT_XYUV8888:
-            if (!hasColorRepresentation) {
-                pending->yuvCoefficients = YUVMatrixCoefficients::BT709;
-                pending->range = EncodingRange::Limited;
-                pending->committed |= SurfaceState::Field::YuvCoefficients;
-            }
-            if (!hasColorManagementProtocol) {
-                pending->colorDescription = ColorDescription::sRGB;
-                pending->committed |= SurfaceState::Field::ColorDescription;
-            }
-            break;
-        case DRM_FORMAT_P010:
-            if (!hasColorRepresentation) {
-                pending->yuvCoefficients = YUVMatrixCoefficients::BT2020;
-                pending->range = EncodingRange::Limited;
-                pending->committed |= SurfaceState::Field::YuvCoefficients;
-            }
-            if (!hasColorManagementProtocol) {
-                pending->colorDescription = ColorDescription::BT2020PQ;
-                pending->committed |= SurfaceState::Field::ColorDescription;
-            }
-            break;
-        default:
-            if (!hasColorRepresentation) {
-                pending->yuvCoefficients = YUVMatrixCoefficients::Identity;
-                pending->range = EncodingRange::Full;
-                pending->committed |= SurfaceState::Field::YuvCoefficients;
-            }
-            if (!hasColorManagementProtocol) {
-                pending->colorDescription = ColorDescription::sRGB;
-                pending->committed |= SurfaceState::Field::ColorDescription;
-            }
-        }
-    } else {
-        if (!hasColorRepresentation) {
-            pending->yuvCoefficients = YUVMatrixCoefficients::Identity;
-            pending->range = EncodingRange::Full;
-            pending->committed |= SurfaceState::Field::YuvCoefficients;
-        }
-        if (!hasColorManagementProtocol) {
-            pending->colorDescription = ColorDescription::sRGB;
-            pending->committed |= SurfaceState::Field::ColorDescription;
-        }
+    const DmaBufAttributes *attributes = pending->buffer ? pending->buffer->dmabufAttributes() : nullptr;
+    const Facet::Colors colors = Facet::facet_commit_colors(attributes ? attributes->format : 0);
+    if (!colorRepresentation) {
+        pending->yuvCoefficients = YUVMatrixCoefficients(colors.matrix);
+        pending->range = colors.limited ? EncodingRange::Limited : EncodingRange::Full;
+        pending->committed |= SurfaceState::Field::YuvCoefficients;
+    }
+    if (!colorSurface) {
+        pending->colorDescription = colors.bright ? ColorDescription::BT2020PQ : ColorDescription::sRGB;
+        pending->committed |= SurfaceState::Field::ColorDescription;
     }
 
     Transaction *transaction;
@@ -526,21 +443,6 @@ bool SurfaceInterface::hasFrameCallbacks() const
     return !wl_list_empty(&d->current->frameCallbacks);
 }
 
-RectF SurfaceInterfacePrivate::computeBufferSourceBox() const
-{
-    if (!current->viewport.sourceGeometry.isValid()) {
-        return RectF(QPointF(0, 0), current->buffer->size());
-    }
-
-    const QSizeF bounds = current->bufferTransform.map(current->buffer->size());
-    const RectF box(current->viewport.sourceGeometry.x() * current->bufferScale,
-                    current->viewport.sourceGeometry.y() * current->bufferScale,
-                    current->viewport.sourceGeometry.width() * current->bufferScale,
-                    current->viewport.sourceGeometry.height() * current->bufferScale);
-
-    return current->bufferTransform.map(box, bounds);
-}
-
 SurfaceState::SurfaceState()
 {
     wl_list_init(&frameCallbacks);
@@ -656,35 +558,25 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
     }
 
     if (current->buffer) {
-        bufferSourceBox = computeBufferSourceBox();
+        const Facet::Look look{
+            .source = current->viewport.sourceGeometry,
+            .destination = current->viewport.destinationSize,
+            .buffer = current->buffer->size(),
+            .scale = current->bufferScale,
+            .turn = current->bufferTransform.kind(),
+            .programScale = serverScale,
+        };
+        const Facet::Shape shape = Facet::facet_commit_shape(look);
+        bufferSourceBox = shape.source;
+        surfaceSize = shape.size;
 
-        if (current->viewport.destinationSize.isValid()) {
-            surfaceSize = current->viewport.destinationSize;
-        } else if (current->viewport.sourceGeometry.isValid()) {
-            surfaceSize = current->viewport.sourceGeometry.size();
-        } else {
-            surfaceSize = current->bufferTransform.map(current->buffer->size() / current->bufferScale);
-        }
-        surfaceSize /= serverScale;
-
-        const RectF surfaceRect = RectF(QPointF(0, 0), surfaceSize);
-        const Rect bufferRect = Rect(QPoint(0, 0), current->buffer->size());
-
-        inputRegion = current->input
-                          .scaled(1.0 / serverScale)
-                          .intersected(surfaceRect);
-
-        if (!current->buffer->hasAlphaChannel()) {
-            opaqueRegion = surfaceRect;
-        } else {
-            opaqueRegion = current->opaque
-                               .scaled(1.0 / serverScale)
-                               .intersected(surfaceRect);
-        }
-
-        bufferDamage = current->bufferDamage
-                           .united(mapToBuffer(current->damage.scaled(1.0 / serverScale).intersected(surfaceRect)))
-                           .intersected(bufferRect);
+        const RegionF whole = RectF(QPointF(0, 0), surfaceSize);
+        const auto clip = [&](const RegionF &region) {
+            return RegionBridge::take(Facet::facet_commit_clip(RegionBridge::view(region), serverScale, surfaceSize), region, whole);
+        };
+        inputRegion = clip(current->input);
+        opaqueRegion = current->buffer->hasAlphaChannel() ? clip(current->opaque) : whole;
+        bufferDamage = RegionBridge::take<Region>(Facet::facet_commit_damage(look, shape, RegionBridge::view(current->bufferDamage), RegionBridge::view(current->damage)));
         current->damage = RegionF();
         current->bufferDamage = Region();
     } else {
@@ -822,23 +714,6 @@ bool SurfaceInterfacePrivate::contains(const QPointF &position) const
 bool SurfaceInterfacePrivate::inputContains(const QPointF &position) const
 {
     return contains(position) && inputRegion.contains(position);
-}
-
-Region SurfaceInterfacePrivate::mapToBuffer(const RegionF &region) const
-{
-    if (region.isEmpty()) {
-        return Region();
-    }
-
-    const RectF sourceBox = current->bufferTransform.inverted().map(bufferSourceBox, current->buffer->size());
-    const qreal xScale = sourceBox.width() / surfaceSize.width();
-    const qreal yScale = sourceBox.height() / surfaceSize.height();
-
-    Region result;
-    for (const RectF &rect : region.rects()) {
-        result += current->bufferTransform.map(rect.scaled(xScale, yScale), sourceBox.size()).translated(bufferSourceBox.topLeft()).roundedOut();
-    }
-    return result;
 }
 
 std::optional<RegionF> SurfaceInterfacePrivate::mapConfinementRegion(const std::optional<RegionF> &region) const

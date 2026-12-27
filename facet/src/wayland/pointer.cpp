@@ -2,6 +2,7 @@
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Adrien Faveraux <ad1rie3@hotmail.fr>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -9,6 +10,7 @@
 #include "pointer.h"
 #include "clientconnection.h"
 #include "display.h"
+#include "facet/seat.h"
 #include "pointer_p.h"
 #include "pointergestures_v1_p.h"
 #include "relativepointer_v1_p.h"
@@ -236,94 +238,46 @@ void PointerInterface::sendButton(quint32 button, PointerButtonState state, Clie
     }
 }
 
-static void updateAccumulators(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerInterfacePrivate *d, qint32 &valueAxisLowRes, qint32 &valueDiscrete)
-{
-    auto &wheel = d->wheels[orientation == Qt::Horizontal ? 0 : 1];
-    const auto scroll = Facet::facet_wheel_turn(wheel, delta, deltaV120, d->seat->timestamp().count());
-    valueAxisLowRes = scroll.distance;
-    valueDiscrete = scroll.clicks;
-}
-
 void PointerInterface::sendAxis(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerAxisSource source, bool inverted)
 {
     if (!d->focusedSurface) {
         return;
     }
 
-    qint32 valueAxisLowRes = 0;
-    qint32 valueDiscrete = 0;
-
+    Facet::Scroll scroll{};
     if (deltaV120) {
-        updateAccumulators(orientation, delta, deltaV120, d.get(),
-                           valueAxisLowRes, valueDiscrete);
-    } else {
-        valueAxisLowRes = delta;
+        scroll = Facet::facet_wheel_turn(d->wheels[orientation == Qt::Horizontal ? 0 : 1], delta, deltaV120, d->seat->timestamp().count());
     }
+    const Facet::AxisTurn turn{
+        .distance = delta,
+        .units = deltaV120,
+        .clicks = scroll.clicks,
+        .clickDistance = scroll.distance,
+        .source = uint32_t(source),
+    };
+    const quint32 time = d->seat->timestamp().count();
+    const auto axis = orientation == Qt::Vertical ? PointerInterfacePrivate::axis_vertical_scroll : PointerInterfacePrivate::axis_horizontal_scroll;
 
     const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
     for (PointerInterfacePrivate::Resource *resource : pointerResources) {
-        const quint32 version = resource->version();
-
-        // Don't send anything if the client doesn't support high-res scrolling and
-        // we haven't accumulated a wheel click's worth of events.
-        if (version < WL_POINTER_AXIS_VALUE120_SINCE_VERSION && deltaV120 && !valueDiscrete) {
-            continue;
+        const Facet::AxisEvents events = Facet::facet_axis_events(turn, resource->version());
+        if (events.source >= 0) {
+            d->send_axis_source(resource->handle, events.source);
         }
-
-        if (source != PointerAxisSource::Unknown && version >= WL_POINTER_AXIS_SOURCE_SINCE_VERSION) {
-            PointerInterfacePrivate::axis_source wlSource;
-            switch (source) {
-            case PointerAxisSource::Wheel:
-                wlSource = PointerInterfacePrivate::axis_source_wheel;
-                break;
-            case PointerAxisSource::Finger:
-                wlSource = PointerInterfacePrivate::axis_source_finger;
-                break;
-            case PointerAxisSource::Continuous:
-                wlSource = PointerInterfacePrivate::axis_source_continuous;
-                break;
-            case PointerAxisSource::WheelTilt:
-                wlSource = PointerInterfacePrivate::axis_source_wheel_tilt;
-                break;
-            default:
-                Q_UNREACHABLE();
-                break;
-            }
-            d->send_axis_source(resource->handle, wlSource);
+        if (events.direction) {
+            d->send_axis_relative_direction(resource->handle, axis, inverted ? PointerInterfacePrivate::axis_relative_direction_inverted : PointerInterfacePrivate::axis_relative_direction_identical);
         }
-
-        const auto wlOrientation =
-            (orientation == Qt::Vertical) ? PointerInterfacePrivate::axis_vertical_scroll : PointerInterfacePrivate::axis_horizontal_scroll;
-
-        if (delta) {
-            if (version >= WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION) {
-                auto wlRelativeDirection = inverted ? PointerInterfacePrivate::axis_relative_direction_inverted : PointerInterfacePrivate::axis_relative_direction_identical;
-
-                d->send_axis_relative_direction(resource->handle, wlOrientation, wlRelativeDirection);
-            }
-            if (deltaV120) {
-                if (version >= WL_POINTER_AXIS_VALUE120_SINCE_VERSION) {
-                    // Send high resolution scroll events if client supports them
-                    d->send_axis_value120(resource->handle, wlOrientation, deltaV120);
-                    d->send_axis(resource->handle, d->seat->timestamp().count(), wlOrientation,
-                                 wl_fixed_from_double(delta));
-                } else {
-                    if (version >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION && valueDiscrete) {
-                        // Send discrete scroll events if client supports them.
-                        d->send_axis_discrete(resource->handle, wlOrientation,
-                                              valueDiscrete);
-                    }
-                    // Send accumulated axis values
-                    d->send_axis(resource->handle, d->seat->timestamp().count(), wlOrientation,
-                                 wl_fixed_from_double(valueAxisLowRes));
-                }
-            } else {
-                // Finger or continuous scroll
-                d->send_axis(resource->handle, d->seat->timestamp().count(), wlOrientation,
-                             wl_fixed_from_double(delta));
-            }
-        } else if (version >= WL_POINTER_AXIS_STOP_SINCE_VERSION) {
-            d->send_axis_stop(resource->handle, d->seat->timestamp().count(), wlOrientation);
+        if (events.units) {
+            d->send_axis_value120(resource->handle, axis, deltaV120);
+        }
+        if (events.clicks) {
+            d->send_axis_discrete(resource->handle, axis, events.clicks);
+        }
+        if (events.moved) {
+            d->send_axis(resource->handle, time, axis, wl_fixed_from_double(events.distance));
+        }
+        if (events.stopped) {
+            d->send_axis_stop(resource->handle, time, axis);
         }
     }
 }

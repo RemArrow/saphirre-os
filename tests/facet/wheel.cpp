@@ -27,7 +27,13 @@ struct PointerInterfacePrivate
     Facet::Wheel wheels[2]{};
     Seat *seat = &::seat;
 };
-#include "wheel-new.inc"
+// As PointerInterface::sendAxis does it, see wayland.cpp for the rest of that.
+static void updateAccumulators(Qt::Orientation orientation, double delta, int units, PointerInterfacePrivate *d, int &distance, int &clicks)
+{
+    const auto scroll = Facet::facet_wheel_turn(d->wheels[orientation == Qt::Horizontal ? 0 : 1], delta, units, d->seat->timestamp().count());
+    distance = scroll.distance;
+    clicks = scroll.clicks;
+}
 }
 
 int main()

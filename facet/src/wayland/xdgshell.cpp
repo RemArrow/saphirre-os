@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -9,10 +10,12 @@
 
 #include "display.h"
 #include "facet/shell.h"
+#include "facet/xdg.h"
 #include "output.h"
 #include "seat.h"
 #include "utils/gravity.h"
 #include "utils/resource.h"
+#include "xxpip_v1.h"
 
 #include <QTimer>
 
@@ -148,6 +151,17 @@ XdgSurfaceInterfacePrivate::XdgSurfaceInterfacePrivate(XdgSurfaceInterface *xdgS
 {
 }
 
+Facet::XdgStep XdgSurfaceInterfacePrivate::tryApply(XdgSurfaceCommit *commit)
+{
+    const Facet::XdgStep step = Facet::facet_xdg_step(surface->buffer(), isConfigured, firstBufferAttached);
+    if (step == Facet::XdgStep::TooEarly) {
+        wl_resource_post_error(resource()->handle, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER, "attached a buffer before configure event");
+    } else if (step == Facet::XdgStep::Apply) {
+        apply(commit);
+    }
+    return step;
+}
+
 void XdgSurfaceInterfacePrivate::apply(XdgSurfaceCommit *commit)
 {
     if (surface->buffer()) {
@@ -196,6 +210,11 @@ void XdgSurfaceInterfacePrivate::xdg_surface_destroy(Resource *resource)
 
 void XdgSurfaceInterfacePrivate::xdg_surface_get_toplevel(Resource *resource, uint32_t id)
 {
+    if (Q_UNLIKELY(!surface)) {
+        wl_resource_post_error(resource->handle, error_defunct_role_object, "the wl_surface has been destroyed");
+        return;
+    }
+
     if (const SurfaceRole *role = surface->role()) {
         if (role != XdgToplevelInterface::role()) {
             wl_resource_post_error(resource->handle, error_already_constructed, "the surface already has a role assigned %s", role->name().constData());
@@ -213,6 +232,11 @@ void XdgSurfaceInterfacePrivate::xdg_surface_get_toplevel(Resource *resource, ui
 
 void XdgSurfaceInterfacePrivate::xdg_surface_get_popup(Resource *resource, uint32_t id, ::wl_resource *parentResource, ::wl_resource *positionerResource)
 {
+    if (Q_UNLIKELY(!surface)) {
+        wl_resource_post_error(resource->handle, error_defunct_role_object, "the wl_surface has been destroyed");
+        return;
+    }
+
     if (const SurfaceRole *role = surface->role()) {
         if (role != XdgPopupInterface::role()) {
             wl_resource_post_error(resource->handle, error_already_constructed, "the surface already has a role assigned %s", role->name().constData());
@@ -234,7 +258,7 @@ void XdgSurfaceInterfacePrivate::xdg_surface_get_popup(Resource *resource, uint3
     XdgSurfaceInterface *parentXdgSurface = XdgSurfaceInterface::get(parentResource);
     SurfaceInterface *parentSurface = nullptr;
     if (parentXdgSurface) {
-        if (!parentXdgSurface->surface()->role()) {
+        if (!parentXdgSurface->surface() || !parentXdgSurface->surface()->role()) {
             auto shellPrivate = XdgShellInterfacePrivate::get(shell);
             wl_resource_post_error(shellPrivate->resourceForXdgSurface(q)->handle,
                                    QtWaylandServer::xdg_wm_base::error_invalid_popup_parent,
@@ -271,6 +295,10 @@ void XdgSurfaceInterfacePrivate::xdg_surface_set_window_geometry(Resource *resou
 
 void XdgSurfaceInterfacePrivate::xdg_surface_ack_configure(Resource *resource, uint32_t serial)
 {
+    if (Q_UNLIKELY(!surface)) {
+        return;
+    }
+
     if (Q_UNLIKELY(!pending)) {
         wl_resource_post_error(resource->handle, error_not_constructed, "xdg_surface must have a role");
         return;
@@ -291,6 +319,7 @@ XdgSurfaceInterface::~XdgSurfaceInterface()
 {
     delete d->toplevel;
     delete d->popup;
+    delete d->pip;
 
     Q_EMIT aboutToBeDestroyed();
     XdgShellInterfacePrivate::get(d->shell)->unregisterXdgSurface(this);
@@ -344,29 +373,19 @@ XdgToplevelInterfacePrivate::XdgToplevelInterfacePrivate(XdgToplevelInterface *t
 void XdgToplevelInterfacePrivate::apply(XdgToplevelCommit *commit)
 {
     auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
-    if (xdgSurfacePrivate->surface->buffer()) {
-        if (!xdgSurfacePrivate->isConfigured) {
-            wl_resource_post_error(xdgSurfacePrivate->resource()->handle, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER, "attached a buffer before configure event");
-            return;
-        }
-    } else {
-        if (xdgSurfacePrivate->firstBufferAttached) {
-            reset();
-            return;
-        }
+    const Facet::XdgStep step = xdgSurfacePrivate->tryApply(commit);
+    if (step == Facet::XdgStep::Reset) {
+        reset();
     }
-
-    xdgSurfacePrivate->apply(commit);
+    if (step != Facet::XdgStep::Apply) {
+        return;
+    }
 
     const QSizeF minSize = commit->minimumSize.value_or(minimumSize);
     const QSizeF maxSize = commit->maximumSize.value_or(maximumSize);
 
-    if ((minSize.width() > 0) && (maxSize.width() > 0) && (minSize.width() > maxSize.width())) {
-        wl_resource_post_error(resource()->handle, error_invalid_size, "minimum width can't be bigger than the maximum width");
-        return;
-    }
-    if ((minSize.height() > 0) && (maxSize.height() > 0) && (minSize.height() > maxSize.height())) {
-        wl_resource_post_error(resource()->handle, error_invalid_size, "minimum height can't be bigger than the maximum height");
+    if (const auto conflict = Facet::facet_xdg_conflict(minSize, maxSize); conflict != Facet::XdgConflict::None) {
+        wl_resource_post_error(resource()->handle, error_invalid_size, conflict == Facet::XdgConflict::Width ? "minimum width can't be bigger than the maximum width" : "minimum height can't be bigger than the maximum height");
         return;
     }
 
@@ -477,42 +496,14 @@ void XdgToplevelInterfacePrivate::xdg_toplevel_resize(Resource *resource, ::wl_r
         return;
     }
 
-    Gravity gravity;
-    switch (xdgEdges) {
-    case resize_edge_none:
-        gravity = Gravity::Center;
-        break;
-    case resize_edge_top:
-        gravity = Gravity::Top;
-        break;
-    case resize_edge_bottom:
-        gravity = Gravity::Bottom;
-        break;
-    case resize_edge_left:
-        gravity = Gravity::Left;
-        break;
-    case resize_edge_top_left:
-        gravity = Gravity::TopLeft;
-        break;
-    case resize_edge_bottom_left:
-        gravity = Gravity::BottomLeft;
-        break;
-    case resize_edge_right:
-        gravity = Gravity::Right;
-        break;
-    case resize_edge_top_right:
-        gravity = Gravity::TopRight;
-        break;
-    case resize_edge_bottom_right:
-        gravity = Gravity::BottomRight;
-        break;
-    default:
+    const uint32_t gravity = Facet::facet_xdg_gravity(xdgEdges);
+    if (gravity == Facet::Unknown) {
         wl_resource_post_error(resource->handle, error_invalid_resize_edge, "invalid resize edge");
         return;
     }
 
     SeatInterface *seat = SeatInterface::get(seatResource);
-    Q_EMIT q->resizeRequested(seat, gravity, serial);
+    Q_EMIT q->resizeRequested(seat, Gravity::Kind(gravity), serial);
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_set_max_size(Resource *resource, int32_t width, int32_t height)
@@ -673,50 +664,11 @@ XdgToplevelSessionV1Interface *XdgToplevelInterface::session() const
 
 quint32 XdgToplevelInterface::sendConfigure(const QSizeF &size, const States &states)
 {
-    // Note that the states listed in the configure event must be an array of uint32_t.
-
-    uint32_t statesData[9] = {0};
-    int i = 0;
-
-    if (states & State::MaximizedHorizontal && states & State::MaximizedVertical) {
-        statesData[i++] = QtWaylandServer::xdg_toplevel::state_maximized;
-    }
-    if (states & State::FullScreen) {
-        statesData[i++] = QtWaylandServer::xdg_toplevel::state_fullscreen;
-    }
-    if (states & State::Resizing) {
-        statesData[i++] = QtWaylandServer::xdg_toplevel::state_resizing;
-    }
-    if (states & State::Activated) {
-        statesData[i++] = QtWaylandServer::xdg_toplevel::state_activated;
-    }
-
-    if (d->resource()->version() >= XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION) {
-        if (states & State::TiledLeft) {
-            statesData[i++] = QtWaylandServer::xdg_toplevel::state_tiled_left;
-        }
-        if (states & State::TiledTop) {
-            statesData[i++] = QtWaylandServer::xdg_toplevel::state_tiled_top;
-        }
-        if (states & State::TiledRight) {
-            statesData[i++] = QtWaylandServer::xdg_toplevel::state_tiled_right;
-        }
-        if (states & State::TiledBottom) {
-            statesData[i++] = QtWaylandServer::xdg_toplevel::state_tiled_bottom;
-        }
-    }
-
-    if (d->resource()->version() >= XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION) {
-        if (states & State::Suspended) {
-            statesData[i++] = QtWaylandServer::xdg_toplevel::state_suspended;
-        }
-    }
-
-    const QByteArray xdgStates = QByteArray::fromRawData(reinterpret_cast<char *>(statesData), sizeof(uint32_t) * i);
+    const Facet::Numbers numbers = Facet::facet_xdg_states(states.toInt(), d->resource()->version());
     const quint32 serial = xdgSurface()->shell()->display()->nextSerial();
 
     const QSize nativeSize = (size * d->xdgSurface->surface()->compositorToClientScale()).toSize();
-    d->send_configure(nativeSize.width(), nativeSize.height(), xdgStates);
+    d->send_configure(nativeSize.width(), nativeSize.height(), numbers.view());
 
     auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface());
     xdgSurfacePrivate->send_configure(serial);
@@ -743,25 +695,7 @@ void XdgToplevelInterface::sendWmCapabilities(Capabilities capabilities)
     if (d->resource()->version() < XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION) {
         return;
     }
-    // Note that the capabilities listed in the event must be an array of uint32_t.
-
-    uint32_t capabilitiesData[4] = {0};
-    int i = 0;
-
-    if (capabilities & Capability::WindowMenu) {
-        capabilitiesData[i++] = QtWaylandServer::xdg_toplevel::wm_capabilities_window_menu;
-    }
-    if (capabilities & Capability::Maximize) {
-        capabilitiesData[i++] = QtWaylandServer::xdg_toplevel::wm_capabilities_maximize;
-    }
-    if (capabilities & Capability::FullScreen) {
-        capabilitiesData[i++] = QtWaylandServer::xdg_toplevel::wm_capabilities_fullscreen;
-    }
-    if (capabilities & Capability::Minimize) {
-        capabilitiesData[i++] = QtWaylandServer::xdg_toplevel::wm_capabilities_minimize;
-    }
-
-    d->send_wm_capabilities(QByteArray::fromRawData(reinterpret_cast<char *>(capabilitiesData), sizeof(uint32_t) * i));
+    d->send_wm_capabilities(Facet::facet_xdg_capabilities(capabilities.toInt()).view());
 }
 
 XdgToplevelInterface *XdgToplevelInterface::get(::wl_resource *resource)
@@ -806,19 +740,13 @@ void XdgPopupInterfacePrivate::apply(XdgPopupCommit *commit)
     }
 
     auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
-    if (xdgSurfacePrivate->surface->buffer()) {
-        if (!xdgSurfacePrivate->isConfigured) {
-            wl_resource_post_error(xdgSurfacePrivate->resource()->handle, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER, "attached a buffer before configure event");
-            return;
-        }
-    } else {
-        if (xdgSurfacePrivate->firstBufferAttached) {
-            reset();
-            return;
-        }
+    const Facet::XdgStep step = xdgSurfacePrivate->tryApply(commit);
+    if (step == Facet::XdgStep::Reset) {
+        reset();
     }
-
-    xdgSurfacePrivate->apply(commit);
+    if (step != Facet::XdgStep::Apply) {
+        return;
+    }
 
     if (!xdgSurfacePrivate->isInitialized) {
         Q_EMIT q->initializeRequested();
@@ -847,6 +775,10 @@ void XdgPopupInterfacePrivate::xdg_popup_destroy(Resource *resource)
 
 void XdgPopupInterfacePrivate::xdg_popup_grab(Resource *resource, ::wl_resource *seatHandle, uint32_t serial)
 {
+    if (Q_UNLIKELY(!surface)) {
+        return;
+    }
+
     if (xdgSurface->surface()->buffer()) {
         wl_resource_post_error(resource->handle, error_invalid_grab, "xdg_surface is already mapped");
         return;
@@ -857,6 +789,10 @@ void XdgPopupInterfacePrivate::xdg_popup_grab(Resource *resource, ::wl_resource 
 
 void XdgPopupInterfacePrivate::xdg_popup_reposition(Resource *resource, ::wl_resource *positionerResource, uint32_t token)
 {
+    if (Q_UNLIKELY(!surface)) {
+        return;
+    }
+
     positioner = XdgPositioner::get(positionerResource);
     positioner.setPopupScale(surface->clientToCompositorScale());
     if (parentSurface) {
@@ -995,40 +931,12 @@ void XdgPositionerPrivate::xdg_positioner_set_anchor_rect(Resource *resource, in
 
 void XdgPositionerPrivate::xdg_positioner_set_anchor(Resource *resource, uint32_t anchor)
 {
-    if (anchor > anchor_bottom_right) {
+    const uint32_t edges = Facet::facet_xdg_edges(anchor);
+    if (edges == Facet::Unknown) {
         wl_resource_post_error(resource->handle, error_invalid_input, "unknown anchor point");
         return;
     }
-
-    switch (anchor) {
-    case anchor_top:
-        data->anchorEdges = Qt::TopEdge;
-        break;
-    case anchor_top_right:
-        data->anchorEdges = Qt::TopEdge | Qt::RightEdge;
-        break;
-    case anchor_right:
-        data->anchorEdges = Qt::RightEdge;
-        break;
-    case anchor_bottom_right:
-        data->anchorEdges = Qt::BottomEdge | Qt::RightEdge;
-        break;
-    case anchor_bottom:
-        data->anchorEdges = Qt::BottomEdge;
-        break;
-    case anchor_bottom_left:
-        data->anchorEdges = Qt::BottomEdge | Qt::LeftEdge;
-        break;
-    case anchor_left:
-        data->anchorEdges = Qt::LeftEdge;
-        break;
-    case anchor_top_left:
-        data->anchorEdges = Qt::TopEdge | Qt::LeftEdge;
-        break;
-    default:
-        data->anchorEdges = Qt::Edges();
-        break;
-    }
+    data->anchorEdges = Qt::Edges::fromInt(edges);
 }
 
 void XdgPositionerPrivate::xdg_positioner_set_parent_size(Resource *resource, int32_t width, int32_t height)
@@ -1048,79 +956,20 @@ void XdgPositionerPrivate::xdg_positioner_set_parent_configure(Resource *resourc
 
 void XdgPositionerPrivate::xdg_positioner_set_gravity(Resource *resource, uint32_t gravity)
 {
-    if (gravity > gravity_bottom_right) {
+    const uint32_t edges = Facet::facet_xdg_edges(gravity);
+    if (edges == Facet::Unknown) {
         wl_resource_post_error(resource->handle, error_invalid_input, "unknown gravity direction");
         return;
     }
-
-    switch (gravity) {
-    case gravity_top:
-        data->gravityEdges = Qt::TopEdge;
-        break;
-    case gravity_top_right:
-        data->gravityEdges = Qt::TopEdge | Qt::RightEdge;
-        break;
-    case gravity_right:
-        data->gravityEdges = Qt::RightEdge;
-        break;
-    case gravity_bottom_right:
-        data->gravityEdges = Qt::BottomEdge | Qt::RightEdge;
-        break;
-    case gravity_bottom:
-        data->gravityEdges = Qt::BottomEdge;
-        break;
-    case gravity_bottom_left:
-        data->gravityEdges = Qt::BottomEdge | Qt::LeftEdge;
-        break;
-    case gravity_left:
-        data->gravityEdges = Qt::LeftEdge;
-        break;
-    case gravity_top_left:
-        data->gravityEdges = Qt::TopEdge | Qt::LeftEdge;
-        break;
-    default:
-        data->gravityEdges = Qt::Edges();
-        break;
-    }
+    data->gravityEdges = Qt::Edges::fromInt(edges);
 }
 
 void XdgPositionerPrivate::xdg_positioner_set_constraint_adjustment(Resource *resource, uint32_t constraint_adjustment)
 {
-    if (constraint_adjustment & constraint_adjustment_flip_x) {
-        data->flipConstraintAdjustments |= Qt::Horizontal;
-    } else {
-        data->flipConstraintAdjustments &= ~Qt::Horizontal;
-    }
-
-    if (constraint_adjustment & constraint_adjustment_flip_y) {
-        data->flipConstraintAdjustments |= Qt::Vertical;
-    } else {
-        data->flipConstraintAdjustments &= ~Qt::Vertical;
-    }
-
-    if (constraint_adjustment & constraint_adjustment_slide_x) {
-        data->slideConstraintAdjustments |= Qt::Horizontal;
-    } else {
-        data->slideConstraintAdjustments &= ~Qt::Horizontal;
-    }
-
-    if (constraint_adjustment & constraint_adjustment_slide_y) {
-        data->slideConstraintAdjustments |= Qt::Vertical;
-    } else {
-        data->slideConstraintAdjustments &= ~Qt::Vertical;
-    }
-
-    if (constraint_adjustment & constraint_adjustment_resize_x) {
-        data->resizeConstraintAdjustments |= Qt::Horizontal;
-    } else {
-        data->resizeConstraintAdjustments &= ~Qt::Horizontal;
-    }
-
-    if (constraint_adjustment & constraint_adjustment_resize_y) {
-        data->resizeConstraintAdjustments |= Qt::Vertical;
-    } else {
-        data->resizeConstraintAdjustments &= ~Qt::Vertical;
-    }
+    // Two bits for each, in the order of Qt::Orientation
+    data->slideConstraintAdjustments = Qt::Orientations::fromInt(constraint_adjustment & 3);
+    data->flipConstraintAdjustments = Qt::Orientations::fromInt(constraint_adjustment >> 2 & 3);
+    data->resizeConstraintAdjustments = Qt::Orientations::fromInt(constraint_adjustment >> 4 & 3);
 }
 
 void XdgPositionerPrivate::xdg_positioner_set_offset(Resource *resource, int32_t x, int32_t y)

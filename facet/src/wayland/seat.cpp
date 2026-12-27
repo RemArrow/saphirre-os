@@ -2,6 +2,7 @@
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -34,8 +35,6 @@
 #include "utils/common.h"
 #include "utils/resource.h"
 #include "xdgtopleveldrag_v1.h"
-
-#include <linux/input.h>
 
 #include <functional>
 
@@ -107,26 +106,6 @@ SeatInterface::~SeatInterface()
         DisplayPrivate *displayPrivate = DisplayPrivate::get(d->display);
         displayPrivate->seats.removeOne(this);
     }
-}
-
-void SeatInterfacePrivate::updatePointerButtonSerial(quint32 button, quint32 serial)
-{
-    auto it = globalPointer.buttonSerials.find(button);
-    if (it == globalPointer.buttonSerials.end()) {
-        globalPointer.buttonSerials.insert(button, serial);
-        return;
-    }
-    it.value() = serial;
-}
-
-void SeatInterfacePrivate::updatePointerButtonState(quint32 button, Pointer::State state)
-{
-    auto it = globalPointer.buttonStates.find(button);
-    if (it == globalPointer.buttonStates.end()) {
-        globalPointer.buttonStates.insert(button, state);
-        return;
-    }
-    it.value() = state;
 }
 
 QList<DataDeviceInterface *> SeatInterfacePrivate::dataDevicesForSurface(SurfaceInterface *surface) const
@@ -451,10 +430,7 @@ void SeatInterfacePrivate::updatePointerFocus()
     if (!focusedSurface) {
         return;
     }
-    const bool implicitGrab = std::ranges::any_of(globalPointer.buttonStates, [](Pointer::State state) {
-        return state == Pointer::State::Pressed;
-    });
-    if (implicitGrab) {
+    if (Facet::facet_buttons_any_pressed(globalPointer.buttons.get())) {
         // the focused surface must stay the same
         return;
     }
@@ -643,42 +619,14 @@ PointerInterface *SeatInterface::pointer() const
     return d->pointer.get();
 }
 
-static quint32 qtToWaylandButton(Qt::MouseButton button)
-{
-    static const QHash<Qt::MouseButton, quint32> s_buttons({
-        {Qt::LeftButton, BTN_LEFT},
-        {Qt::RightButton, BTN_RIGHT},
-        {Qt::MiddleButton, BTN_MIDDLE},
-        {Qt::ExtraButton1, BTN_BACK}, // note: QtWayland maps BTN_SIDE
-        {Qt::ExtraButton2, BTN_FORWARD}, // note: QtWayland maps BTN_EXTRA
-        {Qt::ExtraButton3, BTN_TASK}, // note: QtWayland maps BTN_FORWARD
-        {Qt::ExtraButton4, BTN_EXTRA}, // note: QtWayland maps BTN_BACK
-        {Qt::ExtraButton5, BTN_SIDE}, // note: QtWayland maps BTN_TASK
-        {Qt::ExtraButton6, BTN_TASK + 1},
-        {Qt::ExtraButton7, BTN_TASK + 2},
-        {Qt::ExtraButton8, BTN_TASK + 3},
-        {Qt::ExtraButton9, BTN_TASK + 4},
-        {Qt::ExtraButton10, BTN_TASK + 5},
-        {Qt::ExtraButton11, BTN_TASK + 6},
-        {Qt::ExtraButton12, BTN_TASK + 7},
-        {Qt::ExtraButton13, BTN_TASK + 8}
-        // further mapping not possible, 0x120 is BTN_JOYSTICK
-    });
-    return s_buttons.value(button, 0);
-}
-
 bool SeatInterface::isPointerButtonPressed(Qt::MouseButton button) const
 {
-    return isPointerButtonPressed(qtToWaylandButton(button));
+    return isPointerButtonPressed(Facet::facet_button_code(button));
 }
 
 bool SeatInterface::isPointerButtonPressed(quint32 button) const
 {
-    auto it = d->globalPointer.buttonStates.constFind(button);
-    if (it == d->globalPointer.buttonStates.constEnd()) {
-        return false;
-    }
-    return it.value() == SeatInterfacePrivate::Pointer::State::Pressed;
+    return Facet::facet_buttons_pressed(d->globalPointer.buttons.get(), button);
 }
 
 void SeatInterface::notifyPointerAxis(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerAxisSource source, bool inverted)
@@ -695,7 +643,7 @@ void SeatInterface::notifyPointerAxis(Qt::Orientation orientation, qreal delta, 
 
 void SeatInterface::notifyPointerButton(Qt::MouseButton button, PointerButtonState state)
 {
-    const quint32 nativeButton = qtToWaylandButton(button);
+    const quint32 nativeButton = Facet::facet_button_code(button);
     if (nativeButton == 0) {
         return;
     }
@@ -709,37 +657,23 @@ void SeatInterface::notifyPointerButton(quint32 button, PointerButtonState state
     }
     const quint32 serial = d->display->nextSerial();
 
-    if (state == PointerButtonState::Pressed) {
-        d->updatePointerButtonSerial(button, serial);
-        d->updatePointerButtonState(button, SeatInterfacePrivate::Pointer::State::Pressed);
-        if (d->drag.mode == SeatInterfacePrivate::Drag::Mode::Pointer) {
-            // ignore
-            return;
-        }
-    } else {
-        const quint32 currentButtonSerial = pointerButtonSerial(button);
-        d->updatePointerButtonSerial(button, serial);
-        d->updatePointerButtonState(button, SeatInterfacePrivate::Pointer::State::Released);
-        if (d->drag.mode == SeatInterfacePrivate::Drag::Mode::Pointer) {
-            if (d->drag.dragImplicitGrabSerial != currentButtonSerial) {
-                // not our drag button - ignore
-                return;
-            }
-
-            SurfaceInterface *focusedSurface = focusedPointerSurface();
-            if (focusedSurface && !d->dragInhibitsPointer(focusedSurface)) {
-                d->pointer->sendButton(button, state, serial);
-            }
-            endDrag();
-            return;
-        }
-    }
-
-    d->pointer->sendButton(button, state, serial);
-
-    if (state == PointerButtonState::Released) {
-        // button release stops implicit grabs
+    const bool dragging = d->drag.mode == SeatInterfacePrivate::Drag::Mode::Pointer;
+    switch (Facet::facet_buttons_change(d->globalPointer.buttons.get(), button, serial, state == PointerButtonState::Pressed, dragging ? &*d->drag.dragImplicitGrabSerial : nullptr)) {
+    case Facet::ButtonStep::Ignore:
+        break;
+    case Facet::ButtonStep::Send:
+        d->pointer->sendButton(button, state, serial);
+        break;
+    case Facet::ButtonStep::SendAndLook:
+        d->pointer->sendButton(button, state, serial);
         d->updatePointerFocus();
+        break;
+    case Facet::ButtonStep::Drop:
+        if (focusedPointerSurface() && !d->dragInhibitsPointer(focusedPointerSurface())) {
+            d->pointer->sendButton(button, state, serial);
+        }
+        endDrag();
+        break;
     }
 }
 
@@ -757,16 +691,12 @@ void SeatInterface::notifyPointerFrame()
 
 quint32 SeatInterface::pointerButtonSerial(Qt::MouseButton button) const
 {
-    return pointerButtonSerial(qtToWaylandButton(button));
+    return pointerButtonSerial(Facet::facet_button_code(button));
 }
 
 quint32 SeatInterface::pointerButtonSerial(quint32 button) const
 {
-    auto it = d->globalPointer.buttonSerials.constFind(button);
-    if (it == d->globalPointer.buttonSerials.constEnd()) {
-        return 0;
-    }
-    return it.value();
+    return Facet::facet_buttons_serial(d->globalPointer.buttons.get(), button);
 }
 
 void SeatInterface::relativePointerMotion(const QPointF &delta, const QPointF &deltaNonAccelerated, std::chrono::microseconds time)
@@ -1107,13 +1037,7 @@ bool SeatInterface::isDragTablet() const
 
 bool SeatInterface::hasImplicitPointerGrab(quint32 serial) const
 {
-    const auto &serials = d->globalPointer.buttonSerials;
-    for (auto it = serials.constBegin(), end = serials.constEnd(); it != end; it++) {
-        if (it.value() == serial) {
-            return isPointerButtonPressed(it.key());
-        }
-    }
-    return false;
+    return Facet::facet_buttons_holds(d->globalPointer.buttons.get(), serial);
 }
 
 QMatrix4x4 SeatInterface::dragSurfaceTransformation() const

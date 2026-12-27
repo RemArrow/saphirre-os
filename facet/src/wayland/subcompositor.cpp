@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -56,9 +57,12 @@ void SubCompositorInterfacePrivate::subcompositor_get_subsurface(Resource *resou
         wl_resource_post_error(resource->handle, error_bad_surface, "wl_surface@%d cannot be its own parent", wl_resource_get_id(surface_resource));
         return;
     }
-    if (parent->subSurface() && parent->subSurface()->mainSurface() == surface) {
-        wl_resource_post_error(resource->handle, error_bad_surface, "wl_surface@%d is an ancestor of parent", wl_resource_get_id(surface_resource));
-        return;
+    // Not only the topmost one: a circle would never end.
+    for (SurfaceInterface *ancestor = parent; ancestor; ancestor = ancestor->subSurface() ? ancestor->subSurface()->parentSurface() : nullptr) {
+        if (ancestor == surface) {
+            wl_resource_post_error(resource->handle, error_bad_surface, "wl_surface@%d is an ancestor of parent", wl_resource_get_id(surface_resource));
+            return;
+        }
     }
 
     wl_resource *subsurfaceResource = wl_resource_create(resource->client(), &wl_subsurface_interface, resource->version(), id);
@@ -130,7 +134,7 @@ void SubSurfaceInterfacePrivate::subsurface_place_above(Resource *resource, stru
     }
 
     SurfaceInterfacePrivate *parentPrivate = SurfaceInterfacePrivate::get(parent);
-    if (!parentPrivate->raiseChild(q, sibling)) {
+    if (!parentPrivate->moveChild(q, sibling, true)) {
         wl_resource_post_error(resource->handle, error_bad_surface, "incorrect sibling");
     }
 }
@@ -148,7 +152,7 @@ void SubSurfaceInterfacePrivate::subsurface_place_below(Resource *resource, stru
     }
 
     SurfaceInterfacePrivate *parentPrivate = SurfaceInterfacePrivate::get(parent);
-    if (!parentPrivate->lowerChild(q, sibling)) {
+    if (!parentPrivate->moveChild(q, sibling, false)) {
         wl_resource_post_error(resource->handle, error_bad_surface, "incorrect sibling");
     }
 }

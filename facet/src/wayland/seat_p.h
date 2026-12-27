@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -8,6 +9,7 @@
 
 // KWayland
 #include "seat.h"
+#include "facet/seat.h"
 // Qt
 #include <QHash>
 #include <QList>
@@ -84,12 +86,7 @@ public:
     // Pointer related members
     struct Pointer
     {
-        enum class State {
-            Released,
-            Pressed,
-        };
-        QHash<quint32, quint32> buttonSerials;
-        QHash<quint32, State> buttonStates;
+        const std::unique_ptr<Facet::Buttons, Facet::FreeButtons> buttons{Facet::facet_buttons_new()};
         QPointF pos;
         struct Focus
         {
@@ -103,8 +100,6 @@ public:
         Focus focus;
     };
     Pointer globalPointer;
-    void updatePointerButtonSerial(quint32 button, quint32 serial);
-    void updatePointerButtonState(quint32 button, Pointer::State state);
     std::optional<QPointF> updatePointerPosition(const QPointF &pos);
     void updatePointerFocus();
 

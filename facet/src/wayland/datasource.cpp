@@ -55,16 +55,8 @@ void DataSourceInterfacePrivate::data_source_set_actions(Resource *resource, uin
         wl_resource_post_error(resource->handle, error_invalid_action_mask, "Invalid action mask");
         return;
     }
-    DnDActions supportedActions;
-    if (dnd_actions & QtWaylandServer::wl_data_device_manager::dnd_action_copy) {
-        supportedActions |= DnDAction::Copy;
-    }
-    if (dnd_actions & QtWaylandServer::wl_data_device_manager::dnd_action_move) {
-        supportedActions |= DnDAction::Move;
-    }
-    if (dnd_actions & QtWaylandServer::wl_data_device_manager::dnd_action_ask) {
-        supportedActions |= DnDAction::Ask;
-    }
+    // The numbers are the protocol's
+    const DnDActions supportedActions = DnDActions::fromInt(dnd_actions);
     if (supportedDnDActions != supportedActions) {
         supportedDnDActions = supportedActions;
         Q_EMIT q->supportedDragAndDropActionsChanged();

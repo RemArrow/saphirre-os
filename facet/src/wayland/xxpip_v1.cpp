@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2023 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -47,6 +48,11 @@ void XXPipShellV1InterfacePrivate::xx_pip_shell_v1_destroy(Resource *resource)
 void XXPipShellV1InterfacePrivate::xx_pip_shell_v1_get_pip(Resource *resource, uint32_t id, struct ::wl_resource *xdg_surface)
 {
     XdgSurfaceInterface *xdgSurface = XdgSurfaceInterface::get(xdg_surface);
+
+    if (Q_UNLIKELY(!xdgSurface->surface())) {
+        wl_resource_post_error(xdg_surface, QtWaylandServer::xdg_surface::error_defunct_role_object, "the wl_surface has been destroyed");
+        return;
+    }
 
     if (const SurfaceRole *role = xdgSurface->surface()->role()) {
         if (role != XXPipV1Interface::role()) {
@@ -150,7 +156,6 @@ void XXPipV1InterfacePrivate::reset()
 
 void XXPipV1InterfacePrivate::xx_pip_v1_destroy_resource(Resource *resource)
 {
-    Q_EMIT q->aboutToBeDestroyed();
     delete q;
 }
 
@@ -169,6 +174,10 @@ void XXPipV1InterfacePrivate::xx_pip_v1_set_app_id(Resource *resource, const QSt
 
 void XXPipV1InterfacePrivate::xx_pip_v1_set_origin(Resource *resource, struct ::wl_resource *origin_resource)
 {
+    if (Q_UNLIKELY(!surface)) {
+        return;
+    }
+
     SurfaceInterface *origin = SurfaceInterface::get(origin_resource);
     if (origin == xdgSurface->surface()) {
         wl_resource_post_error(resource->handle, error_invalid_origin, "pip surface cannot be its own origin");
@@ -180,6 +189,10 @@ void XXPipV1InterfacePrivate::xx_pip_v1_set_origin(Resource *resource, struct ::
 
 void XXPipV1InterfacePrivate::xx_pip_v1_set_origin_rect(Resource *resource, int32_t x, int32_t y, uint32_t width, uint32_t height)
 {
+    if (Q_UNLIKELY(!surface)) {
+        return;
+    }
+
     pending->originRect = Rect(x, y, width, height);
 }
 
@@ -202,41 +215,13 @@ void XXPipV1InterfacePrivate::xx_pip_v1_resize(Resource *resource, struct ::wl_r
         return;
     }
 
-    Gravity gravity;
-    switch (edges) {
-    case resize_edge_none:
-        gravity = Gravity::Center;
-        break;
-    case resize_edge_top:
-        gravity = Gravity::Top;
-        break;
-    case resize_edge_bottom:
-        gravity = Gravity::Bottom;
-        break;
-    case resize_edge_left:
-        gravity = Gravity::Left;
-        break;
-    case resize_edge_top_left:
-        gravity = Gravity::TopLeft;
-        break;
-    case resize_edge_bottom_left:
-        gravity = Gravity::BottomLeft;
-        break;
-    case resize_edge_right:
-        gravity = Gravity::Right;
-        break;
-    case resize_edge_top_right:
-        gravity = Gravity::TopRight;
-        break;
-    case resize_edge_bottom_right:
-        gravity = Gravity::BottomRight;
-        break;
-    default:
+    const uint32_t gravity = Facet::facet_xdg_gravity(edges);
+    if (gravity == Facet::Unknown) {
         wl_resource_post_error(resource->handle, error_invalid_resize_edge, "invalid resize edge");
         return;
     }
 
-    Q_EMIT q->resizeRequested(SeatInterface::get(seat_resource), gravity, serial);
+    Q_EMIT q->resizeRequested(SeatInterface::get(seat_resource), Gravity::Kind(gravity), serial);
 }
 
 XXPipV1Interface::XXPipV1Interface(XXPipShellV1Interface *shell, XdgSurfaceInterface *xdgSurface, wl_resource *resource)
@@ -251,6 +236,11 @@ XXPipV1Interface::XXPipV1Interface(XXPipShellV1Interface *shell, XdgSurfaceInter
 
 XXPipV1Interface::~XXPipV1Interface()
 {
+    Q_EMIT aboutToBeDestroyed();
+
+    XdgSurfaceInterfacePrivate *surfacePrivate = XdgSurfaceInterfacePrivate::get(d->xdgSurface);
+    surfacePrivate->pip = nullptr;
+    surfacePrivate->pending = nullptr;
 }
 
 SurfaceRole *XXPipV1Interface::role()

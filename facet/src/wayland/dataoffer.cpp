@@ -99,26 +99,9 @@ void DataOfferInterfacePrivate::data_offer_set_actions(Resource *resource, uint3
         return;
     }
 
-    DnDActions supportedActions;
-    if (dnd_actions & QtWaylandServer::wl_data_device_manager::dnd_action_copy) {
-        supportedActions |= DnDAction::Copy;
-    }
-    if (dnd_actions & QtWaylandServer::wl_data_device_manager::dnd_action_move) {
-        supportedActions |= DnDAction::Move;
-    }
-    if (dnd_actions & QtWaylandServer::wl_data_device_manager::dnd_action_ask) {
-        supportedActions |= DnDAction::Ask;
-    }
-
-    DnDAction preferredAction = DnDAction::None;
-    if (preferred_action == QtWaylandServer::wl_data_device_manager::dnd_action_copy) {
-        preferredAction = DnDAction::Copy;
-    } else if (preferred_action == QtWaylandServer::wl_data_device_manager::dnd_action_move) {
-        preferredAction = DnDAction::Move;
-    } else if (preferred_action == QtWaylandServer::wl_data_device_manager::dnd_action_ask) {
-        preferredAction = DnDAction::Ask;
-    }
-
+    // The numbers are the protocol's
+    const DnDActions supportedActions = DnDActions::fromInt(dnd_actions);
+    const DnDAction preferredAction = DnDAction(preferred_action);
     if (supportedDnDActions != supportedActions || preferredDnDAction != preferredAction) {
         supportedDnDActions = supportedActions;
         preferredDnDAction = preferredAction;

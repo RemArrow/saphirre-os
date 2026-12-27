@@ -81,8 +81,7 @@ case $name in
     git -C "$ROOT" archive "$original:facet/src" wayland/pointer.cpp wayland/pointer_p.h | tar -x -C "$out/original"
     sed -n '/^    struct AxisAccumulator/,/^    };/p' "$out/original/wayland/pointer_p.h" > "$out/axis.inc"
     functions='/^bool PointerInterfacePrivate::AxisAccumulator/,/^}/p; /^static void updateAccumulators/,/^}/p'
-    sed -n "$functions" "$out/original/wayland/pointer.cpp" > "$out/wheel-old.inc"
-    sed -n "$functions" "$ours/wayland/pointer.cpp" > "$out/wheel-new.inc" ;;
+    sed -n "$functions" "$out/original/wayland/pointer.cpp" > "$out/wheel-old.inc" ;;
   animate)
     new="core/rect.cpp core/region.cpp"
     mkdir -p "$out/effect"
@@ -479,6 +478,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -n "$functions" "$out/original/window.cpp" > "$out/areas-old.inc"
     sed -n "$functions" "$ours/window.cpp" > "$out/areas-new.inc" ;;
   tree) . "$ROOT/tests/facet/tree.sh" ;;
+  wayland) . "$ROOT/tests/facet/wayland.sh" ;;
   scene)
     new="core/rect.cpp core/region.cpp"
     itemgeometry
@@ -528,10 +528,12 @@ esac
     /usr/lib/qt6/moc -DKWin=Original original/gestures.h -o original/moc_gestures.cpp
     /usr/lib/qt6/moc gestures.h -o moc_gestures.cpp
   fi
+  libs=; [[ ! -f prepare.sh ]] || . ./prepare.sh
   for file in $old; do start -DKWin=Original "original/$file"; done
   for file in $new; do start "/src/facet/src/$file"; done
   for file in $here; do start "$file"; done
   start "/src/tests/facet/$name.cpp"
   for job in "${jobs[@]}"; do wait "$job"; done
-  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml libxcvt xkbcommon) -o compare
+  [[ ! -f prepare.sh ]] || finish
+  g++ part*.o /work/target-facet/release/libfacet.a $(pkg-config --libs Qt6Gui Qt6Qml libxcvt xkbcommon) $libs -o compare
   QT_FORCE_STDERR_LOGGING=1 exec ./compare "$@"' compare "$name" "$old" "$new" "$here" "$@"

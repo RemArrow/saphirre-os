@@ -2,6 +2,7 @@
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -12,6 +13,7 @@
 #include "dataoffer.h"
 #include "datasource.h"
 #include "display.h"
+#include "facet/dragaction.h"
 #include "pointer.h"
 #include "seat.h"
 #include "seat_p.h"
@@ -186,44 +188,16 @@ void DataDeviceInterface::drop()
 
 static DnDAction chooseDndAction(AbstractDataSource *source, DataOfferInterface *offer, Qt::KeyboardModifiers keyboardModifiers)
 {
-    // first the compositor picks an action forced by the data source
-    if (const auto exclusiveAction = source->exclusiveAction()) {
-        if (source->supportedDragAndDropActions().testFlag(*exclusiveAction) && offer->supportedDragAndDropActions().has_value() && offer->supportedDragAndDropActions()->testFlag(*exclusiveAction)) {
-            return *exclusiveAction;
-        } else {
-            return DnDAction::None;
-        }
-    }
-
-    // then the compositor picks an action if modifiers are pressed and it's supported both sides
-    if (keyboardModifiers.testFlag(Qt::ControlModifier)) {
-        if (source->supportedDragAndDropActions().testFlag(DnDAction::Copy) && offer->supportedDragAndDropActions().has_value() && offer->supportedDragAndDropActions()->testFlag(DnDAction::Copy)) {
-            return DnDAction::Copy;
-        }
-    }
-    if (keyboardModifiers.testFlag(Qt::ShiftModifier)) {
-        if (source->supportedDragAndDropActions().testFlag(DnDAction::Move) && offer->supportedDragAndDropActions().has_value() && offer->supportedDragAndDropActions()->testFlag(DnDAction::Move)) {
-            return DnDAction::Move;
-        }
-    }
-
-    // otherwise we pick the preferred action from the target if the source supported it
-    if (offer->preferredDragAndDropAction().has_value()) {
-        if (source->supportedDragAndDropActions().testFlag(*offer->preferredDragAndDropAction())) {
-            return *offer->preferredDragAndDropAction();
-        }
-    }
-
-    // finally pick something everyone supports in a deterministic fashion
-    if (offer->supportedDragAndDropActions().has_value()) {
-        for (const DnDAction action : {DnDAction::Copy, DnDAction::Move, DnDAction::Ask}) {
-            if (source->supportedDragAndDropActions().testFlag(action) && offer->supportedDragAndDropActions()->testFlag(action)) {
-                return action;
-            }
-        }
-    }
-
-    return DnDAction::None;
+    const auto exclusive = source->exclusiveAction();
+    return DnDAction(Facet::facet_drag_action({
+        .source = uint32_t(source->supportedDragAndDropActions().toInt()),
+        .target = uint32_t(offer->supportedDragAndDropActions().value_or(DnDActions()).toInt()),
+        .preferred = uint32_t(offer->preferredDragAndDropAction().value_or(DnDAction::None)),
+        .insists = exclusive.has_value(),
+        .exclusive = uint32_t(exclusive.value_or(DnDAction::None)),
+        .control = keyboardModifiers.testFlag(Qt::ControlModifier),
+        .shift = keyboardModifiers.testFlag(Qt::ShiftModifier),
+    }));
 }
 
 void DataDeviceInterface::updateDragTarget(SurfaceInterface *surface, const QPointF &position, quint32 serial)

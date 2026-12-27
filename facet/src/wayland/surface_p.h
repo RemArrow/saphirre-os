@@ -144,15 +144,13 @@ public:
 
     void addChild(SubSurfaceInterface *subsurface);
     void removeChild(SubSurfaceInterface *subsurface);
-    bool raiseChild(SubSurfaceInterface *subsurface, SurfaceInterface *anchor);
-    bool lowerChild(SubSurfaceInterface *subsurface, SurfaceInterface *anchor);
+    bool moveChild(SubSurfaceInterface *subsurface, SurfaceInterface *anchor, bool inFront);
     void setShadow(const QPointer<ShadowInterface> &shadow);
     void setSlide(const QPointer<SlideInterface> &slide);
     void installIdleInhibitor(IdleInhibitorV1Interface *inhibitor);
     void removeIdleInhibitor(IdleInhibitorV1Interface *inhibitor);
     void recursivelyEmitIdleInhibitChanged();
 
-    RectF computeBufferSourceBox() const;
     void applyState(SurfaceState *next);
 
     bool computeEffectiveMapped() const;
@@ -164,7 +162,6 @@ public:
      */
     bool contains(const QPointF &position) const;
     bool inputContains(const QPointF &position) const;
-    Region mapToBuffer(const RegionF &region) const;
     std::optional<RegionF> mapConfinementRegion(const std::optional<RegionF> &region) const;
 
     CompositorInterface *compositor;

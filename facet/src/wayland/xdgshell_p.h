@@ -12,6 +12,7 @@
 #include "qwayland-server-xdg-shell.h"
 #include "xdgshell.h"
 
+#include "facet/xdg.h"
 #include "surface_p.h"
 
 namespace KWin
@@ -111,6 +112,8 @@ class XdgSurfaceInterfacePrivate : public QtWaylandServer::xdg_surface
 public:
     XdgSurfaceInterfacePrivate(XdgSurfaceInterface *xdgSurface);
 
+    // Only with a buffer at the right time. Resetting is up to who asks.
+    Facet::XdgStep tryApply(XdgSurfaceCommit *commit);
     void apply(XdgSurfaceCommit *commit);
     void reset();
 

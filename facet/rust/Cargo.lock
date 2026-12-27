@@ -22,6 +22,7 @@ dependencies = [
  "facet-shell",
  "facet-tiles",
  "facet-timing",
+ "facet-wayland",
 ]
 
 [[package]]
@@ -114,3 +115,10 @@ dependencies = [
 [[package]]
 name = "facet-timing"
 version = "0.1.0"
+
+[[package]]
+name = "facet-wayland"
+version = "0.1.0"
+dependencies = [
+ "facet-geometry",
+]

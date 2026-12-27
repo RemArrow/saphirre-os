@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2023 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -40,8 +41,16 @@ bool TransactionEntry::isDiscarded() const
     return !surface || surface->tearingDown() || surface->client()->tearingDown();
 }
 
+std::vector<Transaction *> Transaction::s_all;
+
 Transaction::Transaction()
 {
+    s_all.push_back(this);
+}
+
+Transaction::~Transaction()
+{
+    std::erase(s_all, this);
 }
 
 bool TransactionEntry::isReady() const
@@ -101,10 +110,26 @@ void Transaction::amend(SurfaceInterface *surface, std::function<void(SurfaceSta
     }
 }
 
+void Transaction::amendAll(SurfaceInterface *surface, const std::function<void(SurfaceState *)> &mutator)
+{
+    for (Transaction *transaction : s_all) {
+        transaction->amend(surface, mutator);
+    }
+}
+
 void Transaction::merge(Transaction *other)
 {
-    for (size_t i = 0; i < other->m_entries.size(); ++i) {
-        m_entries.emplace_back(std::move(other->m_entries[i]));
+    for (TransactionEntry &later : other->m_entries) {
+        // A surface that is in here twice would wait for itself, and next() would run in a circle.
+        TransactionEntry *earlier = later.surface ? entry(later.surface) : nullptr;
+        if (!earlier) {
+            m_entries.emplace_back(std::move(later));
+            continue;
+        }
+        if (later.state->committed & SurfaceState::Field::Buffer) {
+            earlier->buffer = std::move(later.buffer);
+        }
+        later.state->mergeInto(earlier->state.get());
     }
     other->m_entries.clear();
 }
