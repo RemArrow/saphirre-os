@@ -263,13 +263,6 @@ fn change(from: f64, to: f64) -> Change {
     }
 }
 
-impl Tracking {
-    /// People can write any number into the settings file. One that means nothing is what nobody has to choose.
-    pub fn new(number: i32) -> Tracking {
-        [Tracking::Centered, Tracking::Disabled, Tracking::CenteredStrict].into_iter().find(|tracking| *tracking as i32 == number).unwrap_or(Tracking::Proportional)
-    }
-}
-
 /// The next zoom on the way from `source` to `target`, which takes `total` milliseconds.
 fn step(zoom: f64, target: f64, source: f64, time: i32, total: i64) -> f64 {
     let step = f64::from((target - source).abs() as f32 * time as f32 / total as f32);

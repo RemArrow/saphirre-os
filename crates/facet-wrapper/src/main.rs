@@ -93,16 +93,19 @@ fn main() -> Result<()> {
         say(format_args!("programs for X don't work: {e:#}"));
         None
     });
+    // X without its secret would let every program of this computer connect. Then there is no X at all, unless somebody
+    // asked for X without one.
+    let open = std::env::var_os("KWIN_WAYLAND_NO_XAUTHORITY").is_some();
     let mut secrets = None;
-    if let Some(both @ [x, first]) = &servers {
+    let servers = servers.filter(|both| {
+        open || secret(&folder, both).inspect_err(|e| say(format_args!("programs for X don't work, their secret can't be kept: {e:#}"))).map(|s| secrets = Some(s)).is_ok()
+    });
+    if let Some([x, first]) = &servers {
         x.sockets.iter().for_each(|s| add("--xwayland-fd", s.as_raw_fd().to_string().into()));
         add("--xwayland-display", x.name().into());
         add("--xwayland-initfd", first.sockets[1].as_raw_fd().to_string().into());
         add("--xwayland-init-display", first.name().into());
         all.insert("DISPLAY", x.name());
-        if std::env::var_os("KWIN_WAYLAND_NO_XAUTHORITY").is_none() {
-            secrets = secret(&folder, both).inspect_err(|e| say(format_args!("every program of this computer can connect to X: {e:#}"))).ok();
-        }
     }
     if let Some(path) = secrets.iter().flat_map(|s| &s.0).next() {
         add("--xwayland-xauthority", path.into());
