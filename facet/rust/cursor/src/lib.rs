@@ -7,6 +7,8 @@
 //! says where its pictures are. Everything in it is a little-endian `u32`.
 #![forbid(unsafe_code)]
 
+pub mod names;
+
 const MAGIC: u32 = u32::from_le_bytes(*b"Xcur");
 const IMAGE: u32 = 0xfffd_0002;
 const MAX_ENTRIES: u32 = 0x10000;

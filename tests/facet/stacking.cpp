@@ -15,6 +15,8 @@ struct Window
     Layer layer = NormalLayer;
 };
 static Layer computeLayer(const Window *window) { return window->layer; }
+// Layers of whole groups are in restack.cpp.
+static Facet::Layered layered(const Window *window) { return {uintptr_t(window), uint32_t(window->layer), 0, 0}; }
 
 namespace Original
 {

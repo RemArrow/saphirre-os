@@ -16,6 +16,7 @@
 #include "placement.h"
 #include "cursor.h"
 #include "facet/placement.h"
+#include "facet/plan.h"
 #include "options.h"
 #include "rules.h"
 #include "virtualdesktops.h"
@@ -38,52 +39,60 @@ Placement::Placement()
  */
 std::optional<PlacementCommand> Placement::place(const Window *c, const RectF &area)
 {
-    PlacementPolicy policy = c->rules()->checkPlacement(PlacementDefault);
-    if (policy != PlacementDefault) {
-        return place(c, area, policy);
-    }
+    Q_ASSERT(area.isValid());
 
-    if (c->isUtility()) {
-        return placeUtility(c, area.toRect(), options->placement());
-    } else if (c->isDialog()) {
-        return placeDialog(c, area.toRect(), options->placement());
-    } else if (c->isSplash()) {
-        return placeOnMainWindow(c, area.toRect()); // on mainwindow, if any, otherwise centered
-    } else if (c->isOnScreenDisplay() || c->isNotification() || c->isCriticalNotification()) {
-        return placeOnScreenDisplay(c, area.toRect());
-    } else if (c->isTransient() && c->surface()) {
-        return placeDialog(c, area.toRect(), options->placement());
-    } else if (c->isPictureInPicture()) {
-        return placePictureInPicture(c, area.toRect());
-    } else {
-        return place(c, area, options->placement());
+    const auto mainWindows = c->mainWindows();
+    QVarLengthArray<Facet::NewcomerParent, 8> parents;
+    for (const Window *parent : mainWindows) {
+        parents.append({parent->isSpecialWindow(), parent->isOnCurrentDesktop(), parent->isDesktop()});
     }
-}
+    const auto plan = Facet::facet_plan({
+        .rule = c->rules()->checkPlacement(PlacementDefault),
+        .usual = options->placement(),
+        .type = int(c->windowType()),
+        .child = c->isTransient() && c->surface(),
+        .picture = c->isPictureInPicture(),
+        .maximizable = c->isMaximizable(),
+    }, parents.data(), parents.size());
 
-std::optional<PlacementCommand> Placement::place(const Window *c, const RectF &area, PlacementPolicy policy, PlacementPolicy nextPlacement)
-{
-    if (policy == PlacementUnknown || policy == PlacementDefault) {
-        policy = options->placement();
-    }
-
-    switch (policy) {
-    case PlacementNone:
-        return std::nullopt;
-    case PlacementRandom:
-        return placeAtRandom(c, area.toRect(), nextPlacement);
-    case PlacementCentered:
-        return placeCentered(c, area, nextPlacement);
-    case PlacementZeroCornered:
-        return placeZeroCornered(c, area.toRect(), nextPlacement);
-    case PlacementUnderMouse:
-        return placeUnderMouse(c, area.toRect(), nextPlacement);
-    case PlacementOnMainWindow:
-        return placeOnMainWindow(c, area.toRect(), nextPlacement);
-    case PlacementMaximizing:
-        return placeMaximizing(c, area.toRect(), nextPlacement);
+    const QSizeF size = c->size();
+    const RectF room = plan.whole ? RectF(area.toRect()) : area;
+    switch (plan.way) {
+    case Facet::Way::Maximize:
+        return MaximizeFull;
+    case Facet::Way::Smart:
+        return placeSmart(c, room);
+    case Facet::Way::Random:
+        return placeAtRandom(c, area.toRect());
+    case Facet::Way::Center:
+        return placeCentered(c, room);
     default:
-        return placeSmart(c, area, nextPlacement);
+        break;
     }
+    if (size.isEmpty() || plan.way == Facet::Way::Nowhere) {
+        return std::nullopt;
+    }
+
+    if (plan.way == Facet::Way::Parent) {
+        RectF geom(QPointF(0, 0), size);
+        geom.moveCenter(mainWindows[plan.parent]->frameGeometry().center().toPoint());
+
+        // get area again, because the mainwindow may be on different xinerama screen
+        const Rect placementArea = workspace()->clientArea(PlacementArea, c, geom.center()).toRect();
+        return c->keepInArea(geom, placementArea).topLeft(); // make sure it's kept inside workarea
+    }
+    if (plan.way == Facet::Way::Pointer) {
+        const QPointF cursorPos = Cursors::self()->mouse()->pos();
+        const RectF centered(cursorPos.x() - size.width() / 2,
+                             cursorPos.y() - size.height() / 2,
+                             size.width(),
+                             size.height());
+
+        const RectF screenArea = workspace()->clientArea(PlacementArea, c, cursorPos);
+        return cascadeIfCovering(c, c->keepInArea(centered, screenArea), screenArea).topLeft();
+    }
+    const QPointF spot = Facet::facet_plan_spot(plan.way, size, room, options->pictureInPictureHomeCorner(), options->pictureInPictureMargin());
+    return plan.way == Facet::Way::Corner ? cascadeIfCovering(c, RectF(spot, size), room).topLeft() : spot;
 }
 
 /**
@@ -171,180 +180,8 @@ std::optional<PlacementCommand> Placement::placeCentered(const Window *c, const 
         return std::nullopt;
     }
 
-    const QPoint position(std::max(area.left() + (area.width() - size.width()) / 2, area.left()),
-                          std::max(area.top() + (area.height() - size.height()) / 2, area.top()));
-
-    const RectF placed = cascadeIfCovering(c, RectF(position, size), area);
-    return placed.topLeft();
-}
-
-/**
- * Place windows in the (0,0) corner, on top of all others
- */
-std::optional<PlacementCommand> Placement::placeZeroCornered(const Window *c, const Rect &area, PlacementPolicy /*next*/)
-{
-    Q_ASSERT(area.isValid());
-
-    const QSizeF size = c->size();
-    if (size.isEmpty()) {
-        return std::nullopt;
-    }
-
-    // get the maximum allowed windows space and desk's origin
-    const RectF placed = cascadeIfCovering(c, RectF(area.topLeft(), size), area);
-    return placed.topLeft();
-}
-
-std::optional<PlacementCommand> Placement::placeUtility(const Window *c, const Rect &area, PlacementPolicy /*next*/)
-{
-    // TODO kwin should try to place utility windows next to their mainwindow,
-    // preferably at the right edge, and going down if there are more of them
-    // if there's not enough place outside the mainwindow, it should prefer
-    // top-right corner
-    // use the default placement for now
-    return place(c, area, PlacementDefault);
-}
-
-std::optional<PlacementCommand> Placement::placeOnScreenDisplay(const Window *c, const Rect &area)
-{
-    Q_ASSERT(area.isValid());
-
-    const QSizeF size = c->size();
-    if (size.isEmpty()) {
-        return std::nullopt;
-    }
-
-    // place at lower area of the screen
-    const int x = area.left() + (area.width() - size.width()) / 2;
-    const int y = area.top() + 2 * area.height() / 3 - size.height() / 2;
-
-    return QPointF(x, y);
-}
-
-std::optional<PlacementCommand> Placement::placeDialog(const Window *c, const Rect &area, PlacementPolicy nextPlacement)
-{
-    return placeOnMainWindow(c, area, nextPlacement);
-}
-
-std::optional<PlacementCommand> Placement::placePictureInPicture(const Window *c, const Rect &area)
-{
-    Q_ASSERT(area.isValid());
-
-    const QSizeF size = c->size();
-    if (size.isEmpty()) {
-        return std::nullopt;
-    }
-
-    const int margin = options->pictureInPictureMargin();
-    switch (options->pictureInPictureHomeCorner()) {
-    case Qt::TopLeftCorner:
-        return QPointF(area.x() + margin, area.y() + margin);
-
-    case Qt::TopRightCorner:
-        return QPointF(area.x() + area.width() - size.width() - margin, area.y() + margin);
-
-    case Qt::BottomRightCorner:
-        return QPointF(area.x() + area.width() - size.width() - margin,
-                       area.y() + area.height() - size.height() - margin);
-
-    case Qt::BottomLeftCorner:
-        return QPointF(area.x() + margin, area.y() + area.height() - size.height() - margin);
-    }
-
-    Q_UNREACHABLE();
-}
-
-std::optional<PlacementCommand> Placement::placeUnderMouse(const Window *c, const Rect &area, PlacementPolicy /*next*/)
-{
-    const QSizeF size = c->size();
-    if (size.isEmpty()) {
-        return std::nullopt;
-    }
-
-    const QPointF cursorPos = Cursors::self()->mouse()->pos();
-    const RectF centered(cursorPos.x() - size.width() / 2,
-                         cursorPos.y() - size.height() / 2,
-                         size.width(),
-                         size.height());
-
-    const RectF screenArea = workspace()->clientArea(PlacementArea, c, cursorPos);
-    const RectF placed = cascadeIfCovering(c, c->keepInArea(centered, screenArea), screenArea);
-    return placed.topLeft();
-}
-
-std::optional<PlacementCommand> Placement::placeOnMainWindow(const Window *c, const Rect &area, PlacementPolicy nextPlacement)
-{
-    Q_ASSERT(area.isValid());
-
-    if (nextPlacement == PlacementUnknown) {
-        nextPlacement = PlacementCentered;
-    }
-    if (nextPlacement == PlacementMaximizing) { // maximize if needed
-        if (const auto placed = placeMaximizing(c, area, PlacementNone)) {
-            return placed;
-        }
-    }
-
-    const QSizeF size = c->size();
-    if (size.isEmpty()) {
-        return std::nullopt;
-    }
-
-    auto mainwindows = c->mainWindows();
-    Window *place_on = nullptr;
-    Window *place_on2 = nullptr;
-    int mains_count = 0;
-    for (auto it = mainwindows.constBegin(); it != mainwindows.constEnd(); ++it) {
-        if (mainwindows.count() > 1 && (*it)->isSpecialWindow()) {
-            continue; // don't consider toolbars etc when placing
-        }
-        ++mains_count;
-        place_on2 = *it;
-        if ((*it)->isOnCurrentDesktop()) {
-            if (place_on == nullptr) {
-                place_on = *it;
-            } else {
-                // two or more on current desktop -> center
-                // That's the default at least. However, with maximizing placement
-                // policy as the default, the dialog should be either maximized or
-                // made as large as its maximum size and then placed centered.
-                // So the nextPlacement argument allows chaining. In this case, nextPlacement
-                // is Maximizing and it will call placeCentered().
-                return place(c, area, PlacementCentered);
-            }
-        }
-    }
-    if (place_on == nullptr) {
-        // 'mains_count' is used because it doesn't include ignored mainwindows
-        if (mains_count != 1) {
-            return place(c, area, PlacementCentered);
-        }
-        place_on = place_on2; // use the only window filtered together with 'mains_count'
-    }
-    if (place_on->isDesktop()) {
-        return place(c, area, PlacementCentered);
-    }
-
-    RectF geom(QPointF(0, 0), size);
-    geom.moveCenter(place_on->frameGeometry().center().toPoint());
-
-    // get area again, because the mainwindow may be on different xinerama screen
-    const Rect placementArea = workspace()->clientArea(PlacementArea, c, geom.center()).toRect();
-    return c->keepInArea(geom, placementArea).topLeft(); // make sure it's kept inside workarea
-}
-
-std::optional<PlacementCommand> Placement::placeMaximizing(const Window *c, const Rect &area, PlacementPolicy nextPlacement)
-{
-    Q_ASSERT(area.isValid());
-
-    if (nextPlacement == PlacementUnknown) {
-        nextPlacement = PlacementCentered;
-    }
-    if (c->isMaximizable()) {
-        return MaximizeFull;
-    } else {
-        return place(c, area, nextPlacement);
-    }
+    const QPointF position = Facet::facet_plan_spot(Facet::Way::Center, size, area, Qt::TopLeftCorner, 0);
+    return cascadeIfCovering(c, RectF(position, size), area).topLeft();
 }
 
 /**

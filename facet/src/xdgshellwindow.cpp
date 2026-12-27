@@ -5,8 +5,9 @@
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2018 David Edmundson <davidedmundson@kde.org>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "xdgshellwindow.h"
 #include "core/output.h"
@@ -18,6 +19,7 @@
 #include "core/pixelgrid.h"
 #include "decorations/decorationbridge.h"
 #include "facet/maximize.h"
+#include "facet/toplevel.h"
 #include "input.h"
 #include "killprompt.h"
 #include "placement.h"
@@ -424,49 +426,17 @@ bool XdgToplevelWindow::isRequestedFullScreen() const
 
 bool XdgToplevelWindow::isMovable() const
 {
-    if (isRequestedFullScreen()) {
-        return false;
-    }
-    if (isSpecialWindow() && !isSplash() && !isToolbar()) {
-        return false;
-    }
-    if (rules()->checkPosition(invalidPoint) != invalidPoint) {
-        return false;
-    }
-    if (!options->interactiveWindowMoveEnabled()) {
-        return false;
-    }
-    return true;
+    return !isRequestedFullScreen() && isMovableAcrossScreens();
 }
 
 bool XdgToplevelWindow::isMovableAcrossScreens() const
 {
-    if (isSpecialWindow() && !isSplash() && !isToolbar()) {
-        return false;
-    }
-    if (rules()->checkPosition(invalidPoint) != invalidPoint) {
-        return false;
-    }
-    if (!options->interactiveWindowMoveEnabled()) {
-        return false;
-    }
-    return true;
+    return Facet::facet_toplevel_movable(windowType(), isSpecialWindow(), rules()->checkPosition(invalidPoint) != invalidPoint, options->interactiveWindowMoveEnabled());
 }
 
 bool XdgToplevelWindow::isResizable() const
 {
-    if (isRequestedFullScreen()) {
-        return false;
-    }
-    if (isSpecialWindow() && !isAppletPopup()) {
-        return false;
-    }
-    if (rules()->checkSize(QSize()).isValid()) {
-        return false;
-    }
-    const QSizeF min = minSize();
-    const QSizeF max = maxSize();
-    return min.width() < max.width() || min.height() < max.height();
+    return Facet::facet_toplevel_resizable(windowType(), isSpecialWindow(), isRequestedFullScreen(), rules()->checkSize(QSize()).isValid(), minSize(), maxSize());
 }
 
 bool XdgToplevelWindow::isCloseable() const
@@ -476,32 +446,17 @@ bool XdgToplevelWindow::isCloseable() const
 
 bool XdgToplevelWindow::isFullScreenable() const
 {
-    if (!rules()->checkFullScreen(true)) {
-        return false;
-    }
-    return !isSpecialWindow();
+    return rules()->checkFullScreen(true) && !isSpecialWindow();
 }
 
 bool XdgToplevelWindow::isMaximizable() const
 {
-    if (!isResizable() || isAppletPopup()) {
-        return false;
-    }
-    if (rules()->checkMaximize(MaximizeRestore) != MaximizeRestore || rules()->checkMaximize(MaximizeFull) != MaximizeFull) {
-        return false;
-    }
-    return true;
+    return Facet::facet_toplevel_maximizable(windowType(), isResizable(), rules()->checkMaximize(MaximizeRestore), rules()->checkMaximize(MaximizeFull));
 }
 
 bool XdgToplevelWindow::isMinimizable() const
 {
-    if ((isSpecialWindow() && !isTransient()) || isAppletPopup()) {
-        return false;
-    }
-    if (!rules()->checkMinimize(true)) {
-        return false;
-    }
-    return true;
+    return Facet::facet_toplevel_minimizable(windowType(), isSpecialWindow(), isTransient(), rules()->checkMinimize(true));
 }
 
 bool XdgToplevelWindow::isPlaceable() const
@@ -573,24 +528,14 @@ XdgSurfaceConfigure *XdgToplevelWindow::sendRoleConfigure()
     surface()->setPreferredBufferTransform(preferredBufferTransform());
     surface()->setPreferredColorDescription(preferredColorDescription());
 
-    QSizeF framePadding(0, 0);
-    if (m_nextDecoration) {
-        const auto borders = m_nextDecorationState->borders();
-        framePadding.setWidth(borders.left() + borders.right());
-        framePadding.setHeight(borders.top() + borders.bottom());
-    }
+    const QMarginsF borders = m_nextDecoration ? m_nextDecorationState->borders() : QMarginsF();
+    const QSizeF framePadding(borders.left() + borders.right(), borders.top() + borders.bottom());
 
     QSizeF nextClientSize = snapToPixels(moveResizeGeometry().size(), nextTargetScale());
-    if (!nextClientSize.isEmpty()) {
-        nextClientSize.setWidth(std::max(1.0, nextClientSize.width() - framePadding.width()));
-        nextClientSize.setHeight(std::max(1.0, nextClientSize.height() - framePadding.height()));
-    }
-
     if (nextClientSize.isEmpty()) {
-        QSizeF bounds = workspace()->clientArea(PlacementArea, this, moveResizeOutput()).size();
-        bounds.setWidth(std::max(1.0, bounds.width() - framePadding.width()));
-        bounds.setHeight(std::max(1.0, bounds.height() - framePadding.height()));
-        m_shellSurface->sendConfigureBounds(bounds);
+        m_shellSurface->sendConfigureBounds(Facet::facet_toplevel_inside(workspace()->clientArea(PlacementArea, this, moveResizeOutput()).size(), framePadding));
+    } else {
+        nextClientSize = Facet::facet_toplevel_inside(nextClientSize, framePadding);
     }
 
     const quint32 serial = m_shellSurface->sendConfigure(nextClientSize, m_nextStates);
@@ -614,7 +559,8 @@ XdgSurfaceConfigure *XdgToplevelWindow::sendRoleConfigure()
 
 void XdgToplevelWindow::handleRoleCommit()
 {
-    if (auto configureEvent = static_cast<XdgToplevelConfigure *>(lastAcknowledgedConfigure())) {
+    const auto configureEvent = static_cast<XdgToplevelConfigure *>(lastAcknowledgedConfigure());
+    if (configureEvent) {
         if (configureEvent->decoration) {
             configureEvent->decoration->apply(configureEvent->decorationState);
         }
@@ -628,33 +574,23 @@ void XdgToplevelWindow::handleRoleCommit()
     const auto oldWindowGeometry = m_windowGeometry;
     m_windowGeometry = snapToPixels(m_shellSurface->xdgSurface()->windowGeometry(), targetScale());
 
-    bool fullscreen = isFullScreen();
-    if (const auto configureEvent = static_cast<XdgToplevelConfigure *>(lastAcknowledgedConfigure())) {
-        fullscreen = configureEvent->states & XdgToplevelInterface::State::FullScreen;
-    }
-
-    RectF frameGeometry(pos(), clientSizeToFrameSize(m_windowGeometry.size()));
-    if (fullscreen) {
-        if (const XdgSurfaceConfigure *configureEvent = lastAcknowledgedConfigure()) {
-            frameGeometry.moveTopLeft(configureEvent->bounds.topLeft());
-        }
-    } else if (isInteractiveMove()) {
+    const auto place = Facet::facet_toplevel_commit({
+        .frame = RectF(pos(), clientSizeToFrameSize(m_windowGeometry.size())),
+        .before = m_frameGeometry,
+        .wanted = configureEvent ? configureEvent->bounds : RectF(),
+        .answers = configureEvent != nullptr,
+        .fullscreen = configureEvent ? configureEvent->states.testFlag(XdgToplevelInterface::State::FullScreen) : isFullScreen(),
+        .moving = isInteractiveMove(),
+        .resized = oldWindowGeometry != m_windowGeometry,
+        .wantedGravity = configureEvent ? configureEvent->gravity : m_configureGravity,
+        .ownGravity = m_spontaneousGravity,
+    });
+    RectF frameGeometry = place.frame;
+    if (place.then == Facet::AfterCommit::Follow) {
         frameGeometry = nextInteractiveMoveGeometry(frameGeometry);
-    } else {
-        if (const XdgSurfaceConfigure *configureEvent = lastAcknowledgedConfigure()) {
-            frameGeometry = configureEvent->gravity.apply(frameGeometry, configureEvent->bounds);
-            if (!m_isUnrestricted) {
-                if (const auto anchor = confineInteractiveMove(frameGeometry)) {
-                    frameGeometry.moveTopLeft(*anchor);
-                }
-            }
-        } else if (oldWindowGeometry != m_windowGeometry) {
-            frameGeometry = m_spontaneousGravity.apply(frameGeometry, m_frameGeometry);
-            if (!m_isUnrestricted) {
-                if (const auto anchor = confineInteractiveMove(frameGeometry)) {
-                    frameGeometry.moveTopLeft(*anchor);
-                }
-            }
+    } else if (place.then == Facet::AfterCommit::Confine && !m_isUnrestricted) {
+        if (const auto anchor = confineInteractiveMove(frameGeometry)) {
+            frameGeometry.moveTopLeft(*anchor);
         }
     }
 
@@ -664,7 +600,6 @@ void XdgToplevelWindow::handleRoleCommit()
 
     updateGeometry(frameGeometry);
 
-    auto configureEvent = static_cast<XdgToplevelConfigure *>(lastAcknowledgedConfigure());
     if (configureEvent) {
         handleStatesAcknowledged(configureEvent->states);
         commitTile(configureEvent->tile);
@@ -683,71 +618,30 @@ void XdgToplevelWindow::doMinimize()
 
 void XdgToplevelWindow::doSetActive()
 {
-    if (isActive()) {
-        m_nextStates |= XdgToplevelInterface::State::Activated;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::Activated;
-    }
-
+    m_nextStates.setFlag(XdgToplevelInterface::State::Activated, isActive());
     scheduleConfigure();
 }
 
 void XdgToplevelWindow::doSetFullScreen()
 {
-    if (isRequestedFullScreen()) {
-        m_nextStates |= XdgToplevelInterface::State::FullScreen;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::FullScreen;
-    }
-
+    m_nextStates.setFlag(XdgToplevelInterface::State::FullScreen, isRequestedFullScreen());
     scheduleConfigure();
 }
 
 void XdgToplevelWindow::doSetMaximized()
 {
-    if (requestedMaximizeMode() & MaximizeHorizontal) {
-        m_nextStates |= XdgToplevelInterface::State::MaximizedHorizontal;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::MaximizedHorizontal;
-    }
-
-    if (requestedMaximizeMode() & MaximizeVertical) {
-        m_nextStates |= XdgToplevelInterface::State::MaximizedVertical;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::MaximizedVertical;
-    }
-
+    m_nextStates.setFlag(XdgToplevelInterface::State::MaximizedHorizontal, requestedMaximizeMode() & MaximizeHorizontal);
+    m_nextStates.setFlag(XdgToplevelInterface::State::MaximizedVertical, requestedMaximizeMode() & MaximizeVertical);
     scheduleConfigure();
 }
 
 void XdgToplevelWindow::doSetQuickTileMode()
 {
     const Qt::Edges anchors = requestedTile() ? requestedTile()->anchors() : Qt::Edges();
-
-    if (anchors & Qt::LeftEdge) {
-        m_nextStates |= XdgToplevelInterface::State::TiledLeft;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::TiledLeft;
-    }
-
-    if (anchors & Qt::RightEdge) {
-        m_nextStates |= XdgToplevelInterface::State::TiledRight;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::TiledRight;
-    }
-
-    if (anchors & Qt::TopEdge) {
-        m_nextStates |= XdgToplevelInterface::State::TiledTop;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::TiledTop;
-    }
-
-    if (anchors & Qt::BottomEdge) {
-        m_nextStates |= XdgToplevelInterface::State::TiledBottom;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::TiledBottom;
-    }
-
+    m_nextStates.setFlag(XdgToplevelInterface::State::TiledLeft, anchors & Qt::LeftEdge);
+    m_nextStates.setFlag(XdgToplevelInterface::State::TiledRight, anchors & Qt::RightEdge);
+    m_nextStates.setFlag(XdgToplevelInterface::State::TiledTop, anchors & Qt::TopEdge);
+    m_nextStates.setFlag(XdgToplevelInterface::State::TiledBottom, anchors & Qt::BottomEdge);
     scheduleConfigure();
 }
 
@@ -773,20 +667,12 @@ void XdgToplevelWindow::doFinishInteractiveMoveResize()
 
 void XdgToplevelWindow::doSetSuspended()
 {
-    if (isSuspended()) {
-        m_nextStates |= XdgToplevelInterface::State::Suspended;
-    } else {
-        m_nextStates &= ~XdgToplevelInterface::State::Suspended;
-    }
-
+    m_nextStates.setFlag(XdgToplevelInterface::State::Suspended, isSuspended());
     scheduleConfigure();
 }
 
 void XdgToplevelWindow::doSetNextTargetScale()
 {
-    if (isDeleted()) {
-        return;
-    }
     if (m_isInitialized) {
         scheduleConfigure();
     }
@@ -794,9 +680,6 @@ void XdgToplevelWindow::doSetNextTargetScale()
 
 void XdgToplevelWindow::doSetPreferredBufferTransform()
 {
-    if (isDeleted()) {
-        return;
-    }
     if (m_isInitialized) {
         scheduleConfigure();
     }
@@ -804,9 +687,6 @@ void XdgToplevelWindow::doSetPreferredBufferTransform()
 
 void XdgToplevelWindow::doSetPreferredColorDescription()
 {
-    if (isDeleted()) {
-        return;
-    }
     if (m_isInitialized) {
         scheduleConfigure();
     }
@@ -824,20 +704,8 @@ bool XdgToplevelWindow::wantsInput() const
 
 bool XdgToplevelWindow::acceptsFocus() const
 {
-    if (m_plasmaShellSurface) {
-        if (m_plasmaShellSurface->role() == PlasmaShellSurfaceInterface::Role::OnScreenDisplay || m_plasmaShellSurface->role() == PlasmaShellSurfaceInterface::Role::ToolTip) {
-            return false;
-        }
-        switch (m_plasmaShellSurface->role()) {
-        case PlasmaShellSurfaceInterface::Role::Notification:
-        case PlasmaShellSurfaceInterface::Role::CriticalNotification:
-        case PlasmaShellSurfaceInterface::Role::Panel:
-            return m_plasmaShellSurface->panelTakesFocus();
-        default:
-            break;
-        }
-    }
-    return !isDeleted() && readyForPainting();
+    const int role = m_plasmaShellSurface ? int(m_plasmaShellSurface->role()) : -1;
+    return Facet::facet_toplevel_focusable(role, m_plasmaShellSurface && m_plasmaShellSurface->panelTakesFocus(), !isDeleted() && readyForPainting());
 }
 
 void XdgToplevelWindow::handleWindowTitleChanged()
@@ -902,19 +770,18 @@ void XdgToplevelWindow::handleResizeRequested(SeatInterface *seat, Gravity gravi
     updateInteractiveMoveResizeCursor();
 }
 
+static MaximizeMode maximizeModeOf(XdgToplevelInterface::States states)
+{
+    return MaximizeMode((states & XdgToplevelInterface::State::MaximizedHorizontal ? MaximizeHorizontal : MaximizeRestore)
+                        | (states & XdgToplevelInterface::State::MaximizedVertical ? MaximizeVertical : MaximizeRestore));
+}
+
 void XdgToplevelWindow::handleStatesAcknowledged(const XdgToplevelInterface::States &states)
 {
     const XdgToplevelInterface::States delta = m_acknowledgedStates ^ states;
 
     if (delta & XdgToplevelInterface::State::Maximized) {
-        MaximizeMode maximizeMode = MaximizeRestore;
-        if (states & XdgToplevelInterface::State::MaximizedHorizontal) {
-            maximizeMode = MaximizeMode(maximizeMode | MaximizeHorizontal);
-        }
-        if (states & XdgToplevelInterface::State::MaximizedVertical) {
-            maximizeMode = MaximizeMode(maximizeMode | MaximizeVertical);
-        }
-        updateMaximizeMode(maximizeMode);
+        updateMaximizeMode(maximizeModeOf(states));
     }
     if (delta & XdgToplevelInterface::State::FullScreen) {
         updateFullScreenMode(states & XdgToplevelInterface::State::FullScreen);
@@ -980,6 +847,13 @@ void XdgToplevelWindow::handleTransientForChanged()
         transientForSurface = waylandServer()->findForeignTransientForSurface(surface());
     }
     Window *transientForWindow = waylandServer()->findWindow(transientForSurface);
+    // A parent that belongs to this window itself would make a circle, and whoever follows it never comes back.
+    for (const Window *ancestor = transientForWindow; ancestor; ancestor = ancestor->transientFor()) {
+        if (ancestor == this) {
+            transientForWindow = nullptr;
+            break;
+        }
+    }
     if (transientForWindow != transientFor()) {
         if (transientFor()) {
             transientFor()->removeTransient(this);
@@ -1059,93 +933,14 @@ void XdgToplevelWindow::sendPing(PingReason reason)
     m_pings.insert(serial, reason);
 }
 
-std::optional<QPointF> XdgToplevelWindow::initialPosition(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (session->position && workspace()->outputLayoutId() == session->outputLayoutId) {
-            return session->position.value();
-        }
-    }
-    return std::nullopt;
-}
-
-QSizeF XdgToplevelWindow::initialSize(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto size = session->size) {
-            return size.value();
-        }
-    }
-    return QSizeF();
-}
-
-bool XdgToplevelWindow::initialKeepAbove(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto keepAbove = session->keepAbove) {
-            return keepAbove.value();
-        }
-    }
-    return keepAbove();
-}
-
-bool XdgToplevelWindow::initialKeepBelow(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto keepBelow = session->keepBelow) {
-            return keepBelow.value();
-        }
-    }
-    return keepBelow();
-}
-
-bool XdgToplevelWindow::initialSkipSwitcher(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto skipSwitcher = session->skipSwitcher) {
-            return skipSwitcher.value();
-        }
-    }
-    return skipSwitcher();
-}
-
-bool XdgToplevelWindow::initialSkipPager(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto skipPager = session->skipPager) {
-            return skipPager.value();
-        }
-    }
-    return skipPager();
-}
-
-bool XdgToplevelWindow::initialSkipTaskbar(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto skipTaskbar = session->skipTaskbar) {
-            return skipTaskbar.value();
-        }
-    }
-    return skipTaskbar();
-}
-
-MaximizeMode XdgToplevelWindow::initialMaximizeMode(const std::optional<XdgToplevelSessionData> &session) const
+MaximizeMode XdgToplevelWindow::initialMaximizeMode(const XdgToplevelSessionData &session) const
 {
     // We prefer set_maximized() requests over maximized state stored in the session.
     if (m_initialStates & XdgToplevelInterface::State::Maximized) {
-        MaximizeMode maximizeMode = MaximizeRestore;
-        if (m_initialStates & XdgToplevelInterface::State::MaximizedHorizontal) {
-            maximizeMode = MaximizeMode(maximizeMode | MaximizeHorizontal);
-        }
-        if (m_initialStates & XdgToplevelInterface::State::MaximizedVertical) {
-            maximizeMode = MaximizeMode(maximizeMode | MaximizeVertical);
-        }
-        return maximizeMode;
+        return maximizeModeOf(m_initialStates);
     }
-    if (session) {
-        if (const auto maximizeMode = session->maximizeMode) {
-            return maximizeMode.value();
-        }
+    if (session.maximizeMode) {
+        return *session.maximizeMode;
     }
     if (isPlaceable()) {
         const RectF area = workspace()->clientArea(PlacementArea, this, workspace()->activeOutput());
@@ -1158,47 +953,17 @@ MaximizeMode XdgToplevelWindow::initialMaximizeMode(const std::optional<XdgTople
     return MaximizeRestore;
 }
 
-bool XdgToplevelWindow::initialFullScreenMode(const std::optional<XdgToplevelSessionData> &session) const
+QVector<VirtualDesktop *> XdgToplevelWindow::initialDesktops(const XdgToplevelSessionData &session) const
 {
-    // We prefer set_fullscreen() requests over fullscreen state stored in the session.
-    if (m_initialStates & XdgToplevelInterface::State::FullScreen) {
-        return m_initialStates & XdgToplevelInterface::State::FullScreen;
-    }
-    if (session) {
-        if (const auto fullscreen = session->fullscreen) {
-            return fullscreen.value();
-        }
-    }
-    return false;
-}
-
-bool XdgToplevelWindow::initialMinimizeMode(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (isMinimized()) {
-        return true;
-    }
-    if (session) {
-        if (const auto minimized = session->minimized) {
-            return minimized.value();
-        }
-    }
-    return false;
-}
-
-QVector<VirtualDesktop *> XdgToplevelWindow::initialDesktops(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto desktopIds = session->desktops) {
-            QVector<VirtualDesktop *> desktops;
-            desktops.reserve(desktopIds->size());
-            for (const QString &desktopId : *desktopIds) {
-                if (VirtualDesktop *desktop = VirtualDesktopManager::self()->desktopForId(desktopId)) {
-                    desktops.append(desktop);
-                }
+    if (session.desktops) {
+        QVector<VirtualDesktop *> desktops;
+        for (const QString &desktopId : *session.desktops) {
+            if (VirtualDesktop *desktop = VirtualDesktopManager::self()->desktopForId(desktopId)) {
+                desktops.append(desktop);
             }
-            if (desktopIds->isEmpty() == desktops.isEmpty()) {
-                return desktops;
-            }
+        }
+        if (session.desktops->isEmpty() == desktops.isEmpty()) {
+            return desktops;
         }
     }
 
@@ -1213,46 +978,6 @@ QVector<VirtualDesktop *> XdgToplevelWindow::initialDesktops(const std::optional
     return desktops();
 }
 
-QStringList XdgToplevelWindow::initialActivities(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto activities = session->activities) {
-            return activities.value();
-        }
-    }
-    return activities();
-}
-
-DecorationPolicy XdgToplevelWindow::initialDecorationPolicy(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto decorationPolicy = session->decorationPolicy) {
-            return decorationPolicy.value();
-        }
-    }
-    return decorationPolicy();
-}
-
-QString XdgToplevelWindow::initialShortcut(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto shortcut = session->shortcut) {
-            return shortcut.value();
-        }
-    }
-    return shortcut().toString();
-}
-
-bool XdgToplevelWindow::initialExcludeFromCapture(const std::optional<XdgToplevelSessionData> &session) const
-{
-    if (session) {
-        if (const auto exclude = session->excludeFromCapture) {
-            return exclude.value();
-        }
-    }
-    return excludeFromCapture();
-}
-
 void XdgToplevelWindow::initialize()
 {
     setupWindowRules();
@@ -1262,33 +987,37 @@ void XdgToplevelWindow::initialize()
         sessionData = XdgToplevelSessionData::parse(m_shellSurface->session()->read());
     }
 
+    // What isn't in the session stays as it is.
+    const XdgToplevelSessionData session = sessionData.value_or(XdgToplevelSessionData{});
+
     // Move or resize the window only if enforced by a window rule.
     auto position = rules()->checkPositionSafe(true).or_else([&]() {
-        return initialPosition(sessionData);
+        return session.position && workspace()->outputLayoutId() == session.outputLayoutId ? session.position : std::nullopt;
     });
     if (position) {
         place(*position);
     }
-    const QSizeF forcedSize = rules()->checkSize(initialSize(sessionData), true);
+    const QSizeF forcedSize = rules()->checkSize(session.size.value_or(QSizeF()), true);
     if (forcedSize.isValid()) {
         resize(forcedSize);
     }
 
     setOpacity(rules()->checkOpacityInactive(opacity()));
-    maximize(rules()->checkMaximize(initialMaximizeMode(sessionData), true));
-    setFullScreen(rules()->checkFullScreen(initialFullScreenMode(sessionData), true));
-    setOnActivities(rules()->checkActivity(initialActivities(sessionData), true));
-    setDesktops(rules()->checkDesktops(initialDesktops(sessionData), true));
+    maximize(rules()->checkMaximize(initialMaximizeMode(session), true));
+    // We prefer set_fullscreen() requests over fullscreen state stored in the session.
+    setFullScreen(rules()->checkFullScreen(m_initialStates.testFlag(XdgToplevelInterface::State::FullScreen) || session.fullscreen.value_or(false), true));
+    setOnActivities(rules()->checkActivity(session.activities.value_or(activities()), true));
+    setDesktops(rules()->checkDesktops(initialDesktops(session), true));
     setDesktopFileName(rules()->checkDesktopFile(desktopFileName(), true).toUtf8());
-    setMinimized(rules()->checkMinimize(initialMinimizeMode(sessionData), true));
-    setSkipTaskbar(rules()->checkSkipTaskbar(initialSkipTaskbar(sessionData), true));
-    setSkipPager(rules()->checkSkipPager(initialSkipPager(sessionData), true));
-    setSkipSwitcher(rules()->checkSkipSwitcher(initialSkipSwitcher(sessionData), true));
-    setKeepAbove(rules()->checkKeepAbove(initialKeepAbove(sessionData), true));
-    setKeepBelow(rules()->checkKeepBelow(initialKeepBelow(sessionData), true));
-    setShortcut(rules()->checkShortcut(initialShortcut(sessionData), true));
-    setDecorationPolicy(rules()->checkDecorationPolicy(initialDecorationPolicy(sessionData), true));
-    setExcludeFromCapture(rules()->checkExcludeFromCapture(initialExcludeFromCapture(sessionData), true));
+    setMinimized(rules()->checkMinimize(isMinimized() || session.minimized.value_or(false), true));
+    setSkipTaskbar(rules()->checkSkipTaskbar(session.skipTaskbar.value_or(skipTaskbar()), true));
+    setSkipPager(rules()->checkSkipPager(session.skipPager.value_or(skipPager()), true));
+    setSkipSwitcher(rules()->checkSkipSwitcher(session.skipSwitcher.value_or(skipSwitcher()), true));
+    setKeepAbove(rules()->checkKeepAbove(session.keepAbove.value_or(keepAbove()), true));
+    setKeepBelow(rules()->checkKeepBelow(session.keepBelow.value_or(keepBelow()), true));
+    setShortcut(rules()->checkShortcut(session.shortcut.value_or(shortcut().toString()), true));
+    setDecorationPolicy(rules()->checkDecorationPolicy(session.decorationPolicy.value_or(decorationPolicy()), true));
+    setExcludeFromCapture(rules()->checkExcludeFromCapture(session.excludeFromCapture.value_or(excludeFromCapture()), true));
 
     workspace()->rulebook()->discardUsed(this, false); // Remove Apply Now rules.
     updateWindowRules(Rules::All);
@@ -1333,15 +1062,9 @@ void XdgToplevelWindow::updateCapabilities()
 {
     XdgToplevelInterface::Capabilities caps = XdgToplevelInterface::Capability::WindowMenu;
 
-    if (isMaximizable()) {
-        caps.setFlag(XdgToplevelInterface::Capability::Maximize);
-    }
-    if (isFullScreenable()) {
-        caps.setFlag(XdgToplevelInterface::Capability::FullScreen);
-    }
-    if (isMinimizable()) {
-        caps.setFlag(XdgToplevelInterface::Capability::Minimize);
-    }
+    caps.setFlag(XdgToplevelInterface::Capability::Maximize, isMaximizable());
+    caps.setFlag(XdgToplevelInterface::Capability::FullScreen, isFullScreenable());
+    caps.setFlag(XdgToplevelInterface::Capability::Minimize, isMinimizable());
 
     if (m_capabilities != caps) {
         m_capabilities = caps;
@@ -1400,52 +1123,10 @@ Gravity XdgToplevelWindow::preferredSpontaneousGravity() const
 
 DecorationMode XdgToplevelWindow::preferredDecorationMode() const
 {
-    if (!Decoration::DecorationBridge::hasPlugin()) {
-        return DecorationMode::Client;
-    } else if (isRequestedFullScreen()) {
-        return DecorationMode::None;
-    }
-
-    switch (m_decorationPolicy) {
-    case DecorationPolicy::None:
-        return DecorationMode::None;
-    case DecorationPolicy::Server:
-        return DecorationMode::Server;
-    case DecorationPolicy::Shadow:
-        if (Decoration::DecorationBridge::supportedStyles().contains(KDecoration3::Style::Shadow)) {
-            return DecorationMode::Shadow;
-        } else {
-            return DecorationMode::Client;
-        }
-    case DecorationPolicy::ClientPreference:
-        if (m_xdgDecoration) {
-            switch (m_xdgDecoration->preferredMode()) {
-            case XdgToplevelDecorationV1Interface::Mode::Undefined:
-                return DecorationMode::Server;
-            case XdgToplevelDecorationV1Interface::Mode::None:
-                return DecorationMode::None;
-            case XdgToplevelDecorationV1Interface::Mode::Client:
-                return DecorationMode::Client;
-            case XdgToplevelDecorationV1Interface::Mode::Server:
-                return DecorationMode::Server;
-            }
-        }
-
-        if (m_serverDecoration) {
-            switch (m_serverDecoration->preferredMode()) {
-            case ServerSideDecorationManagerInterface::Mode::None:
-                return DecorationMode::None;
-            case ServerSideDecorationManagerInterface::Mode::Client:
-                return DecorationMode::Client;
-            case ServerSideDecorationManagerInterface::Mode::Server:
-                return DecorationMode::Server;
-            }
-        }
-
-        break;
-    }
-
-    return DecorationMode::Client;
+    return Facet::facet_toplevel_decoration(m_decorationPolicy, Decoration::DecorationBridge::hasPlugin(), isRequestedFullScreen(),
+                                            Decoration::DecorationBridge::supportedStyles().contains(KDecoration3::Style::Shadow),
+                                            m_xdgDecoration ? int(m_xdgDecoration->preferredMode()) : -1,
+                                            m_serverDecoration ? int(m_serverDecoration->preferredMode()) : -1);
 }
 
 void XdgToplevelWindow::clearDecoration()
@@ -1488,10 +1169,11 @@ void XdgToplevelWindow::configureDecoration()
     }
 
     // All decoration updates are synchronized to toplevel configure events.
+    const int told = Facet::facet_toplevel_told(decorationMode);
     if (m_xdgDecoration) {
-        configureXdgDecoration(decorationMode);
+        m_xdgDecoration->sendConfigure(XdgToplevelDecorationV1Interface::Mode(told + 1)); // that protocol starts with a mode for no wish
     } else if (m_serverDecoration) {
-        configureServerDecoration(decorationMode);
+        m_serverDecoration->setMode(ServerSideDecorationManagerInterface::Mode(told));
     }
     scheduleConfigure();
 }
@@ -1505,38 +1187,6 @@ void XdgToplevelWindow::processDecorationState(std::shared_ptr<KDecoration3::Dec
     m_nextDecorationState = state->clone();
     if (m_shellSurface->isConfigured()) {
         scheduleConfigure();
-    }
-}
-
-void XdgToplevelWindow::configureXdgDecoration(DecorationMode decorationMode)
-{
-    switch (decorationMode) {
-    case DecorationMode::None: // Faked as server side mode under the hood.
-        m_xdgDecoration->sendConfigure(XdgToplevelDecorationV1Interface::Mode::None);
-        break;
-    case DecorationMode::Client:
-        m_xdgDecoration->sendConfigure(XdgToplevelDecorationV1Interface::Mode::Client);
-        break;
-    case DecorationMode::Server:
-    case DecorationMode::Shadow:
-        m_xdgDecoration->sendConfigure(XdgToplevelDecorationV1Interface::Mode::Server);
-        break;
-    }
-}
-
-void XdgToplevelWindow::configureServerDecoration(DecorationMode decorationMode)
-{
-    switch (decorationMode) {
-    case DecorationMode::None:
-        m_serverDecoration->setMode(ServerSideDecorationManagerInterface::Mode::None);
-        break;
-    case DecorationMode::Client:
-        m_serverDecoration->setMode(ServerSideDecorationManagerInterface::Mode::Client);
-        break;
-    case DecorationMode::Server:
-    case DecorationMode::Shadow:
-        m_serverDecoration->setMode(ServerSideDecorationManagerInterface::Mode::Server);
-        break;
     }
 }
 
@@ -1621,53 +1271,16 @@ void XdgToplevelWindow::installPlasmaShellSurface(PlasmaShellSurfaceInterface *s
         connect(this, &Window::readyForPaintingChanged, this, moveUnderCursor, Qt::SingleShotConnection);
     };
     auto updateRole = [this, shellSurface] {
-        WindowType type = WindowType::Unknown;
-        switch (shellSurface->role()) {
-        case PlasmaShellSurfaceInterface::Role::Desktop:
-            type = WindowType::Desktop;
-            break;
-        case PlasmaShellSurfaceInterface::Role::Panel:
-            type = WindowType::Dock;
-            break;
-        case PlasmaShellSurfaceInterface::Role::OnScreenDisplay:
-            type = WindowType::OnScreenDisplay;
-            break;
-        case PlasmaShellSurfaceInterface::Role::Notification:
-            type = WindowType::Notification;
-            break;
-        case PlasmaShellSurfaceInterface::Role::ToolTip:
-            type = WindowType::Tooltip;
-            break;
-        case PlasmaShellSurfaceInterface::Role::CriticalNotification:
-            type = WindowType::CriticalNotification;
-            break;
-        case PlasmaShellSurfaceInterface::Role::AppletPopup:
-            type = WindowType::AppletPopup;
-            break;
-        case PlasmaShellSurfaceInterface::Role::Normal:
-        default:
-            type = WindowType::Normal;
-            break;
-        }
+        const WindowType type = Facet::facet_toplevel_kind(int(shellSurface->role()));
         if (m_windowType == type) {
             return;
         }
         m_windowType = type;
-        switch (m_windowType) {
-        case WindowType::Desktop:
-        case WindowType::Dock:
-        case WindowType::OnScreenDisplay:
-        case WindowType::Notification:
-        case WindowType::CriticalNotification:
-        case WindowType::Tooltip:
-        case WindowType::AppletPopup:
+        if (type != WindowType::Normal) {
             setOnAllDesktops(true);
 #if KWIN_BUILD_ACTIVITIES
             setOnAllActivities(true);
 #endif
-            break;
-        default:
-            break;
         }
     };
     connect(shellSurface, &PlasmaShellSurfaceInterface::positionChanged, this, updatePosition);

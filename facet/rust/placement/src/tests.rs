@@ -143,12 +143,12 @@ fn arranged(constraints: &[(usize, usize)], windows: &[usize]) -> Vec<usize> {
     for &(below, above) in constraints {
         assert!(all.add(below, above));
     }
-    all.arrange(&windows.iter().map(|&window| Layered { window, layer: 0 }).collect::<Vec<_>>())
+    all.arrange(&windows.iter().map(|&window| Layered { window, ..Default::default() }).collect::<Vec<_>>())
 }
 
 #[test]
 fn stacking() {
-    let layered = [(1, 2), (2, 0), (3, 2), (4, 1)].map(|(window, layer)| Layered { window, layer });
+    let layered = [(1, 2), (2, 0), (3, 2), (4, 1)].map(|(window, layer)| Layered { window, layer, ..Default::default() });
     assert_eq!(Constraints::default().arrange(&layered), [2, 4, 1, 3]);
     assert_eq!(arranged(&[], &[3, 1, 2]), [3, 1, 2]);
     // A dialog comes along with its window, and so does the dialog's own dialog.

@@ -66,7 +66,8 @@
 */
 
 #include "compositor.h"
-#include "facet/stack.h"
+#include "cursor.h"
+#include "facet/restack.h"
 #include "focuschain.h"
 #include "internalwindow.h"
 #include "rules.h"
@@ -130,76 +131,80 @@ void Workspace::propagateWindows(bool propagate_new_windows)
     if (!rootInfo()) {
         return;
     }
-    // restack the windows according to the stacking order
-    // supportWindow > electric borders > windows > hidden windows
-    QList<xcb_window_t> newWindowStack;
-
     // Stack all windows under the support window. The support window is
     // not used for anything (besides the NETWM property), and it's not shown,
     // but it was lowered after kwin startup. Stacking all windows below
     // it ensures that no window will be ever shown above override-redirect
     // windows (e.g. popups).
-    newWindowStack << rootInfo()->supportWindow();
-
-    newWindowStack << manual_overlays;
-
-    newWindowStack.reserve(newWindowStack.size() + stacking_order.size());
-
-    for (int i = stacking_order.size() - 1; i >= 0; --i) {
-        X11Window *window = qobject_cast<X11Window *>(stacking_order.at(i));
-        if (!window || window->isDeleted() || window->isUnmanaged() || window->hiddenPreview()) {
-            continue;
+    QVarLengthArray<Facet::Mapped, 64> mapped;
+    QList<xcb_window_t> clients;
+    for (const Window *window : std::as_const(stacking_order)) {
+        const auto x11Window = qobject_cast<const X11Window *>(window);
+        if (x11Window && !x11Window->isDeleted() && !x11Window->isUnmanaged()) {
+            mapped.append({x11Window->window(), x11Window->hiddenPreview()});
+            clients.append(x11Window->window());
         }
-
-        newWindowStack << window->window();
     }
-
-    newWindowStack << *m_guardWindow;
-
-    // when having hidden previews, stack hidden windows below everything else
-    // (as far as pure X stacking order is concerned), in order to avoid having
-    // these windows that should be unmapped to interfere with other windows
-    for (int i = stacking_order.size() - 1; i >= 0; --i) {
-        X11Window *window = qobject_cast<X11Window *>(stacking_order.at(i));
-        if (!window || window->isDeleted() || window->isUnmanaged() || !window->hiddenPreview()) {
-            continue;
-        }
-        newWindowStack << window->window();
-    }
+    QList<xcb_window_t> newWindowStack(mapped.size() + manual_overlays.size() + 2);
+    Facet::facet_stack_server(mapped.data(), mapped.size(), manual_overlays.constData(), manual_overlays.size(),
+                              rootInfo()->supportWindow(), *m_guardWindow, newWindowStack.data());
 
     // TODO isn't it too inefficient to restack always all windows?
     // TODO don't restack not visible windows?
-    Q_ASSERT(newWindowStack.at(0) == rootInfo()->supportWindow());
     Xcb::restackWindows(newWindowStack);
 
-    QList<xcb_window_t> cl;
     if (propagate_new_windows) {
-        cl.reserve(manual_overlays.size() + m_windows.size());
-        for (const auto win : std::as_const(manual_overlays)) {
-            cl.push_back(win);
-        }
-        for (Window *window : std::as_const(m_windows)) {
-            X11Window *x11Window = qobject_cast<X11Window *>(window);
-            if (x11Window && !x11Window->isUnmanaged()) {
-                cl.push_back(x11Window->window());
+        QList<xcb_window_t> all = manual_overlays;
+        for (const Window *window : std::as_const(m_windows)) {
+            if (const auto x11Window = qobject_cast<const X11Window *>(window); x11Window && !x11Window->isUnmanaged()) {
+                all.append(x11Window->window());
             }
         }
-        rootInfo()->setClientList(cl.constData(), cl.size());
+        rootInfo()->setClientList(all.constData(), all.size());
     }
-
-    cl.clear();
-    for (auto it = stacking_order.constBegin(); it != stacking_order.constEnd(); ++it) {
-        X11Window *window = qobject_cast<X11Window *>(*it);
-        if (window && !window->isDeleted() && !window->isUnmanaged()) {
-            cl.push_back(window->window());
-        }
-    }
-    for (const auto win : std::as_const(manual_overlays)) {
-        cl.push_back(win);
-    }
-    rootInfo()->setClientListStacking(cl.constData(), cl.size());
+    clients += manual_overlays;
+    rootInfo()->setClientListStacking(clients.constData(), clients.size());
 }
 #endif
+
+static Facet::Layered layered(const Window *window)
+{
+    uintptr_t group = 0;
+#if KWIN_BUILD_X11
+    if (const auto x11Window = qobject_cast<const X11Window *>(window)) {
+        group = reinterpret_cast<uintptr_t>(x11Window->group());
+    }
+#endif
+    return {reinterpret_cast<uintptr_t>(window), uint32_t(window->layer()), group, reinterpret_cast<uintptr_t>(window->output())};
+}
+
+// Without a desktop, the current one of the window's own screen counts.
+static Facet::Stacked stacked(const Window *window, VirtualDesktop *desktop, LogicalOutput *output, bool pointer = false)
+{
+    if (!window->isClient() || window->isDeleted()) { // has nothing left to ask
+        return {.at = layered(window)};
+    }
+    return {
+        .at = layered(window),
+        .managed = true,
+        .shown = window->isShown(),
+        .desktop = desktop ? window->isOnDesktop(desktop) : window->isOnCurrentDesktop(),
+        .activity = window->isOnCurrentActivity(),
+        .screen = !output || window->output() == output,
+        .touches = !output || window->isOnOutput(output),
+        .wallpaper = window->isDesktop(),
+        .normal = window->wantsTabFocus() && !window->isSpecialWindow(),
+        .pointer = pointer && window->frameGeometry().contains(Cursors::self()->mouse()->pos()),
+    };
+}
+
+Window *Workspace::topmost(const QList<Window *> &stack, Facet::StackSearch wanted, VirtualDesktop *desktop, LogicalOutput *output) const
+{
+    const auto found = std::find_if(stack.crbegin(), stack.crend(), [&](const Window *window) {
+        return Facet::facet_stack_fits(stacked(window, desktop, output, wanted == Facet::StackSearch::Pointer), wanted);
+    });
+    return found == stack.crend() ? nullptr : *found;
+}
 
 /**
  * Returns topmost visible window. Windows on the dock, the desktop
@@ -210,83 +215,13 @@ void Workspace::propagateWindows(bool propagate_new_windows)
 Window *Workspace::topWindowOnDesktop(VirtualDesktop *desktop, LogicalOutput *output, bool unconstrained, bool only_normal) const
 {
     // TODO    Q_ASSERT( block_stacking_updates == 0 );
-    QList<Window *> list;
-    if (!unconstrained) {
-        list = stacking_order;
-    } else {
-        list = unconstrained_stacking_order;
-    }
-    for (int i = list.size() - 1; i >= 0; --i) {
-        auto window = list.at(i);
-        if (!window->isClient() || window->isDeleted()) {
-            continue;
-        }
-        if (window->isOnDesktop(desktop) && window->isShown() && window->isOnCurrentActivity()) {
-            if (output && window->output() != output) {
-                continue;
-            }
-            if (!only_normal) {
-                return window;
-            }
-            if (window->wantsTabFocus() && !window->isSpecialWindow()) {
-                return window;
-            }
-        }
-    }
-    return nullptr;
+    return topmost(unconstrained ? unconstrained_stacking_order : stacking_order, only_normal ? Facet::StackSearch::Normal : Facet::StackSearch::Any, desktop, output);
 }
 
 Window *Workspace::findDesktop(VirtualDesktop *desktop, LogicalOutput *output) const
 {
     // TODO    Q_ASSERT( block_stacking_updates == 0 );
-    for (int i = stacking_order.size() - 1; i >= 0; i--) {
-        auto window = stacking_order.at(i);
-        if (window->isDeleted()) {
-            continue;
-        }
-        if (window->isClient() && window->isOnDesktop(desktop) && window->isOnOutput(output) && window->isDesktop() && window->isShown()) {
-            return window;
-        }
-    }
-    return nullptr;
-}
-
-#if KWIN_BUILD_X11
-static Layer layerForWindow(const X11Window *window)
-{
-    Layer layer = window->layer();
-
-    // Desktop windows cannot be promoted to upper layers.
-    if (layer == DesktopLayer) {
-        return layer;
-    }
-
-    if (const Group *group = window->group()) {
-        const auto members = group->members();
-        for (const X11Window *member : members) {
-            if (member == window) {
-                continue;
-            } else if (member->output() != window->output()) {
-                continue;
-            }
-            if (member->layer() == ActiveLayer) {
-                return ActiveLayer;
-            }
-        }
-    }
-
-    return layer;
-}
-#endif
-
-static Layer computeLayer(const Window *window)
-{
-#if KWIN_BUILD_X11
-    if (auto x11Window = qobject_cast<const X11Window *>(window)) {
-        return layerForWindow(x11Window);
-    }
-#endif
-    return window->layer();
+    return topmost(stacking_order, Facet::StackSearch::Wallpaper, desktop, output);
 }
 
 bool Workspace::areConstrained(const Window *below, const Window *above) const
@@ -302,31 +237,11 @@ void Workspace::raiseOrLowerWindow(Window *window)
 
     VirtualDesktop *desktop = VirtualDesktopManager::self()->currentDesktop(window->output());
     LogicalOutput *output = options->isSeparateScreenFocus() ? window->output() : nullptr;
-    Layer layer = computeLayer(window);
-
-    bool topmost = false;
-    for (auto it = unconstrained_stacking_order.crbegin(); it != unconstrained_stacking_order.crend(); ++it) {
-        if (layer != computeLayer(*it) || !(*it)->isClient() || (*it)->isDeleted()) {
-            continue;
-        }
-        if ((*it)->isOnDesktop(desktop) && (*it)->isShown() && (*it)->isOnCurrentActivity()) {
-            if (output && (*it)->output() != output) {
-                continue;
-            }
-            if ((*it)->wantsTabFocus() && !(*it)->isSpecialWindow()) {
-                if (*it == window) {
-                    topmost = true;
-                    break;
-                } else if (areConstrained(window, *it)) {
-                    continue; // window `it' must be above us anyway, ignore it
-                } else {
-                    break;
-                }
-            }
-        }
+    QVarLengthArray<Facet::Stacked, 64> windows;
+    for (const Window *other : std::as_const(unconstrained_stacking_order)) {
+        windows.append(stacked(other, desktop, output));
     }
-
-    if (topmost) {
+    if (Facet::facet_stack_uncovered(m_constraints.get(), windows.data(), windows.size(), reinterpret_cast<uintptr_t>(window))) {
         lowerWindow(window);
     } else {
         raiseWindow(window);
@@ -348,24 +263,41 @@ void Workspace::lowerWindow(Window *window, bool nogroup)
         unconstrained_stacking_order.removeAll(window);
         unconstrained_stacking_order.prepend(window);
     } else {
-        auto mainWindows = window->allMainWindows();
-        Window *parent;
-        if (mainWindows.isEmpty()) {
-            parent = window;
-        } else {
-            parent = ensureStackingOrder(mainWindows).front();
-        }
-        QList<Window *> windows{parent};
+        const auto mainWindows = window->allMainWindows();
+        QList<Window *> windows{mainWindows.isEmpty() ? window : ensureStackingOrder(mainWindows).front()};
         for (int i = 0; i < windows.size(); ++i) {
-            if (!windows[i]->transients().isEmpty()) {
-                windows << windows[i]->transients();
-            }
+            windows << windows[i]->transients();
         }
         windows = ensureStackingOrder(windows);
         for (int i = windows.size() - 1; i >= 0; --i) {
             lowerWindow(windows[i], true);
         }
     }
+}
+
+// What matters about the windows that another one goes between, with those that belong to a program.
+template<typename F>
+static QVarLengthArray<Facet::Neighbor, 64> neighbors(const QList<Window *> &windows, F related)
+{
+    QVarLengthArray<Facet::Neighbor, 64> ret;
+    for (const Window *window : windows) {
+        int32_t session = -1;
+#if KWIN_BUILD_X11
+        if (const auto x11Window = qobject_cast<const X11Window *>(window)) {
+            session = x11Window->sessionStackingOrder();
+        }
+#endif
+        ret.append({reinterpret_cast<uintptr_t>(window), uint32_t(window->layer()), session,
+                    window->isClient(), window->isDeleted(), window->isClient() && related(window)});
+    }
+    return ret;
+}
+
+static QVarLengthArray<Facet::Neighbor, 64> neighborsOf(const Window *window, const QList<Window *> &windows)
+{
+    return neighbors(windows, [window](const Window *other) {
+        return !other->isDeleted() && Window::belongToSameApplication(other, window);
+    });
 }
 
 void Workspace::lowerWindowWithinApplication(Window *window)
@@ -380,22 +312,9 @@ void Workspace::lowerWindowWithinApplication(Window *window)
     StackingUpdatesBlocker blocker(this);
 
     unconstrained_stacking_order.removeAll(window);
-    bool lowered = false;
     // first try to put it below the bottom-most window of the application
-    for (auto it = unconstrained_stacking_order.begin(); it != unconstrained_stacking_order.end(); ++it) {
-        auto other = *it;
-        if (!other->isClient() || other->isDeleted()) {
-            continue;
-        }
-        if (Window::belongToSameApplication(other, window)) {
-            unconstrained_stacking_order.insert(it, window);
-            lowered = true;
-            break;
-        }
-    }
-    if (!lowered) {
-        unconstrained_stacking_order.prepend(window);
-    }
+    const auto others = neighborsOf(window, unconstrained_stacking_order);
+    unconstrained_stacking_order.insert(Facet::facet_stack_below_program(others.data(), others.size()), window);
     // ignore mainwindows
 }
 
@@ -438,19 +357,12 @@ void Workspace::raiseWindowWithinApplication(Window *window)
     // ignore mainwindows
 
     // first try to put it above the top-most window of the application
-    for (int i = unconstrained_stacking_order.size() - 1; i > -1; --i) {
-        auto other = unconstrained_stacking_order.at(i);
-        if (!other->isClient() || other->isDeleted()) {
-            continue;
-        }
-        if (other == window) { // don't lower it just because it asked to be raised
-            return;
-        }
-        if (Window::belongToSameApplication(other, window)) {
-            unconstrained_stacking_order.removeAll(window);
-            unconstrained_stacking_order.insert(unconstrained_stacking_order.indexOf(other) + 1, window); // insert after the found one
-            break;
-        }
+    const auto others = neighborsOf(window, unconstrained_stacking_order);
+    const auto above = Facet::facet_stack_above_program(others.data(), others.size(), reinterpret_cast<uintptr_t>(window));
+    if (above >= 0) { // otherwise don't lower it just because it asked to be raised
+        Window *other = unconstrained_stacking_order[above];
+        unconstrained_stacking_order.removeAll(window);
+        unconstrained_stacking_order.insert(unconstrained_stacking_order.indexOf(other) + 1, window);
     }
 }
 
@@ -527,12 +439,12 @@ void Workspace::restackWindowUnderActive(Window *window)
     Window *reference = m_activeWindow;
     if (!Window::belongToSameApplication(reference, window)) {
         // put in the stacking order below _all_ windows belonging to the active application
-        for (int i = 0; i < unconstrained_stacking_order.size(); ++i) {
-            auto other = unconstrained_stacking_order.at(i);
-            if (other->isClient() && other->layer() == window->layer() && Window::belongToSameApplication(reference, other)) {
-                reference = other;
-                break;
-            }
+        const auto others = neighbors(unconstrained_stacking_order, [reference](const Window *other) {
+            return Window::belongToSameApplication(reference, other);
+        });
+        const auto lowest = Facet::facet_stack_lowest_active(others.data(), others.size(), uint32_t(window->layer()));
+        if (lowest >= 0) {
+            reference = unconstrained_stacking_order[lowest];
         }
     }
 
@@ -547,17 +459,10 @@ void Workspace::restoreSessionStackingOrder(X11Window *window)
     }
     StackingUpdatesBlocker blocker(this);
     unconstrained_stacking_order.removeAll(window);
-    for (auto it = unconstrained_stacking_order.begin(); it != unconstrained_stacking_order.end(); ++it) {
-        X11Window *current = qobject_cast<X11Window *>(*it);
-        if (!current || current->isDeleted() || current->isUnmanaged()) {
-            continue;
-        }
-        if (current->sessionStackingOrder() > window->sessionStackingOrder()) {
-            unconstrained_stacking_order.insert(it, window);
-            return;
-        }
-    }
-    unconstrained_stacking_order.append(window);
+    const auto others = neighbors(unconstrained_stacking_order, [](const Window *) {
+        return false;
+    });
+    unconstrained_stacking_order.insert(Facet::facet_stack_restored(others.data(), others.size(), window->sessionStackingOrder()), window);
 }
 #endif
 
@@ -568,7 +473,7 @@ QList<Window *> Workspace::constrainedStackingOrder()
 {
     QVarLengthArray<Facet::Layered, 64> windows;
     for (Window *window : std::as_const(unconstrained_stacking_order)) {
-        windows.append({reinterpret_cast<uintptr_t>(window), uint32_t(computeLayer(window))});
+        windows.append(layered(window));
     }
     static_assert(sizeof(Window *) == sizeof(uintptr_t));
     QList<Window *> stacking(windows.size());
@@ -589,45 +494,25 @@ void Workspace::blockStackingUpdates(bool block)
         }
 }
 
-namespace
-{
-
+// Every kind of window starts with the Window, so its address is the same.
 template<class T>
-QList<T *> ensureStackingOrderInList(const QList<Window *> &stackingOrder, const QList<T *> &list)
+static QList<T *> sorted(const QList<Window *> &stack, QList<T *> list)
 {
-    static_assert(std::is_base_of<Window, T>::value,
-                  "U must be derived from T");
-    // TODO    Q_ASSERT( block_stacking_updates == 0 );
-    if (list.count() < 2) {
-        return list;
-    }
-    // TODO is this worth optimizing?
-    QList<T *> result = list;
-    for (auto it = stackingOrder.begin(); it != stackingOrder.end(); ++it) {
-        T *window = qobject_cast<T *>(*it);
-        if (!window) {
-            continue;
-        }
-        if (result.removeAll(window) != 0) {
-            result.append(window);
-        }
-    }
-    return result;
-}
-
+    list.resize(Facet::facet_stack_sort(reinterpret_cast<const uintptr_t *>(stack.constData()), stack.size(), reinterpret_cast<uintptr_t *>(list.data()), list.size()));
+    return list;
 }
 
 #if KWIN_BUILD_X11
 // Ensure list is in stacking order
 QList<X11Window *> Workspace::ensureStackingOrder(const QList<X11Window *> &list) const
 {
-    return ensureStackingOrderInList(stacking_order, list);
+    return sorted(stacking_order, list);
 }
 #endif
 
 QList<Window *> Workspace::ensureStackingOrder(const QList<Window *> &list) const
 {
-    return ensureStackingOrderInList(stacking_order, list);
+    return sorted(stacking_order, list);
 }
 
 QList<Window *> Workspace::unconstrainedStackingOrder() const

@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "utils/gravity.h"
+#include "facet/toplevel.h"
 
 namespace KWin
 {
@@ -26,47 +28,7 @@ Gravity::operator Gravity::Kind() const
 
 RectF Gravity::apply(const RectF &rect, const RectF &bounds) const
 {
-    RectF geometry = rect;
-
-    switch (m_kind) {
-    case Gravity::Center:
-        geometry.moveCenter(bounds.center());
-        break;
-    case Gravity::TopLeft:
-        geometry.moveRight(bounds.right());
-        geometry.moveBottom(bounds.bottom());
-        break;
-    case Gravity::Top:
-        geometry.moveBottom(bounds.bottom());
-        geometry.moveHorizontalCenter(bounds.horizontalCenter());
-        break;
-    case Gravity::TopRight:
-        geometry.moveLeft(bounds.left());
-        geometry.moveBottom(bounds.bottom());
-        break;
-    case Gravity::Right:
-        geometry.moveLeft(bounds.left());
-        geometry.moveVerticalCenter(bounds.verticalCenter());
-        break;
-    case Gravity::BottomRight:
-        geometry.moveLeft(bounds.left());
-        geometry.moveTop(bounds.top());
-        break;
-    case Gravity::Bottom:
-        geometry.moveHorizontalCenter(bounds.horizontalCenter());
-        geometry.moveTop(bounds.top());
-        break;
-    case Gravity::BottomLeft:
-        geometry.moveRight(bounds.right());
-        geometry.moveTop(bounds.top());
-        break;
-    case Gravity::Left:
-        geometry.moveRight(bounds.right());
-        geometry.moveVerticalCenter(bounds.verticalCenter());
-        break;
-    }
-
-    return geometry;
+    return Facet::facet_gravity_apply(m_kind, rect, bounds);
 }
 
 } // namespace KWin

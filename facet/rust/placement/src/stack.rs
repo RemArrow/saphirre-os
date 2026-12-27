@@ -1,3 +1,4 @@
+use crate::restack::layers;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Which windows have to stay above which others, for example dialogs above the window they belong to.
@@ -15,10 +16,13 @@ struct Pair {
 
 /// A window and its layer: panels are in a higher one than normal windows, for example.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Layered {
     pub window: usize,
     pub layer: u32,
+    /// The windows of an X11 program that belong together. 0 for all others.
+    pub group: usize,
+    pub screen: usize,
 }
 
 impl Constraints {
@@ -61,9 +65,9 @@ impl Constraints {
     /// Sorts windows by layer, and then lifts those that have to be above others. Apart from that, the order stays.
     /// `windows` and the result start at the bottom.
     pub fn arrange(&self, windows: &[Layered]) -> Vec<usize> {
-        let mut windows = windows.to_vec();
-        windows.sort_by_key(|window| window.layer);
-        let mut stack: Vec<usize> = windows.iter().map(|window| window.window).collect();
+        let mut layered: Vec<(u32, usize)> = layers(windows).into_iter().zip(windows.iter().map(|window| window.window)).collect();
+        layered.sort_by_key(|&(layer, _)| layer);
+        let mut stack: Vec<usize> = layered.into_iter().map(|(_, window)| window).collect();
         if self.pairs.is_empty() {
             return stack;
         }

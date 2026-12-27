@@ -44,6 +44,7 @@ namespace KWin
 namespace Facet
 {
 struct Constraints;
+enum class StackSearch : int;
 }
 
 namespace Decoration
@@ -601,6 +602,7 @@ private:
 
     QList<Window *> constrainedStackingOrder();
     bool areConstrained(const Window *below, const Window *above) const;
+    Window *topmost(const QList<Window *> &stack, Facet::StackSearch wanted, VirtualDesktop *desktop, LogicalOutput *output) const;
     void raiseWindowWithinApplication(Window *window);
     void lowerWindowWithinApplication(Window *window);
     bool allowFullClientRaising(const Window *window, uint32_t timestamp);
@@ -633,7 +635,6 @@ private:
     void updateWindowVisibilityOnDesktopChange(VirtualDesktop *newDesktop, LogicalOutput *output);
     void updateWindowVisibilityAndActivateOnDesktopChange(VirtualDesktop *newDesktop, LogicalOutput *output);
     void activateWindowOnDesktop(VirtualDesktop *desktop);
-    Window *findWindowToActivateOnDesktop(VirtualDesktop *desktop);
     void removeWindow(Window *window);
 
     void updateOutputConfiguration();

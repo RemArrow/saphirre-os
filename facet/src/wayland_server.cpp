@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "wayland_server.h"
 
@@ -18,6 +19,7 @@
 #include "core/outputbackend.h"
 #include "core/renderdevice.h"
 #include "core/session.h"
+#include "facet/start.h"
 #include "idle_inhibition.h"
 #include "inputpanelv1integration.h"
 #include "layershellv1integration.h"
@@ -130,39 +132,13 @@ public:
     {
     }
 
-    const QSet<QByteArray> restrictedInterfaces = {
-        QByteArrayLiteral("org_kde_plasma_window_management"),
-        QByteArrayLiteral("org_kde_kwin_fake_input"),
-        QByteArrayLiteral("zkde_screencast_unstable_v1"),
-        QByteArrayLiteral("org_kde_plasma_activation_feedback"),
-        QByteArrayLiteral("kde_lockscreen_overlay_v1"),
-        QByteArrayLiteral("wp_security_context_manager_v1"),
-        QByteArrayLiteral("ext_data_control_manager_v1"),
-    };
-
-    const QSet<QByteArray> inputmethodInterfaces = {"zwp_input_panel_v1", "zwp_input_method_v1"};
-    const QSet<QByteArray> xwaylandInterfaces = {
-        QByteArrayLiteral("zwp_xwayland_keyboard_grab_manager_v1"),
-        QByteArrayLiteral("xwayland_shell_v1"),
-    };
-
     bool allowInterface(ClientConnection *client, const QByteArray &interfaceName) override
     {
-        if (client != waylandServer()->xWaylandConnection() && xwaylandInterfaces.contains(interfaceName)) {
-            return false;
-        }
-
-        if (client == waylandServer()->inputMethodConnection()) {
-            return true;
-        } else if (inputmethodInterfaces.contains(interfaceName)) {
-            return false;
-        }
-
-        if (client->isSandboxed()) {
-            return !restrictedInterfaces.contains(interfaceName);
-        }
-
-        return true;
+        return Facet::facet_start_sees({
+            .xwayland = client == waylandServer()->xWaylandConnection(),
+            .inputMethod = client == waylandServer()->inputMethodConnection(),
+            .sandboxed = client->isSandboxed(),
+        }, interfaceName.constData(), interfaceName.size());
     }
 };
 
@@ -868,11 +844,7 @@ void WaylandServer::updateSyncobjSupport()
     if (syncobjDevice) {
         // ensure the DRM_IOCTL_SYNCOBJ_EVENTFD ioctl is supported
         const auto linuxVersion = linuxKernelVersion();
-        if (linuxVersion < Version(6, 6)) {
-            return;
-        }
-        // also ensure the implementation isn't totally broken, see https://lists.freedesktop.org/archives/dri-devel/2024-January/439101.html
-        if (linuxVersion.majorVersion() == 6 && (linuxVersion.minorVersion() == 7 || (linuxVersion.minorVersion() == 6 && linuxVersion.patchVersion() < 19))) {
+        if (!Facet::facet_start_timelines(linuxVersion.majorVersion(), linuxVersion.minorVersion(), linuxVersion.patchVersion())) {
             return;
         }
         if (m_linuxDrmSyncObj) {

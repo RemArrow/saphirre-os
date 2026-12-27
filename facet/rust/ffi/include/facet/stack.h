@@ -18,6 +18,9 @@ struct Layered
 {
     uintptr_t window;
     uint32_t layer;
+    // The windows of an X11 program that belong together. 0 for all others.
+    uintptr_t group;
+    uintptr_t screen;
 };
 
 extern "C" {

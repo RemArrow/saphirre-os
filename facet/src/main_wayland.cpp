@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "main_wayland.h"
 
@@ -19,6 +20,7 @@
 #include "core/renderdevice.h"
 #include "core/session.h"
 #include "effect/effecthandler.h"
+#include "facet/start.h"
 #include "inputmethod.h"
 #include "tabletmodemanager.h"
 #include "utils/realtime.h"
@@ -491,44 +493,25 @@ int main(int argc, char *argv[])
         a.setSessionArgument(parser.value(exitWithSessionOption));
     }
 
-    enum class BackendType {
-        Kms,
-#if KWIN_BUILD_X11
-        X11,
-#endif
-        Wayland,
-        Virtual,
-    };
-
-    BackendType backendType;
     QSize initialWindowSize;
     int outputCount = 1;
     qreal outputScale = 1;
 
     // Decide what backend to use.
-    if (parser.isSet(drmOption)) {
-        backendType = BackendType::Kms;
+    KWin::Facet::StartOptions choice{
+        .drm = parser.isSet(drmOption),
+        .wayland = parser.isSet(waylandDisplayOption),
+        .nothing = parser.isSet(virtualFbOption),
+        .inWayland = qEnvironmentVariableIsSet("WAYLAND_DISPLAY"),
+    };
 #if KWIN_BUILD_X11
-    } else if (parser.isSet(x11DisplayOption)) {
-        backendType = BackendType::X11;
+    choice.x11 = parser.isSet(x11DisplayOption);
+    choice.inX11 = qEnvironmentVariableIsSet("DISPLAY");
 #endif
-    } else if (parser.isSet(waylandDisplayOption)) {
-        backendType = BackendType::Wayland;
-    } else if (parser.isSet(virtualFbOption)) {
-        backendType = BackendType::Virtual;
-    } else {
-        if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY")) {
-            qInfo("No backend specified, automatically choosing Wayland because WAYLAND_DISPLAY is set");
-            backendType = BackendType::Wayland;
-#if KWIN_BUILD_X11
-        } else if (qEnvironmentVariableIsSet("DISPLAY")) {
-            qInfo("No backend specified, automatically choosing X11 because DISPLAY is set");
-            backendType = BackendType::X11;
-#endif
-        } else {
-            qInfo("No backend specified, automatically choosing drm");
-            backendType = BackendType::Kms;
-        }
+    const auto backendType = KWin::Facet::facet_start_backend(choice);
+    if (!choice.drm && !choice.x11 && !choice.wayland && !choice.nothing) {
+        const char *reasons[] = {"drm", "X11 because DISPLAY is set", "Wayland because WAYLAND_DISPLAY is set"};
+        qInfo("No backend specified, automatically choosing %s", reasons[int(backendType)]);
     }
 
     if (parser.isSet(locale1Option)) {
@@ -564,7 +547,7 @@ int main(int argc, char *argv[])
     }
 
     switch (backendType) {
-    case BackendType::Kms:
+    case KWin::Facet::StartBackend::Drm:
         a.setSession(KWin::Session::create());
         if (!a.session()) {
             std::cerr << "FATAL ERROR: could not acquire a session" << std::endl;
@@ -572,7 +555,7 @@ int main(int argc, char *argv[])
         }
         a.setOutputBackend(std::make_unique<KWin::DrmBackend>(a.session()));
         break;
-    case BackendType::Virtual: {
+    case KWin::Facet::StartBackend::Virtual: {
         auto outputBackend = std::make_unique<KWin::VirtualBackend>();
         for (int i = 0; i < outputCount; ++i) {
             outputBackend->addOutput(KWin::VirtualBackend::OutputInfo{
@@ -585,7 +568,7 @@ int main(int argc, char *argv[])
         break;
     }
 #if KWIN_BUILD_X11
-    case BackendType::X11: {
+    case KWin::Facet::StartBackend::X11: {
         QString display = parser.value(x11DisplayOption);
         if (display.isEmpty()) {
             display = qgetenv("DISPLAY");
@@ -601,7 +584,7 @@ int main(int argc, char *argv[])
         break;
     }
 #endif
-    case BackendType::Wayland: {
+    case KWin::Facet::StartBackend::Wayland: {
         QString socketName = parser.value(waylandDisplayOption);
         if (socketName.isEmpty()) {
             socketName = qgetenv("WAYLAND_DISPLAY");

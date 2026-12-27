@@ -10,10 +10,13 @@
 //! hard it is to get the pointer from one screen to the next, how big a window may be, and what maximizing makes of it.
 #![forbid(unsafe_code)]
 pub mod area;
+pub mod commit;
 pub mod drag;
 pub mod frame;
 pub mod limits;
 pub mod maximize;
+pub mod plan;
+pub mod restack;
 pub mod room;
 mod snap;
 mod stack;

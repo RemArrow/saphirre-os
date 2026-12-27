@@ -4,8 +4,9 @@
 
     SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "sm.h"
@@ -15,6 +16,7 @@
 #include <pwd.h>
 #include <unistd.h>
 
+#include "facet/session.h"
 #include "virtualdesktops.h"
 #include "wayland_server.h"
 #include "workspace.h"
@@ -25,6 +27,7 @@
 #endif
 
 #include <QSessionManager>
+#include <QVarLengthArray>
 #if KWIN_BUILD_NOTIFICATIONS
 #include <KLocalizedString>
 #include <KNotification>
@@ -232,73 +235,37 @@ void SessionManager::addSessionInfo(KConfigGroup &cg)
 }
 
 #if KWIN_BUILD_X11
-static bool sessionInfoWindowTypeMatch(X11Window *c, const SessionInfo &info)
-{
-    if (int(info.windowType) == -2) {
-        // undefined (not really part of NET::WindowType)
-        return !c->isSpecialWindow();
-    }
-    return info.windowType == c->windowType();
-}
-
 /**
  * Returns a SessionInfo for client \a c. The returned session
- * info is removed from the storage. It's up to the caller to delete it.
+ * info is removed from the storage.
  *
  * This function is called when a new window is mapped and must be managed.
  * We try to find a matching entry in the session.
- *
- * May return 0 if there's no session info for the client.
  */
 std::optional<SessionInfo> SessionManager::takeSessionInfo(X11Window *c)
 {
-    std::optional<SessionInfo> realInfo;
-    QByteArray sessionId = c->sessionId();
-    QString windowRole = c->windowRole();
-    QString wmCommand = c->wmCommand();
-    QString resourceName = c->resourceName();
-    QString resourceClass = c->resourceClass();
-
-    // First search ``session''
-    if (!sessionId.isEmpty()) {
-        // look for a real session managed client (algorithm suggested by ICCCM)
-        for (const SessionInfo &info : std::as_const(session)) {
-            if (realInfo) {
-                break;
-            }
-            if (info.sessionId == sessionId && sessionInfoWindowTypeMatch(c, info)) {
-                if (!windowRole.isEmpty()) {
-                    if (info.windowRole == windowRole) {
-                        realInfo = info;
-                        session.removeAll(info);
-                    }
-                } else {
-                    if (info.windowRole.isEmpty()
-                        && info.resourceName == resourceName
-                        && info.resourceClass == resourceClass) {
-                        realInfo = info;
-                        session.removeAll(info);
-                    }
-                }
-            }
-        }
-    } else {
-        // look for a sessioninfo with matching features.
-        for (const SessionInfo &info : std::as_const(session)) {
-            if (realInfo) {
-                break;
-            }
-            if (info.resourceName == resourceName
-                && info.resourceClass == resourceClass
-                && sessionInfoWindowTypeMatch(c, info)) {
-                if (wmCommand.isEmpty() || info.wmCommand == wmCommand) {
-                    realInfo = info;
-                    session.removeAll(info);
-                }
-            }
-        }
+    const QByteArray sessionId = c->sessionId();
+    const QString windowRole = c->windowRole();
+    const QString wmCommand = c->wmCommand();
+    QVarLengthArray<Facet::SessionSaved, 32> saved;
+    for (const SessionInfo &info : std::as_const(session)) {
+        saved.append({
+            .id = info.sessionId == sessionId,
+            .role = info.windowRole == windowRole,
+            .roleless = info.windowRole.isEmpty(),
+            .resource = info.resourceName == c->resourceName() && info.resourceClass == c->resourceClass(),
+            .command = info.wmCommand == wmCommand,
+            // -2 is undefined, and not really part of NET::WindowType.
+            .type = int(info.windowType) == -2 ? !c->isSpecialWindow() : info.windowType == c->windowType(),
+        });
     }
-    return realInfo;
+    const auto found = Facet::facet_session_find({.id = !sessionId.isEmpty(), .role = !windowRole.isEmpty(), .command = !wmCommand.isEmpty()}, saved.data(), saved.size());
+    if (found < 0) {
+        return std::nullopt;
+    }
+    const SessionInfo info = session[found];
+    session.removeAll(info); // and all that are the same
+    return info;
 }
 #endif
 

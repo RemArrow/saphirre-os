@@ -6,6 +6,7 @@
 //! KWin's `outputconfigurationstore.cpp`. Also which screen is next to which, which ones there are and what people call
 //! them, and what becomes of windows when one of them comes or goes.
 #![forbid(unsafe_code)]
+pub mod backlight;
 pub mod comeback;
 pub mod curve;
 pub mod desk;

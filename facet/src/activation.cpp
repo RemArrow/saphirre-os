@@ -4,8 +4,9 @@
 
     SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 /*
@@ -16,7 +17,9 @@
 */
 
 #include "cursor.h"
+#include "facet/next.h"
 #include "facet/policy.h"
+#include "facet/restack.h"
 #include "focuschain.h"
 #include "workspace.h"
 #if KWIN_BUILD_ACTIVITIES
@@ -406,24 +409,7 @@ void Workspace::resetFocus()
 
 Window *Workspace::windowUnderMouse(LogicalOutput *output) const
 {
-    auto it = stackingOrder().constEnd();
-    while (it != stackingOrder().constBegin()) {
-        auto window = *(--it);
-        if (!window->isClient()) {
-            continue;
-        }
-
-        // rule out windows which are not really visible.
-        // the screen test is rather superfluous for xrandr & twinview since the geometry would differ -> TODO: might be dropped
-        if (!(window->isShown() && window->isOnCurrentDesktop() && window->isOnCurrentActivity() && window->isOnOutput(output))) {
-            continue;
-        }
-
-        if (window->frameGeometry().contains(Cursors::self()->mouse()->pos())) {
-            return window;
-        }
-    }
-    return nullptr;
+    return topmost(stacking_order, Facet::StackSearch::Pointer, nullptr, output);
 }
 
 // deactivates 'window' and activates next window
@@ -435,48 +421,31 @@ void Workspace::activateNextWindow(Window *window)
 
     closeActivePopup();
 
-    Window *focusCandidate = nullptr;
+    LogicalOutput *output = window ? window->output() : activeOutput();
+    VirtualDesktop *desktop = VirtualDesktopManager::self()->currentDesktop(output);
+    Window *wallpaper = findDesktop(desktop, output);
+    Window *pointed = options->isNextFocusPrefersMouse() ? windowUnderMouse(output) : nullptr;
+    const auto leaders = window && window->isTransient() ? window->mainWindows() : QList<Window *>();
+    Window *parent = leaders.count() == 1 ? leaders.first() : nullptr;
+    Window *recent = m_focusChain->nextForDesktop(window, desktop);
 
-    if (options->focusPolicyIsReasonable()) {
-        LogicalOutput *output = window ? window->output() : workspace()->activeOutput();
-        VirtualDesktop *desktop = VirtualDesktopManager::self()->currentDesktop(output);
-
-        if (!focusCandidate && showingDesktop()) {
-            focusCandidate = findDesktop(desktop, output); // to not break the state
-        }
-
-        if (!focusCandidate && options->isNextFocusPrefersMouse()) {
-            focusCandidate = windowUnderMouse(output);
-            if (focusCandidate && (focusCandidate == window || focusCandidate->isDesktop())) {
-                // should rather not happen, but it cannot get the focus. rest of usability is tested above
-                focusCandidate = nullptr;
-            }
-        }
-
-        if (!focusCandidate) { // no suitable window under the mouse -> find sth. else
-            // first try to pass the focus to the (former) active clients leader
-            if (window && window->isTransient()) {
-                auto leaders = window->mainWindows();
-                if (leaders.count() == 1 && m_focusChain->isUsableFocusCandidate(leaders.at(0), window)) {
-                    focusCandidate = leaders.at(0);
-                    raiseWindow(focusCandidate); // also raise - we don't know where it came from
-                }
-            }
-            if (!focusCandidate) {
-                // nope, ask the focus chain for the next candidate
-                focusCandidate = m_focusChain->nextForDesktop(window, desktop);
-            }
-        }
-
-        if (focusCandidate == nullptr) { // last chance: focus the desktop
-            focusCandidate = findDesktop(desktop, output);
-        }
+    const Facet::Next next = Facet::facet_next_after({
+        .clicks = options->focusPolicyIsReasonable(),
+        .showingDesktop = showingDesktop(),
+        .prefersPointer = options->isNextFocusPrefersMouse(),
+        .wallpaper = wallpaper != nullptr,
+        .pointed = pointed != nullptr,
+        .pointedUnfit = pointed && (pointed == window || pointed->isDesktop()),
+        .parent = parent && m_focusChain->isUsableFocusCandidate(parent, window),
+        .recent = recent != nullptr,
+    });
+    if (next == Facet::Next::Parent) {
+        raiseWindow(parent); // also raise - we don't know where it came from
     }
-
-    if (focusCandidate) {
-        if (requestFocus(focusCandidate)) {
-            return;
-        }
+    Window *const windows[] = {nullptr, wallpaper, pointed, parent, recent};
+    Window *focusCandidate = windows[int(next)];
+    if (focusCandidate && requestFocus(focusCandidate)) {
+        return;
     }
 
     resetFocus();

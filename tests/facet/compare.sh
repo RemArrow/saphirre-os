@@ -404,6 +404,59 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       /^bool Workspace::areConstrained(/,/^}/p; /^QList<Window \*> Workspace::constrainedStackingOrder()/,/^}/p'
     sed -n "$functions" "$out"/original/{workspace,layers}.cpp > "$out/stacking-old.inc"
     sed -n "$functions" "$ours"/{workspace,layers}.cpp > "$out/stacking-new.inc" ;;
+  restack)
+    for file in workspace layers activation; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      # In layers.cpp only what Qt and X11 themselves are needed for stays out.
+      { sed -n '/^void Workspace::constrain(/,/^}/p' "$from/workspace.cpp"
+        sed -n '/^void Workspace::updateStackingOrder(/,/^} .. namespace/{/^} .. /d; /::raiseWindowRequest(/,/^}/d; /::lowerWindowRequest(/,/^}/d; /::unconstrainedStackingOrder()/,/^}/d; /::updateXStackingOrder()/,/^}/d; s/Q_EMIT//; p}' "$from/layers.cpp"
+        sed -n '/::\(windowUnderMouse\|activateNextWindow\)(/,/^}/p' "$from/activation.cpp"
+        sed -n '/ Workspace::activateWindowOnDesktop(/,/^}/p; /::findWindowToActivateOnDesktop(/,/^}/p' "$from/workspace.cpp"; } > "$out/restack-$side.inc"
+    done ;;
+  toplevels)
+    new="core/rect.cpp utils/gravity.cpp"
+    git -C "$ROOT" archive "$original:facet/src" xdgshellwindow.cpp utils/gravity.cpp utils/gravity.h | tar -x -C "$out/original"
+    { echo 'struct ToplevelTypes {'; sed -n '/^class .*XdgToplevelInterface /,/^};/{/^    enum State {/,/Q_DECLARE_FLAGS(Capabilities/p}' "$ours/wayland/xdgshell.h"; echo '};'
+      echo 'struct PlasmaTypes {'; sed -n '/^    enum class Role {/,/^    };/p' "$ours/wayland/plasmashell.h"; echo '};'
+      echo 'struct DecorationTypes {'; sed -n '/^    enum class Mode {/,/^    };/p' "$ours/wayland/xdgdecoration_v1.h"; echo '};'
+      echo 'struct OldDecorationTypes {'; sed -n '/^    enum class Mode {/,/^    };/p' "$ours/wayland/server_decoration.h"; echo '};'
+      echo 'namespace KWin {'; sed -n '/^enum class DecorationMode {/,/^};/p' "$ours/window.h"; echo '}'
+      echo 'namespace Original {'; sed -n '/^class .*Gravity/,/^};/p' "$out/original/utils/gravity.h" | sed 's/KWIN_EXPORT //'; sed -n '/^Gravity::Gravity()/,/^} .. namespace/{/^} .. /!p}' "$out/original/utils/gravity.cpp"; echo '}'; } > "$out/toplevels-types.inc"
+    functions='/XdgToplevelWindow::\(is\(Movable\|MovableAcrossScreens\|Resizable\|FullScreenable\|Maximizable\|Minimizable\|Placeable\)\|acceptsFocus\|sendRoleConfigure\|handleRoleCommit\|doSet\(Active\|FullScreen\|Maximized\|QuickTileMode\|Suspended\)\)(/,/^}/p
+      /^static MaximizeMode maximizeModeOf(/,/^}/p; /XdgToplevelWindow::\(handle\(StatesAcknowledged\|TransientForChanged\)\|initial[A-Za-z]*\|updateCapabilities\|preferred[A-Z][a-z]*\(Gravity\|Mode\)\|clearDecoration\|configure[A-Za-z]*Decoration\)(/,/^}/p'
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n "$functions" "$from/xdgshellwindow.cpp"
+        echo 'void XdgToplevelWindow::updateRole(PlasmaShellSurfaceInterface *shellSurface) {'
+        sed -n '/^    auto updateRole = /,/^    };/{/^    auto /d; /^    };/d; p}' "$from/xdgshellwindow.cpp"; echo '}'; } > "$out/toplevels-$side.inc"
+    done ;;
+  plans)
+    git -C "$ROOT" show "$original:facet/src/placement.cpp" > "$out/original/placement.cpp"
+    sed -n '/^enum PlacementPolicy {/,/^};/p' "$ours/options.h" > "$out/plans-policy.inc"
+    functions='/^static inline bool isIrrelevant(/,/^}/p; /^using Others/p; /^static Others others(/,/^}/p; /^std::optional<PlacementCommand> Placement::/,/^}/p; /^RectF Placement::cascadeIfCovering/,/^}/p'
+    sed -n "$functions" "$out/original/placement.cpp" > "$out/plans-old.inc"
+    sed -n "$functions" "$ours/placement.cpp" > "$out/plans-new.inc" ;;
+  pointernames)
+    git -C "$ROOT" show "$original:facet/src/cursor.cpp" > "$out/original/cursor.cpp"
+    { sed -n '/^namespace ExtendedCursor/,/^}$/p; /^class KWIN_EXPORT CursorShape/,/^};/p' "$ours/cursor.h"; } > "$out/pointernames-types.inc"
+    functions='/^QList<QByteArray> CursorShape::alternatives(/,/^}/p; /^QByteArray CursorShape::name()/,/^}/p'
+    sed -n "$functions" "$out/original/cursor.cpp" > "$out/pointernames-old.inc"
+    sed -n "$functions" "$ours/cursor.cpp" > "$out/pointernames-new.inc" ;;
+  start)
+    new="utils/version.cpp"
+    git -C "$ROOT" archive "$original:facet/src" main_wayland.cpp wayland_server.cpp workspace.cpp | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^class KWinDisplay/,/^};/p' "$from/wayland_server.cpp"; sed -n '/^void Workspace::assignBrightnessDevices(/,/^}/p' "$from/workspace.cpp"; } > "$out/start-$side.inc"
+      sed -n '/const auto linuxVersion = /,/if (m_linuxDrmSyncObj) {/{/linuxVersion = /d;/m_linuxDrmSyncObj/d;p}' "$from/wayland_server.cpp" > "$out/start-timelines-$side.inc"
+      { sed -n '/^    enum class BackendType {/,/^    BackendType backendType;/p' "$from/main_wayland.cpp"; sed -n '/Decide what backend to use/,/isSet(locale1Option)/{/locale1Option/d;p}' "$from/main_wayland.cpp"; } > "$out/start-backend-$side.inc"
+    done ;;
+  sessions)
+    git -C "$ROOT" show "$original:facet/src/sm.cpp" > "$out/original/sm.cpp"
+    functions='/^static bool sessionInfoWindowTypeMatch(/,/^}/p; /SessionManager::takeSessionInfo(/,/^}/p'
+    sed -n "$functions" "$out/original/sm.cpp" > "$out/sessions-old.inc"
+    sed -n "$functions" "$ours/sm.cpp" > "$out/sessions-new.inc" ;;
   policy)
     files="focuschain.cpp focuschain.h virtualdesktops.cpp virtualdesktops.h"
     # shellcheck disable=SC2086

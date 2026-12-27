@@ -25,11 +25,13 @@
 #include "cursor.h"
 #include "dbusinterface.h"
 #include "effect/effecthandler.h"
+#include "facet/backlight.h"
 #include "facet/desk.h"
 #include "facet/displays.h"
+#include "facet/next.h"
 #include "facet/placement.h"
+#include "facet/restack.h"
 #include "facet/room.h"
-#include "facet/stack.h"
 #include "focuschain.h"
 #include "input.h"
 #include "internalwindow.h"
@@ -1106,58 +1108,27 @@ void Workspace::updateWindowVisibilityAndActivateOnDesktopChange(VirtualDesktop 
 
 void Workspace::activateWindowOnDesktop(VirtualDesktop *desktop)
 {
-    Window *window = nullptr;
-    if (options->focusPolicyIsReasonable()) {
-        window = findWindowToActivateOnDesktop(desktop);
-    }
-    // If "unreasonable focus policy" and m_activeWindow is on_all_desktops and
-    // under mouse (Hence == old_active_window), conserve focus.
-    // (Thanks to Volker Schatz <V.Schatz at thphys.uni-heidelberg.de>)
-    else if (m_activeWindow && m_activeWindow->isShown() && m_activeWindow->isOnCurrentDesktop() && m_activeWindow->isOnCurrentActivity()) {
-        window = m_activeWindow;
-    }
+    Window *wallpaper = findDesktop(desktop, activeOutput());
+    Window *pointed = options->isNextFocusPrefersMouse() ? topmost(stacking_order, Facet::StackSearch::Pointer, desktop, activeOutput()) : nullptr;
+    Window *recent = m_focusChain->getForActivation(desktop);
 
-    if (!window) {
-        window = findDesktop(desktop, activeOutput());
-    }
-
-    if (window) {
-        if (requestFocus(window)) {
-            return;
-        }
+    const Facet::Next next = Facet::facet_next_arriving({
+        .clicks = options->focusPolicyIsReasonable(),
+        .prefersPointer = options->isNextFocusPrefersMouse(),
+        .wallpaper = wallpaper != nullptr,
+        .pointed = pointed != nullptr,
+        .pointedUnfit = pointed && pointed->isDesktop(),
+        .recent = recent != nullptr,
+        .active = m_activeWindow && m_activeWindow->isShown() && m_activeWindow->isOnCurrentDesktop() && m_activeWindow->isOnCurrentActivity(),
+        .carried = m_activeWindow && m_activeWindow == m_moveResizeWindow && m_focusChain->contains(m_activeWindow, desktop),
+    });
+    Window *const windows[] = {nullptr, wallpaper, pointed, nullptr, recent, m_activeWindow};
+    Window *window = windows[int(next)];
+    if (window && requestFocus(window)) {
+        return;
     }
 
     resetFocus();
-}
-
-Window *Workspace::findWindowToActivateOnDesktop(VirtualDesktop *desktop)
-{
-    if (m_moveResizeWindow != nullptr && m_activeWindow == m_moveResizeWindow && m_focusChain->contains(m_activeWindow, desktop) && m_activeWindow->isShown() && m_activeWindow->isOnCurrentDesktop() && m_activeWindow->isOnCurrentActivity()) {
-        // A requestFocus call will fail, as the window is already active
-        return m_activeWindow;
-    }
-    // from activation.cpp
-    if (options->isNextFocusPrefersMouse()) {
-        auto it = stackingOrder().constEnd();
-        while (it != stackingOrder().constBegin()) {
-            auto window = *(--it);
-            if (!window->isClient()) {
-                continue;
-            }
-
-            if (!(window->isShown() && window->isOnDesktop(desktop) && window->isOnCurrentActivity() && window->isOnActiveOutput())) {
-                continue;
-            }
-
-            if (window->frameGeometry().contains(Cursors::self()->mouse()->pos())) {
-                if (!window->isDesktop()) {
-                    return window;
-                }
-                break; // unconditional break  - we do not pass the focus to some window below an unusable one
-            }
-        }
-    }
-    return m_focusChain->getForActivation(desktop);
 }
 
 /**
@@ -1455,46 +1426,48 @@ void Workspace::updateOutputs()
 
 void Workspace::assignBrightnessDevices(OutputConfiguration &outputConfig)
 {
-    QList<BackendOutput *> candidates = kwinApp()->outputBackend()->outputs();
+    const QList<BackendOutput *> outputs = kwinApp()->outputBackend()->outputs();
     const auto devices = waylandServer()->externalBrightness()->devices();
-    for (BrightnessDevice *device : devices) {
-        // assign the device to the most fitting output
-        const auto it = std::ranges::find_if(candidates, [device, &outputConfig](BackendOutput *output) {
-            if (output->isInternal() != device->isInternal()) {
-                return false;
-            }
-            const auto changeset = outputConfig.constChangeSet(output);
-            const bool disallowDdcCi = output->isDdcCiKnownBroken()
-                || (changeset && !changeset->allowDdcCi.value_or(output->allowDdcCi()))
-                || (!changeset && !output->allowDdcCi());
-            if (disallowDdcCi && device->usesDdcCi()) {
-                return false;
-            }
-            if (output->isInternal()) {
-                return true;
-            } else {
-                return output->edid().isValid() && !device->edidBeginning().isEmpty() && output->edid().raw().startsWith(device->edidBeginning());
-            }
-        });
-        if (it != candidates.end()) {
-            BackendOutput *const output = *it;
-            candidates.erase(it);
-            const auto changeset = outputConfig.changeSet(output);
-            changeset->brightnessDevice = device;
-            if (device->usesDdcCi()) {
-                changeset->detectedDdcCi = true;
-            }
-            if (changeset->allowSdrSoftwareBrightness.value_or(output->allowSdrSoftwareBrightness())) {
-                changeset->allowSdrSoftwareBrightness = false;
-                changeset->brightness = device->observedBrightness();
-            }
-            if (device != output->brightnessDevice()) {
-                changeset->currentHardwareBrightness = device->observedBrightness();
-            }
+    const auto displays = outputs | std::views::transform([&outputConfig](BackendOutput *output) {
+        const auto changeset = outputConfig.constChangeSet(output);
+        const QByteArray edid = output->edid().isValid() ? output->edid().raw() : QByteArray();
+        return Facet::Lit{
+            .internal = output->isInternal(),
+            .cable = !output->isDdcCiKnownBroken() && (changeset ? changeset->allowDdcCi.value_or(output->allowDdcCi()) : output->allowDdcCi()),
+            .edid = edid.constData(), // the output keeps it
+            .len = size_t(edid.size()),
+        };
+    }) | std::ranges::to<std::vector>();
+    const auto beginnings = devices | std::views::transform(&BrightnessDevice::edidBeginning) | std::ranges::to<std::vector>();
+    std::vector<Facet::Lit> backlights;
+    for (const auto &[device, edid] : std::views::zip(devices, beginnings)) {
+        backlights.push_back({.internal = device->isInternal(), .cable = device->usesDdcCi(), .edid = edid.constData(), .len = size_t(edid.size())});
+    }
+    std::vector<ptrdiff_t> found(backlights.size());
+    Facet::facet_backlight_assign(displays.data(), displays.size(), backlights.data(), found.data(), found.size());
+
+    for (const auto &[device, display] : std::views::zip(devices, found)) {
+        if (display < 0) {
+            continue;
+        }
+        BackendOutput *const output = outputs[display];
+        const auto changeset = outputConfig.changeSet(output);
+        changeset->brightnessDevice = device;
+        if (device->usesDdcCi()) {
+            changeset->detectedDdcCi = true;
+        }
+        if (changeset->allowSdrSoftwareBrightness.value_or(output->allowSdrSoftwareBrightness())) {
+            changeset->allowSdrSoftwareBrightness = false;
+            changeset->brightness = device->observedBrightness();
+        }
+        if (device != output->brightnessDevice()) {
+            changeset->currentHardwareBrightness = device->observedBrightness();
         }
     }
-    for (BackendOutput *output : candidates) {
-        outputConfig.changeSet(output)->brightnessDevice = nullptr;
+    for (qsizetype i = 0; i < outputs.size(); ++i) {
+        if (!std::ranges::contains(found, i)) {
+            outputConfig.changeSet(outputs[i])->brightnessDevice = nullptr;
+        }
     }
 }
 
