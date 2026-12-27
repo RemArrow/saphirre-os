@@ -21,7 +21,7 @@
 #include "window.h"
 #include "workspace.h"
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 
 #include "internalinputmethodcontext.h"
@@ -94,7 +94,7 @@ void InputMethod::init()
         m_inputMethodCrashes = 0;
     });
 #if KWIN_BUILD_SCREENLOCKER
-    connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::aboutToLock, this, &InputMethod::hide);
+    connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::aboutToLock, this, &InputMethod::hide);
 #endif
 
     new VirtualKeyboardDBus(this);

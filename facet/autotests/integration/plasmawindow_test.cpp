@@ -19,7 +19,7 @@
 #include <KWayland/Client/surface.h>
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 
 #include <QPainter>
@@ -230,7 +230,7 @@ void PlasmaWindowTest::testLockScreenNoPlasmaWindow()
     // this time we use a QSignalSpy on XdgShellClient as it'a a little bit more complex setup
     QSignalSpy windowAddedSpy(workspace(), &Workspace::windowAdded);
     // lock
-    ScreenLocker::KSldApp::self()->lock(ScreenLocker::EstablishLock::Immediate);
+    ScreenLocker::Locker::self()->lock(ScreenLocker::EstablishLock::Immediate);
     QVERIFY(windowAddedSpy.wait());
     QVERIFY(windowAddedSpy.first().first().value<Window *>()->isLockScreen());
     // should not be sent to the window
@@ -238,8 +238,8 @@ void PlasmaWindowTest::testLockScreenNoPlasmaWindow()
     QVERIFY(!plasmaWindowCreatedSpy.wait(100));
 
     // fake unlock
-    QSignalSpy lockStateChangedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged);
-    const auto children = ScreenLocker::KSldApp::self()->children();
+    QSignalSpy lockStateChangedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged);
+    const auto children = ScreenLocker::Locker::self()->children();
     for (auto it = children.begin(); it != children.end(); ++it) {
         if (qstrcmp((*it)->metaObject()->className(), "LogindIntegration") != 0) {
             continue;

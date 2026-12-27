@@ -25,6 +25,16 @@ Same results as the original, bit for bit, also where the original is odd. If yo
 
 Different on purpose: window rules that remember something write it down. KWin's keep it in memory, and it's gone after the logout. Rules about tearing and about hiding from recordings survive when another part of the same rule is used up. The numbers in `org.kde.KWin.Session` are the ones that the session manager sends.
 
+The locker of the screen isn't KWin's: it was KDE's library `libKScreenLocker`, and the comparison takes the original from `.build/kde-src`. `facet/rust/locker` decides, `facet/src/locker` talks to Qt, D-Bus, logind and the program with the password field. KDE's settings page, texts and program stay. Different on purpose:
+- It starts `/usr/lib/saphirre/lock-window` if that is there. If it ends in the first five seconds or never shows a window, twice in a row, or fails four times in all, KDE's `kscreenlocker_greet` takes over until the next time somebody locks the screen. What goes between the two halves is the same as in KDE's, so each works with the other's.
+- Only the exit code 0 opens the screen, or logind. KDE's library also opens it when it reads a line `Unlocked` on the program's output. Its own program doesn't write one: there it's a message for the journal. But whatever a PAM module prints comes out at the same place. Nobody notices a difference, because both programs end as soon as the theme calls `Qt.quit()`, after its animation.
+- If the program can't be started, KDE's opens the screen. Ours tries again, and at last shows the text for emergencies.
+- The computer sleeps once every screen that is on has shown a picture without the desktop, or after three seconds. KDE's library doesn't wait. A right password or `loginctl unlock-session` on the way to sleep doesn't open the screen any more.
+- A program that shows no window for 30 seconds is started again, unless no screen is on. One that hangs is ended two seconds after `loginctl unlock-session`. With KDE's, nobody gets in then.
+- Somebody who locks the screen again while it's about to open finds it locked.
+- KDE's tells a program that has just started to lock at once with a signal that ends it, for example when the lid closes right after `loginctl lock-session`, and counts that as a crash. Ours waits for the window. With the text for emergencies on the screen, KDE's sends that signal to the compositor itself, which ends.
+- When the power service or logind ends and starts again, locking after a while goes on, signals come once, and logind hears that the screen is locked.
+
 ## Style
 Like the code that is there: short, plain names, comments that say why. No abbreviations in comments, no em dashes. One struct or function per idea. Fewer lines are better than more.
 

@@ -39,6 +39,7 @@ itemgeometry() {
   printf '#pragma once\n#include "core/rect.h"\n#include <QtGui>\n#include <span>\nnamespace KWin {\n#include "quads-types.inc"\n}\n' > "$out/scene/itemgeometry.h"
 }
 case $name in
+  locker) . "$ROOT/tests/facet/locker.sh" ;;
   region) old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp" ;;
   color) old="core/colorspace.cpp" new="core/colorspace.cpp" ;;
   pipeline) old="core/colorspace.cpp core/colorpipeline.cpp" new="core/colorspace.cpp core/colorpipeline.cpp" ;;

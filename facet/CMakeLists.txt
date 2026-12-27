@@ -382,7 +382,7 @@ add_feature_info(libdisplayinfo libdisplayinfo_FOUND "EDID and DisplayID library
 pkg_check_modules(PipeWire IMPORTED_TARGET libpipewire-0.3>=1.4.0)
 add_feature_info(PipeWire PipeWire_FOUND "Required for Wayland screencasting")
 
-if (KWIN_BUILD_NOTIFICATIONS)
+if (KWIN_BUILD_NOTIFICATIONS OR KWIN_BUILD_SCREENLOCKER)
     find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS Notifications)
 endif()
 
@@ -390,7 +390,7 @@ if (KWIN_BUILD_SCREENLOCKER)
     find_package(KScreenLocker CONFIG)
     set_package_properties(KScreenLocker PROPERTIES
         TYPE REQUIRED
-        PURPOSE "For screenlocker integration in kwin_wayland"
+        PURPOSE "For the screen locker settings and D-Bus descriptions"
     )
 endif()
 

@@ -48,7 +48,7 @@
 
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 
 #include <QFutureWatcher>
@@ -1428,19 +1428,19 @@ bool lockScreen()
     if (waylandServer()->isScreenLocked()) {
         return false;
     }
-    QSignalSpy lockStateChangedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged);
+    QSignalSpy lockStateChangedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged);
     if (!lockStateChangedSpy.isValid()) {
         return false;
     }
-    ScreenLocker::KSldApp::self()->lock(ScreenLocker::EstablishLock::Immediate);
+    ScreenLocker::Locker::self()->lock(ScreenLocker::EstablishLock::Immediate);
     if (lockStateChangedSpy.count() != 1) {
         return false;
     }
     if (!waylandServer()->isScreenLocked()) {
         return false;
     }
-    if (ScreenLocker::KSldApp::self()->lockState() != ScreenLocker::KSldApp::Locked) {
-        QSignalSpy lockedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::locked);
+    if (ScreenLocker::Locker::self()->lockState() != ScreenLocker::Locker::Locked) {
+        QSignalSpy lockedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::locked);
         if (!lockedSpy.isValid()) {
             return false;
         }
@@ -1453,12 +1453,12 @@ bool lockScreen()
 
 bool unlockScreen()
 {
-    QSignalSpy lockStateChangedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged);
+    QSignalSpy lockStateChangedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged);
     if (!lockStateChangedSpy.isValid()) {
         return false;
     }
     using namespace ScreenLocker;
-    const auto children = KSldApp::self()->children();
+    const auto children = Locker::self()->children();
     for (auto it = children.begin(); it != children.end(); ++it) {
         if (qstrcmp((*it)->metaObject()->className(), "LogindIntegration") != 0) {
             continue;
@@ -1472,8 +1472,8 @@ bool unlockScreen()
     if (waylandServer()->isScreenLocked()) {
         return true;
     }
-    if (ScreenLocker::KSldApp::self()->lockState() == ScreenLocker::KSldApp::Locked) {
-        QSignalSpy lockedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::unlocked);
+    if (ScreenLocker::Locker::self()->lockState() == ScreenLocker::Locker::Locked) {
+        QSignalSpy lockedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::unlocked);
         if (!lockedSpy.isValid()) {
             return false;
         }

@@ -55,7 +55,7 @@
 #include "tabbox/tabbox.h"
 #endif
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 
 #include <KDecoration3/Decoration>
@@ -199,12 +199,12 @@ EffectsHandler::EffectsHandler(Compositor *compositor, WorkspaceScene *scene)
 #endif
     connect(workspace()->screenEdges(), &ScreenEdges::approaching, this, &EffectsHandler::screenEdgeApproaching);
 #if KWIN_BUILD_SCREENLOCKER
-    connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged, this, [this] {
-        const bool locked = ScreenLocker::KSldApp::self()->lockState() == ScreenLocker::KSldApp::Locked;
+    connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged, this, [this] {
+        const bool locked = ScreenLocker::Locker::self()->lockState() == ScreenLocker::Locker::Locked;
         Q_EMIT screenLockingChanged(locked);
     });
 
-    connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::aboutToLock, this, &EffectsHandler::screenAboutToLock);
+    connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::aboutToLock, this, &EffectsHandler::screenAboutToLock);
 #endif
 
     m_cursor.position = input()->globalPointer();
@@ -1376,7 +1376,7 @@ QString EffectsHandler::supportInformation(const QString &name) const
 bool EffectsHandler::isScreenLocked() const
 {
 #if KWIN_BUILD_SCREENLOCKER
-    return ScreenLocker::KSldApp::self()->lockState() == ScreenLocker::KSldApp::Locked;
+    return ScreenLocker::Locker::self()->lockState() == ScreenLocker::Locker::Locked;
 #else
     return false;
 #endif

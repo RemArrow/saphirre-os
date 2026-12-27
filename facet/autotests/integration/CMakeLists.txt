@@ -74,9 +74,6 @@ if (KWIN_BUILD_GLOBALSHORTCUTS)
     target_link_libraries(KWinIntegrationTestFramework PUBLIC KF6::GlobalAccel)
 endif()
 
-if(TARGET PW::KScreenLocker)
-    target_link_libraries(KWinIntegrationTestFramework PUBLIC PW::KScreenLocker)
-endif()
 
 function(integrationTest)
     set(optionArgs BUILTIN_EFFECTS)

@@ -15,6 +15,7 @@ dependencies = [
  "facet-gpu",
  "facet-input",
  "facet-keys",
+ "facet-locker",
  "facet-placement",
  "facet-policy",
  "facet-scene",
@@ -66,6 +67,10 @@ version = "0.1.0"
 
 [[package]]
 name = "facet-keys"
+version = "0.1.0"
+
+[[package]]
+name = "facet-locker"
 version = "0.1.0"
 
 [[package]]

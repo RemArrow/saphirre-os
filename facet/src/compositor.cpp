@@ -9,6 +9,9 @@
 #include "compositor.h"
 
 #include "config-kwin.h"
+#if KWIN_BUILD_SCREENLOCKER
+#include "locker/coverage.h"
+#endif
 
 #include "core/backendoutput.h"
 #include "core/brightnessdevice.h"
@@ -861,6 +864,11 @@ void Compositor::composite(RenderLoop *renderLoop)
 
     auto totalTimeQuery = std::make_unique<CpuRenderTimeQuery>();
     auto frame = std::make_shared<OutputFrame>(renderLoop, std::chrono::nanoseconds(1'000'000'000'000 / output->refreshRate()));
+#if KWIN_BUILD_SCREENLOCKER
+    if (const auto generation = ScreenLocker::Locker::self()->acquiring()) {
+        frame->addFeedback(std::make_shared<LockFeedback>(generation, output), {});
+    }
+#endif
     std::optional<double> desiredArtificalHdrHeadroom;
 
     // brightness animations should be skipped when

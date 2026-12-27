@@ -22,6 +22,7 @@ facet-geometry = { path = "../geometry" }
 facet-gpu = { path = "../gpu" }
 facet-input = { path = "../input" }
 facet-keys = { path = "../keys" }
+facet-locker = { path = "../locker" }
 facet-placement = { path = "../placement" }
 facet-tiles = { path = "../tiles" }
 facet-policy = { path = "../policy" }

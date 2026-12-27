@@ -26,7 +26,7 @@
 #include "xkb.h"
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 #if KWIN_BUILD_TABBOX
 #include "tabbox/tabbox.h"
@@ -186,7 +186,7 @@ void KeyboardInputRedirection::init()
     });
 #if KWIN_BUILD_SCREENLOCKER
     if (kwinApp()->supportsLockScreen()) {
-        connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged, this, &KeyboardInputRedirection::update);
+        connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged, this, &KeyboardInputRedirection::update);
     }
 #endif
 

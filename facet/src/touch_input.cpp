@@ -24,7 +24,7 @@
 #include <KDecoration3/Decoration>
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 // Qt
 #include <QHoverEvent>
@@ -52,7 +52,7 @@ void TouchInputRedirection::init()
 
 #if KWIN_BUILD_SCREENLOCKER
     if (kwinApp()->supportsLockScreen()) {
-        connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged, this, [this]() {
+        connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged, this, [this]() {
             cancel();
             // position doesn't matter
             update();

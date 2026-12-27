@@ -79,7 +79,7 @@
 #endif
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 #include <KConfig>
 #include <KConfigGroup>
@@ -370,7 +370,7 @@ void Workspace::init()
     });
 
 #if KWIN_BUILD_SCREENLOCKER
-    connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::locked, this, &Workspace::slotEndInteractiveMoveResize);
+    connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::locked, this, &Workspace::slotEndInteractiveMoveResize);
 #endif
 
     const auto outputs = kwinApp()->outputBackend()->outputs();

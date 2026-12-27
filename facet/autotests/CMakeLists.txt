@@ -356,3 +356,12 @@ add_test(NAME kcm_kwinxwayland_smoketest COMMAND kcmshell6 --smoke-test kcm_kwin
 set_tests_properties(kcm_kwinxwayland_smoketest PROPERTIES
     ENVIRONMENT_MODIFICATION QT_PLUGIN_PATH=path_list_prepend:${CMAKE_BINARY_DIR}/bin
 )
+
+if (KWIN_BUILD_SCREENLOCKER)
+    add_executable(logindTest locker/logindtest.cpp locker/fakelogind.cpp ../src/locker/logind.cpp
+        ${CMAKE_BINARY_DIR}/src/locker/kscreenlocker_logging.cpp)
+    target_include_directories(logindTest PRIVATE ${CMAKE_BINARY_DIR}/src/locker)
+    target_link_libraries(logindTest Qt::DBus Qt::Test KF6::I18n)
+    add_test(NAME ksmserver-logindTest COMMAND logindTest)
+    ecm_mark_as_test(logindTest)
+endif()

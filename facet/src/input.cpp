@@ -62,7 +62,7 @@
 
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 #endif
 // Qt
 #include <QAction>
@@ -304,7 +304,7 @@ public:
         }
 
         if (!event->warp) {
-            ScreenLocker::KSldApp::self()->userActivity();
+            ScreenLocker::Locker::self()->userActivity();
         }
 
         auto window = input()->findToplevel(event->position);
@@ -327,7 +327,7 @@ public:
         }
 
         if (event->state == PointerButtonState::Pressed) {
-            ScreenLocker::KSldApp::self()->userActivity();
+            ScreenLocker::Locker::self()->userActivity();
         }
 
         auto window = input()->findToplevel(event->position);
@@ -361,7 +361,7 @@ public:
             return false;
         }
 
-        ScreenLocker::KSldApp::self()->userActivity();
+        ScreenLocker::Locker::self()->userActivity();
 
         auto seat = waylandServer()->seat();
         if (pointerSurfaceAllowed()) {
@@ -383,10 +383,10 @@ public:
         }
 
         if (event->state == KeyboardKeyState::Pressed) {
-            ScreenLocker::KSldApp::self()->userActivity();
+            ScreenLocker::Locker::self()->userActivity();
         }
 
-        // send event to KSldApp for global accel
+        // send event to Locker for global accel
         // if event is set to accepted it means a whitelisted shortcut was triggered
         // in that case we filter it out and don't process it further
         QKeyEvent keyEvent(event->state == KeyboardKeyState::Released ? QEvent::KeyRelease : QEvent::KeyPress,
@@ -398,7 +398,7 @@ public:
                            event->text,
                            event->state == KeyboardKeyState::Repeated);
         keyEvent.setAccepted(false);
-        QCoreApplication::sendEvent(ScreenLocker::KSldApp::self(), &keyEvent);
+        QCoreApplication::sendEvent(ScreenLocker::Locker::self(), &keyEvent);
         if (keyEvent.isAccepted()) {
             return true;
         }
@@ -420,7 +420,7 @@ public:
             return false;
         }
 
-        ScreenLocker::KSldApp::self()->userActivity();
+        ScreenLocker::Locker::self()->userActivity();
 
         Window *window = input()->findToplevel(event->pos);
         if (window && surfaceAllowed(window->surface())) {
@@ -436,7 +436,7 @@ public:
             return false;
         }
 
-        ScreenLocker::KSldApp::self()->userActivity();
+        ScreenLocker::Locker::self()->userActivity();
 
         auto seat = waylandServer()->seat();
         seat->setTimestamp(event->time);
@@ -449,7 +449,7 @@ public:
             return false;
         }
 
-        ScreenLocker::KSldApp::self()->userActivity();
+        ScreenLocker::Locker::self()->userActivity();
 
         auto seat = waylandServer()->seat();
         seat->setTimestamp(event->time);

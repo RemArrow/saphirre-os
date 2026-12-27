@@ -113,7 +113,8 @@
 
 // screenlocker
 #if KWIN_BUILD_SCREENLOCKER
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
+#include "scene/workspacescene.h"
 #endif
 
 namespace KWin
@@ -613,11 +614,11 @@ void WaylandServer::initWorkspace()
 void WaylandServer::initScreenLocker()
 {
 #if KWIN_BUILD_SCREENLOCKER
-    auto *screenLockerApp = ScreenLocker::KSldApp::self();
+    auto *screenLockerApp = ScreenLocker::Locker::self();
 
-    ScreenLocker::KSldApp::self()->setGreeterEnvironment(kwinApp()->processStartupEnvironment());
+    ScreenLocker::Locker::self()->setGreeterEnvironment(kwinApp()->processStartupEnvironment());
 
-    connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::aboutToStartGreeter, this, [this]() {
+    connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::aboutToStartGreeter, this, [this]() {
         if (m_screenLockerClientConnection) {
             m_screenLockerClientConnection->destroy();
             delete m_screenLockerClientConnection;
@@ -627,25 +628,50 @@ void WaylandServer::initScreenLocker()
         if (clientFd < 0) {
             return;
         }
-        ScreenLocker::KSldApp::self()->setWaylandFd(clientFd);
+        ScreenLocker::Locker::self()->setWaylandFd(clientFd);
     });
 
-    connect(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::unlocked, this, [this]() {
+    connect(ScreenLocker::Locker::self(), &ScreenLocker::Locker::unlocked, this, [this]() {
         if (m_screenLockerClientConnection) {
             m_screenLockerClientConnection->destroy();
             delete m_screenLockerClientConnection;
             m_screenLockerClientConnection = nullptr;
         }
 
-        ScreenLocker::KSldApp::self()->setWaylandFd(-1);
+        ScreenLocker::Locker::self()->setWaylandFd(-1);
     });
 
-    connect(screenLockerApp, &ScreenLocker::KSldApp::lockStateChanged, this, &WaylandServer::lockStateChanged);
+    connect(screenLockerApp, &ScreenLocker::Locker::lockStateChanged, this, &WaylandServer::lockStateChanged);
 
-    ScreenLocker::KSldApp::self()->initialize();
+    connect(this, &WaylandServer::windowAdded, screenLockerApp, [screenLockerApp](Window *window) {
+        if (window->isLockScreen()) {
+            screenLockerApp->windowShown();
+        }
+    });
+    // The computer only sleeps once every screen that is on hides the desktop.
+    auto tellOutputs = [screenLockerApp] {
+        QList<uintptr_t> on;
+        const auto screens = kwinApp()->outputBackend()->outputs();
+        for (auto screen : screens) {
+            if (screen->isEnabled() && !screen->isPlaceholder() && !screen->isNonDesktop() && screen->dpmsMode() == BackendOutput::DpmsMode::On) {
+                on.append(reinterpret_cast<uintptr_t>(screen));
+            }
+        }
+        screenLockerApp->outputs(on);
+    };
+    connect(workspace(), &Workspace::outputsChanged, screenLockerApp, tellOutputs);
+    connect(workspace(), &Workspace::dpmsStateChanged, screenLockerApp, tellOutputs);
+    connect(screenLockerApp, &ScreenLocker::Locker::locked, this, [tellOutputs] {
+        tellOutputs();
+        // A session that starts locked has no scene yet, and nothing on its screens.
+        if (auto scene = kwinApp()->scene()) {
+            scene->addRepaintFull();
+        }
+    });
+    screenLockerApp->initialize();
 
     if (kwinApp()->initiallyLocked()) {
-        ScreenLocker::KSldApp::self()->lock(ScreenLocker::EstablishLock::Immediate);
+        ScreenLocker::Locker::self()->lock(ScreenLocker::EstablishLock::Immediate);
     }
 #endif
 }
@@ -771,7 +797,7 @@ bool WaylandServer::isScreenLocked() const
     if (!kwinApp()->supportsLockScreen()) {
         return false;
     }
-    return ScreenLocker::KSldApp::self()->lockState() == ScreenLocker::KSldApp::Locked;
+    return ScreenLocker::Locker::self()->lockState() == ScreenLocker::Locker::Locked;
 #else
     return false;
 #endif

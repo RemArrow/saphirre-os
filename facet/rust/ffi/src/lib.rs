@@ -20,6 +20,7 @@ mod effects;
 mod gestures;
 mod gpu;
 mod keys;
+mod locker;
 mod lamp;
 mod limits;
 mod maximize;

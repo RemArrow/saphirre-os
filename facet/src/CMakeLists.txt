@@ -392,7 +392,7 @@ if (KWIN_BUILD_ACTIVITIES)
 endif()
 
 if (KWIN_BUILD_SCREENLOCKER)
-    target_link_libraries(kwin PRIVATE PW::KScreenLocker)
+    add_subdirectory(locker)
 endif()
 
 if (KWIN_BUILD_TABBOX)

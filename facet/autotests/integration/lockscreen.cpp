@@ -32,7 +32,7 @@
 #include <KWayland/Client/touch.h>
 
 // screenlocker
-#include <KScreenLocker/KsldApp>
+#include "locker/locker.h"
 
 #include <KGlobalAccel>
 
@@ -125,15 +125,15 @@ Q_SIGNALS:
 #define LOCK                                                                                                     \
     do {                                                                                                         \
         QVERIFY(!waylandServer()->isScreenLocked());                                                             \
-        QSignalSpy lockStateChangedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged); \
-        ScreenLocker::KSldApp::self()->lock(ScreenLocker::EstablishLock::Immediate);                             \
-        QTRY_COMPARE(ScreenLocker::KSldApp::self()->lockState(), ScreenLocker::KSldApp::Locked);                 \
+        QSignalSpy lockStateChangedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged); \
+        ScreenLocker::Locker::self()->lock(ScreenLocker::EstablishLock::Immediate);                             \
+        QTRY_COMPARE(ScreenLocker::Locker::self()->lockState(), ScreenLocker::Locker::Locked);                 \
         QVERIFY(waylandServer()->isScreenLocked());                                                              \
     } while (false)
 
 #define UNLOCK                                                                                                   \
     do {                                                                                                         \
-        QSignalSpy lockStateChangedSpy(ScreenLocker::KSldApp::self(), &ScreenLocker::KSldApp::lockStateChanged); \
+        QSignalSpy lockStateChangedSpy(ScreenLocker::Locker::self(), &ScreenLocker::Locker::lockStateChanged); \
         unlock();                                                                                                \
         if (lockStateChangedSpy.count() != 1) {                                                                  \
             QVERIFY(lockStateChangedSpy.wait());                                                                 \
@@ -155,7 +155,7 @@ Q_SIGNALS:
 void LockScreenTest::unlock()
 {
     using namespace ScreenLocker;
-    const auto children = KSldApp::self()->children();
+    const auto children = Locker::self()->children();
     for (auto it = children.begin(); it != children.end(); ++it) {
         if (qstrcmp((*it)->metaObject()->className(), "LogindIntegration") != 0) {
             continue;
@@ -786,7 +786,7 @@ void LockScreenTest::testKeyboardLockShortcut()
     Window *window = windowAddedSpy.first().first().value<Window *>();
     QVERIFY(window);
     QVERIFY(window->isLockScreen());
-    QTRY_COMPARE(ScreenLocker::KSldApp::self()->lockState(), ScreenLocker::KSldApp::Locked);
+    QTRY_COMPARE(ScreenLocker::Locker::self()->lockState(), ScreenLocker::Locker::Locked);
     QVERIFY(waylandServer()->isScreenLocked());
 
     UNLOCK;
