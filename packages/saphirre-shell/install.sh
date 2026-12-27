@@ -11,10 +11,8 @@ put() { # FROM TO: a folder's contents
 install -Dm755 -t "$dest/usr/bin" "$programs"/saphirre-{rice,session}
 install -Dm644 -t "$share/saphirre" "$here/session/plasma.desktop"
 install -Dm644 -t "$share/libalpm/hooks" "$here/session/50-saphirre-session.hook"
-# Our program keeps the compositor alive, in place of kwin_wayland_wrapper.
-mkdir -p "$dest/usr/lib/systemd/user/plasma-"{kwin_wayland,startupsound}.service.d
+mkdir -p "$dest/usr/lib/systemd/user/plasma-startupsound.service.d"
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/saphirre-session sound\n' > "$dest/usr/lib/systemd/user/plasma-startupsound.service.d/saphirre.conf"
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/saphirre-session compositor --xwayland\n' > "$dest/usr/lib/systemd/user/plasma-kwin_wayland.service.d/saphirre.conf"
 # Shows the login screen and opens sessions, in place of plasmalogin and its helper.
 install -Dm755 "$programs/saphirre-login" "$dest/usr/lib/saphirre/login"
 mkdir -p "$dest/usr/lib/systemd/system/plasmalogin.service.d"

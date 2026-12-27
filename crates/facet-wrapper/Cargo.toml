@@ -1,0 +1,19 @@
+[package]
+name = "saphirre-facet-wrapper"
+description = "Starts the compositor and keeps it alive, in place of KWin's kwin_wayland_wrapper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+futures-lite.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "rand", "system"] }
+saphirre-kde.workspace = true
+signal-hook = { version = "0.3", default-features = false }
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

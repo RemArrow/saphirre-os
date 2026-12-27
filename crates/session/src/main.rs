@@ -4,7 +4,6 @@
 //! The login screen starts this program and waits for it. It starts the desktop
 //! or console mode, and when that ends, whatever comes next. systemd starts the
 //! programs of the desktop; console mode is Steam inside gamescope.
-mod compositor;
 mod console;
 mod defaults;
 mod desktop;
@@ -38,7 +37,6 @@ Used by the login screen:
   login            start the login screen itself
 
 Used by the desktop:
-  compositor       start the compositor, and start it again if it crashes
   sound            play the sound for a new session, if there is one
   wait NAME        wait until somebody has this name on the bus, which keeps messages for them meanwhile";
 
@@ -73,7 +71,6 @@ fn main() -> Result<()> {
             None => bail!("switch to what? Either 'desktop' or 'console'"),
         },
         ["ask"] => switch::ask(),
-        ["compositor", ref more @ ..] => compositor::run(more),
         ["wait", name] => wait(name),
         ["sound"] => {
             // Until it's over: systemd ends what is left of a unit.

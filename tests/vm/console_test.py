@@ -96,7 +96,7 @@ def main():
             ("org.freedesktop.secrets", "/org/freedesktop/secrets", "/usr/lib/saphirre/wallet"),
             ("org.kde.baloo", "/", "/usr/lib/saphirre/search"),
             ("org.kde.krunner", "/App", "/usr/lib/saphirre/krunner"),
-            ("org.kde.KWinWrapper", "/", "/usr/bin/saphirre-session"),
+            ("org.kde.KWinWrapper", "/", "/usr/bin/kwin_wayland_wrapper"),
             ("org.freedesktop.impl.portal.desktop.saphirre", "/org/freedesktop/portal/desktop", "/usr/lib/saphirre/portal"),
         ):
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
@@ -132,7 +132,7 @@ def main():
         assert vm.run(f"{session} get-property {locked}") == "b false", "the wallet is locked"
         assert "--pam-login" in vm.run("tr '\\0' ' ' < /proc/$(pgrep -f ^/usr/lib/saphirre/wallet)/cmdline"), "the login hasn't started the wallet"
         assert vm.run("pgrep -x 'ksecretd|kwalletd6' || true") == "", "KDE's wallet runs, too"
-        assert vm.run("pgrep 'startplasma|kwin_wayland_wr' || true") == "", "KDE's programs start the desktop, too"
+        assert vm.run("pgrep startplasma || true") == "", "KDE's programs start the desktop, too"
         # Programs stay when the compositor crashes, and find the next one. The panel doesn't want to, and systemd starts it again.
         user("systemd-run --user --quiet --collect --unit=stays konsole")
         until("a window", "pgrep -x konsole >/dev/null && echo yes")

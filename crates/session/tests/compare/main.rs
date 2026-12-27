@@ -3,7 +3,6 @@
 
 //! Our start of the desktop next to KDE's `startplasma-wayland`. systemd is made up. Only for tests/services/compare.sh,
 //! which sets everything up.
-mod compositor;
 mod login;
 
 use anyhow::{Context, Result, ensure};

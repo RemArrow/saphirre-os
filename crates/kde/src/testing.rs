@@ -10,11 +10,23 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use std::thread;
 use zbus::blocking::{Connection, connection};
+
+/// Ends the test after this time, wherever it hangs. Everybody else waits for their turn.
+pub fn limit(time: Duration) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        thread::spawn(move || {
+            thread::sleep(time);
+            eprintln!("the test hangs: it has taken {time:?}");
+            std::process::exit(1);
+        });
+    });
+}
 
 pub struct Bus {
     pub address: String,

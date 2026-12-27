@@ -1,0 +1,14 @@
+[package]
+name = "saphirre-kwindowprop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Says what the compositor knows about the window that somebody clicks on"
+
+[dependencies]
+zbus.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+saphirre-kde = { workspace = true, features = ["testing"] }

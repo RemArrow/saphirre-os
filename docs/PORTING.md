@@ -297,7 +297,7 @@ Different on purpose:
 - KDE waits for good if the desktop doesn't start; one has to know how to get to a console. Ours ends after a second, and the login screen is back.
 - `systemdBoot=false` in `startkderc` still starts KDE's program. It's the only way without systemd, and good for comparing.
 
-**The keeper of the compositor** is the same program again, `saphirre-session compositor`, in place of `kwin_wayland_wrapper`. It opens the sockets for programs, starts the compositor, and starts it again after a crash; programs that know how wait for the next one. KDE's gives up after the eleventh crash of a session, ours only if they come within ten minutes of each other. A drop-in for `plasma-kwin_wayland.service` in `saphirre-shell` switches it on. `saphirre-session sound` plays the sound at login if somebody wants one.
+KDE's unit for the compositor starts `kwin_wayland_wrapper` as before. That is ours now, see "In place of KWin's helper programs". `saphirre-session sound` plays the sound at login if somebody wants one.
 
 **The splash screen** (`crates/splash`) has windows, so it needs as much as KDE's. It must be called `ksplashqml`: the compositor lets a program with this name fade away at the end. It counts how many parts of the desktop have said that they are ready. The starter is one of them, long before the splash screen is there; for this, the bus starts `saphirre-session wait org.kde.KSplash`, and keeps the message until that has found the name. `tests/shell/splash.sh` compares the pictures with KDE's.
 
@@ -307,9 +307,8 @@ Different on purpose:
 |---|---|---|
 | until the desktop is asked to start | 42 ms | 7 ms |
 | memory of the starter | 3.9 MB | 0.6 MB |
-| memory of the keeper | 2.1 MB | 0.4 MB |
 
-The comparison (`tests/services/compare.sh session`) has a made-up systemd. It compares the calls, what was given to systemd and to the bus, what programs find that the bus starts, and every file in the settings: for each theme that we have, for random ones, by day and by night, with scripts, languages and old folders. The keeper runs with a made-up compositor, which writes down what it gets and then ends in all kinds of ways.
+The comparison (`tests/services/compare.sh session`) has a made-up systemd. It compares the calls, what was given to systemd and to the bus, what programs find that the bus starts, and every file in the settings: for each theme that we have, for random ones, by day and by night, with scripts, languages and old folders.
 
 ## In place of plasmalogin
 `crates/login` shows the login screen and opens sessions. It runs as root on every computer, in place of `plasmalogin` and `plasmalogin-helper`. A drop-in for `plasmalogin.service` in `saphirre-shell` switches it on; KDE's settings, its PAM files and its protocol stay. It takes 0.6 MB instead of 5.7, and 4.6 instead of 7.3 for each session; from the password to the session it's 0.21 s instead of 0.28.
@@ -461,3 +460,43 @@ A call takes 3 to 6 ms instead of 15 to 78, those that talk to another program a
 - Archives, `--author` and `--license` go to KDE's program in `/usr/bin`. The window for looks in the settings has KDE's library in it and stays KDE's.
 
 A list takes 2 ms instead of 24, and a look 5 instead of 32 to 46. The memory is 6 MB instead of 34 to 44, and 0.8 of it its own instead of 4.4 to 5.5. The same comparison has made-up themes with parts missing, broken or odd. `tests/shell/lookandfeel.sh` changes a running desktop with both.
+
+## In place of KWin's helper programs
+KWin brings four small programs along. Ours have their names and their places, so the compositor, KDE's unit and KDE's own start find them as before. `packages/saphirre-facet/helpers.sh` installs them. Only the two `.desktop` files, which give the windows a name, still come from `facet/src/helpers`.
+
+**What starts the compositor** is `crates/facet-wrapper`, as `kwin_wayland_wrapper`. If it's wrong, nobody has a desktop.
+- `sockets.rs` opens the sockets for Wayland and X, with their locks, and writes the secret for X. They are ours, so programs that know how wait there for the next compositor after a crash.
+- `files.rs` has the rules for those files of X. It's a copy of `facet/rust/bridge/src/files.rs`, word for word: the compositor opens the same files if it runs without this program.
+- `keeper.rs` starts the compositor, and starts it again. It's a single thread that waits for the process, for SIGTERM and for SIGHUP, so none of them gets lost while it does something else.
+- `main.rs` tells systemd, the bus and KDE's own start where the compositor is, and takes the name `org.kde.KWinWrapper` after that. The desktop waits for this name. It's in a thread of its own: a bus that hangs doesn't keep the compositor waiting.
+
+Different on purpose:
+- KDE's gives up after the eleventh crash of a session. Ours only counts those that come within ten minutes after a start, and says with its exit code that it has given up.
+- After systemd has asked for another compositor once (SIGHUP), KDE's doesn't hear any more when one ends: the next crash leaves the sockets without a compositor. If there is no `kwin_wayland`, it waits for good.
+- The locks go last. Another compositor that starts in this moment can't lose its new files to us.
+
+**The windows** are `crates/facet-windows`, one program with two names: `kwin_killer_helper` asks what to do with a program that doesn't answer, and `kwin_dialog_helper` says how to get back a window that has lost its border or covers the screen. The compositor starts them for a window, and they stay above it. `killer.rs` ends programs, `undo.rs` has the other question, `kde.h` has what only KDE's libraries can do: the parent window, the keys, and the password for somebody else's program.
+
+Different on purpose:
+- A program that ends when it's told to is gone at once. KDE's always waits for four seconds, because only a parent can wait for a process the way it tries to.
+- After that, KDE's sends the last signal to a number that may belong to another program by now. Ours holds on to the one that was there when the window opened.
+- Windows without a title or without the name of a program can be ended, too.
+- Under X, KDE's window goes away after "Wait Longer", but its program stays. The compositor thinks that the question is still there and never asks again.
+- There are ten minutes for typing the password. KDE's gives up after 25 seconds.
+- Unsaved data will be lost: KDE's window is sometimes too low for this sentence until somebody opens the details (in two of four previews). Ours always has the place for it.
+
+Our windows end through Qt's loop, and under X they find their place above the middle of the other window themselves. With `std::process::exit` in the middle of a click, 7 of 36 ended with signal 11 on a busy computer.
+
+`kwindowprop` (`crates/kwindowprop`) says what the compositor knows about the window that somebody clicks on. KDE's prints nothing for a window that is on more than one desktop.
+
+| | KDE's | ours |
+|---|---|---|
+| until the compositor is started | 24 ms | 17 ms |
+| memory of what starts it, all the time | 2.1 MB | 0.4 MB |
+| until a question is there | 91 ms | 142 ms |
+| memory of a question, while it's there | 12 MB | 18 MB |
+| `kwindowprop` | 6 ms | 2 ms |
+
+The memory is what no other program shares (`Anonymous`). The questions need more than KDE's because they are made of the same parts as our other windows, and look like them.
+
+The originals aren't in our system any more. `tests/services/kwin-helpers.sh` makes them from the commit that imported KWin, and `tests/services/compare.sh` runs both: `facet-wrapper` with a made-up compositor that ends in all kinds of ways, hangs, and has programs connected while it starts again; `facet-windows` with programs that end, take their time, ignore the signal or belong to somebody else. It reads and presses the windows like a screen reader. `tests/shell/wrapper.sh` and `tests/shell/helpers.sh` do the same with the real compositor and take pictures.

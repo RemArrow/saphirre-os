@@ -12,7 +12,7 @@ async-channel = "2"
 async-io.workspace = true
 futures-lite.workspace = true
 jiff.workspace = true
-rustix = { workspace = true, features = ["fs", "net", "process", "rand", "system"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 saphirre-kde.workspace = true
 serde_json.workspace = true
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }

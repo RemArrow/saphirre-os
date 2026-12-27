@@ -1488,6 +1488,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-facet-windows"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "rustix",
+ "saphirre-kde",
+ "serde",
+ "serde_json",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-facet-wrapper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-io",
+ "futures-lite",
+ "rustix",
+ "saphirre-kde",
+ "signal-hook",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-gmenudbusmenuproxy"
 version = "0.1.0"
 dependencies = [
@@ -1653,6 +1684,15 @@ dependencies = [
  "rustix",
  "saphirre-kde",
  "serde",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-kwindowprop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "saphirre-kde",
  "zbus",
 ]
 

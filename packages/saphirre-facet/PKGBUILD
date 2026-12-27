@@ -82,6 +82,7 @@ options=(!debug)
 
 package() {
   cp -r --no-preserve=ownership /work/facet-root/. "$pkgdir"
+  bash "$startdir/helpers.sh" "$pkgdir"
   # Lets it go first when the processor is busy.
   setcap CAP_SYS_NICE=+ep "$pkgdir/usr/bin/kwin_wayland"
 }
