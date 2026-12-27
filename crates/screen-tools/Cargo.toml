@@ -1,0 +1,22 @@
+[package]
+name = "saphirre-screen-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shows and changes the screens from a terminal, like KDE's kscreen-doctor and kscreen-console"
+
+[dependencies]
+anyhow.workspace = true
+bitflags = "2"
+md-5 = "0.10"
+rustix = { workspace = true, features = ["event", "time"] }
+saphirre-kde.workspace = true
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+wayland-server = "0.31"

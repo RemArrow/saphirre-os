@@ -1894,6 +1894,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-screen-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "md-5",
+ "rustix",
+ "saphirre-kde",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
+ "wayland-server",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-screens-window"
 version = "0.1.0"
 dependencies = [

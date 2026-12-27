@@ -381,6 +381,30 @@ Different on purpose:
 - With three screens or more, every choice works. KDE's does nothing then. The others keep their order next to each other.
 - With only one screen, what needs another one is greyed out. That changes when somebody plugs one in while the panel is open.
 
+## Screens from a terminal
+`crates/screen-tools` is in place of `kscreen-doctor`, which scripts, programs and people call to see and change screens, and of `kscreen-console`, which says more to whoever looks for a mistake. The links are in `/usr/local/bin`, like those of our other small tools, and it looks at its name in the same way.
+
+- `compositor.rs` speaks KDE's own protocols, with the Wayland library that `crates/screens-window` uses. It reads everything about the outputs and sends a change in one piece, in KDE's order: the compositor does all of it or nothing.
+- `orders.rs` reads settings such as `output.eDP-1.scale.1.5`. `screens.rs` has the numbers that say which screen comes first. `show.rs` and `json.rs` print, `numbers.rs` reads and writes numbers like Qt.
+- `console.rs` is `kscreen-console`, with what screens say about themselves (EDID).
+- The options come from `crates/tools/src/options.rs`.
+
+What is odd in KDE's `kscreen-doctor` stays, because scripts may count on it: the exit code is 0 also when a setting was wrong or the compositor refused, settings next to `-o` or `-j` do nothing, a brightness that isn't a number is 0, and `-o` shows the chosen lowest brightness 10000 times too small. The second number for red in `kscreen-console` lacks its two lowest bits.
+
+Different on purpose:
+- It gives up after 25 seconds without an answer, with exit code 1. KDE's waits for good, also after `--dpms` with a word that it doesn't know or on a system that can't do that.
+- If nobody knows which output is active, nothing changes. KDE's does what came before `activeOutput` and leaves out the rest.
+- A scale of `nan` or `inf` is wrong. KDE's sends a large negative number, and also for a brightness of more than 2147483647 nits.
+- An output or a mode that went away in the meantime stops the whole change. KDE's sometimes hears it too late and changes the others. Settings that somebody else has changed in that moment stay.
+- Without a compositor, it says so. KDE's crashes.
+- It also says that the compositor refused if there's no reason. KDE's says nothing then.
+- What is wrong is always on the error output. KDE's writes some of it to the journal when that isn't a terminal. Remarks for developers are left out.
+- `kscreen-console` doesn't need the journal to be read: everything is on the usual output, also in a pipe. After a change, it says once that the priorities may be different, not once more each time, and shows the size of a screen that was turned on its side. The help is in English, where Qt translates its own part in KDE's.
+
+`tests/services/compare.sh screen-tools` has both next to each other with a made-up compositor that writes down every request. `tests/shell/screen-tools.sh` does the same with the real one.
+
+Reading the screens takes 2 ms and 4 MB with ours, 22 ms and 26 MB with KDE's.
+
 ## In place of krunner
 `crates/krunner` is the search field that opens with Alt+Space or when somebody types on the desktop. What it finds still comes from KDE's runners, and the list with that from Milou. Only the program around them is ours. The bus starts it when somebody needs it for the first time, and then it stays.
 
