@@ -57,6 +57,8 @@
 #include <QStandardPaths>
 #include <QtConcurrentRun>
 
+#include <algorithm>
+
 #include "scriptadaptor.h"
 
 static QRect scriptValueToQRect(const QJSValue &value)
@@ -771,13 +773,23 @@ void KWin::Scripting::scriptDestroyed(QObject *object)
     scripts.removeAll(static_cast<KWin::Script *>(object));
 }
 
+// The number is also the name of the script on D-Bus. When others have gone, one that is still there can have the next one.
+static int freeId(const QList<KWin::AbstractScript *> &scripts)
+{
+    int id = scripts.size();
+    while (std::ranges::contains(scripts, id, &KWin::AbstractScript::scriptId)) {
+        ++id;
+    }
+    return id;
+}
+
 int KWin::Scripting::loadScript(const QString &filePath, const QString &pluginName)
 {
     QMutexLocker locker(m_scriptsLock.get());
     if (isScriptLoaded(pluginName)) {
         return -1;
     }
-    const int id = scripts.size();
+    const int id = freeId(scripts);
     KWin::Script *script = new KWin::Script(id, filePath, pluginName, this);
     connect(script, &QObject::destroyed, this, &Scripting::scriptDestroyed);
     scripts.append(script);
@@ -790,7 +802,7 @@ int KWin::Scripting::loadDeclarativeScript(const QString &filePath, const QStrin
     if (isScriptLoaded(pluginName)) {
         return -1;
     }
-    const int id = scripts.size();
+    const int id = freeId(scripts);
     KWin::DeclarativeScript *script = new KWin::DeclarativeScript(id, filePath, pluginName, this);
     connect(script, &QObject::destroyed, this, &Scripting::scriptDestroyed);
     scripts.append(script);

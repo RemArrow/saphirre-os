@@ -1,4 +1,4 @@
-use crate::{slice, slice_mut};
+use crate::{room, slice, slice_mut};
 use facet_placement::Constraints;
 use facet_placement::restack::{self, Mapped, Neighbor, StackSearch, Stacked};
 
@@ -60,5 +60,5 @@ unsafe extern "C" fn facet_stack_sort(stack: *const usize, len: usize, list: *mu
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_stack_server(windows: *const Mapped, len: usize, overlays: *const u32, count: usize, roof: u32, floor: u32, out: *mut u32) {
     let order = restack::server_order(unsafe { slice(windows, len) }, unsafe { slice(overlays, count) }, roof, floor);
-    unsafe { slice_mut(out, len + count + 2) }.copy_from_slice(&order);
+    unsafe { room(out, len + count + 2) }.write_copy_of_slice(&order);
 }

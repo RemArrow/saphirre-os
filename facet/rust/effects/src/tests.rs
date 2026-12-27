@@ -76,6 +76,8 @@ fn zoom_follows_the_pointer() {
     assert_eq!(translation(Tracking::Centered, 2.0, at(500, 100), size), at(-500, 0));
     assert_eq!(translation(Tracking::CenteredStrict, 2.0, at(500, 100), size), at(-500, 100));
     assert_eq!(translation(Tracking::Disabled, 2.0, at(1000, 600), size), at(-1000, -600));
+    use Tracking::*;
+    assert_eq!([-1, 0, 1, 2, 3, 4, 5].map(Tracking::new), [Proportional, Proportional, Centered, Proportional, Disabled, CenteredStrict, Proportional]);
 }
 
 #[test]

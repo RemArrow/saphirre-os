@@ -46,7 +46,8 @@ bool facet_light_can_boost(const Light &light);
 Headroom facet_light_boost(const Light &light, double wish, double most, double now, int64_t frame);
 bool facet_light_unfinished(const Light &light, const Shine &shown, const Headroom &headroom);
 
-PresentationMode facet_frame_mode(bool canWait, VrrPolicy policy, bool asked, bool tears);
+// The policy is a VrrPolicy. Any other number is as good as Never.
+PresentationMode facet_frame_mode(bool canWait, int policy, bool asked, bool tears);
 // In nanoseconds. The slowest refresh rate is in hertz, or 0 if it isn't known.
 int64_t facet_cursor_delay(uint32_t slowest);
 }

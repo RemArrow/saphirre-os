@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::text::Utf16;
-use crate::{slice, slice_mut};
+use crate::{room, slice};
 use facet_displays::desk::{self, Name, Plugged};
 use facet_geometry::Rect;
 
@@ -35,8 +35,8 @@ unsafe fn plugged<'a>(displays: *const RawPlugged, len: usize) -> Vec<Plugged<'a
 /// As for [`plugged`], and `found` needs room for `len` numbers.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_desk_with_windows(displays: *const RawPlugged, len: usize, found: *mut usize) -> usize {
-    let (displays, found) = unsafe { (plugged(displays, len), slice_mut(found, len)) };
-    desk::with_windows(&displays).zip(found).map(|(i, place)| *place = i).count()
+    let (displays, found) = unsafe { (plugged(displays, len), room(found, len)) };
+    desk::with_windows(&displays).zip(found).map(|(i, place)| place.write(i)).count()
 }
 
 /// # Safety
@@ -44,7 +44,9 @@ unsafe extern "C" fn facet_desk_with_windows(displays: *const RawPlugged, len: u
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_desk_names(displays: *const RawPlugged, names: *mut Name, len: usize) {
     let displays = unsafe { plugged(displays, len) };
-    unsafe { slice_mut(names, len) }.iter_mut().enumerate().for_each(|(i, name)| *name = desk::name(&displays, i));
+    for (i, name) in unsafe { room(names, len) }.iter_mut().enumerate() {
+        name.write(desk::name(&displays, i));
+    }
 }
 
 /// The number of the closest screen, or -1 if there is none.

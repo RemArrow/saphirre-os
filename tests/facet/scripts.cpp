@@ -1,6 +1,10 @@
 // Asks what scripts get with KWin's original code and with ours: which scripts run, which windows a list has, where the
 // picture of a window goes, and what a scripted effect animates. Everything is cut out of the files in scripting and gets
 // simple windows and settings, but real objects of a script. See tests/facet/compare.sh and scripts.sh.
+//
+// Two things differ on purpose, and scripts.sh repairs them in the original too:
+// - An animation that leaves its type to the object around it got none at all, and nobody saw anything of it.
+// - The picture of a window without a width or a height went to infinity. Now it is empty.
 #include <QtCore>
 #include <QtGui>
 #include <QtQml>

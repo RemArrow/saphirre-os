@@ -22,7 +22,7 @@ extern "C" {
 // Empty for a shape without a name.
 CursorName facet_cursor_name(int shape);
 // Returns how many names there are now at out. No pointer has more than 32.
-size_t facet_cursor_alternatives(const char *name, size_t len, CursorName *out, size_t room);
+size_t facet_cursor_alternatives(const char *name, size_t len, CursorName *out, size_t most);
 }
 
 }

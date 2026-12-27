@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::slice_mut;
+use crate::room;
 use crate::text::Utf16;
 use facet_policy::decoration::{self, Change};
 
@@ -25,7 +25,7 @@ impl Look {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_decoration_buttons(text: Utf16, found: *mut i32) -> usize {
     let buttons = decoration::buttons(unsafe { text.letters() });
-    unsafe { slice_mut(found, buttons.len()) }.copy_from_slice(&buttons);
+    unsafe { room(found, buttons.len()) }.write_copy_of_slice(&buttons);
     buttons.len()
 }
 

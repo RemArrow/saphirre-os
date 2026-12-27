@@ -112,6 +112,13 @@ pub enum Policy {
     Automatic,
 }
 
+impl Policy {
+    /// The number can come from a file of KScreen's, where it may be anything. Only the two that are known let the display wait.
+    pub fn new(number: i32) -> Policy {
+        [Policy::Always, Policy::Automatic].into_iter().find(|policy| *policy as i32 == number).unwrap_or(Policy::Never)
+    }
+}
+
 impl Mode {
     /// `asked` says whether the window in front wants the display to wait for its frames.
     pub fn choose(can_wait: bool, policy: Policy, asked: bool, tears: bool) -> Mode {
@@ -197,6 +204,7 @@ mod tests {
         assert_eq!(Mode::choose(true, Policy::Automatic, false, false), Mode::VSync);
         assert_eq!(Mode::choose(true, Policy::Automatic, true, false), Mode::AdaptiveSync);
         assert_eq!(Mode::choose(true, Policy::Always, false, true), Mode::AdaptiveAsync);
+        assert_eq!([-1, 0, 1, 2, 3].map(Policy::new), [Policy::Never, Policy::Never, Policy::Always, Policy::Automatic, Policy::Never]);
         assert_eq!([0, 10, 28, 48, u32::MAX].map(cursor_delay), [33333333, 33333333, 33333333, 20000000, 33333333]);
     }
 }

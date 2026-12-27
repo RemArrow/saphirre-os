@@ -19,6 +19,8 @@
 #include <QModelIndex>
 #include <QTimer>
 
+#include <memory>
+
 class KConfigGroup;
 class KLazyLocalizedString;
 class QAction;
@@ -241,6 +243,7 @@ private:
     int m_delayShowTime;
 
     QTimer m_delayedShowTimer;
+    std::unique_ptr<QObject> m_change; // a step that waits for the list of another mode
     int m_displayRefcount;
 
     std::array<TabBoxConfig, TABBOX_MODE_COUNT> m_configs;

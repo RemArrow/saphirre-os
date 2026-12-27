@@ -14,6 +14,8 @@
 // - A surface that becomes a part of one of its own parts. KWin only refuses that for the topmost one, and not even there if
 //   that was a part of something that is gone. Then it runs in a circle until it crashes. Ours always refuses it, see
 //   circles().
+// - A window that asks for the same parent again. KWin doesn't tell anybody, not even if the window was refused that parent
+//   before and could have it by now. Ours asks the window again, and so does the original here.
 // - When its surface is gone, an xdg_surface, a popup or a pip that is asked for something reads through a null pointer, or
 //   writes into the state that went with the surface. Ours ignores it like its neighbours, or answers with an error if
 //   something new was to come out of it. A pip also stayed behind when its xdg_surface went, and the other way round the

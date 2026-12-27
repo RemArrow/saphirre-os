@@ -1,11 +1,12 @@
+use crate::Out;
 use facet_timing::{Display, Schedule};
 
 /// Returns whether the plan changed, and writes when to start drawing.
 #[unsafe(no_mangle)]
-extern "C" fn facet_schedule_plan(schedule: &mut Schedule, display: &Display, now: i64, after: i64, not_before: i64, planned: bool, start: &mut i64) -> bool {
+extern "C" fn facet_schedule_plan(schedule: &mut Schedule, display: &Display, now: i64, after: i64, not_before: i64, planned: bool, start: &mut Out<i64>) -> bool {
     match schedule.plan(display, now, after, not_before, planned) {
         Some(time) => {
-            *start = time;
+            start.write(time);
             true
         }
         None => false,

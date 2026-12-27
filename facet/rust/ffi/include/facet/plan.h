@@ -55,7 +55,8 @@ struct PlacementPlan
 
 extern "C" {
 PlacementPlan facet_plan(const Newcomer &window, const NewcomerParent *parents, size_t len);
-// Where the ways lead that need nothing but the size of the window. The corner is a Qt::Corner.
+// Where the ways lead that need nothing but the size of the window. The corner is a Qt::Corner, or any other number for
+// the usual one.
 QPointF facet_plan_spot(Way way, const QSizeF &size, const RectF &area, int corner, int margin);
 }
 

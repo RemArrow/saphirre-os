@@ -469,7 +469,7 @@ bool XdgToplevelWindow::isPlaceable() const
 
 bool XdgToplevelWindow::isTransient() const
 {
-    return m_isTransient;
+    return transientFor() != nullptr;
 }
 
 DecorationPolicy XdgToplevelWindow::decorationPolicy() const
@@ -863,7 +863,6 @@ void XdgToplevelWindow::handleTransientForChanged()
         }
         setTransientFor(transientForWindow);
     }
-    m_isTransient = transientForWindow;
 }
 
 void XdgToplevelWindow::handleForeignTransientForChanged(SurfaceInterface *child)

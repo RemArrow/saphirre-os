@@ -1,4 +1,4 @@
-use crate::{slice, slice_mut};
+use crate::{room, slice};
 use facet_cursor::names;
 
 /// Points to a name that is always there.
@@ -19,14 +19,13 @@ extern "C" fn facet_cursor_name(shape: i32) -> Name { names::name(shape).into() 
 /// Returns how many names there are now at `out`.
 ///
 /// # Safety
-/// `name` must point to `len` bytes, and `out` must have room for `room` names.
+/// `name` must point to `len` bytes, and `out` must have room for `most` names.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_cursor_alternatives(name: *const u8, len: usize, out: *mut Name, room: usize) -> usize {
+unsafe extern "C" fn facet_cursor_alternatives(name: *const u8, len: usize, out: *mut Name, most: usize) -> usize {
     let Ok(name) = str::from_utf8(unsafe { slice(name, len) }) else { return 0 };
     let all = names::alternatives(name);
-    let out = unsafe { slice_mut(out, room) };
-    for (out, name) in out.iter_mut().zip(&all) {
-        *out = (*name).into();
+    for (out, name) in unsafe { room(out, most) }.iter_mut().zip(&all) {
+        out.write((*name).into());
     }
-    all.len().min(room)
+    all.len().min(most)
 }

@@ -582,7 +582,7 @@ struct LayerPlan
     // Uses nothing if there isn't even a layer for the scene.
     void assign(Facet::Attempt attempt)
     {
-        uses.resize(parts.size());
+        uses.resize(parts.size(), {}); // without a value, Qt leaves anything there
         uses.resize(Facet::facet_slots_assign(attempt, parts.constData(), parts.size(), offers.data(), offers.size(), sizes.constData(), sizes.size(),
                                                {sceneView->viewport(), sceneView->scale(), {}}, uses.data()));
         for (qsizetype i = 0; i < offers.size(); ++i) {
@@ -810,7 +810,7 @@ void Compositor::composite(RenderLoop *renderLoop)
 
     const bool wantsAdaptiveSync = activeWindow && activeWindow->frameGeometry().intersects(primaryView->viewport()) && activeWindow->wantsAdaptiveSync();
     const bool tearing = (output->capabilities() & BackendOutput::Capability::Tearing) && options->allowTearing() && activeFullscreenItem && activeWindow->wantsTearing(isTearingRequested(activeFullscreenItem));
-    frame->setPresentationMode(Facet::facet_frame_mode(output->capabilities() & BackendOutput::Capability::Vrr, output->vrrPolicy(), wantsAdaptiveSync, tearing));
+    frame->setPresentationMode(Facet::facet_frame_mode(output->capabilities() & BackendOutput::Capability::Vrr, int(output->vrrPolicy()), wantsAdaptiveSync, tearing));
 
     primaryView->prePaint(frame.get());
 

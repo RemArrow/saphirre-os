@@ -294,7 +294,7 @@ public:
     std::shared_ptr<KDecoration3::Decoration> m_nextDecoration, m_decoration;
     std::shared_ptr<KDecoration3::DecorationState> m_nextDecorationState;
     double m_nextTargetScale = 1;
-    bool m_isInitialized = false, m_isTransient = false, m_isUnrestricted = false, m_isMinimized = false;
+    bool m_isInitialized = false, m_isTransient = false /* only the original has this */, m_isUnrestricted = false, m_isMinimized = false;
     XdgToplevelWindow *m_transientFor = nullptr;
     QList<XdgToplevelWindow *> m_transients;
 
@@ -309,7 +309,7 @@ public:
     {
         return QList{WindowType::Desktop, WindowType::Dock, WindowType::Splash, WindowType::Toolbar, WindowType::Notification, WindowType::OnScreenDisplay, WindowType::CriticalNotification, WindowType::AppletPopup, WindowType::Tooltip}.contains(m_windowType);
     }
-    bool isTransient() const { return m_isTransient; }
+    bool isTransient() const;
     bool isDeleted() const { return facts.closed; }
     bool readyForPainting() const { return facts.ready; }
     bool isActive() const { return facts.active; }

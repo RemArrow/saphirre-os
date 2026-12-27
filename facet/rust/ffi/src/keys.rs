@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::Out;
 use facet_keys::State;
 use facet_keys::access::{Bells, BounceKeys, Changes, Filtered, SlowKeys, StickyConfig, StickyKeys};
 use facet_keys::mouse::{Action, Motion, MouseKeys};
@@ -54,6 +55,6 @@ extern "C" fn facet_mouse_motion(keys: &mut MouseKeys, repeat: bool) -> Motion {
 
 /// Returns how many symbols there are for this key of Qt's.
 #[unsafe(no_mangle)]
-extern "C" fn facet_key_symbols(key: u32, on_keypad: bool, with_shift: bool, all: &mut [u32; symbols::MOST]) -> usize {
-    all.iter_mut().zip(symbols::symbols(key, on_keypad, with_shift)).map(|(place, symbol)| *place = symbol).count()
+extern "C" fn facet_key_symbols(key: u32, on_keypad: bool, with_shift: bool, all: &mut [Out<u32>; symbols::MOST]) -> usize {
+    all.iter_mut().zip(symbols::symbols(key, on_keypad, with_shift)).map(|(place, symbol)| place.write(symbol)).count()
 }

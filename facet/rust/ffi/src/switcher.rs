@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{slice, slice_mut};
+use crate::{room, slice};
 use facet_policy::switcher::{self, Answer, Press, Rules, Turn, Window};
 
 #[repr(C)]
@@ -18,7 +18,7 @@ pub struct Keys {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_switcher_list(windows: *const Window, len: usize, rules: &Rules, same: extern "C" fn(usize, usize) -> bool, found: *mut usize) -> usize {
     let list = switcher::list(unsafe { slice(windows, len) }, rules, |a, b| same(a, b));
-    unsafe { slice_mut(found, list.len()) }.copy_from_slice(&list);
+    unsafe { room(found, list.len()) }.write_copy_of_slice(&list);
     list.len()
 }
 

@@ -6,6 +6,7 @@ git -C "$ROOT" archive "$original:facet/src" wayland utils effect opengl | tar -
 command cp -f "$ours"/wayland/transaction.{cpp,h} "$out/original/wayland"
 sed -n '/^void SurfaceInterfacePrivate::removeChild/,/^}/p' "$ours/wayland/surface.cpp" > "$out/remove.inc"
 sed -i -e "/^void SurfaceInterfacePrivate::removeChild/r $out/remove.inc" -e '/^void SurfaceInterfacePrivate::removeChild/,/^}/d' "$out/original/wayland/surface.cpp"
+sed -i '/^void XdgToplevelInterfacePrivate::xdg_toplevel_set_parent/,/^}/{/if (parentXdgToplevel == parent) {/,/^    }/d}' "$out/original/wayland/xdgshell.cpp"
 mkdir -p "$out"/{wayland,old/wayland,new/wayland}
 # Surfaces that don't belong together are applied in the order of their addresses. Here it is that of their numbers, on
 # both sides, or nothing could be compared.

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::Out;
 use facet_color::hardware::{self, Block};
 use facet_color::pipeline::{self, Bounds, Channels, Columns, Conversion, Operation, Pipeline, Space, Step, Tone};
 use facet_color::Colorimetry;
@@ -58,8 +59,8 @@ extern "C" fn facet_range_scale(range: Bounds, factor: f64) -> Bounds { range.ma
 extern "C" fn facet_lut_range(low: &Channels, high: &Channels) -> Bounds { Bounds::lut(*low, *high) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_tone_new(reference: f64, source: f64, destination: f64, out: &mut Tone) {
-    *out = Tone::new(reference, source, destination);
+extern "C" fn facet_tone_new(reference: f64, source: f64, destination: f64, out: &mut Out<Tone>) {
+    out.write(Tone::new(reference, source, destination));
 }
 
 #[unsafe(no_mangle)]

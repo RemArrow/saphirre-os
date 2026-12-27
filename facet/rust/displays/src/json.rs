@@ -165,7 +165,12 @@ fn number(value: f64) -> String {
     if !value.is_finite() {
         return "null".into();
     }
-    let text = format!("{value:e}");
+    let shortest = format!("{value:e}");
+    // Right between two texts, Qt takes the one with the even digit at the end, and so does Rust when it knows how many it has to
+    // write. That can be a text for the number below, though.
+    let count = shortest.split('e').next().map_or(1, |digits| digits.bytes().filter(u8::is_ascii_digit).count());
+    let even = format!("{value:.*e}", count - 1);
+    let text = if even.parse() == Ok(value) { even } else { shortest };
     let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
     let (sign, digits) = digits.strip_prefix('-').map_or(("", digits), |d| ("-", d));
     let (digits, exponent) = (digits.replace('.', ""), exponent.parse::<i32>().unwrap_or(0));
@@ -364,6 +369,10 @@ mod tests {
     #[test]
     fn numbers() {
         for (value, text) in [(0.1, "0.1"), (1.25, "1.25"), (-0.5, "-0.5"), (0.00001, "1e-05"), (0.000123, "0.000123"), (1e300, "1e+300"), (123456789.5, "123456789.5"), (f64::NAN, "null"), (1.5e-7, "1.5e-07"), (-2.5e-10, "-2.5e-10")] {
+            assert_eq!(number(value), text);
+        }
+        // In the middle between two texts of the same length, and a power of two, where the closest one means the number below.
+        for (value, text) in [(65537.0 / 131072.0, "0.5000076293945312"), (65539.0 / 131072.0, "0.5000228881835938"), (2f64.powi(-1007), "7.291122019556398e-304"), (2f64.powi(-44), "5.684341886080802e-14")] {
             assert_eq!(number(value), text);
         }
         assert_eq!(Value::from(2.0), Value::Integer(2));

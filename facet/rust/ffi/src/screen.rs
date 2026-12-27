@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::slice;
+use crate::{Out, slice};
 use facet_effects::screen::{self, Background, Blur, Counter, Rotation, Vertex};
 use facet_effects::zoom::Place;
 use facet_geometry::{Point, Rect, Transform};
@@ -15,7 +15,7 @@ extern "C" fn facet_screen_angle(current: Transform, old: Transform) -> f64 { sc
 extern "C" fn facet_screen_rotate(old: &Rect<f64>, new_area: &Rect<f64>, angle: f64, t: f64) -> Rotation { screen::rotate(old, new_area, angle, t) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_screen_vertices(area: &Rect<f64>, scale: f64, vertices: &mut [Vertex; 6]) { *vertices = screen::screen(area, scale); }
+extern "C" fn facet_screen_vertices(area: &Rect<f64>, scale: f64, vertices: &mut Out<[Vertex; 6]>) { vertices.write(screen::screen(area, scale)); }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_blur(strength: i32) -> Blur { screen::blur(strength) }
@@ -33,7 +33,7 @@ extern "C" fn facet_should_blur(desktop: bool, fullscreen: bool, forced: bool, t
 extern "C" fn facet_blur_box(frame: &Rect<f64>, scale: &Point, by: &Point, device: f64, background: &Rect<i32>) -> Rect<i32> { screen::native_box(frame, *scale, *by, device, background) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_saturation(value: i32, matrix: &mut [f32; 16]) { *matrix = screen::saturation(value); }
+extern "C" fn facet_saturation(value: i32, matrix: &mut Out<[f32; 16]>) { matrix.write(screen::saturation(value)); }
 
 /// `data` stays valid until this thread's next call.
 #[repr(C)]

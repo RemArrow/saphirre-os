@@ -1,3 +1,4 @@
+use crate::Out;
 use crate::region::{RawAnswer, RawRegion, answer};
 use facet_geometry::{Rect, Transform};
 
@@ -40,4 +41,4 @@ unsafe extern "C" fn facet_transform_region(transform: Transform, region: &RawRe
 
 /// Writes the images of the x and the y axis.
 #[unsafe(no_mangle)]
-extern "C" fn facet_transform_axes(transform: Transform, axes: &mut [[f32; 2]; 2]) { *axes = transform.axes(); }
+extern "C" fn facet_transform_axes(transform: Transform, axes: &mut Out<[[f32; 2]; 2]>) { axes.write(transform.axes()); }

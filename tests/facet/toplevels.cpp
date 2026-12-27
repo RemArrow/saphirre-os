@@ -168,7 +168,7 @@ static QString run(World &windows, int what, int with, int value)
         window.handleTransientForChanged();
         break;
     }
-    return QString::asprintf("%x %x %x %d %d", int(window.m_nextStates), int(window.m_acknowledgedStates), int(window.m_capabilities), int(window.m_windowType), window.m_isTransient);
+    return QString::asprintf("%x %x %x %d %d", int(window.m_nextStates), int(window.m_acknowledgedStates), int(window.m_capabilities), int(window.m_windowType), window.isTransient());
 }
 
 template<typename World>
@@ -199,7 +199,6 @@ static void prepare(Window &window, const std::array<int, 12> &random, const Rec
     window.event.states = decltype(window.event.states)::fromInt(random[8] % 1024);
     window.m_initialStates = decltype(window.event.states)::fromInt(random[9] % 8);
     window.m_nextTargetScale = std::array{1.0, 1.25, 1.5, 2.0}[random[10] % 4];
-    window.m_isTransient = random[11] % 2;
     window.m_isUnrestricted = random[11] % 3 == 0;
     window.m_isMinimized = random[11] % 5 == 0;
     window.m_isInitialized = random[11] % 7 > 2;
@@ -239,7 +238,7 @@ int main(int argc, char **argv)
                     const auto child = Now::all[with].get();
                     child->shell.parent = &Now::all[value % 4]->shell;
                     child->handleTransientForChanged();
-                    differences += child->transientFor() || child->m_isTransient;
+                    differences += child->transientFor() || child->isTransient();
                     // Without a parent, both are alike again.
                     child->shell.parent = nullptr;
                     Original::all[with]->shell.parent = nullptr;

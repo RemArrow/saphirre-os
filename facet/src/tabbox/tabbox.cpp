@@ -711,7 +711,9 @@ void TabBox::keyPress(const KeyboardKeyEvent &keyEvent)
     case Facet::SwitcherDeed::Change:
         accept(false);
         setMode(TabBoxMode(answer.mode));
-        QTimer::singleShot(50, this, [this, forward = answer.forward] {
+        // Whoever closes the list before that, or changes it again, doesn't want this step any more.
+        m_change = std::make_unique<QObject>();
+        QTimer::singleShot(50, m_change.get(), [this, forward = answer.forward] {
             reset();
             nextPrev(forward);
         });
@@ -728,6 +730,7 @@ void TabBox::close(bool abort)
         removeTabBoxGrab();
     }
     hide(abort);
+    m_change.reset();
     m_tabGrab = false;
     m_noModifierGrab = false;
 

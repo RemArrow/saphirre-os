@@ -1,4 +1,5 @@
 //! Pointers from C++ have to be valid, that is all there is to be careful about here.
+use crate::Out;
 use facet_color::{self as color, Colorimetry, Description, Intent, Kind, Matrix, Range, TransferFunction, Xy, XyY, Xyz, YuvCoefficients};
 
 type Columns = [f32; 16];
@@ -31,7 +32,11 @@ extern "C" fn facet_curve_decode_color(curve: &TransferFunction, color: &mut [f3
 extern "C" fn facet_curve_encode_color(curve: &TransferFunction, color: &mut [f32; 3]) { *color = curve.encode_color(color.map(f64::from)).map(|c| c as f32); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_curve_bt1886(curve: &TransferFunction, scale: &mut f64, offset: &mut f64) { (*scale, *offset) = curve.bt1886(); }
+extern "C" fn facet_curve_bt1886(curve: &TransferFunction, scale: &mut Out<f64>, offset: &mut Out<f64>) {
+    let (a, b) = curve.bt1886();
+    scale.write(a);
+    offset.write(b);
+}
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_curve_hlg_beta(curve: &TransferFunction) -> f64 { curve.hlg_beta() }
@@ -43,7 +48,7 @@ extern "C" fn facet_xyy_to_xyz(color: XyY) -> Xyz { color.to_xyz() }
 extern "C" fn facet_xyz_to_xyy(color: Xyz) -> XyY { color.to_xy_y() }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_chromatic_adaptation(from: Xyz, to: Xyz, out: &mut Columns) { write(color::chromatic_adaptation(from, to), out); }
+extern "C" fn facet_chromatic_adaptation(from: Xyz, to: Xyz, out: &mut Out<Columns>) { write(color::chromatic_adaptation(from, to), out); }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_colorimetry_is_valid(red: Xy, green: Xy, blue: Xy, white: Xy) -> bool { color::is_valid(red, green, blue, white) }
@@ -66,32 +71,32 @@ extern "C" fn facet_colorimetry_with_white(colorimetry: &Colorimetry, white: XyY
 extern "C" fn facet_colorimetry_towards(colorimetry: &Colorimetry, other: &Colorimetry, factor: f64) -> Colorimetry { colorimetry.towards(other, factor) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_colorimetry_to_xyz(colorimetry: &Colorimetry, out: &mut Columns) { write(colorimetry.to_xyz(), out); }
+extern "C" fn facet_colorimetry_to_xyz(colorimetry: &Colorimetry, out: &mut Out<Columns>) { write(colorimetry.to_xyz(), out); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_colorimetry_from_xyz(colorimetry: &Colorimetry, out: &mut Columns) { write(colorimetry.from_xyz(), out); }
+extern "C" fn facet_colorimetry_from_xyz(colorimetry: &Colorimetry, out: &mut Out<Columns>) { write(colorimetry.from_xyz(), out); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_colorimetry_to_lms(colorimetry: &Colorimetry, out: &mut Columns) { write(colorimetry.to_lms(), out); }
+extern "C" fn facet_colorimetry_to_lms(colorimetry: &Colorimetry, out: &mut Out<Columns>) { write(colorimetry.to_lms(), out); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_colorimetry_from_lms(colorimetry: &Colorimetry, out: &mut Columns) { write(colorimetry.from_lms(), out); }
+extern "C" fn facet_colorimetry_from_lms(colorimetry: &Colorimetry, out: &mut Out<Columns>) { write(colorimetry.from_lms(), out); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_colorimetry_relative_to(from: &Colorimetry, to: &Colorimetry, out: &mut Columns) { write(from.relative_to(to), out); }
+extern "C" fn facet_colorimetry_relative_to(from: &Colorimetry, to: &Colorimetry, out: &mut Out<Columns>) { write(from.relative_to(to), out); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_colorimetry_absolute_to(from: &Colorimetry, to: &Colorimetry, out: &mut Columns) { write(from.absolute_to(to), out); }
+extern "C" fn facet_colorimetry_absolute_to(from: &Colorimetry, to: &Colorimetry, out: &mut Out<Columns>) { write(from.absolute_to(to), out); }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_color_conversion(from: &Description, to: &Description, intent: Intent, out: &mut Columns) {
-    *out = color::conversion(from, to, intent).to_columns();
+extern "C" fn facet_color_conversion(from: &Description, to: &Description, intent: Intent, out: &mut Out<Columns>) {
+    out.write(color::conversion(from, to, intent).to_columns());
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_yuv_to_rgb(coefficients: YuvCoefficients, range: Range, out: &mut Columns) { *out = color::yuv_to_rgb(coefficients, range).to_columns(); }
+extern "C" fn facet_yuv_to_rgb(coefficients: YuvCoefficients, range: Range, out: &mut Out<Columns>) { out.write(color::yuv_to_rgb(coefficients, range).to_columns()); }
 
-fn write(matrix: Matrix, out: &mut Columns) { *out = color::Affine::from(matrix).to_columns(); }
+fn write(matrix: Matrix, out: &mut Out<Columns>) { out.write(color::Affine::from(matrix).to_columns()); }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_night_light(temperature: i32, factors: &mut [f32; 3]) { *factors = color::night_light(temperature).map(|c| c as f32); }

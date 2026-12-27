@@ -111,6 +111,12 @@ Options *Options::create(QQmlEngine *, QJSEngine *)
     return options;
 }
 
+// Scripts can wish for any number. One that means nothing does nothing.
+static Options::MouseCommand known(Options::MouseCommand wish)
+{
+    return uint(wish) <= Options::MouseActivateRaiseOnReleaseAndPassClick ? wish : Options::MouseNothing;
+}
+
 // A setting that says when it changes. What it becomes when somebody wishes something can depend on the others.
 #define SETTING(Name, Type, member, allowed, changed) \
     void Options::set##Name(Type wish)                \
@@ -147,19 +153,19 @@ SETTING(OperationTitlebarDblClick, WindowOperation, OpTitlebarDblClick, wish, op
 SETTING(OperationMaxButtonLeftClick, WindowOperation, opMaxButtonLeftClick, wish, operationMaxButtonLeftClickChanged())
 SETTING(OperationMaxButtonRightClick, WindowOperation, opMaxButtonRightClick, wish, operationMaxButtonRightClickChanged())
 SETTING(OperationMaxButtonMiddleClick, WindowOperation, opMaxButtonMiddleClick, wish, operationMaxButtonMiddleClickChanged())
-SETTING(CommandActiveTitlebar1, MouseCommand, CmdActiveTitlebar1, wish, commandActiveTitlebar1Changed())
-SETTING(CommandActiveTitlebar2, MouseCommand, CmdActiveTitlebar2, wish, commandActiveTitlebar2Changed())
-SETTING(CommandActiveTitlebar3, MouseCommand, CmdActiveTitlebar3, wish, commandActiveTitlebar3Changed())
-SETTING(CommandInactiveTitlebar1, MouseCommand, CmdInactiveTitlebar1, wish, commandInactiveTitlebar1Changed())
-SETTING(CommandInactiveTitlebar2, MouseCommand, CmdInactiveTitlebar2, wish, commandInactiveTitlebar2Changed())
-SETTING(CommandInactiveTitlebar3, MouseCommand, CmdInactiveTitlebar3, wish, commandInactiveTitlebar3Changed())
-SETTING(CommandWindow1, MouseCommand, CmdWindow1, wish, commandWindow1Changed())
-SETTING(CommandWindow2, MouseCommand, CmdWindow2, wish, commandWindow2Changed())
-SETTING(CommandWindow3, MouseCommand, CmdWindow3, wish, commandWindow3Changed())
-SETTING(CommandWindowWheel, MouseCommand, CmdWindowWheel, wish, commandWindowWheelChanged())
-SETTING(CommandAll1, MouseCommand, CmdAll1, wish, commandAll1Changed())
-SETTING(CommandAll2, MouseCommand, CmdAll2, wish, commandAll2Changed())
-SETTING(CommandAll3, MouseCommand, CmdAll3, wish, commandAll3Changed())
+SETTING(CommandActiveTitlebar1, MouseCommand, CmdActiveTitlebar1, known(wish), commandActiveTitlebar1Changed())
+SETTING(CommandActiveTitlebar2, MouseCommand, CmdActiveTitlebar2, known(wish), commandActiveTitlebar2Changed())
+SETTING(CommandActiveTitlebar3, MouseCommand, CmdActiveTitlebar3, known(wish), commandActiveTitlebar3Changed())
+SETTING(CommandInactiveTitlebar1, MouseCommand, CmdInactiveTitlebar1, known(wish), commandInactiveTitlebar1Changed())
+SETTING(CommandInactiveTitlebar2, MouseCommand, CmdInactiveTitlebar2, known(wish), commandInactiveTitlebar2Changed())
+SETTING(CommandInactiveTitlebar3, MouseCommand, CmdInactiveTitlebar3, known(wish), commandInactiveTitlebar3Changed())
+SETTING(CommandWindow1, MouseCommand, CmdWindow1, known(wish), commandWindow1Changed())
+SETTING(CommandWindow2, MouseCommand, CmdWindow2, known(wish), commandWindow2Changed())
+SETTING(CommandWindow3, MouseCommand, CmdWindow3, known(wish), commandWindow3Changed())
+SETTING(CommandWindowWheel, MouseCommand, CmdWindowWheel, known(wish), commandWindowWheelChanged())
+SETTING(CommandAll1, MouseCommand, CmdAll1, known(wish), commandAll1Changed())
+SETTING(CommandAll2, MouseCommand, CmdAll2, known(wish), commandAll2Changed())
+SETTING(CommandAll3, MouseCommand, CmdAll3, known(wish), commandAll3Changed())
 SETTING(KeyCmdAllModKey, uint, CmdAllModKey, wish, keyCmdAllModKeyChanged())
 SETTING(DoubleClickBorderToMaximize, bool, m_doubleClickBorderToMaximize, wish, doubleClickBorderToMaximizeChanged())
 SETTING(CondensedTitle, bool, condensed_title, wish, condensedTitleChanged())

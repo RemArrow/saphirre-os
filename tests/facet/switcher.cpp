@@ -7,6 +7,7 @@
 #include <QtGui>
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <ranges>
 
 #include "compare.h"
@@ -224,6 +225,7 @@ constexpr int TABBOX_MODE_COUNT = 4;
         TabBoxHandlerImpl *m_tabBox = &theHandler;                                                                                \
         bool m_ready = true, m_tabGrab = false, m_noModifierGrab = false;                                                         \
         std::array<Shortcut, 2 * TABBOX_MODE_COUNT> m_shortcuts;                                                                  \
+        std::unique_ptr<QObject> m_change;                                                                                        \
         QList<QKeySequence> m_cutWalkThroughWindows, m_cutWalkThroughWindowsReverse;                                              \
         QList<QKeySequence> m_cutWalkThroughWindowsAlternative, m_cutWalkThroughWindowsAlternativeReverse;                        \
         QList<QKeySequence> m_cutWalkThroughCurrentAppWindows, m_cutWalkThroughCurrentAppWindowsReverse;                          \

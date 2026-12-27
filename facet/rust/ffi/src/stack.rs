@@ -1,4 +1,4 @@
-use crate::{slice, slice_mut};
+use crate::{room, slice};
 use facet_placement::{Constraints, Layered};
 
 #[unsafe(no_mangle)]
@@ -26,5 +26,5 @@ extern "C" fn facet_constraints_applies(constraints: &Constraints, below: usize,
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_constraints_arrange(constraints: &Constraints, windows: *const Layered, len: usize, out: *mut usize) {
     let arranged = constraints.arrange(unsafe { slice(windows, len) });
-    unsafe { slice_mut(out, len) }.copy_from_slice(&arranged);
+    unsafe { room(out, len) }.write_copy_of_slice(&arranged);
 }

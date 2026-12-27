@@ -1,4 +1,4 @@
-use crate::{slice, slice_mut};
+use crate::{room, slice};
 use facet_displays::backlight::{self, Backlight, Display};
 
 /// A display or a backlight.
@@ -20,7 +20,7 @@ unsafe extern "C" fn facet_backlight_assign(displays: *const Lit, count: usize, 
     let edid = |lit: &Lit| unsafe { slice(lit.edid, lit.len) };
     let displays: Vec<_> = displays.iter().map(|lit| Display { internal: lit.internal, cable: lit.cable, edid: edid(lit) }).collect();
     let backlights: Vec<_> = backlights.iter().map(|lit| Backlight { internal: lit.internal, cable: lit.cable, edid: edid(lit) }).collect();
-    for (found, display) in unsafe { slice_mut(found, len) }.iter_mut().zip(backlight::assign(&displays, &backlights)) {
-        *found = display.map_or(-1, |display| display as isize);
+    for (found, display) in unsafe { room(found, len) }.iter_mut().zip(backlight::assign(&displays, &backlights)) {
+        found.write(display.map_or(-1, |display| display as isize));
     }
 }

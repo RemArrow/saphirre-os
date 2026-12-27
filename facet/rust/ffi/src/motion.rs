@@ -49,7 +49,7 @@ extern "C" fn facet_shake_update(detector: &mut Detector, to: &Point, now: i64, 
 extern "C" fn facet_zoom_step(zoom: f64, target: f64, source: f64, time: i32, total: i64) -> f64 { zoom::step(zoom, target, source, time, total) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_zoom_translation(tracking: Tracking, zoom: f64, point: &Place, size: &Place) -> Place { zoom::translation(tracking, zoom, *point, *size) }
+extern "C" fn facet_zoom_translation(tracking: i32, zoom: f64, point: &Place, size: &Place) -> Place { zoom::translation(Tracking::new(tracking), zoom, *point, *size) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_zoom_aim(push: &mut Push, zoom: f64, pointer: &Place, size: &Place) -> Place { push.aim(zoom, *pointer, *size) }

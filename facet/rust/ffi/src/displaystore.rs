@@ -1,4 +1,4 @@
-use crate::slice;
+use crate::{Out, slice};
 use facet_displays::curve::{self, Point};
 use facet_displays::file::Outside;
 use facet_displays::json::Text;
@@ -152,10 +152,10 @@ unsafe extern "C" fn facet_displays_invent(store: &mut Store, connected: *const 
 
 /// One of the answers to a question. It stays until the next question.
 #[unsafe(no_mangle)]
-extern "C" fn facet_displays_wanted(store: &Store, number: usize, wanted: &mut Wanted) -> bool {
+extern "C" fn facet_displays_wanted(store: &Store, number: usize, wanted: &mut Out<Wanted>) -> bool {
     let Some(Config { display, mode, settings, spot, is_new }) = store.configs().get(number) else { return false };
     let text = |text: Option<&Text>| Many::of(text.map(|t| &t.0[..]));
-    *wanted = Wanted {
+    wanted.write(Wanted {
         state: State {
             values: settings.values,
             uuid: text(settings.uuid.as_ref()),
@@ -171,7 +171,7 @@ extern "C" fn facet_displays_wanted(store: &Store, number: usize, wanted: &mut W
         mode: *mode,
         display: *display,
         is_new: *is_new,
-    };
+    });
     true
 }
 
@@ -214,8 +214,9 @@ unsafe extern "C" fn facet_display_has_broken_brightness(manufacturer: *const u8
 /// # Safety
 /// `points` must point to `len` points.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_curve_adjust(points: *const Point, len: usize, new: Point, first: &mut usize, last: &mut usize) -> bool {
+unsafe extern "C" fn facet_curve_adjust(points: *const Point, len: usize, new: Point, first: &mut Out<usize>, last: &mut Out<usize>) -> bool {
     let (old, is_needed) = curve::adjust(unsafe { slice(points, len) }, new);
-    (*first, *last) = (old.start, old.end);
+    first.write(old.start);
+    last.write(old.end);
     is_needed
 }

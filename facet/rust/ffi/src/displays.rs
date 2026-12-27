@@ -1,4 +1,4 @@
-use crate::slice;
+use crate::{Out, slice};
 use facet_displays::comeback::{self, State};
 use facet_displays::neighbors::{self, Direction};
 use facet_displays as displays;
@@ -7,10 +7,11 @@ use facet_geometry::Rect;
 /// Returns the scale, and writes how far to move the picture to `x` and `y`.
 #[unsafe(no_mangle)]
 extern "C" fn facet_display_mirror(
-    source_width: i32, source_height: i32, source_scale: f64, target_width: i32, target_height: i32, x: &mut i32, y: &mut i32,
+    source_width: i32, source_height: i32, source_scale: f64, target_width: i32, target_height: i32, x: &mut Out<i32>, y: &mut Out<i32>,
 ) -> f64 {
     let (scale, offset) = displays::mirror((source_width, source_height), source_scale, (target_width, target_height));
-    (*x, *y) = offset;
+    x.write(offset.0);
+    y.write(offset.1);
     scale
 }
 

@@ -137,6 +137,13 @@ pub enum Corner {
     BottomRight,
 }
 
+impl Corner {
+    /// People can write any number into the settings file. One that means nothing is the corner that nobody has to choose.
+    pub fn new(number: i32) -> Corner {
+        [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft].into_iter().find(|corner| *corner as i32 == number).unwrap_or(Corner::BottomRight)
+    }
+}
+
 /// Where the ways lead that need nothing but the size of the window.
 pub fn spot(way: Way, width: f64, height: f64, area: &Rect<f64>, corner: Corner, margin: i32) -> Point {
     let (left, top) = (area.left, area.top);
@@ -214,5 +221,11 @@ mod tests {
         assert_eq!(at(Way::Picture, 20.0, 20.0, Corner::TopRight), (86.0, 24.0));
         assert_eq!(at(Way::Picture, 20.0, 20.0, Corner::BottomLeft), (14.0, 97.0));
         assert_eq!(at(Way::Corner, 20.0, 20.0, Corner::BottomLeft), (10.0, 20.0));
+    }
+
+    #[test]
+    fn corners_from_the_settings() {
+        use Corner::*;
+        assert_eq!([-1, 0, 1, 2, 3, 4, i32::MIN].map(Corner::new), [BottomRight, TopLeft, TopRight, BottomLeft, BottomRight, BottomRight, BottomRight]);
     }
 }

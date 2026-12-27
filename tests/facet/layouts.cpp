@@ -1,6 +1,11 @@
 // Reads layouts of tiles from the settings and writes them again, with KWin's original code and with ours, and with files
 // that are fine, odd or broken. Both are cut out of tilemanager.cpp and work on the tiles in tiles.inc, whose own code comes
 // from tile.cpp and customtile.cpp as in tiles.cpp. See tests/facet/compare.sh.
+//
+// These things differ on purpose, and compare.sh repairs them in the original too:
+// - The space between tiles that older versions kept for all desktops went away with the first desktop that was read. Now it
+//   stays for the others, it also counts where there is no layout, and a layout under the old name of the screen has its own.
+// - The last tile of a column didn't get what the others leave.
 #include <QtCore>
 #include <span>
 
@@ -183,6 +188,9 @@ static QByteArray someNumber()
     if (roll(400) == 0) {
         return "1e-400"; // too small for a number, so that the file is broken
     }
+    if (roll(4) == 0) {
+        return QByteArray::number(roll(1 << 20) / double(1 << roll(21)), 'g', 17); // often right between two shorter numbers
+    }
     return roll(3) ? QByteArray::number(roll(0.0, roll(4) ? 0.7 : 1.3), 'g', roll(2) ? 17 : 3) : QByteArray(odd[roll(std::size(odd))]);
 }
 static QByteArray someLayout(int deep);
@@ -247,6 +255,11 @@ static void files()
         config.entries[place + QStringLiteral("/tiles")] = file;
         if (roll(2)) {
             config.entries[place + QStringLiteral("/padding")] = QByteArray::number(roll(0.0, 20.0));
+        }
+        for (const QString &name : {screen.uuid(), Original::generateOutputId(&screen)}) {
+            if (roll(8) == 0) {
+                config.entries[QStringLiteral("Tiling/this-desktop/") + name + QStringLiteral("/padding")] = QByteArray::number(roll(20));
+            }
         }
         if (roll(2)) {
             config.entries[QStringLiteral("Tiling/padding")] = QByteArray::number(roll(30));

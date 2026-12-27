@@ -16,3 +16,6 @@ for side in old new; do
     sed -n '/^RectF WindowThumbnailItem::paintedRect(/,/^}/p' "$from/windowthumbnailitem.cpp"
     sed -n '/^LoadScriptList KWin::Scripting::queryScriptsToLoad(/,/^}/p' "$from/scripting.cpp"; } | sed 's/KWin:://g' > "$out/scripts-$side.inc"
 done
+# What we have repaired
+sed -i 's|^ *// Complete local animations from global settings|&\nif (!(s.set \& AnimationSettings::Type)) { s.type = settings.at(0).type; }|
+  s|^ *const QSizeF scaled = QSizeF(frameGeometry.size|if (frameGeometry.width() == 0 \|\| frameGeometry.height() == 0) { return RectF(); }\n&|' "$out/scripts-old.inc"

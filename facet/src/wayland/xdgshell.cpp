@@ -432,11 +432,8 @@ void XdgToplevelInterfacePrivate::xdg_toplevel_destroy(Resource *resource)
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_set_parent(Resource *resource, ::wl_resource *parentResource)
 {
-    XdgToplevelInterface *parent = XdgToplevelInterface::get(parentResource);
-    if (parentXdgToplevel == parent) {
-        return;
-    }
-    parentXdgToplevel = parent;
+    // Also if it is the same as before: the window may have refused it, and by now it may be possible.
+    parentXdgToplevel = XdgToplevelInterface::get(parentResource);
     Q_EMIT q->parentXdgToplevelChanged();
 }
 

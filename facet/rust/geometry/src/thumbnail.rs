@@ -10,11 +10,13 @@ use crate::Rect;
 pub fn thumbnail(frame: &Rect<f64>, visible: &Rect<f64>, item: &Rect<f64>) -> Rect<f64> {
     let size = |r: &Rect<f64>| (r.right - r.left, r.bottom - r.top);
     let ((frame_width, frame_height), (item_width, item_height)) = (size(frame), size(item));
-    // As QSizeF::scaled does it. Something without a width or a height gets all of the item.
+    // A frame without a width or a height has no picture, and nothing to divide by.
+    if frame_width == 0.0 || frame_height == 0.0 {
+        return Rect::default();
+    }
+    // As QSizeF::scaled does it.
     let width = item_height * frame_width / frame_height;
-    let (width, height) = if frame_width == 0.0 || frame_height == 0.0 {
-        (item_width, item_height)
-    } else if width <= item_width {
+    let (width, height) = if width <= item_width {
         (width, item_height)
     } else {
         (item_width, item_width * frame_height / frame_width)
@@ -40,6 +42,8 @@ mod tests {
         assert_eq!(thumbnail(&frame, &shadow, &item), Rect::new(-10.0, 20.0, 110.0, 90.0));
         let high = Rect::new(0.0, 0.0, 50.0, 100.0);
         assert_eq!(thumbnail(&high, &high, &item), Rect::new(25.0, 0.0, 75.0, 100.0));
-        assert!(thumbnail(&Rect::new(5.0, 5.0, 5.0, 9.0), &shadow, &item).left.is_infinite());
+        for nothing in [Rect::new(5.0, 5.0, 5.0, 9.0), Rect::new(5.0, 5.0, 9.0, 5.0), Rect::default()] {
+            assert_eq!(thumbnail(&nothing, &shadow, &item), Rect::default());
+        }
     }
 }

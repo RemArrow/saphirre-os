@@ -47,9 +47,8 @@ impl Wish {
             return Lack::Duration;
         }
         let Some(all) = all else { return Lack::Nothing };
-        // KWin forgets the attribute. An animation without one of its own runs, but nobody sees anything of it.
         macro_rules! take { ($($bit:ident $field:ident),*) => { $(if self.said & $bit == 0 { self.$field = all.$field; })* } }
-        take!(CURVE curve, DELAY delay, DURATION duration, FULL_SCREEN full_screen, KEEP_ALIVE keep_alive, SHADER shader);
+        take!(ATTRIBUTE attribute, CURVE curve, DELAY delay, DURATION duration, FULL_SCREEN full_screen, KEEP_ALIVE keep_alive, SHADER shader);
         self.said |= all.said & SHADER;
         Lack::Nothing
     }
@@ -77,7 +76,7 @@ mod tests {
         let all = Wish { said: 127, attribute: 3, curve: 7, delay: 20, duration: 300, shader: 2, full_screen: true, keep_alive: false };
         let mut one = Wish { said: DELAY | KEEP_ALIVE, delay: 5, ..NOTHING };
         assert_eq!(one.complete(Some(&all)), Lack::Nothing);
-        assert_eq!(one, Wish { said: DELAY | KEEP_ALIVE | SHADER, attribute: -1, delay: 5, keep_alive: true, ..all });
+        assert_eq!(one, Wish { said: DELAY | KEEP_ALIVE | SHADER, delay: 5, keep_alive: true, ..all });
         let mut own = Wish { attribute: 1, duration: 1, ..all };
         own.complete(Some(&all));
         assert_eq!((own.attribute, own.duration), (1, 1));

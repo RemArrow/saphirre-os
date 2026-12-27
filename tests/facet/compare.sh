@@ -442,7 +442,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       echo 'struct OldDecorationTypes {'; sed -n '/^    enum class Mode {/,/^    };/p' "$ours/wayland/server_decoration.h"; echo '};'
       echo 'namespace KWin {'; sed -n '/^enum class DecorationMode {/,/^};/p' "$ours/window.h"; echo '}'
       echo 'namespace Original {'; sed -n '/^class .*Gravity/,/^};/p' "$out/original/utils/gravity.h" | sed 's/KWIN_EXPORT //'; sed -n '/^Gravity::Gravity()/,/^} .. namespace/{/^} .. /!p}' "$out/original/utils/gravity.cpp"; echo '}'; } > "$out/toplevels-types.inc"
-    functions='/XdgToplevelWindow::\(is\(Movable\|MovableAcrossScreens\|Resizable\|FullScreenable\|Maximizable\|Minimizable\|Placeable\)\|acceptsFocus\|sendRoleConfigure\|handleRoleCommit\|doSet\(Active\|FullScreen\|Maximized\|QuickTileMode\|Suspended\)\)(/,/^}/p
+    functions='/XdgToplevelWindow::\(is\(Movable\|MovableAcrossScreens\|Resizable\|FullScreenable\|Maximizable\|Minimizable\|Placeable\|Transient\)\|acceptsFocus\|sendRoleConfigure\|handleRoleCommit\|doSet\(Active\|FullScreen\|Maximized\|QuickTileMode\|Suspended\)\)(/,/^}/p
       /^static MaximizeMode maximizeModeOf(/,/^}/p; /XdgToplevelWindow::\(handle\(StatesAcknowledged\|TransientForChanged\)\|initial[A-Za-z]*\|updateCapabilities\|preferred[A-Z][a-z]*\(Gravity\|Mode\)\|clearDecoration\|configure[A-Za-z]*Decoration\)(/,/^}/p'
     for side in old new; do
       from="$ours"; [[ $side == new ]] || from="$out/original"
@@ -661,6 +661,11 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
         /^[A-Za-z]* \*\?TileManager::\(parseTilingJSon\|tileToJSon\|readSettings\|saveSettings\)(/,/^}/p' "$from/tilemanager.cpp" |
         sed 's/LogicalOutput/Output/g; s/TileManager::/Settings::/; s/rootTile->desktop()/\&theDesktop/' > "$out/layouts-$side.inc"
     done
+    # What we have repaired
+    sed -i '/^ *cg.deleteEntry("padding");/d; s/auto createDefaultSetup = \[\]/auto createDefaultSetup = [\&padding]/
+      s/^ *rootTile->childTile(1)->setRelativeGeometry(.*/&\n        rootTile->setPadding(padding);/
+      s/^ *QJsonDocument doc = QJsonDocument::fromJson(tiles, &error);/    padding = cg.readEntry("padding", padding);\n&/
+      s/^ *geom.setRight(parentTile->relativeGeometry().right());/if (parentTile->layoutDirection() == Tile::LayoutDirection::Vertical) { geom.setBottom(parentTile->relativeGeometry().bottom()); } else\n&/' "$out/layouts-old.inc"
     sed -n '/^    void relayoutToFit/,/^};/{/^};/!p}' "$ours/tiles/quicktile.h" > "$out/quick-members.inc" ;;
   accesskeys)
     git -C "$ROOT" archive "$original:facet/src/plugins" bouncekeys slowkeys stickykeys mousekeys | tar -x -C "$out/original"

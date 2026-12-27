@@ -83,7 +83,11 @@ mod wobble;
 mod xdg;
 mod x11;
 
-use std::slice;
+use std::{mem::MaybeUninit, slice};
+
+/// Where C++ wants an answer. It need not have put anything there, and most values can't be just anything, so nobody may
+/// look at it as a value before one is written.
+type Out<T> = MaybeUninit<T>;
 
 /// # Safety
 /// `data` must point to `len` values that nobody changes for as long as the slice is in use, or `len` must be 0.
@@ -96,3 +100,7 @@ unsafe fn slice<'a, T>(data: *const T, len: usize) -> &'a [T] {
 unsafe fn slice_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T] {
     if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(data, len) } }
 }
+
+/// # Safety
+/// `data` must have room for `len` values that nobody else looks at. There need not be any yet.
+unsafe fn room<'a, T>(data: *mut T, len: usize) -> &'a mut [Out<T>] { unsafe { slice_mut(data.cast(), len) } }

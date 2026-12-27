@@ -1,12 +1,14 @@
-use crate::slice;
+use crate::{Out, slice};
 use facet_geometry::Rect;
 use facet_placement::{self as placement, Gravity, Other, Side, Stagger, Zones};
 
 /// # Safety
 /// `others` must point to `len` windows. Writes the place to `x` and `y`.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_place_smart(width: f64, height: f64, area: &Rect<f64>, others: *const Other, len: usize, x: &mut i32, y: &mut i32) {
-    (*x, *y) = placement::smart((width, height), area, unsafe { slice(others, len) });
+unsafe extern "C" fn facet_place_smart(width: f64, height: f64, area: &Rect<f64>, others: *const Other, len: usize, x: &mut Out<i32>, y: &mut Out<i32>) {
+    let place = placement::smart((width, height), area, unsafe { slice(others, len) });
+    x.write(place.0);
+    y.write(place.1);
 }
 
 /// # Safety
@@ -17,8 +19,10 @@ unsafe extern "C" fn facet_place_cascade(window: &Rect<f64>, area: &Rect<f64>, x
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_place_staggered(stagger: &mut Stagger, width: f64, height: f64, area: &Rect<i32>, x: &mut i32, y: &mut i32) {
-    (*x, *y) = stagger.next((width, height), area);
+extern "C" fn facet_place_staggered(stagger: &mut Stagger, width: f64, height: f64, area: &Rect<i32>, x: &mut Out<i32>, y: &mut Out<i32>) {
+    let place = stagger.next((width, height), area);
+    x.write(place.0);
+    y.write(place.1);
 }
 
 /// # Safety
@@ -37,9 +41,11 @@ unsafe extern "C" fn facet_place_pack(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_snap_position(
     window: &Rect<f64>, area: &Rect<f64>, others: *const Rect<f64>, len: usize, zones: &Zones, adjust: f64, maximized_x: bool, maximized_y: bool,
-    unrestricted: bool, x: &mut f64, y: &mut f64,
+    unrestricted: bool, x: &mut Out<f64>, y: &mut Out<f64>,
 ) {
-    (*x, *y) = placement::snap_position(window, area, unsafe { slice(others, len) }, zones, adjust, [maximized_x, maximized_y], unrestricted);
+    let place = placement::snap_position(window, area, unsafe { slice(others, len) }, zones, adjust, [maximized_x, maximized_y], unrestricted);
+    x.write(place.0);
+    y.write(place.1);
 }
 
 /// # Safety

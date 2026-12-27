@@ -205,11 +205,15 @@ static void restoreTiles(CustomTile *layout, std::span<const Facet::SavedTile> t
         }
         free = Facet::facet_saved_left_over(free, direction, tile->relativeGeometry());
     }
-    // The last one gets what is left, also in a column
+    // The last one gets what is left
     if (layout->layoutDirection() != Tile::LayoutDirection::Floating && layout->childCount() > 0) {
         Tile *last = layout->childTile(layout->childCount() - 1);
         RectF geometry = last->relativeGeometry();
-        geometry.setRight(layout->relativeGeometry().right());
+        if (layout->layoutDirection() == Tile::LayoutDirection::Vertical) {
+            geometry.setBottom(layout->relativeGeometry().bottom());
+        } else {
+            geometry.setRight(layout->relativeGeometry().right());
+        }
         last->setRelativeGeometry(geometry);
     }
 }
@@ -239,8 +243,8 @@ static QString generateOutputId(LogicalOutput *output)
 void TileManager::readSettings(RootTile *rootTile)
 {
     KConfigGroup cg = kwinApp()->config()->group(QStringLiteral("Tiling"));
-    qreal padding = cg.readEntry("padding", 4); // Fall back to the "global" padding set previously
-    cg.deleteEntry("padding"); // clean up residual value, TODO clean after 6.7 or 6.8 is out
+    // Fall back to the "global" padding set previously. It stays there: every other desktop and screen needs it too.
+    qreal padding = cg.readEntry("padding", 4);
     VirtualDesktop *desk = rootTile->desktop();
     KConfigGroup desktopCg = KConfigGroup(&cg, desk->id());
     cg = KConfigGroup(&desktopCg, m_output->uuid());
@@ -248,7 +252,7 @@ void TileManager::readSettings(RootTile *rootTile)
 
     Q_ASSERT(m_rootTiles.contains(desk));
 
-    auto createDefaultSetup = [](RootTile *rootTile) {
+    auto createDefaultSetup = [&padding](RootTile *rootTile) {
         Q_ASSERT(rootTile->childCount() == 0);
         // If empty create an horizontal 3 columns layout
         rootTile->setLayoutDirection(Tile::LayoutDirection::Horizontal);
@@ -257,6 +261,7 @@ void TileManager::readSettings(RootTile *rootTile)
         Q_ASSERT(rootTile->childCount() == 3);
         // Resize middle column, the other two will be auto resized accordingly
         rootTile->childTile(1)->setRelativeGeometry({0.25, 0.0, 0.5, 1.0});
+        rootTile->setPadding(padding);
     };
 
     auto tiles = cg.readEntry("tiles", QByteArray());
@@ -269,6 +274,7 @@ void TileManager::readSettings(RootTile *rootTile)
             createDefaultSetup(rootTile);
             return;
         }
+        padding = cg.readEntry("padding", padding);
     }
     QList<Facet::SavedTile> saved;
     if (!Facet::facet_saved_read(tiles.constData(), tiles.size(), &saved, [](void *saved, const Facet::SavedTile *list, size_t len) {
