@@ -334,28 +334,30 @@ impl Config {
     /// As it is in the file, maybe with variables like `$HOME`.
     pub fn set_raw(&mut self, group: &str, key: &str, value: String, has_variables: bool) { self.change(group, key, Some(value), has_variables); }
 
-    /// Like `set`, but writes nothing where the program would come to the same value anyway.
+    /// Like `set`, but writes nothing where the program would come to the same value anyway. A key that the user has deleted has
+    /// the value of the program, not of the system.
     pub fn set_unless<T: Value + PartialEq + Clone>(&mut self, group: &str, key: &str, value: &T, built_in: T) {
-        let default = self.defaults.text(group, &key.into());
-        if self.get(group, key, default.as_deref().and_then(T::read).unwrap_or_else(|| built_in.clone())) == *value {
+        if self.is_fixed(group, key) || self.local(group, key).and_then(|t| T::read(&t)).as_ref().unwrap_or(&built_in) == value {
             return;
         }
-        if default.is_none() && built_in == *value { self.delete(group, key) } else { self.set(group, key, value) }
+        let has_default = self.defaults.groups.get(group).and_then(|g| g.find(key)?.raw()).is_some();
+        if has_default || built_in != *value { self.set(group, key, value) } else { _ = self.revert(group, key) }
     }
 
-    /// Takes the user's value away, so that the one of the system counts again.
-    pub fn revert(&mut self, group: &str, key: &str) {
+    /// Takes the user's value away, so that the one of the system counts again. Also one that a lock has made useless. Returns
+    /// whether there was a value at all: KDE's programs tell the others then.
+    pub fn revert(&mut self, group: &str, key: &str) -> bool {
         let key = Name::from(key);
-        let Some(entries) = self.now.groups.get_mut(group).filter(|g| !g.immutable).map(|g| &mut g.entries) else { return };
-        if self.now.immutable || entries.get(&key).is_none_or(|e| e.immutable) {
-            return;
+        let Some(entries) = self.now.groups.get_mut(group).map(|g| &mut g.entries) else { return false };
+        if self.now.immutable || !entries.contains_key(&key) {
+            return false;
         }
         match self.defaults.groups.get(group).and_then(|g| g.entries.get(&key)) {
             Some(usual) => _ = entries.insert(key.clone(), usual.clone()),
             None => _ = entries.remove(&key),
         }
         self.changes.remove(&(group.into(), key.clone()));
-        self.reverted.insert((group.into(), key));
+        self.reverted.insert((group.into(), key))
     }
 
     pub fn delete(&mut self, group: &str, key: &str) { self.change(group, key, None, false); }
@@ -409,6 +411,9 @@ impl Config {
     /// The same as text
     pub fn local(&self, group: &str, key: &str) -> Option<String> { self.now.groups.get(group)?.find(key)?.text() }
 
+    /// What is in the file for everybody, also if there is something for the user's language
+    pub(crate) fn plain(&self, group: &str, key: &str) -> Option<(Vec<u8>, bool)> { self.now.groups.get(group)?.entries.get(&key.into())?.raw().map(|(value, has_variables)| (value.into(), has_variables)) }
+
     /// Groups with all that is in them, for people. Only the outer ones, as in KDE's. With `usual`, only what the system has,
     /// and its value.
     pub fn list(&self, usual: bool) -> Vec<(String, Vec<(String, String)>)> {
@@ -437,7 +442,8 @@ impl Config {
 
     /// Groups and keys that have got another value here, or none, and were not saved yet.
     pub fn changed(&self) -> Vec<(String, String)> {
-        self.changes.keys().map(|(group, name)| (group.clone(), String::from_utf8_lossy(&name.key).into_owned())).collect()
+        let all: BTreeSet<_> = self.changes.keys().chain(&self.reverted).collect();
+        all.into_iter().map(|(group, name)| (group.clone(), String::from_utf8_lossy(&name.key).into_owned())).collect()
     }
 
     pub fn save(&mut self) -> Result<()> {

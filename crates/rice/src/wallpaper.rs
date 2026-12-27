@@ -1,6 +1,6 @@
 //! Going through the wallpapers without changing anything else.
 use crate::apply::{Places, quiet, script};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -43,7 +43,7 @@ pub fn step(p: &Places, forward: bool) -> Result<PathBuf> {
         .context("the desktop is not running")?;
     let n = all.len();
     let to = match position(&all, &now) { None => 0, Some(i) if forward => (i + 1) % n, Some(i) => (i + n - 1) % n };
-    quiet("plasma-apply-wallpaperimage", &[&all[to].to_string_lossy()])?;
+    saphirre_kde::look::wallpaper(&all[to].to_string_lossy(), None).map_err(|e| anyhow!(e))?;
     Ok(all[to].clone())
 }
 

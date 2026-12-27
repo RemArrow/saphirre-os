@@ -11,7 +11,7 @@
 //! - People see on the other output why nothing was written, and a group that the system locks isn't locked in their file.
 use super::*;
 
-const PLACE: &str = "home/.local/share";
+pub const PLACE: &str = "home/.local/share";
 const NAMES: [&str; 12] = ["Alpha", "beta", "Beta", "My.Dark", "Ünder", "a b", "a-b", "Zeta10", "Zeta9", "éclair", ".hidden", "x\"y"];
 const TITLES: [&str; 14] = ["Alpha", "beta", "BETA", "Über", "uber", "a b", "a_b", "Zeta", "10", "9", "é", "ea", "", "Straße"];
 const COLORS: [&str; 12] = [
@@ -32,7 +32,7 @@ fn title(r: &mut Random) -> String {
     text
 }
 
-fn scheme(r: &mut Random) -> String {
+pub fn scheme(r: &mut Random) -> String {
     let mut text = format!("[General]\n{}", title(r));
     if r.below(3) == 0 {
         text += &format!("{}={}\n", r.one(&["TitlebarIsAccentColored", "accentActiveTitlebar"]), r.below(4) > 0);
@@ -65,7 +65,7 @@ fn scheme(r: &mut Random) -> String {
     text
 }
 
-fn put(case: &mut Case, name: String, text: String) { case.files.push((name, What::File(text.into()), 0o644)); }
+pub fn put(case: &mut Case, name: String, text: String) { case.files.push((name, What::File(text.into()), 0o644)); }
 
 /// With settings of the user and of the system, for the same key
 fn world(r: &mut Random, folder: &str, file: &str, group: &str, key: &str, more: &[&str]) -> Case {
@@ -220,13 +220,20 @@ fn make(r: &mut Random, folder: &str) -> (&'static str, Case) {
     (name, case)
 }
 
-fn settle(case: &Case, seen: &mut [Seen; 2]) {
-    forget_locks(case, seen);
+/// Qt translates what it says itself, and has a lot to say to the desktop about itself. Only what the tools say is about them.
+pub fn settle_words(case: &Case, seen: &mut [Seen; 2]) {
     let [theirs, mine] = seen;
     let is_german = case.variables.iter().any(|(n, v)| n == "LANGUAGE" || n == "LANG" && v != "C.UTF-8");
-    if is_german && (mine.out.starts_with(b"Usage: ") || mine.complaints.iter().any(|c| c.contains(" option ") || c.contains("Missing value"))) {
+    if is_german && (mine.out.starts_with(b"Usage: ") || mine.complaints.iter().any(|c| c.contains(" option ") || c.contains("Missing value") || c.contains("Unexpected value"))) {
         *theirs = mine.clone();
     }
+    seen.iter_mut().for_each(|s| s.said.retain(|s| is_about_us(s)));
+}
+
+fn settle(case: &Case, seen: &mut [Seen; 2]) {
+    forget_locks(case, seen);
+    settle_words(case, seen);
+    let [theirs, mine] = seen;
     let sorted = |out: &[u8]| {
         let mut all: Vec<_> = String::from_utf8_lossy(out).split(['\n', ',', ':']).map(|p| p.trim().to_owned()).collect();
         all.sort();
@@ -235,10 +242,7 @@ fn settle(case: &Case, seen: &mut [Seen; 2]) {
     if sorted(&theirs.out).len() > 18 && sorted(&theirs.out) == sorted(&mine.out) {
         theirs.out.clone_from(&mine.out);
     }
-    // Only what we say is about the tools: Qt has a lot to say to the desktop about itself.
-    let is_about_us = |s: &String| ["kconfig.notify", "KGlobalSettings", "BlendChanges", "evaluateScript"].iter().any(|n| s.contains(n));
     for seen in [&mut *theirs, &mut *mine] {
-        seen.said.retain(is_about_us);
         if case.arguments.iter().any(|a| a.as_bytes().starts_with(b"-a") || a.as_bytes().starts_with(b"--accent-color")) {
             seen.said.sort();
         }

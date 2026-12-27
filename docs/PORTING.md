@@ -115,7 +115,7 @@ KDE's `kded6` is one program with 29 modules. `crates/modules` has the same name
 - Modules of other packages, like Plasma Vault's, are written for Qt. `guests.rs` starts `crates/guests` for them, a small program in C++ that loads them, and everybody still finds them at `org.kde.kded6`. It only runs if there are any. If one of them crashes, ours go on. A package that comes or goes is noticed at once.
 - `kded_accounts` is KDE's own and counts as one of those. It does nothing with the accounts that KDE has, so it's only loaded when a package adds an account with files.
 - Windows are programs of their own that only run while they are open: `crates/ask-window` for passwords, `crates/space-window` for the settings of the disk warning, `crates/menu-window` for menus from a title bar. That one stays five minutes after the last menu.
-- For folders on Windows shares it starts KDE's `smbnotifier`, because Samba's library blocks a whole program. KDE's `plasma-apply-lookandfeel` still applies the looks.
+- For folders on Windows shares it starts KDE's `smbnotifier`, because Samba's library blocks a whole program. `plasma-apply-lookandfeel` applies the looks.
 
 Different on purpose:
 - The warning about a full disk also comes when the disk was full before the login.
@@ -408,6 +408,7 @@ Scripts, other programs and the window for new themes call these by their names.
 | kreadconfig6, kwriteconfig6 | `settings.rs` | reads and writes settings files, and tells programs about it |
 | plasma-apply-colorscheme, plasma-apply-cursortheme, plasma-apply-desktoptheme | `themes.rs` | lists themes and changes to one |
 | plasma-apply-wallpaperimage | `themes.rs` | asks the desktop to show a picture |
+| plasma-apply-lookandfeel | `looks.rs` | lists global themes and changes everything to one |
 | kquitapp6 | `programs.rs` | asks a program to end |
 | plasma_waitforname | `programs.rs` | waits until a program is on the bus, or gone |
 
@@ -428,4 +429,11 @@ A call takes 3 to 6 ms instead of 15 to 78, those that talk to another program a
 
 `tests/services/compare.sh tools` calls both with random options, files, languages and rights in the same folder, and compares the output, the exit code, every byte of the files afterwards and all that was said on the bus. It makes each case that differs as small as it can.
 
-KDE's `plasma-apply-lookandfeel` stays: nearly all of it is a library that the settings use, too.
+`plasma-apply-lookandfeel` is only the name: the work is in `crates/kde/src/look.rs`, and `saphirre-rice` calls that directly. A theme's values go into `kdedefaults`, and the user's own are taken away, so that they count.
+- Apart from the theme's name, everything is written before the programs hear about it, in KDE's order. KDE's writes a file again for every value, and a program that reads one in between finds half a theme.
+- A folder without a valid `metadata.json` and an empty name change nothing. KDE's changes to Breeze and remembers a theme that nobody finds later. A broken copy of Breeze in the user's folder makes KDE's crash with every theme.
+- Themes with `Hidden` look like themselves, not like Breeze. Paths can lead over links and end with a slash, and a folder with the name of a theme where somebody stands doesn't matter.
+- An accent color that can't be read counts as none. KDE's writes colors called `invalid` then. A lock on a group also holds for the groups inside it.
+- Archives, `--author` and `--license` go to KDE's program in `/usr/bin`. The window for looks in the settings has KDE's library in it and stays KDE's.
+
+A list takes 2 ms instead of 24, and a look 5 instead of 32 to 46. The memory is 6 MB instead of 34 to 44, and 0.8 of it its own instead of 4.4 to 5.5. The same comparison has made-up themes with parts missing, broken or odd. `tests/shell/lookandfeel.sh` changes a running desktop with both.

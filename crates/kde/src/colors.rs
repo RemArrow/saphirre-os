@@ -486,29 +486,28 @@ pub fn mark(file: &[u8]) -> String { format!("{:x}", Sha1::digest(file)) }
 pub fn apply(file: &Path, settings: &mut Config, accent: Option<Color>) -> Result<()> {
     let bytes = fs::read(file).with_context(|| format!("can't read {}", file.display()))?;
     let name = file.to_str().context("odd name")?;
-    apply_from(name, Some(&bytes), settings, accent);
+    apply_from(name, Some(&bytes), settings, accent, false);
     Ok(())
 }
 
 /// The same for a scheme that may not be there. Then it is all as Breeze Light has it. Returns the groups and keys that KDE's
-/// own program tells the others about.
-pub fn apply_if_there(file: Option<&Path>, settings: &mut Config, accent: Option<Color>) -> Vec<(String, String)> {
+/// own programs tell the others about: more of them with `is_told`.
+pub fn apply_if_there(file: Option<&Path>, settings: &mut Config, accent: Option<Color>, is_told: bool) -> Vec<(String, String)> {
     let bytes = file.and_then(|f| fs::read(f).ok());
-    apply_from(&file.unwrap_or(Path::new("/dev/null")).to_string_lossy(), bytes.as_deref(), settings, accent)
+    apply_from(&file.unwrap_or(Path::new("/dev/null")).to_string_lossy(), bytes.as_deref(), settings, accent, is_told)
 }
 
-fn apply_from(name: &str, bytes: Option<&[u8]>, settings: &mut Config, accent: Option<Color>) -> Vec<(String, String)> {
-    let is_accent_only = accent.is_some();
+fn apply_from(name: &str, bytes: Option<&[u8]>, settings: &mut Config, accent: Option<Color>, is_told: bool) -> Vec<(String, String)> {
     let mut news = Vec::new();
     // Only what is different counts. What has been taken away before that is.
     let mut tell = |settings: &mut Config, group: &str, key: &str, value: &str, is_told: bool| {
-        let old = settings.text(group, key);
+        let old = settings.plain(group, key);
         settings.set(group, key, &value.to_owned());
-        if is_told && settings.text(group, key) != old {
+        if is_told && settings.plain(group, key) != old {
             news.push((group.to_owned(), key.to_owned()));
         }
     };
-    let accent = accent.or_else(|| Color::read(&settings.text("General", "AccentColor")?)).filter(|a| *a != Color::CLEAR);
+    let accent = accent.or_else(|| Color::read(&settings.local("General", "AccentColor")?)).filter(|a| *a != Color::CLEAR);
     // At the next login KDE looks at this to see whether the scheme has changed.
     if let Some(bytes) = bytes {
         settings.set("General", "ColorSchemeHash", &mark(bytes));
@@ -558,7 +557,7 @@ fn apply_from(name: &str, bytes: Option<&[u8]>, settings: &mut Config, accent: O
                 if tints {
                     settings.set(&inactive, key, &from.color(&inactive, key, BLACK).hue_of(accent.unwrap_or(BLACK), part));
                 } else if let Some(text) = from.0.text(if set == "Header" { "Colors:Window" } else { &inactive }, key) {
-                    tell(settings, &inactive, key, &text, is_accent_only);
+                    tell(settings, &inactive, key, &text, is_told);
                 }
             }
         }
@@ -575,7 +574,7 @@ fn apply_from(name: &str, bytes: Option<&[u8]>, settings: &mut Config, accent: O
     for (state, back, text) in title {
         for (what, color) in [("Background", back), ("Foreground", text), ("Blend", back)] {
             let key = format!("{state}{what}");
-            tell(settings, "WM", &key, &from.color("WM", &key, color).text(), is_accent_only);
+            tell(settings, "WM", &key, &from.color("WM", &key, color).text(), is_told);
         }
     }
     tell(settings, "KDE", "frameContrast", &from.0.get("KDE", "frameContrast", 0.2f64).text(), true);

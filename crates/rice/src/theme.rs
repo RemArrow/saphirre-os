@@ -105,11 +105,11 @@ pub fn write(rice: &Rice, name: &str, out: &mut Out) -> Result<()> {
         "X-Plasma-APIVersion": "2",
     }))?;
     let picture = wallpaper(rice, name).map(|w| format!("\n[Wallpaper]\nImage={w}\n")).unwrap_or_default();
-    // KDE's settings page looks for these two in other places than KWin does.
+    // KDE keeps the title bar's buttons in a file of their own, which it reads only when the layout is reset.
     let (buttons, mut rest): (Vec<_>, Vec<_>) = set.into_iter().partition(|(.., key, _)| key.starts_with("ButtonsOn"));
     for s in &mut rest { if s.1 == "TabBox" { s.1 = "WindowSwitcher"; } }
     out.put(&format!("{dir}/contents/defaults"), (ini(&rest, true) + &picture).as_bytes())?;
-    out.put(&format!("{dir}/contents/layoutdefaults"), ini(&buttons, true).as_bytes())?;
+    out.put(&format!("{dir}/contents/layouts/defaults"), ini(&buttons, true).as_bytes())?;
     if let Some(file) = &m.wallpaper.file {
         let ext = file.rsplit('.').next().unwrap_or("png").to_lowercase();
         out.put(&format!("wallpapers/{name}/contents/images/3840x2160.{ext}"), &fs::read(rice.dir.join(file)).context("could not read the wallpaper")?)?;

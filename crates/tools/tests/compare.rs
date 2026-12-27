@@ -18,6 +18,9 @@ use std::{fs, thread};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
 
+#[path = "compare/looks.rs"]
+mod looks;
+
 #[path = "compare/programs.rs"]
 mod programs;
 
@@ -92,6 +95,8 @@ struct Case {
     arguments: Vec<OsString>,
     variables: Vec<(String, OsString)>,
     is_somebody: bool,
+    /// Whether somebody answers for the compositor and the panels
+    has_desktop: bool,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -107,7 +112,10 @@ struct Seen {
 struct Stage {
     world: World,
     ear: Ear,
+    desktop: Connection,
 }
+
+const DESKTOP: [&str; 2] = ["org.kde.KWin", "org.kde.plasmashell"];
 
 const FOLDERS: [&str; 4] = ["config", "system", "more", "home"];
 
@@ -115,7 +123,16 @@ impl Stage {
     fn new() -> Result<Self> {
         let world = World::new("UTC")?;
         fs::set_permissions(&world.folder, fs::Permissions::from_mode(0o755))?;
-        Ok(Self { ear: Ear::new(&world)?, world })
+        let desktop = world.session.connect()?;
+        let bus = desktop.clone();
+        thread::spawn(move || {
+            for message in MessageIterator::from(bus.clone()).flatten().filter(|m| m.message_type() == Type::MethodCall) {
+                if bus.reply(&message.header(), &()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { ear: Ear::new(&world)?, world, desktop })
     }
 
     fn folder(&self) -> &str { self.world.folder.to_str().unwrap_or_default() }
@@ -159,6 +176,9 @@ impl Stage {
 
     fn run(&self, program: &str, name: &str, case: &Case) -> Result<Seen> {
         self.set(case)?;
+        for name in DESKTOP {
+            if case.has_desktop { self.desktop.request_name(name)? } else { _ = self.desktop.release_name(name)? }
+        }
         let output = self.command(program, name, case).output()?;
         let files = FOLDERS.iter().try_fold(BTreeMap::new(), |mut all, name| look(&self.world.folder, name, &mut all).map(|()| all))?;
         // KDE's libraries write remarks for developers.
@@ -173,13 +193,19 @@ impl Stage {
         let mut theirs = Seen::default();
         for _ in 0..12 {
             theirs = self.run(&format!("/usr/bin/{name}"), name, case)?;
-            if theirs.said.len() >= mine.said.len() {
+            let count = |s: &Seen| s.said.iter().filter(|s| is_about_us(s)).count();
+            if theirs.said.len() >= mine.said.len() && count(&theirs) >= count(&mine) {
                 break;
             }
             LOST.fetch_add(1, Ordering::Relaxed);
         }
         Ok([theirs, mine])
     }
+}
+
+/// What the tools for themes say
+fn is_about_us(said: &str) -> bool {
+    ["kconfig.notify", "KGlobalSettings", "BlendChanges", "evaluateScript", "KIconLoader", "KDEPlatformTheme", "org.kde.KWin.reloadConfig", "loadLookAndFeelDefaultLayout"].iter().any(|n| said.contains(n))
 }
 
 /// How often KDE's ended before anybody heard it
@@ -198,7 +224,8 @@ fn own(path: &Path, owner: u32) -> Result<()> {
 
 fn look(root: &Path, name: &str, all: &mut BTreeMap<String, (u32, Vec<u8>)>) -> Result<()> {
     let path = root.join(name);
-    let about = fs::symlink_metadata(&path)?;
+    // What a tool has started can still come and go in here.
+    let Ok(about) = fs::symlink_metadata(&path) else { return Ok(()) };
     let bytes = if about.is_symlink() { fs::read_link(&path)?.into_os_string().into_vec() } else if about.is_file() { fs::read(&path)? } else { Vec::new() };
     all.insert(name.into(), (about.permissions().mode(), bytes));
     if about.is_dir() {
@@ -221,8 +248,9 @@ fn describe(case: &Case, [theirs, mine]: &[Seen; 2]) -> String {
             What::Link(to) => format!("--- {name} -> {to}\n"),
         };
     }
+    let same = theirs.said.iter().zip(&mine.said).take_while(|(a, b)| a == b).count();
     for (side, seen) in [("KDE", theirs), ("ours", mine)] {
-        out += &format!("+++ {side}: {:?} {:?} {:?} {:?}\n", seen.code, shown(&seen.out), seen.complaints, seen.said);
+        out += &format!("+++ {side}: {:?} {:?} {:?}, after {same} messages: {:?}\n", seen.code, shown(&seen.out), seen.complaints, &seen.said[same..]);
         for (name, (mode, bytes)) in &seen.files {
             let other = if side == "KDE" { mine } else { theirs };
             if other.files.get(name) != Some(&(*mode, bytes.clone())) {

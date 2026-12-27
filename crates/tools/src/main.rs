@@ -3,8 +3,8 @@
 
 //! KDE's small command-line tools. It is one program for all of them, which looks at the name it is called by: each alone
 //! would bring its own copy of the same code for options, settings and the bus.
-mod bus;
 mod file_url;
+mod looks;
 mod options;
 mod order;
 mod programs;
@@ -18,12 +18,13 @@ use std::process::ExitCode;
 
 type Work = fn(&Given) -> Result<End, End>;
 
-const TOOLS: [(&str, &Tool, Work); 8] = [
+const TOOLS: [(&str, &Tool, Work); 9] = [
     ("kreadconfig6", &settings::READ, settings::read),
     ("kwriteconfig6", &settings::WRITE, settings::write),
     ("plasma-apply-colorscheme", &themes::COLORS, themes::colors),
     ("plasma-apply-cursortheme", &themes::POINTERS, themes::pointer),
     ("plasma-apply-desktoptheme", &themes::STYLES, themes::style),
+    ("plasma-apply-lookandfeel", &looks::LOOKS, looks::look),
     ("plasma-apply-wallpaperimage", &themes::WALLPAPER, themes::wallpaper),
     ("kquitapp6", &programs::QUIT, programs::quit),
     ("plasma_waitforname", &programs::WAIT, programs::wait),

@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `kquitapp6` asks a program to end, and `plasma_waitforname` waits until one is there.
-use crate::bus;
 use crate::options::{End, Given, HELP, Option as Choice, Tool, flag, with};
+use saphirre_kde::say;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
@@ -81,12 +81,12 @@ pub fn quit(given: &Given) -> Result<End, End> {
     // KDE's crashes without a program, and also when the name or the path can't exist.
     let shown = if given.words.is_empty() { name.clone() } else { given.words.join(" ") };
     // The bus isn't one.
-    if !bus::has(&name).unwrap_or_default() || name == "org.freedesktop.DBus" || !path.starts_with('/') {
+    if !say::has(&name).unwrap_or_default() || name == "org.freedesktop.DBus" || !path.starts_with('/') {
         let program = given.words.first().unwrap_or(&shown);
         return Err(End::complains(quoted(&format!("Application {program} could not be found using service {name} and path {path}.")), 1));
     }
-    let wrong = |e: bus::Wrong| End::complains(quoted(&format!("Quitting application {shown} failed. Error reported was:\n\n     {} : {}", e.name, e.text)), 1);
-    bus::ask(&name, path, "", "quit", &()).map(|()| End::code(0)).map_err(wrong)
+    let wrong = |e: say::Wrong| End::complains(quoted(&format!("Quitting application {shown} failed. Error reported was:\n\n     {} : {}", e.name, e.text)), 1);
+    say::ask(&name, path, "", "quit", &()).map(|()| End::code(0)).map_err(wrong)
 }
 
 pub fn wait(given: &Given) -> Result<End, End> {
@@ -102,8 +102,8 @@ pub fn wait(given: &Given) -> Result<End, End> {
     let (tell, news) = channel();
     thread::spawn(move || {
         // First listen, then look, so that nothing gets lost in between.
-        let watch = bus::watch(&name);
-        let is_there = bus::has(&name).unwrap_or_default();
+        let watch = say::watch(&name);
+        let is_there = say::has(&name).unwrap_or_default();
         let _ = tell.send(is_there);
         watch.into_iter().flatten().for_each(|is_there| _ = tell.send(is_there));
         // Without a bus there is nothing to wait for, but whoever has called us expects us to take the time.

@@ -4,11 +4,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `kreadconfig6` and `kwriteconfig6`: settings for scripts.
-use crate::bus::{self, News};
 use crate::file_url;
 use crate::options::{End, Given, HELP, Tool, flag, with};
 use saphirre_kde::config::{Config, INSIDE, expanded, from_home, system_folders, user_folder};
 use saphirre_kde::qt;
+use saphirre_kde::say::{self, News};
 use std::path::Path;
 
 const FILE: crate::options::Option = with(&["file"], "Use <file> instead of global config", "file", "");
@@ -133,7 +133,7 @@ pub fn write(given: &Given) -> Result<End, End> {
         return Ok(End::complains(format!("{}: {e:#}", given.name()), 0));
     } else if is_new && given.has("notify") && !Path::new(file).is_absolute() {
         // Nobody has to be there.
-        let _ = bus::changed(&config.bus_path(), &News::from([(group, vec![key.into()])]));
+        let _ = say::changed(&config.bus_path(), &News::from([(group, vec![key.into()])]));
     }
     Ok(if is_gone && key.is_empty() { End::complains("Internal KConfig error: cannot mark groups as deleted", 0) } else { End::code(0) })
 }

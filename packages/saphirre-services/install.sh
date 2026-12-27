@@ -51,7 +51,7 @@ printf '[D-BUS Service]\nName=org.kde.krunner\nExec=/usr/lib/saphirre/krunner --
 ln -sf /usr/lib/saphirre/krunner "$dest/usr/local/bin/krunner"
 # KDE's small tools. It is one program, which looks at the name it is called by.
 install -Dm755 "$programs/saphirre-tools" "$dest/usr/lib/saphirre/tools"
-for name in kquitapp6 kreadconfig6 kwriteconfig6 plasma-apply-{colorscheme,cursortheme,desktoptheme,wallpaperimage} plasma_waitforname; do
+for name in kquitapp6 kreadconfig6 kwriteconfig6 plasma-apply-{colorscheme,cursortheme,desktoptheme,lookandfeel,wallpaperimage} plasma_waitforname; do
   ln -sf /usr/lib/saphirre/tools "$dest/usr/local/bin/$name"
 done
 # In place of kiod6. KDE's module for phones needs a library in C, so it stays.

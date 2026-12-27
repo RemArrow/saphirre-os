@@ -3,7 +3,11 @@ use crate::model::{Kind, Rice};
 use crate::theme::{self, SHELL};
 use crate::undo::Undo;
 use crate::{build, fingerprint};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use saphirre_kde::config::{Config, system_folders, user_folder};
+use saphirre_kde::look::{self, Package};
+use saphirre_kde::say;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -55,13 +59,25 @@ pub(crate) fn quiet(program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn set(file: &str, group: &str, key: &str, value: &str) -> Result<()> {
-    quiet("kwriteconfig6", &["--notify", "--file", file, "--group", group, "--key", key, value]).map(drop)
+/// Write settings (file, group, key, value), and tell the programs that run.
+fn set(all: &[(&'static str, &'static str, &'static str, String)]) -> Result<()> {
+    for file in all.iter().map(|s| s.0).collect::<BTreeSet<_>>() {
+        let mut config = Config::at(file, user_folder(), system_folders(), false);
+        for (_, group, key, value) in all.iter().filter(|s| s.0 == file) {
+            ensure!(config.is_writable() && !config.is_fixed(group, key), "{key} in {file} may not be changed");
+            config.set(group, key, value);
+        }
+        let news = say::by_group(config.changed());
+        config.save()?;
+        // Nobody has to be there.
+        let _ = say::changed(&config.bus_path(), &news);
+    }
+    Ok(())
 }
 
 /// The rice in use, as (id, name of the generated files), if the desktop still uses one.
 pub fn current() -> Option<(String, String)> {
-    let package = quiet("kreadconfig6", &["--file", "kdeglobals", "--group", "KDE", "--key", "LookAndFeelPackage"]).ok()?;
+    let package = Config::at("kdeglobals", user_folder(), system_folders(), false).local("KDE", "LookAndFeelPackage")?;
     let name = package.strip_prefix("org.saphirre.")?.to_string();
     // rice-ID for the system's, rice-ID.1a2b3c4d for the user's.
     let id = name.strip_prefix("rice-")?.split('.').next()?.to_string();
@@ -96,9 +112,14 @@ fn tidy(p: &Places, keep: &[String]) {
     }
 }
 
-fn plasma_running() -> bool { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell"]).is_ok() }
+const PLASMA: &str = "org.kde.plasmashell";
 
-pub(crate) fn script(text: &str) -> Result<String> { quiet("qdbus6", &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", text]) }
+/// Whether the panels are there. Plasma has its name before that.
+fn plasma_running() -> bool {
+    say::has(PLASMA).unwrap_or(false) && say::ask(PLASMA, "/PlasmaShell", "org.freedesktop.DBus.Introspectable", "Introspect", &()).is_ok()
+}
+
+pub(crate) fn script(text: &str) -> Result<String> { look::script(text).map(|said| said.trim().to_string()).map_err(|e| anyhow!("Plasma did not do it: {}", e.text)) }
 
 /// Plasma writes its panels to disk up to ten seconds late, but at once when a widget goes.
 fn write_layout() {
@@ -152,16 +173,18 @@ pub fn apply(p: &Places, rice: &Rice, o: &Options) -> Result<()> {
 
 fn switch(p: &Places, rice: &Rice, name: &str, o: &Options) -> Result<()> {
     link_code(p, Some(rice))?;
-    // KDE's own tool sets what it knows and tells running programs about it.
-    quiet("plasma-apply-lookandfeel", &["--apply", &theme::package(name)])?;
-    for (file, group, key, value) in theme::settings(rice, name) { set(file, group, key, &value)?; }
-    set("kdeglobals", "KDE", "LookAndFeelPackage", &theme::package(name))?;
-    let _ = quiet("qdbus6", &["org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"]);
+    // This sets what a global theme can say, and tells running programs about it.
+    let package = theme::package(name);
+    look::apply(&Package::find(&package).with_context(|| format!("{package} is not there"))?, false, false)?;
+    let mut settings = theme::settings(rice, name);
+    settings.push(("kdeglobals", "KDE", "LookAndFeelPackage", package));
+    set(&settings)?;
+    reconfigure();
     announce();
     if plasma_running() {
         if let Some(w) = theme::wallpaper(rice, name) {
             let at = [p.data.join("wallpapers").join(&w), Path::new("/usr/share/wallpapers").join(&w)].into_iter().find(|d| d.exists());
-            if let Some(at) = at { quiet("plasma-apply-wallpaperimage", &[&at.to_string_lossy()])?; }
+            if let Some(at) = at { look::wallpaper(&at.to_string_lossy(), None).map_err(|e| anyhow!(e))?; }
         }
         if !rice.m.panels.is_empty() && !o.keep_panels {
             let said = script(&theme::panel_script(&rice.m.panels, true))?;
@@ -171,12 +194,12 @@ fn switch(p: &Places, rice: &Rice, name: &str, o: &Options) -> Result<()> {
     Ok(())
 }
 
+fn reconfigure() { let _ = say::ask("org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure", &()); }
+
 /// Tell running programs that colours, style, settings and fonts changed, the way KDE's settings pages do.
 fn announce() {
-    let _ = quiet("dbus-send", &["--session", "--type=signal", "/KDEPlatformTheme", "org.kde.KDEPlatformTheme.refreshFonts"]);
-    for what in ["0", "2", "3"] {
-        let _ = quiet("dbus-send", &["--session", "--type=signal", "/KGlobalSettings", "org.kde.KGlobalSettings.notifyChange", &format!("int32:{what}"), "int32:0"]);
-    }
+    let _ = say::tell("/KDEPlatformTheme", "org.kde.KDEPlatformTheme", "refreshFonts", &());
+    for what in [0, 2, 3] { let _ = say::tell("/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", &(what, 0i32)); }
 }
 
 /// Widgets and shell files of a full rice are linked into place, and those of the rice before are taken away.
@@ -213,7 +236,7 @@ pub fn back(p: &Places) -> Result<()> {
     // Also when that failed: better the wrong panels than none.
     let started = managed.map_or(Ok(()), start_plasma);
     announce();
-    let _ = quiet("qdbus6", &["org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"]);
+    reconfigure();
     result.and(started)
 }
 

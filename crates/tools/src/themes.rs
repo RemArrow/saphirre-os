@@ -6,13 +6,13 @@
 
 //! `plasma-apply-colorscheme`, `plasma-apply-cursortheme`, `plasma-apply-desktoptheme` and `plasma-apply-wallpaperimage`:
 //! how the desktop looks. Without a word that they know, the first three say what there is.
-use crate::bus::{self, News};
 use crate::options::{End, Given, HELP, Option as Choice, Tool, flag, with};
 use crate::order;
 use saphirre_kde::colors::{self, Color};
-use saphirre_kde::config::{Config, own_place};
-use saphirre_kde::mime::data_folders;
-use serde_json::Value;
+use saphirre_kde::config::Config;
+use saphirre_kde::look;
+use saphirre_kde::mime::{data_folders, names_in};
+use saphirre_kde::say;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
@@ -83,14 +83,6 @@ fn no_such(what: &str, all: &[Theme]) -> End {
     says(&format!("Could not find theme {what}. The theme should be one of the following options: {}", names.join(", ")), 255)
 }
 
-/// Qt ignores hidden ones, unless it is asked for them, and small and capital letters.
-fn names_in(folder: &Path, hidden: bool, fits: impl Fn(&Path) -> bool) -> Vec<String> {
-    let all = fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| fits(&e.path()));
-    let mut names: Vec<_> = all.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| hidden || !n.starts_with('.')).collect();
-    names.sort_by_cached_key(|n| (n.to_lowercase().encode_utf16().collect::<Vec<_>>(), n.clone()));
-    names
-}
-
 fn file_of(path: &Path) -> Config { Config::at(&path.to_string_lossy(), PathBuf::new(), Vec::new(), false) }
 
 /// The last part of a path
@@ -122,7 +114,7 @@ pub fn colors(given: &Given) -> Result<End, End> {
         let text = given.value("accent-color").unwrap_or_default();
         let Some(accent) = color(text) else { return Err(says(&format!("Invalid accent color {text}"), 255)) };
         fade();
-        let news = colors::apply_if_there(colors::find(&now).as_deref(), &mut settings, Some(accent));
+        let news = colors::apply_if_there(colors::find(&now).as_deref(), &mut settings, Some(accent), true);
         let complaint = save(given, settings, news, Some(PALETTE)).err().unwrap_or_default();
         return Ok(End { complaint, ..says(&format!("Successfully applied the accent color {text}"), 0) });
     }
@@ -151,7 +143,7 @@ pub fn colors(given: &Given) -> Result<End, End> {
         return Err(no_such(&format!("\"{wanted}\""), &all));
     }
     fade();
-    let mut news = colors::apply_if_there(colors::find(wanted).as_deref(), &mut settings, None);
+    let mut news = colors::apply_if_there(colors::find(wanted).as_deref(), &mut settings, None, false);
     news.extend(choose(&mut settings, "General", "ColorScheme", wanted, "BreezeLight"));
     let complaint = save(given, settings, news, Some(PALETTE)).err().unwrap_or_default();
     Ok(End { complaint, ..says(&format!("Successfully applied the color scheme {wanted} to your current Plasma session"), 0) })
@@ -185,7 +177,7 @@ fn color(text: &str) -> Option<Color> {
 }
 
 /// The compositor goes slowly from the old colors to the new ones. It has to know before the first program changes.
-fn fade() { let _ = bus::ask("org.kde.KWin", "/org/kde/KWin/BlendChanges", "org.kde.KWin.BlendChanges", "start", &300i32); }
+fn fade() { let _ = say::ask("org.kde.KWin", "/org/kde/KWin/BlendChanges", "org.kde.KWin.BlendChanges", "start", &300i32); }
 
 /// Returns what is new.
 fn choose(settings: &mut Config, group: &str, key: &str, name: &str, built_in: &str) -> Vec<(String, String)> {
@@ -198,10 +190,8 @@ fn choose(settings: &mut Config, group: &str, key: &str, name: &str, built_in: &
 /// everything at once. Why nothing was written is for people: KDE's doesn't say it.
 fn save(given: &Given, mut settings: Config, news: Vec<(String, String)>, more: Option<i32>) -> Result<(), String> {
     settings.save().map_err(|e| format!("{}: {e:#}\n", given.name()))?;
-    let mut all = News::new();
-    news.into_iter().for_each(|(group, key)| all.entry(group).or_default().push(key.into_bytes()));
-    let _ = bus::changed(&settings.bus_path(), &all);
-    let _ = more.map(|what| bus::tell("/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", &(what, 0i32)));
+    let _ = say::changed(&settings.bus_path(), &say::by_group(news));
+    let _ = more.map(|what| say::tell("/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", &(what, 0i32)));
     Ok(())
 }
 
@@ -278,7 +268,7 @@ fn styles() -> Vec<Theme> {
         for name in names_in(&folder, true, Path::is_dir) {
             let (new, old) = (folder.join(&name).join("metadata.json"), folder.join(&name).join("metadata.desktop"));
             let title = if new.exists() {
-                title(&fs::read(new).unwrap_or_default())
+                look::title(&serde_json::from_slice(&fs::read(new).unwrap_or_default()).unwrap_or_default())
             } else if old.exists() {
                 let about = file_of(&old);
                 if about.get("Desktop Entry", "NoDisplay", false) {
@@ -295,14 +285,6 @@ fn styles() -> Vec<Theme> {
     }
     all.sort_by_cached_key(|t| order::key(&t.title));
     all
-}
-
-/// The name in the user's language
-fn title(about: &[u8]) -> String {
-    let about: Value = serde_json::from_slice(about).unwrap_or_default();
-    let place = own_place();
-    let find = |key: String| about.get("KPlugin")?.get(key).map(|n| n.as_str().unwrap_or_default().to_owned());
-    [place, place.split('_').next().unwrap_or_default()].into_iter().find_map(|l| find(format!("Name[{l}]"))).or_else(|| find("Name".into())).unwrap_or_default()
 }
 
 pub fn style(given: &Given) -> Result<End, End> {
@@ -333,34 +315,7 @@ pub fn style(given: &Given) -> Result<End, End> {
 
 pub fn wallpaper(given: &Given) -> Result<End, End> {
     let Some(file) = given.words.first() else { return Err(given.help(0)) };
-    // It ends up in a small program for the desktop.
-    if file.contains('\'') {
-        return Err(says(&format!("There is a stray single quote in the filename of this wallpaper (') - please contact the author of the wallpaper to fix this, or rename the file yourself: {file}"), 1));
-    }
-    let path = Path::new(file);
-    let is_package = !path.is_file() && ["metadata.desktop", "metadata.json"].iter().any(|m| path.join(m).exists());
-    if !path.is_file() && !is_package {
-        return Err(says(&format!("The file passed to be set as wallpaper does not exist, or we cannot identify it as a wallpaper: {file}"), 1));
-    }
-    let mode = match given.value("fill-mode") {
-        None => String::new(),
-        Some(name) => {
-            let number = match name {
-                "stretch" => 0,
-                "preserveAspectFit" => 1,
-                "preserveAspectCrop" => 2,
-                "pad" => 6,
-                _ => return Err(says(&format!("Invalid fill mode specified: {name}"), 1)),
-            };
-            format!("d.writeConfig('FillMode', {number});")
-        }
-    };
-    let script = format!("for (var key in desktops()) {{var d = desktops()[key];d.wallpaperPlugin = 'org.kde.image';d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General'];d.writeConfig('Image', 'file://{file}');{mode}}}");
-    match bus::ask("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", &script) {
-        Err(e) => Err(says(&format!("An error occurred while attempting to set the Plasma wallpaper:\n{}", e.text), 1)),
-        Ok(()) if is_package => Ok(says(&format!("Successfully set the wallpaper for all desktops to the KPackage based {file}"), 0)),
-        Ok(()) => Ok(says(&format!("Successfully set the wallpaper for all desktops to the image {file}"), 0)),
-    }
+    look::wallpaper(file, given.value("fill-mode")).map(|t| says(&t, 0)).map_err(|t| says(&t, 1))
 }
 
 #[cfg(test)]
@@ -385,10 +340,4 @@ mod tests {
 
     #[test]
     fn paths() { assert_eq!(["/a/b.colors", "a//", "/", "x"].map(last), ["b.colors", "a", "", "x"]); }
-
-    #[test]
-    fn names() {
-        assert_eq!(title(br#"{"KPlugin": {"Name": "Sea", "Name[xx]": "no"}}"#), "Sea");
-        assert_eq!([&b"{"[..], b"[]", br#"{"KPlugin": {"Name": 1}}"#].map(title), ["", "", ""]);
-    }
 }

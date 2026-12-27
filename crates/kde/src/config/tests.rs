@@ -71,7 +71,7 @@ fn the_systems_value_comes_back() {
     f.write("system/testrc", "[G]\nx=1\n");
     f.write("user/testrc", "[G]\nx=2\ny=3\nz=4\n");
     let mut c = f.open(false);
-    ["x", "y", "nothing"].iter().for_each(|key| c.revert("G", key));
+    assert_eq!(["x", "y", "y", "nothing"].map(|key| c.revert("G", key)), [true, true, false, false]);
     assert_eq!((c.text("G", "x").as_deref(), c.text("G", "y")), (Some("1"), None));
     c.save().unwrap();
     assert_eq!(f.read("user/testrc"), "[G]\nz=4\n");
@@ -80,6 +80,12 @@ fn the_systems_value_comes_back() {
     c.set("G", "z", &5);
     c.save().unwrap();
     assert_eq!(f.read("user/testrc"), "[G]\nz=5\n");
+    // A lock doesn't keep what it has made useless.
+    f.write("system/testrc", "[G][$i]\nz=1\n");
+    let mut c = f.open(false);
+    assert!(c.revert("G", "z") && c.text("G", "z").as_deref() == Some("1"));
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "");
 }
 
 #[test]
@@ -97,6 +103,20 @@ fn defaults_are_not_written() {
     c.set_unless("A", "on", &true, true);
     c.save().unwrap();
     assert_eq!(f.read("user/testrc"), "[A]\nsize=7\n");
+    f.write("user/testrc", "[A]\nsize[$d]\n");
+    let mut c = f.open(false);
+    c.set_unless("A", "size", &7, 7);
+    assert!(c.changes.is_empty());
+    c.set_unless("A", "size", &5, 7);
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "[A]\nsize=5\n");
+    // Nobody has to hide what the system only says is gone.
+    f.write("system/testrc", "[A]\nsize[$d]\n");
+    let mut c = f.open(false);
+    c.set_unless("A", "size", &7, 7);
+    assert_eq!(c.changed(), [("A".into(), "size".into())]);
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "");
 }
 
 #[test]

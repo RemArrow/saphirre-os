@@ -22,6 +22,14 @@ pub fn data_folders() -> Vec<PathBuf> {
     std::iter::once(home).chain(env::split_paths(&system).filter(|p| p.is_absolute())).collect()
 }
 
+/// The names in a folder, in the order of Qt's QDir. It ignores hidden ones, unless it is asked for them, and small and capital letters.
+pub fn names_in(folder: &Path, hidden: bool, fits: impl Fn(&Path) -> bool) -> Vec<String> {
+    let all = fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| fits(&e.path()));
+    let mut names: Vec<_> = all.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| hidden || !n.starts_with('.')).collect();
+    names.sort_by_cached_key(|n| (n.to_lowercase().encode_utf16().collect::<Vec<_>>(), n.clone()));
+    names
+}
+
 struct Glob {
     weight: i32,
     kind: String,
