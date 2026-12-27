@@ -264,7 +264,7 @@ Different on purpose:
 - As with KDE's, `balooctl6 config` only writes the settings. The service reads them when it starts.
 
 ## In front of xdg-desktop-portal-kde
-Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for a window, and ends five minutes after the last one. Ours needs 0.7 MB instead of 7 to 14, and is ready after 0.06 seconds instead of 0.5.
+Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for files, printers, shared screens and shortcuts, and for "Open with" in KDE's own programs, and ends five minutes after the last window. Ours needs 0.8 MB instead of 7 to 14, and is ready after 0.05 seconds instead of 0.2 to 0.5. After its first window KDE's keeps 26 MB; ours has 17 while a window is open, and then nothing of them.
 
 | Part | Who | |
 |---|---|---|
@@ -272,11 +272,18 @@ Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a
 | Settings, Lockdown | `gnome.rs` | the settings of GTK's programs, and what nobody may do: see where the computer is, for example |
 | Inhibit | `inhibit.rs` | keeps the computer awake for a program, and says when the session is locked or about to end |
 | Background | `background.rs`, `windows.rs` | which programs have windows, and which ones start with the session |
+| Access, Account | `access.rs`, `account.rs` | questions of xdg-desktop-portal, such as the one for the camera; the name and the picture of whoever is here |
+| AppChooser | `chooser.rs` | "Open with" for a file or an address |
+| DynamicLauncher, Email | `launcher.rs`, `mail.rs` | a website in the start menu; a letter in the mail program |
+| Screenshot | `screenshot.rs`, `camera.rs` | a picture of the screen, or the colour of one point |
+| Usb, Wallpaper | `usb.rs`, `wallpaper.rs` | devices for a program; a picture for the desktop and the lock screen |
 | everything else | `theirs.rs` | passes the calls on to KDE's program, and what that says back |
 
 xdg-desktop-portal finds the programs for a desktop by name, and KDE's settings name `kde`. Our `packages/saphirre-services/portal/kde.portal` gets into `/usr/local/share`, which comes first, so that name means ours. Settings of our own wouldn't be enough: it reads KDE's as well, and asks everybody who is named in any of them for the settings of programs, which would start KDE's program at every login. Without our package, everything is KDE's again.
 
 The settings of GTK's programs used to come from another program, xdg-desktop-portal-gtk, which started at every login only for that. It needed 20 MB and half a second of work. GLib's tool `gsettings` prints them all in 0.03 seconds; ours reads that when a program asks for the first time, and again when dconf says that something is new. Our `gtk.portal` in `/usr/local/share` leaves the two parts out, so nobody starts GTK's portal for them.
+
+The questions have a window in a program of its own, `crates/portal-window`, which gets the texts in one line of JSON and answers with another one. If it ends without an answer, nobody has agreed. If the program that asks doesn't want to know any more, or xdg-desktop-portal ends, the window closes. Every question gets exactly one answer (`questions.rs`).
 
 What passes through keeps its order, its files and its errors (`crates/kde/src/gate.rs`, which the modules use as well). KDE's program stays as long as there is a session with it: a shared screen, for example, or shortcuts of a program. Since it isn't always there, ours says so if it crashes, and the program that shares a screen hears that this is over. If somebody closes a question right after asking it, KDE's program doesn't know it yet and its window would stay; ours tries again until it's gone.
 
@@ -286,6 +293,17 @@ Different on purpose:
 - If a program wants to stay when somebody asks whether the session can end, the others hear that it goes on. KDE's leaves them waiting. At the moment nobody asks, neither in KDE nor here.
 - Programs in a sandbox have only one name in the list of programs with windows. KDE's adds the name of the window when it becomes active.
 - Changes of light and dark or of the accent colour are only news if they are different from before.
+- Every question says who asks: the name of the program from the start menu, in the user's language, and its ID below. Nothing that comes from a program is formatting. In KDE's, a program can write links, pictures and headings into the question.
+- Enter only agrees if somebody has gone to the button, and the button works half a second after the window has come. KDE's takes the first Enter for a yes, also if somebody was typing.
+- A program can have three questions at once. More of them wait.
+- KDE's loads the wallpaper that a program wants from the internet to show it, before somebody agrees. Ours shows its address. Without an address it sets nothing; KDE's goes on.
+- If nobody has answered xdg-desktop-portal's question, because the program went away, ours says that. KDE's says no, and xdg-desktop-portal remembers this for good.
+- A program can take back its question for the name of the user, and a program without a name can ask it, too.
+- "Open with" can't say yes without a program: KDE's has an OK button that sends an empty name. The button for more programs is only there if there is a store.
+- "Edit Info…" for a new entry in the start menu is only there if something can be changed.
+- Nobody can allow an empty list of devices, and a device without a name shows its number.
+- Two pictures of the screen in the same second are two files. A colour can take longer than 25 seconds.
+- Files for a letter can have `%`, `#` and `?` in their names. If the mail program can't be started, ours says so. KDE's says that all is well, or with Thunderbird nothing at all, for ever.
 
 ## In place of startplasma-wayland
 

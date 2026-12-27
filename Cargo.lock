@@ -1864,13 +1864,32 @@ dependencies = [
  "async-lock",
  "blocking",
  "futures-lite",
+ "jiff",
+ "png",
  "rustix",
  "saphirre-kde",
  "serde",
+ "serde_json",
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
  "zbus",
+]
+
+[[package]]
+name = "saphirre-portal-window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-io",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "cxx-qt-lib-extras",
+ "saphirre-kde",
+ "saphirre-portal",
+ "serde_json",
 ]
 
 [[package]]

@@ -3,14 +3,24 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: LGPL-2.0-or-later AND GPL-3.0-or-later
 
-//! What programs in a sandbox may know and ask. They talk to xdg-desktop-portal, and that asks us. Small things are done
-//! here. For everything with a window, KDE's portal starts, and ends when nobody needs it any more. It gets the calls from
-//! us, and we say what it says.
+//! What programs in a sandbox may know and ask. They talk to xdg-desktop-portal, and that asks us. Questions are windows of
+//! our own, each a program for as long as it is open. For files, printers and screens to share, KDE's portal starts, and
+//! ends when nobody needs it any more. It gets the calls from us, and we say what it says.
+mod access;
+mod account;
 mod background;
+mod chooser;
 mod gnome;
 mod inhibit;
+mod launcher;
+mod mail;
+mod questions;
+mod screenshot;
 mod settings;
 mod theirs;
+mod usb;
+mod values;
+mod wallpaper;
 mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +29,7 @@ use background::Background;
 use futures_lite::{FutureExt, StreamExt, future};
 use gnome::{Gnome, Lockdown};
 use inhibit::{End, Inhibit, News};
+use questions::Questions;
 use saphirre_kde::{gate, service};
 use settings::Settings;
 use std::collections::HashMap;
@@ -53,7 +64,13 @@ fn part(call: &Message) -> Option<String> {
     all.fields().first()?.downcast_ref::<String>().ok()
 }
 
-fn numbers(part: &str) -> Option<&'static [(&'static str, u32)]> { if part == inhibit::NAME { Some(&[("version", inhibit::VERSION)]) } else { theirs::part(part) } }
+/// The properties of a part that isn't simple
+fn numbers(part: &str) -> Option<&'static [(&'static str, u32)]> {
+    if part == inhibit::NAME {
+        return Some(&[("version", inhibit::VERSION)]);
+    }
+    questions::PARTS.iter().chain(&theirs::PARTS).find(|(name, _)| *name == part).map(|(_, all)| *all)
+}
 
 /// What the bus shows by itself. Everything else has to be done in the order in which it comes.
 fn is_simple(call: &Message) -> bool {
@@ -95,6 +112,7 @@ async fn properties(bus: &Connection, call: &Message, interface: &str, all: &[(&
 
 async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut inhibit: Inhibit, news: Receiver<News>) -> Result<()> {
     let mut front = service::owners(bus, &[(0, FRONT), (2, "")]).await?;
+    let questions = Questions::new(bus);
     enum Next {
         Call(Message),
         News(News),
@@ -113,6 +131,7 @@ async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut 
             }
             Next::FrontGone => {
                 inhibit.forget();
+                questions.forget();
                 continue;
             }
         };
@@ -121,7 +140,7 @@ async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut 
         let result = if kind(path).is_some() {
             if inhibit.has(path) {
                 inhibit.call_object(&call, path).await
-            } else if header.member().is_some_and(|m| m == "Close") && theirs.close(path) {
+            } else if header.member().is_some_and(|m| m == "Close") && (questions.close(path) || theirs.close(path)) {
                 answer(bus, &call, &()).await
             } else if theirs.is_there() {
                 theirs.call(call.clone()).await;
@@ -134,6 +153,8 @@ async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut 
             properties(bus, &call, &part, numbers(&part).unwrap_or_default()).await
         } else if header.interface().is_some_and(|i| i == inhibit::NAME) {
             inhibit.call(&call).await
+        } else if header.interface().is_some_and(|i| questions::PARTS.iter().any(|(name, _)| i == name)) {
+            questions.call(&call).await
         } else {
             theirs.call(call.clone()).await;
             Ok(())

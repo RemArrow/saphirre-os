@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! KDE's portal, which has all the windows: files, screens to share, permissions. It only runs while somebody needs it.
+//! KDE's portal, which has the larger windows: files, printers, screens to share. It only runs while somebody needs it.
 use crate::{PATH, REQUEST, SESSION};
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
@@ -29,25 +29,15 @@ const AGAIN: Duration = Duration::from_millis(100);
 const END: Duration = Duration::from_secs(10);
 
 /// What we don't do ourselves, with all properties. The front half wants to know them when it starts.
-pub const PARTS: [(&str, &[(&str, u32)]); 15] = [
-    ("org.freedesktop.impl.portal.Access", &[]),
-    ("org.freedesktop.impl.portal.Account", &[]),
-    ("org.freedesktop.impl.portal.AppChooser", &[]),
+pub const PARTS: [(&str, &[(&str, u32)]); 7] = [
     ("org.freedesktop.impl.portal.Clipboard", &[("version", 1)]),
-    ("org.freedesktop.impl.portal.DynamicLauncher", &[("version", 1), ("SupportedLauncherTypes", 3)]),
-    ("org.freedesktop.impl.portal.Email", &[]),
     ("org.freedesktop.impl.portal.FileChooser", &[]),
     ("org.freedesktop.impl.portal.GlobalShortcuts", &[("version", 2)]),
     ("org.freedesktop.impl.portal.InputCapture", &[("version", 2), ("SupportedCapabilities", 7)]),
     ("org.freedesktop.impl.portal.Print", &[]),
     ("org.freedesktop.impl.portal.RemoteDesktop", &[("version", 2), ("AvailableDeviceTypes", 7)]),
     ("org.freedesktop.impl.portal.ScreenCast", &[("version", 6), ("AvailableSourceTypes", 7), ("AvailableCursorModes", 7)]),
-    ("org.freedesktop.impl.portal.Screenshot", &[("version", 2)]),
-    ("org.freedesktop.impl.portal.Usb", &[("version", 1)]),
-    ("org.freedesktop.impl.portal.Wallpaper", &[]),
 ];
-
-pub fn part(interface: &str) -> Option<&'static [(&'static str, u32)]> { PARTS.iter().find(|(name, _)| *name == interface).map(|(_, all)| *all) }
 
 struct State {
     is_there: bool,
@@ -170,7 +160,7 @@ impl Theirs {
             if is_closed {
                 self.state().sessions.remove(path.as_str());
             }
-            if is_closed || part(interface).is_some() {
+            if is_closed || PARTS.iter().any(|(name, _)| interface == name) {
                 self.bus.emit_signal(None::<&str>, path, interface, member, &Content::of(&signal, &body)?).await?;
             }
         }

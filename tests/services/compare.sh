@@ -7,6 +7,7 @@ set -euo pipefail
 name="${1:?which service?}"; shift
 one_at_a_time light
 [[ -z "${QUICK:-}" ]] || export TARGET=target-quick
+[[ $name != portal ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-portal-window
 [[ $name != polkit-agent ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-polkit-window
 [[ $name != lock-window ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-lock-worker
 [[ $name != kiod ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-guests

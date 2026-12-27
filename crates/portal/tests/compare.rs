@@ -9,19 +9,23 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator, connection, fdo::DBusProxy, object_server::InterfaceRef};
 use zbus::message::Type;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedFd as BusFd, OwnedValue, Value};
+use zbus::zvariant::{ObjectPath, OwnedFd as BusFd, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, interface};
 
+#[path = "compare/questions.rs"]
+mod questions;
+
 const KDE: [&str; 2] = ["/usr/lib/xdg-desktop-portal-kde", "org.freedesktop.impl.portal.desktop.kde"];
-const OURS: [&str; 2] = ["/work/target/release/saphirre-portal 2", "org.freedesktop.impl.portal.desktop.saphirre"];
+const OURS: [&str; 2] = ["/run/ours/portal 2", "org.freedesktop.impl.portal.desktop.saphirre"];
 /// The other one, for programs that use GTK
 const GTK: [&str; 2] = ["/usr/lib/xdg-desktop-portal-gtk", "org.freedesktop.impl.portal.desktop.gtk"];
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -136,14 +140,32 @@ fn sorted(value: &Value) -> String {
     }
 }
 
+/// Both programs of ours, next to each other
+fn install() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        fs::create_dir_all("/run/ours").expect("folder");
+        for name in ["portal", "portal-window"] {
+            // Not by ourselves: what another thread starts meanwhile would hold them open, and they'd be busy.
+            let copied = Command::new("install").args([format!("/work/target/release/saphirre-{name}"), format!("/run/ours/{name}")]).status();
+            assert!(copied.is_ok_and(|c| c.success()), "no {name}");
+        }
+    });
+}
+
 impl Side {
-    fn new([program, name]: [&'static str; 2], prepare: impl Fn(&World) -> Result<()>) -> Result<Self> {
+    fn new(which: [&'static str; 2], prepare: impl Fn(&World) -> Result<()>) -> Result<Self> { Self::with(which, "/tmp/clock.so", prepare) }
+
+    fn with([program, name]: [&'static str; 2], libraries: &str, prepare: impl Fn(&World) -> Result<()>) -> Result<Self> {
+        install();
         let mut world = World::new("UTC")?;
         // Without a screen, but with the colours of a KDE session
         for (key, value) in [("GDK_BACKEND", "broadway"), ("BROADWAY_DISPLAY", ":7"), ("QT_QPA_PLATFORM", "offscreen"), ("QT_QPA_PLATFORMTHEME", "kde"), ("KDE_SESSION_VERSION", "6"), ("KDE_FULL_SESSION", "true")] {
             world.variables.push((key.into(), value.into()));
         }
         world.variables.push(("XDG_RUNTIME_DIR".into(), world.folder.join("home").to_string_lossy().into()));
+        world.variables.push(("LD_PRELOAD".into(), libraries.into()));
+        world.variables.push(("PATH".into(), format!("{}/home/bin:/usr/bin", world.folder.display())));
         prepare(&world)?;
         let heard = Heard::default();
         let others = connection::Builder::address(&*world.session.address)?
@@ -279,6 +301,17 @@ fn both_ref<T: Send>(sides: &[Side; 2], what: impl Fn(&Side) -> Result<T> + Sync
 fn same_compositor() -> Result<()> {
     let sides = both(|p| Side::new(p, |_| Ok(())))?;
     let mut random = Random(5);
+    // After it has its name, KDE's needs a moment until it hears anything.
+    both_ref(&sides, |s| {
+        for _ in 0..50 {
+            s.signal("/VirtualKeyboard", "org.kde.kwin.VirtualKeyboard", "activeChanged", &())?;
+            if s.next(Duration::from_millis(300)).is_some() {
+                break;
+            }
+        }
+        s.said();
+        Ok(())
+    })?;
     for _ in 0..25 {
         let (which, value) = (random.below(7) as usize, random.below(2) == 0);
         let news = both_ref(&sides, |s| {

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Which programs have windows.
+//! What the compositor knows: which programs have windows, and how many screens there are.
 use anyhow::Result;
 use async_io::Async;
 use std::collections::{BTreeMap, HashMap};
@@ -81,6 +81,15 @@ fn name(info: &str) -> Option<String> {
 }
 
 fn sandboxed(process: u32) -> Option<String> { name(&fs::read_to_string(format!("/proc/{process}/root/.flatpak-info")).ok()?) }
+
+/// How many screens there are. Without a compositor that answers, there is one that nobody sees.
+pub fn screens() -> u32 {
+    let count = || {
+        let (globals, _) = registry_queue_init::<All>(&Connection::connect_to_env().ok()?).ok()?;
+        Some(globals.contents().with_list(|all| all.iter().filter(|g| g.interface == "wl_output").count() as u32))
+    };
+    count().unwrap_or_default().max(1)
+}
 
 pub struct Windows {
     connection: Connection,

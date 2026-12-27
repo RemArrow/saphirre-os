@@ -80,13 +80,14 @@ printf '[D-BUS Service]\nName=org.kde.runners.baloo\nExec=/usr/lib/saphirre/sear
 # In front of xdg-desktop-portal-kde, which starts when somebody needs one of its windows. The settings of KDE say that
 # programs ask "kde" for everything. Our file with this name comes first, so that means us.
 install -Dm755 "$programs/saphirre-portal" "$dest/usr/lib/saphirre/portal"
+install -Dm755 "$programs/saphirre-portal-window" "$dest/usr/lib/saphirre/portal-window"
 portal=org.freedesktop.impl.portal.desktop.saphirre
 install -Dm644 "$here/portal/saphirre-portal.service" "$dest/usr/lib/systemd/user/saphirre-portal.service"
 install -Dm644 "$here/portal/kde.portal" "$dest/usr/local/share/xdg-desktop-portal/portals/kde.portal"
 # Ours knows the settings of GTK's programs as well. Without them in its file, GTK's portal doesn't have to start.
 install -Dm644 "$here/portal/gtk.portal" "$dest/usr/local/share/xdg-desktop-portal/portals/gtk.portal"
-# The compositor only tells programs with such a file about windows.
-install -Dm644 "$here/portal/$portal.desktop" "$dest/usr/share/applications/$portal.desktop"
+# The compositor only tells programs with such a file about windows. Those that take pictures say so in it, too.
+for name in $portal{,.window}; do install -Dm644 "$here/portal/$name.desktop" "$dest/usr/share/applications/$name.desktop"; done
 printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/portal\nSystemdService=saphirre-portal.service\n' $portal > "$dest/usr/local/share/dbus-1/services/$portal.service"
 # The system's bus starts these, as root. One program for all of KDE's power helpers.
 install -Dm755 "$programs/saphirre-power-helper" "$dest/usr/lib/saphirre/power-helper"

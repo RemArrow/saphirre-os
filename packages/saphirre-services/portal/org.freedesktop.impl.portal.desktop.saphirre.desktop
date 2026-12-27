@@ -2,6 +2,7 @@
 Type=Application
 Name=Portal
 Exec=/usr/lib/saphirre/portal
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
 NoDisplay=true
 Icon=kde
