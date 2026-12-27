@@ -11,6 +11,12 @@ extern "C" fn facet_animation_complete(attribute: Attribute, meta: &mut Meta, fr
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn facet_animation_meta(meta: Meta, kind: u32) -> u32 { meta.get(kind) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_animation_set_meta(meta: &mut Meta, kind: u32, value: u32) { meta.set(kind, value); }
+
+#[unsafe(no_mangle)]
 extern "C" fn facet_animation_motion(change: &Change, value: f64, progress: f32, window: &Rect<f64>) -> Motion { change.motion(value, progress, window) }
 
 #[unsafe(no_mangle)]

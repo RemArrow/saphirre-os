@@ -12,6 +12,7 @@
 #include "core/regionbridge.h"
 #include "scene/itemgeometry.h"
 #include "scene/borderradius.h"
+#include "facet/areas.h"
 #include "facet/paint.h"
 #include "facet/surface.h"
 
@@ -602,7 +603,13 @@ static void views(int rounds)
         const RenderTarget target{OutputTransform::Kind(roll(8))};
         const RectF r = rect(2500);
         const Rect whole(roll(4000) - 2000, roll(4000) - 2000, roll(3000), roll(3000));
-        const Region both = Region(whole) + Region(whole.translated(roll(500), roll(500)));
+        Region both = Region(whole) + Region(whole.translated(roll(500), roll(500)));
+        for (int n = roll(3) ? 0 : roll(12); n > 0; --n) {
+            both += Rect(roll(4000) - 2000, roll(4000) - 2000, 1 + roll(300), 1 + roll(40));
+        }
+        if (!roll(50)) {
+            both = Region();
+        }
         QList<QSize> sizes;
         for (int n = roll(5); n > 0; --n) {
             sizes.append(roll(4) ? QSize(64 << roll(3), 64 << roll(3)) : QSize(1 + roll(300), 1 + roll(300)));
@@ -704,7 +711,7 @@ static void windows()
 }
 
 template<typename S>
-static std::array<double, 4> time()
+static std::array<double, 6> time()
 {
     World<S> w;
     const RenderTarget target{OutputTransform::Normal};
@@ -745,7 +752,14 @@ static std::array<double, 4> time()
         keep(w.paint(0, Region(), target, 3));
         forget();
     });
-    return {move, damage, map, frame};
+    const std::conditional_t<std::is_same_v<S, WorkspaceScene>, RenderViewport, Before::RenderViewport> port(RectF(0, 0, 1920, 1080), 1.25, target, QPoint());
+    Region stairs;
+    for (int i = 0; i < 10; ++i) {
+        stairs += Rect(20 * i, 30 * i, 100, 40);
+    }
+    const double one = nanoseconds([&] { keep(port.mapFromDeviceCoordinatesAligned(Region(10, 10, 50, 20))); });
+    const double many = nanoseconds([&] { keep(port.mapFromDeviceCoordinatesAligned(stairs)); });
+    return {move, damage, map, frame, one, many};
 }
 
 int main()
@@ -757,7 +771,7 @@ int main()
     printTimesHeader();
     const auto before = time<Before::WorkspaceScene>(), after = time<WorkspaceScene>();
     int i = 0;
-    for (const char *name : {"move a window", "damage of a surface", "place on the screen", "frame with 20 windows"}) {
+    for (const char *name : {"move a window", "damage of a surface", "place on the screen", "frame with 20 windows", "region of 1 on the screen", "region of 10 on the screen"}) {
         printTimes(name, before[i], after[i]);
         ++i;
     }

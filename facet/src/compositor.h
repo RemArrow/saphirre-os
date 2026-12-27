@@ -38,6 +38,7 @@ class RenderLoopDrivenQAnimationDriver;
 class RenderView;
 class Item;
 class RenderDevice;
+struct LayerPlan;
 
 class KWIN_EXPORT Compositor : public QObject
 {
@@ -113,11 +114,9 @@ protected:
         Region surfaceDamage;
         uint32_t requiredAlphaBits;
     };
-    std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> setupLayers(SceneView *primaryView,
+    std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> setupLayers(const LayerPlan &plan,
                                                                                           LogicalOutput *logicalOutput,
                                                                                           BackendOutput *backendOutput,
-                                                                                          const QList<OutputLayer *> &outputLayers,
-                                                                                          const std::unordered_map<OutputLayer *, Item *> &assignments,
                                                                                           const std::shared_ptr<OutputFrame> &frame,
                                                                                           std::unordered_set<OutputLayer *> &toUpdate);
 

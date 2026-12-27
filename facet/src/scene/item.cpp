@@ -8,10 +8,12 @@
 #include "scene/item.h"
 #include "core/outputlayer.h"
 #include "core/pixelgrid.h"
+#include "core/regionbridge.h"
 #include "scene/scene.h"
 #include "utils/common.h"
 #include "workspace.h"
 
+#include "facet/areas.h"
 #include "facet/tree.h"
 
 namespace KWin
@@ -448,11 +450,7 @@ Rect Item::paintedDeviceArea(RenderView *view, const RectF &rect) const
 
 Region Item::paintedDeviceArea(RenderView *view, const RegionF &region) const
 {
-    Region ret;
-    for (const RectF &part : region.rects()) {
-        ret |= paintedDeviceArea(view, part);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_item_painted_region(tree, this, RegionBridge::view(region), {view->viewport(), view->scale(), view->renderOffset()}));
 }
 
 void Item::stackBefore(Item *sibling)

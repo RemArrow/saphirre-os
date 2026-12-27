@@ -169,6 +169,15 @@ int main()
             printf("differs: %s\n", what);
         }
     };
+    for (int round = 0; round < 1000000; ++round) {
+        const auto type = Types::MetaType(roll(8));
+        uint meta = dice(), other = meta;
+        const uint value = roll(3) ? roll(40) : dice();
+        count(Before::AnimationEffect::metaData(type, meta) == After::AnimationEffect::metaData(type, meta), "a number in meta");
+        Before::AnimationEffect::setMetaData(type, value, meta);
+        After::AnimationEffect::setMetaData(type, value, other);
+        count(meta == other, "a new number in meta");
+    }
     static const QEasingCurve::Type curves[]{QEasingCurve::Linear, QEasingCurve::OutCubic, QEasingCurve::InOutElastic, QEasingCurve::InOutBack, QEasingCurve::InElastic, QEasingCurve::OutInElastic, QEasingCurve::OutBack, QEasingCurve::OutElastic, QEasingCurve::InBack};
     for (int round = 0; round < 1000000; ++round) {
         theEffects.screen = roll(2) ? RectF(0, 0, 2560, 1440) : RectF(2560, 200, 1536, 864);

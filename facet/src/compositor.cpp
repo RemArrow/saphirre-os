@@ -28,6 +28,9 @@
 #include "cursorsource.h"
 #include "dbusinterface.h"
 #include "effect/effecthandler.h"
+#include "facet/choice.h"
+#include "facet/light.h"
+#include "facet/planes.h"
 #include "ftrace.h"
 #include "opengl/eglbackend.h"
 #include "opengl/glplatform.h"
@@ -46,6 +49,7 @@
 
 #include <KCrash>
 #include <QQuickWindow>
+#include <QVarLengthArray>
 #include <optional>
 #include <ranges>
 #include <sys/stat.h>
@@ -174,29 +178,16 @@ static QVariantHash collectCrashInformation(const EglBackend *backend)
     return gpuInformation;
 }
 
-static QList<QByteArray> splitPathList(const QByteArray &input, const char delimiter)
+static QList<QByteArray> splitPathList(const QByteArray &input)
 {
     QList<QByteArray> ret;
-    QByteArray tmp;
-    for (int i = 0; i < input.size(); i++) {
-        if (input[i] == delimiter) {
-            if (i > 0 && input[i - 1] == '\\') {
-                tmp[tmp.size() - 1] = delimiter;
-            } else if (!tmp.isEmpty()) {
-                ret.append(tmp);
-                tmp = QByteArray();
-            }
-        } else {
-            tmp.append(input[i]);
-        }
-    }
-    if (!tmp.isEmpty()) {
-        ret.append(tmp);
-    }
+    Facet::facet_paths_split(input.constData(), input.size(), &ret, [](void *list, const char *path, size_t length) {
+        static_cast<QList<QByteArray> *>(list)->append(QByteArray(path, length));
+    });
     return ret;
 }
 
-const auto s_drmDevicesEnv = splitPathList(qgetenv("KWIN_DRM_DEVICES"), ':');
+const auto s_drmDevicesEnv = splitPathList(qgetenv("KWIN_DRM_DEVICES"));
 
 static RenderDevice *selectRenderDevice()
 {
@@ -219,41 +210,20 @@ static RenderDevice *selectRenderDevice()
     if (devices.empty()) {
         return nullptr;
     }
-    const auto filterOutputs = [](RenderDevice *device) {
-        return kwinApp()->outputBackend()->outputs()
-            | std::views::filter([device](BackendOutput *output) {
-            return output->scanoutDevice()
-                && GpuManager::self()->compatibleRenderDevice(&*output->scanoutDevice()) == device;
-        })
-            | std::ranges::to<QList>();
-    };
-    std::unordered_map<RenderDevice *, QList<BackendOutput *>> outputs;
+    const auto outputs = kwinApp()->outputBackend()->outputs();
+    QVarLengthArray<Facet::Card, 4> cards;
     for (const auto &device : devices) {
-        outputs[device.get()] = filterOutputs(device.get());
+        Facet::Card card{.software = device->eglDisplay()->isSoftwareRenderer()};
+        for (BackendOutput *output : outputs) {
+            if (output->scanoutDevice() && GpuManager::self()->compatibleRenderDevice(&*output->scanoutDevice()) == device.get()) {
+                card.internal += output->isInternal();
+                card.desktop += !output->isNonDesktop();
+                card.displays++;
+            }
+        }
+        cards.push_back(card);
     }
-
-    return std::ranges::min_element(devices, [&outputs](const auto &gpu1, const auto &gpu2) {
-        const bool software1 = gpu1->eglDisplay()->isSoftwareRenderer();
-        const bool software2 = gpu2->eglDisplay()->isSoftwareRenderer();
-        if (software1 != software2) {
-            // avoid needing to do software rendering with the primary GPU
-            return !software1;
-        }
-
-        const auto &outputs1 = outputs[gpu1.get()];
-        const auto &outputs2 = outputs[gpu2.get()];
-        const size_t internalOutputs1 = std::ranges::count_if(outputs1, &BackendOutput::isInternal);
-        const size_t internalOutputs2 = std::ranges::count_if(outputs2, &BackendOutput::isInternal);
-        if (internalOutputs1 != internalOutputs2) {
-            return internalOutputs1 > internalOutputs2;
-        }
-        const size_t desktopOutputs1 = std::ranges::count_if(outputs1, std::not_fn(&BackendOutput::isNonDesktop));
-        const size_t desktopOutputs2 = std::ranges::count_if(outputs2, std::not_fn(&BackendOutput::isNonDesktop));
-        if (desktopOutputs1 != desktopOutputs2) {
-            return desktopOutputs1 > desktopOutputs2;
-        }
-        return outputs1.size() > outputs2.size();
-    })->get();
+    return devices[Facet::facet_cards_best(cards.constData(), cards.size())].get();
 }
 
 bool Compositor::attemptOpenGLCompositing()
@@ -473,18 +443,9 @@ static bool isTearingRequested(const Item *item)
     });
 }
 
-static Rect mapGlobalLogicalToOutputDeviceCoordinates(const RectF &logicalGeometry, LogicalOutput *logicalOutput, BackendOutput *backendOutput)
+static Facet::Raster raster(LogicalOutput *logicalOutput, BackendOutput *backendOutput, double scale)
 {
-    const Rect localDevice = logicalGeometry.scaled(backendOutput->scale()).rounded();
-    const QPoint scaledOutputPos = (logicalOutput->geometryF().topLeft() * backendOutput->scale()).toPoint();
-    return backendOutput->transform().map(localDevice.translated(backendOutput->deviceOffset() - scaledOutputPos), backendOutput->pixelSize());
-}
-
-static Rect mapItemToOutputDeviceCoordinates(Item *item, RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput)
-{
-    const Rect scaledItemRect = item->mapToView(item->rect(), view).scaled(view->scale()).rounded();
-    const QPoint scaledOutputPos = (logicalOutput->geometryF().topLeft() * view->scale()).toPoint();
-    return backendOutput->transform().map(scaledItemRect.translated(backendOutput->deviceOffset() - scaledOutputPos), backendOutput->pixelSize());
+    return {logicalOutput->geometryF().topLeft(), scale, backendOutput->deviceOffset(), backendOutput->transform().kind(), backendOutput->pixelSize()};
 }
 
 static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame)
@@ -522,7 +483,7 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
     const auto info = FormatInfo::get(attrs->format);
     const auto bufferType = info && info->floatingPoint ? ColorPipeline::InputType::FloatingPoint : ColorPipeline::InputType::FixedPoint;
 
-    layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
+    layer->setTargetRect(Facet::facet_raster_place(raster(logicalOutput, backendOutput, view->scale()), candidate->mapToView(candidate->rect(), view)));
     layer->setEnabled(true);
     layer->setSourceRect(candidate->bufferSourceBox());
     layer->setBufferTransform(candidate->bufferTransform());
@@ -545,12 +506,10 @@ static bool prepareRendering(RenderView *view, LogicalOutput *logicalOutput, Bac
     if (!view->isVisible()) {
         return false;
     }
-    auto nativeRect = mapGlobalLogicalToOutputDeviceCoordinates(view->viewport(), logicalOutput, backendOutput);
-    // we need to render black bars for mirroring,
-    // so add the relevant area to the source and target rect
-    const QSize renderOffset = backendOutput->transform().map(QSize(view->renderOffset().x(), view->renderOffset().y()));
-    nativeRect.adjust(-renderOffset.width(), -renderOffset.height(), renderOffset.width(), renderOffset.height());
-    if ((nativeRect & Rect(QPoint(), backendOutput->modeSize())).isEmpty()) {
+    // Beside a mirrored display there are black bars, which belong to the picture.
+    const QSize border(view->renderOffset().x(), view->renderOffset().y());
+    const auto drawing = Facet::facet_raster_drawing(raster(logicalOutput, backendOutput, backendOutput->scale()), view->viewport(), border, view->hotspot() * view->scale(), backendOutput->modeSize());
+    if (!drawing.visible) {
         return false;
     }
 
@@ -558,9 +517,9 @@ static bool prepareRendering(RenderView *view, LogicalOutput *logicalOutput, Bac
     const double reference = backendOutput->colorDescription()->referenceLuminance();
     const double maxOutputLuminance = backendOutput->colorDescription()->maxHdrLuminance().value_or(reference);
     const double usedMaxLuminance = std::min(view->desiredHdrHeadroom() * reference, maxOutputLuminance);
-    layer->setSourceRect(Rect(QPoint(0, 0), nativeRect.size()));
-    layer->setTargetRect(nativeRect);
-    layer->setHotspot(backendOutput->transform().map(view->hotspot() * view->scale(), nativeRect.size()));
+    layer->setSourceRect(Rect(QPoint(0, 0), drawing.rect.size()));
+    layer->setTargetRect(drawing.rect);
+    layer->setHotspot(drawing.hotspot);
     layer->setEnabled(true);
     layer->setOffloadTransform(OutputTransform::Normal);
     layer->setBufferTransform(backendOutput->transform());
@@ -589,138 +548,97 @@ static OutputLayer *findLayer(std::span<OutputLayer *const> layers, OutputLayerT
     return it == layers.end() ? nullptr : *it;
 }
 
-/**
- * items and layers need to be sorted top to bottom
- */
-static std::optional<std::unordered_map<OutputLayer *, Item *>> assignLayers(RenderView *sceneView, std::span<Item *const> items, std::span<OutputLayer *const> layers)
+// The layers of a display that may be used, and what goes on which of them.
+struct LayerPlan
 {
-    if (layers.empty() || items.empty()) {
-        return std::nullopt;
+    LayerPlan(SceneView *sceneView, const QList<OutputLayer *> &all, bool overlays, bool cursor)
+        : sceneView(sceneView)
+    {
+        for (OutputLayer *layer : all) {
+            offers.push_back({uint32_t(offers.size()), layer->type(), layer->minZpos(), layer->maxZpos(), layer->zpos(), 0, 0});
+        }
+        offers.resize(Facet::facet_slots_sort(offers.data(), offers.size(), overlays, cursor));
+        for (Facet::Slot &slot : offers) {
+            layers.push_back(all[slot.index]);
+            const auto recommended = layers.back()->recommendedSizes();
+            slot.firstSize = sizes.size();
+            slot.sizes = recommended.size();
+            sizes.append(recommended.constData(), recommended.size());
+        }
     }
-    auto layerIt = layers.begin();
-    int zpos = (*layerIt)->maxZpos();
-    std::unordered_map<OutputLayer *, Item *> ret;
-    for (auto itemIt = items.begin(); itemIt != items.end();) {
-        Item *item = *itemIt;
-        if (layerIt == layers.end()) {
-            return std::nullopt;
-        }
-        OutputLayer *layer = *layerIt;
-        const int nextZpos = std::min(zpos, layer->maxZpos());
-        if (layer->minZpos() > nextZpos) {
-            layerIt++;
-            continue;
-        }
-        if (layer->type() == OutputLayerType::CursorOnly && qobject_cast<CursorItem *>(item) == nullptr) {
-            layerIt++;
-            continue;
-        }
-        const auto recommendedSizes = layer->recommendedSizes();
-        if (!recommendedSizes.isEmpty()) {
-            // it's likely that sizes other than the recommended ones won't work
-            const bool compositingAllowed = qobject_cast<CursorItem *>(item) != nullptr;
-            const RectF sceneRect = item->mapToView(compositingAllowed ?  item->boundingRect() : item->rect(), sceneView);
-            const Rect deviceRect = sceneRect.translated(-sceneView->viewport().topLeft()).scaled(sceneView->scale()).rounded();
-            const bool hasFittingSize = std::ranges::any_of(recommendedSizes, [compositingAllowed, deviceRect](const QSize &size) {
-                if (compositingAllowed) {
-                    return deviceRect.size().width() <= size.width()
-                        && deviceRect.size().height() <= size.height();
-                } else {
-                    return deviceRect.size() == size;
-                }
-            });
-            if (!hasFittingSize) {
-                layerIt++;
-                continue;
-            }
-        }
-        layer->setZpos(nextZpos);
-        ret[layer] = item;
-        itemIt++;
-        layerIt++;
-        zpos = nextZpos - 1;
-    }
-    const bool primaryUsed = std::ranges::any_of(ret, [](const auto &pair) {
-        return pair.first->type() == OutputLayerType::Primary;
-    });
-    if (primaryUsed) {
-        return ret;
-    }
-    // the primary plane *must* be used, so swap a different layer out for it
-    const auto primary = findLayer(layers, OutputLayerType::Primary);
-    Q_ASSERT(primary);
-    auto sortedLayers = ret | std::views::keys | std::ranges::to<QList>();
-    std::ranges::sort(sortedLayers, [](OutputLayer *left, OutputLayer *right) {
-        return left->zpos() < right->zpos();
-    });
-    for (ssize_t i = 0; i < sortedLayers.size(); i++) {
-        // the primary layer has to fit in between the previous
-        // and the next layer
-        if (i > 0) {
-            OutputLayer *previous = sortedLayers[i - 1];
-            if (primary->maxZpos() < previous->zpos()) {
-                continue;
-            }
-        }
-        if (i < sortedLayers.size() - 1) {
-            OutputLayer *next = sortedLayers[i + 1];
-            if (primary->minZpos() > next->zpos()) {
-                continue;
-            }
-        }
-        primary->setZpos(std::clamp(sortedLayers[i]->zpos(), primary->minZpos(), primary->maxZpos()));
-        Item *item = ret[sortedLayers[i]];
-        ret.erase(sortedLayers[i]);
-        ret[primary] = item;
-        return ret;
-    }
-    return std::nullopt;
-}
 
-std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compositor::setupLayers(SceneView *sceneView,
+    // From top to bottom
+    void setItems(const QList<Item *> &candidates, Item *scene)
+    {
+        items = candidates;
+        items.push_back(scene);
+        for (Item *item : std::as_const(items)) {
+            const auto role = item == scene ? Facet::Role::Scene : qobject_cast<CursorItem *>(item) ? Facet::Role::Cursor : Facet::Role::Surface;
+            const bool cursor = role == Facet::Role::Cursor;
+            parts.push_back({role, sizes.isEmpty() ? RectF() : item->mapToView(cursor ? item->boundingRect() : item->rect(), sceneView)});
+        }
+    }
+
+    // Uses nothing if there isn't even a layer for the scene.
+    void assign(Facet::Attempt attempt)
+    {
+        uses.resize(parts.size());
+        uses.resize(Facet::facet_slots_assign(attempt, parts.constData(), parts.size(), offers.data(), offers.size(), sizes.constData(), sizes.size(),
+                                               {sceneView->viewport(), sceneView->scale(), {}}, uses.data()));
+        for (qsizetype i = 0; i < offers.size(); ++i) {
+            if (layers[i]->zpos() != offers[i].place) {
+                layers[i]->setZpos(offers[i].place);
+            }
+        }
+    }
+
+    Facet::Attempt retry(bool again) const
+    {
+        return Facet::facet_slots_retry(uses.constData(), uses.size(), again);
+    }
+
+    SceneView *const sceneView;
+    QList<OutputLayer *> layers;
+    QVarLengthArray<Facet::Slot, 8> offers;
+    QVarLengthArray<QSize, 8> sizes;
+    QList<Item *> items;
+    QVarLengthArray<Facet::Part, 8> parts;
+    // From bottom to top
+    QVarLengthArray<Facet::Use, 8> uses;
+};
+
+std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compositor::setupLayers(const LayerPlan &plan,
                                                                                                   LogicalOutput *logicalOutput,
                                                                                                   BackendOutput *backendOutput,
-                                                                                                  const QList<OutputLayer *> &outputLayers,
-                                                                                                  const std::unordered_map<OutputLayer *, Item *> &assignments,
                                                                                                   const std::shared_ptr<OutputFrame> &frame,
                                                                                                   std::unordered_set<OutputLayer *> &toUpdate)
 {
-    QList<OutputLayer *> unusedOutputLayers = outputLayers;
+    if (plan.uses.isEmpty()) {
+        return std::make_pair(QList<LayerData>(), std::unexpected(OutputError{
+                                                      .code = OutputErrorCode::Other,
+                                                      .message = QStringLiteral("no layer fits"),
+                                                  }));
+    }
+    SceneView *const sceneView = plan.sceneView;
+    QList<OutputLayer *> unusedOutputLayers = plan.layers;
     QList<LayerData> layers;
     auto &overlayViews = m_overlayViews[backendOutput->renderLoop()];
     auto &timers = m_overlayTimers[backendOutput->renderLoop()];
 
-    auto sortedLayers = assignments | std::views::keys | std::ranges::to<QList>();
-    std::ranges::sort(sortedLayers, [](OutputLayer *left, OutputLayer *right) {
-        return left->zpos() < right->zpos();
-    });
-
-    // every item below the scene needs to be treated as an underlay
-    bool underlay = std::ranges::any_of(assignments | std::views::values, [](Item *item) {
-        return item == kwinApp()->scene()->containerItem();
-    });
-    for (auto it = sortedLayers.begin(); it != sortedLayers.end(); it++) {
-        OutputLayer *layer = *it;
-        Item *item = assignments.at(layer);
-        const bool isCursor = qobject_cast<CursorItem *>(item) != nullptr;
-        const bool isScene = item == kwinApp()->scene()->containerItem();
-        if (isScene) {
+    for (const Facet::Use &use : plan.uses) {
+        OutputLayer *layer = plan.layers[use.slot];
+        Item *item = plan.items[use.part];
+        const bool isCursor = use.role == Facet::Role::Cursor;
+        if (use.role == Facet::Role::Scene) {
             sceneView->setLayer(layer);
-            underlay = false;
             layers.push_back(LayerData{
                 .view = sceneView,
                 .directScanout = false,
                 .directScanoutOnly = false,
                 .highPriority = true,
                 .surfaceDamage = Region(),
-                .requiredAlphaBits = 0,
+                .requiredAlphaBits = use.alphaBits,
             });
-            if (it != sortedLayers.begin()) {
-                // require more alpha bits for the scene if there is an underlay,
-                // otherwise shadows from windows on top of the underlay will look terrible
-                // TODO also make sure we still use more than 8 color bits when possible?
-                layers.back().requiredAlphaBits = 8;
-            }
             overlayViews.erase(layer);
             timers.erase(layer);
             unusedOutputLayers.removeOne(layer);
@@ -748,14 +666,9 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                     }
                     std::optional<std::chrono::nanoseconds> maxVrrCursorDelay;
                     if (backendOutput->renderLoop()->repaintDriver()) {
-                        const auto effectiveMinRate = backendOutput->minVrrRefreshRateHz().transform([](uint32_t value) {
-                            // this is intentionally using a tiny bit higher refresh rate than the minimum
-                            // so that slight differences in timing don't drop us below the minimum
-                            return value + 2;
-                        }).value_or(30);
-                        maxVrrCursorDelay = std::chrono::nanoseconds(1'000'000'000) / std::max(effectiveMinRate, 30u);
+                        maxVrrCursorDelay = std::chrono::nanoseconds(Facet::facet_cursor_delay(backendOutput->minVrrRefreshRateHz().value_or(0)));
                     }
-                    outputLayer->setTargetRect(mapGlobalLogicalToOutputDeviceCoordinates(cursorView->viewport(), logicalOutput, backendOutput));
+                    outputLayer->setTargetRect(Facet::facet_raster_place(raster(logicalOutput, backendOutput, backendOutput->scale()), cursorView->viewport()));
                     outputLayer->setEnabled(true);
                     if (cursorView->needsRepaint()) {
                         if (!prepareRendering(cursorView, logicalOutput, backendOutput, 8)) {
@@ -787,9 +700,9 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
             .directScanoutOnly = !isCursor,
             .highPriority = isCursor,
             .surfaceDamage = Region(),
-            .requiredAlphaBits = isCursor ? 8u : 0u,
+            .requiredAlphaBits = use.alphaBits,
         });
-        view->setUnderlay(underlay);
+        view->setUnderlay(use.under);
         unusedOutputLayers.removeOne(layer);
     }
 
@@ -846,6 +759,24 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
     return std::make_pair(layers, backendOutput->testPresentation(frame));
 }
 
+static Facet::Light light(const BackendOutput *output, const RenderLoop *renderLoop)
+{
+    const auto brightness = output->currentBrightness();
+    const auto device = output->brightnessDevice();
+    return {
+        .wish = output->brightnessSetting(),
+        .now = brightness.value_or(0),
+        .dimmingWish = output->dimming(),
+        .dimming = output->currentDimming(),
+        .refreshRate = renderLoop->refreshRate(),
+        .steps = device ? std::max(device->brightnessSteps(), 0) : -1,
+        .known = brightness.has_value(),
+        .hdr = output->highDynamicRange(),
+        .internal = output->isInternal(),
+        .automatic = output->lastBrightnessAdjustmentReason() == BackendOutput::BrightnessReason::AutomaticBrightness,
+    };
+}
+
 void Compositor::composite(RenderLoop *renderLoop)
 {
     WorkspaceScene *scene = kwinApp()->scene();
@@ -869,123 +800,38 @@ void Compositor::composite(RenderLoop *renderLoop)
         frame->addFeedback(std::make_shared<LockFeedback>(generation, output), {});
     }
 #endif
-    std::optional<double> desiredArtificalHdrHeadroom;
-
-    // brightness animations should be skipped when
-    // - the output is new, and we didn't have the output configuration applied yet
-    // - there's not enough steps to do a smooth animation
-    // - the brightness device is external, most of them do an animation on their own
-    if (!output->currentBrightness().has_value()
-        || (!output->highDynamicRange() && output->brightnessDevice() && !output->isInternal())
-        || (!output->highDynamicRange() && output->brightnessDevice() && output->brightnessDevice()->brightnessSteps() < 5)) {
-        frame->setBrightness(output->brightnessSetting());
-    } else {
-        // animate much slower for automatic brightness
-        double changePerSecond = 3;
-        if (output->lastBrightnessAdjustmentReason() == BackendOutput::BrightnessReason::AutomaticBrightness) {
-            if (output->brightnessSetting() < output->currentBrightness()) {
-                // brightness should be reduced slowly, or it'll be annoying
-                changePerSecond = 0.1;
-            } else {
-                // but increased more quickly, so that you can still read your screen
-                changePerSecond = 0.5;
-            }
-        }
-        const double maxChangePerFrame = changePerSecond * 1'000.0 / renderLoop->refreshRate();
-        // brightness perception is non-linear, gamma 2.2 encoding *roughly* represents that
-        const double current = std::pow(*output->currentBrightness(), 1.0 / 2.2);
-        frame->setBrightness(std::pow(std::clamp(std::pow(output->brightnessSetting(), 1.0 / 2.2), current - maxChangePerFrame, current + maxChangePerFrame), 2.2));
-    }
-    // always animate the dimming factor
-    const double maxDimChange = 0.5 * 1'000.0 / renderLoop->refreshRate();
-    // undim more quickly to not get into the way of using the system again after it's been idle.
-    const double maxUndimChange = 6 * maxDimChange;
-    frame->setDimmingFactor(std::clamp(output->dimming(), output->currentDimming() - maxDimChange, output->currentDimming() + maxUndimChange));
+    const Facet::Shine shine = Facet::facet_light_next(light(output, renderLoop));
+    frame->setBrightness(shine.brightness);
+    frame->setDimmingFactor(shine.dimming);
 
     Window *const activeWindow = workspace()->activeWindow();
     SurfaceItem *const activeFullscreenItem = activeWindow && activeWindow->isFullScreen() && activeWindow->frameGeometry().intersects(primaryView->viewport()) ? activeWindow->surfaceItem() : nullptr;
     frame->setContentType(activeWindow && activeFullscreenItem ? activeFullscreenItem->contentType() : ContentType::None);
 
     const bool wantsAdaptiveSync = activeWindow && activeWindow->frameGeometry().intersects(primaryView->viewport()) && activeWindow->wantsAdaptiveSync();
-    const bool vrr = (output->capabilities() & BackendOutput::Capability::Vrr) && (output->vrrPolicy() == VrrPolicy::Always || (output->vrrPolicy() == VrrPolicy::Automatic && wantsAdaptiveSync));
     const bool tearing = (output->capabilities() & BackendOutput::Capability::Tearing) && options->allowTearing() && activeFullscreenItem && activeWindow->wantsTearing(isTearingRequested(activeFullscreenItem));
-    if (vrr) {
-        frame->setPresentationMode(tearing ? PresentationMode::AdaptiveAsync : PresentationMode::AdaptiveSync);
-    } else {
-        frame->setPresentationMode(tearing ? PresentationMode::Async : PresentationMode::VSync);
-    }
+    frame->setPresentationMode(Facet::facet_frame_mode(output->capabilities() & BackendOutput::Capability::Vrr, output->vrrPolicy(), wantsAdaptiveSync, tearing));
 
     primaryView->prePaint(frame.get());
 
-    // slowly adjust the artificial HDR headroom for the next frame. Note that
-    // - this has to happen (right) after prePaint, so that the scene's stacking order is valid
-    // - this is only done for internal displays, because external displays usually apply slow animations to brightness changes
-    if (!output->highDynamicRange() && output->brightnessDevice() && output->currentBrightness() && output->isInternal()) {
-        const auto desiredHdrHeadroom = output->edrPolicy() == BackendOutput::EdrPolicy::Always ? primaryView->desiredHdrHeadroom() : 1.0;
-        // the higher this is, the more likely the user is to notice the change in backlight brightness
-        // at the same time, if it's too low, it takes ages until the user sees the HDR effect
-        constexpr double changePerSecond = 0.5;
-        desiredArtificalHdrHeadroom = std::clamp(desiredHdrHeadroom, 1.0, output->maxPossibleArtificialHdrHeadroom());
-        const double changePerFrame = changePerSecond * double(frame->refreshDuration().count()) / 1'000'000'000;
-        const double newHeadroom = std::clamp(*desiredArtificalHdrHeadroom, output->artificialHdrHeadroom() - changePerFrame, output->artificialHdrHeadroom() + changePerFrame);
-        frame->setArtificialHdrHeadroom(newHeadroom);
-    } else {
-        frame->setArtificialHdrHeadroom(1);
-    }
+    // This has to happen right after prePaint, so that the scene's stacking order is valid.
+    const Facet::Light lightNow = light(output, renderLoop);
+    const bool boost = Facet::facet_light_can_boost(lightNow) && output->edrPolicy() == BackendOutput::EdrPolicy::Always;
+    Facet::Headroom headroom = Facet::facet_light_boost(lightNow, boost ? primaryView->desiredHdrHeadroom() : 1.0, output->maxPossibleArtificialHdrHeadroom(),
+                                                        output->artificialHdrHeadroom(), frame->refreshDuration().count());
+    frame->setArtificialHdrHeadroom(headroom.next);
 
-    QList<OutputLayer *> unusedOutputLayers = m_backend->compatibleOutputLayers(output);
-
-    const bool overlaysAllowed = m_allowOverlaysEnv.value_or(output->recommendsOverlayUse());
-    QList<OutputLayer *> allowedOutputLayers = unusedOutputLayers | std::views::filter([this, renderLoop, overlaysAllowed](OutputLayer *layer) {
-        return (!m_brokenCursors.contains(renderLoop) || layer->type() != OutputLayerType::CursorOnly)
-            && (overlaysAllowed || layer->type() != OutputLayerType::GenericLayer);
-    }) | std::ranges::to<QList>();
-    std::ranges::sort(allowedOutputLayers, [](OutputLayer *left, OutputLayer *right) {
-        return left->maxZpos() > right->maxZpos();
-    });
-    const QList<Item *> layerCandidates = scene->layerCandidates(allowedOutputLayers.size());
-    auto idealLayerAssignments = assignLayers(primaryView, layerCandidates, allowedOutputLayers);
-
-    // fallback 1
-    auto scenePlusCursor = layerCandidates | std::views::filter([](Item *item) {
-        return qobject_cast<CursorItem *>(item) != nullptr;
-    }) | std::ranges::to<QList>();
-    scenePlusCursor.push_back(scene->containerItem());
-    if (!idealLayerAssignments.has_value()) {
-        idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
-    }
-
-    // fallback 2
-    QList<Item *> sceneOnly{scene->containerItem()};
-    if (!idealLayerAssignments.has_value()) {
-        idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
-        // this must always work
-        Q_ASSERT(idealLayerAssignments.has_value());
-    }
+    LayerPlan plan(primaryView, m_backend->compatibleOutputLayers(output), m_allowOverlaysEnv.value_or(output->recommendsOverlayUse()), !m_brokenCursors.contains(renderLoop));
+    plan.setItems(scene->layerCandidates(plan.layers.size()), scene->containerItem());
+    plan.assign(Facet::Attempt::Everything);
 
     std::unordered_set<OutputLayer *> toUpdate;
-    auto [layers, result] = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
-                                        *idealLayerAssignments, frame, toUpdate);
+    auto [layers, result] = setupLayers(plan, logicalOutput, output, frame, toUpdate);
 
     // test and downgrade the configuration until the test is successful
-    if (!result) {
-        // first, fall back to composited primary + hardware cursor, if that's not already done
-        const bool fallback1 = layers.size() <= 2 && std::ranges::all_of(layers, [](const LayerData &layer) {
-            return layer.highPriority;
-        });
-        if (!fallback1) {
-            idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
-                                                   *idealLayerAssignments, frame, toUpdate);
-        }
-
-        // if this still doesn't work, fall back to primary only
-        const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
-        if (!result && !fallback2) {
-            idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
-                                                   *idealLayerAssignments, frame, toUpdate);
-        }
+    for (auto attempt = plan.retry(false); !result && attempt != Facet::Attempt::Nothing; attempt = plan.retry(true)) {
+        plan.assign(attempt);
+        std::tie(layers, result) = setupLayers(plan, logicalOutput, output, frame, toUpdate);
     }
 
     const auto renderLayers = [&]() -> std::expected<void, OutputError> {
@@ -1038,24 +884,13 @@ void Compositor::composite(RenderLoop *renderLoop)
         // and even with atomic modesetting, drivers are buggy and atomic tests
         // sometimes have false positives
 
-        // same fallbacks as above:
-        // first, fall back to composited primary + hardware cursor, if that's not already done
-        const bool fallback1 = layers.size() <= 2 && std::ranges::all_of(layers, [](const LayerData &layer) {
-            return layer.highPriority;
-        });
-        if (!fallback1) {
-            idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate);
+        // same fallbacks as above
+        bool again = false;
+        for (auto attempt = plan.retry(false); !result && attempt != Facet::Attempt::Nothing; attempt = plan.retry(true)) {
+            plan.assign(attempt);
+            std::tie(layers, result) = setupLayers(plan, logicalOutput, output, frame, toUpdate);
             result = result.and_then(renderLayers).and_then(present);
-        }
-
-        // if this still doesn't work, fall back to primary only
-        const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
-        if (!result && !fallback2) {
-            idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate);
-            result = result.and_then(renderLayers).and_then(present);
-            if (result && !fallback1) {
+            if (result && again) {
                 // Disabling the cursor layer helped... so disable it permanently,
                 // to prevent constantly attempting to render the hardware cursor again.
                 // This should only ever happen with legacy modesetting, where
@@ -1064,6 +899,7 @@ void Compositor::composite(RenderLoop *renderLoop)
                 qCWarning(KWIN_CORE, "Disabling hardware cursor because of presentation failure");
                 m_brokenCursors.insert(renderLoop);
             }
+            again = true;
         }
     }
 
@@ -1083,14 +919,10 @@ void Compositor::composite(RenderLoop *renderLoop)
         output->repairPresentation();
     }
 
-    const bool forceRepaintForBrightness = (frame->brightness() && std::abs(*frame->brightness() - output->brightnessSetting()) > 0.001)
-        || (desiredArtificalHdrHeadroom && frame->artificialHdrHeadroom() && std::abs(*frame->artificialHdrHeadroom() - *desiredArtificalHdrHeadroom) > 0.001);
-    const bool forceRepaintForDimming = frame->dimmingFactor() && std::abs(*frame->dimmingFactor() - output->currentDimming()) > 0.001;
-
-    const bool forceRepaintForOffscreenAnimations = m_renderLoopDrivenAnimationDriver->isRunning();
-
-    if (forceRepaintForBrightness || forceRepaintForOffscreenAnimations || forceRepaintForDimming) {
-        // we're currently running an animation to change the brightness
+    headroom.next = *frame->artificialHdrHeadroom();
+    const bool unfinished = Facet::facet_light_unfinished(light(output, renderLoop), {*frame->brightness(), *frame->dimmingFactor()}, headroom);
+    if (unfinished || m_renderLoopDrivenAnimationDriver->isRunning()) {
+        // we're currently running an animation, for example to change the brightness
         renderLoop->scheduleRepaint();
     }
 }

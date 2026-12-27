@@ -41,6 +41,22 @@ public:
         m_animationsTouched = m_isInitialized = false;
         m_justEndedAnimation = 0;
     }
+
+    // Returns whether that one exists. The one that is just ending can't be changed any more.
+    bool change(quint64 id, auto &&how)
+    {
+        if (id != m_justEndedAnimation) {
+            for (auto &[window, pair] : m_animations) {
+                const auto anim = std::ranges::find(pair.first, id, &AniData::id);
+                if (anim != pair.first.end()) {
+                    how(window, *anim);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     AnimationEffect::AniMap m_animations;
     static quint64 m_animCounter;
     quint64 m_justEndedAnimation; // protect against cancel
@@ -182,100 +198,56 @@ quint64 AnimationEffect::p_animate(EffectWindow *w, Attribute a, uint meta, std:
 
 bool AnimationEffect::retarget(quint64 animationId, FPx2 newTarget, std::optional<std::chrono::milliseconds> newRemainingTime)
 {
-    if (animationId == d->m_justEndedAnimation) {
-        return false; // this is just ending, do not try to retarget it
-    }
-    for (auto &[window, pair] : d->m_animations) {
-        auto &[animations, rect] = pair;
-        const auto anim = std::ranges::find_if(animations, [animationId](const auto &anim) {
-            return anim.id == animationId;
-        });
-        if (anim != animations.end()) {
-            anim->from.set(interpolated(*anim, 0), interpolated(*anim, 1));
-            validate(anim->attribute, anim->meta, nullptr, &newTarget, window);
-            anim->to.set(newTarget[0], newTarget[1]);
+    return d->change(animationId, [&](EffectWindow *window, AniData &anim) {
+        anim.from.set(interpolated(anim, 0), interpolated(anim, 1));
+        validate(anim.attribute, anim.meta, nullptr, &newTarget, window);
+        anim.to.set(newTarget[0], newTarget[1]);
 
-            anim->timeLine.setDirection(TimeLine::Forward);
-            if (newRemainingTime) {
-                anim->timeLine.setDuration(*newRemainingTime);
-            }
-            anim->timeLine.reset();
-
-            if (anim->attribute == CrossFadePrevious) {
-                CrossFadeEffect::redirect(window);
-            }
-
-            triggerRepaint();
-            return true;
+        anim.timeLine.setDirection(TimeLine::Forward);
+        if (newRemainingTime) {
+            anim.timeLine.setDuration(*newRemainingTime);
         }
-    }
-    return false;
+        anim.timeLine.reset();
+
+        if (anim.attribute == CrossFadePrevious) {
+            CrossFadeEffect::redirect(window);
+        }
+
+        triggerRepaint();
+    });
 }
 
 bool AnimationEffect::freezeInTime(quint64 animationId, qint64 frozenTime)
 {
-    if (animationId == d->m_justEndedAnimation) {
-        return false; // this is just ending, do not try to retarget it
-    }
-    for (auto &[window, pair] : d->m_animations) {
-        auto &[animations, rect] = pair;
-        const auto anim = std::ranges::find_if(animations, [animationId](const auto &anim) {
-            return anim.id == animationId;
-        });
-        if (anim != animations.end()) {
-            if (frozenTime >= 0) {
-                anim->timeLine.setElapsed(std::chrono::milliseconds(frozenTime));
-            }
-            anim->frozenTime = frozenTime;
-            return true;
+    return d->change(animationId, [&](EffectWindow *, AniData &anim) {
+        if (frozenTime >= 0) {
+            anim.timeLine.setElapsed(std::chrono::milliseconds(frozenTime));
         }
-    }
-    return false;
+        anim.frozenTime = frozenTime;
+    });
 }
 
 bool AnimationEffect::redirect(quint64 animationId, Direction direction, TerminationFlags terminationFlags)
 {
-    if (animationId == d->m_justEndedAnimation) {
-        return false;
-    }
-    for (auto &[window, pair] : d->m_animations) {
-        auto &[animations, rect] = pair;
-        const auto anim = std::ranges::find_if(animations, [animationId](const auto &anim) {
-            return anim.id == animationId;
-        });
-        if (anim != animations.end()) {
-            switch (direction) {
-            case Backward:
-                anim->timeLine.setDirection(TimeLine::Backward);
-                break;
-            case Forward:
-                anim->timeLine.setDirection(TimeLine::Forward);
-                break;
-            }
-            anim->terminationFlags = terminationFlags & ~TerminateAtTarget;
-            return true;
+    return d->change(animationId, [&](EffectWindow *, AniData &anim) {
+        switch (direction) {
+        case Backward:
+            anim.timeLine.setDirection(TimeLine::Backward);
+            break;
+        case Forward:
+            anim.timeLine.setDirection(TimeLine::Forward);
+            break;
         }
-    }
-    return false;
+        anim.terminationFlags = terminationFlags & ~TerminateAtTarget;
+    });
 }
 
 bool AnimationEffect::complete(quint64 animationId)
 {
-    if (animationId == d->m_justEndedAnimation) {
-        return false;
-    }
-    for (auto &[window, pair] : d->m_animations) {
-        auto &[animations, rect] = pair;
-        const auto anim = std::ranges::find_if(animations, [animationId](const auto &anim) {
-            return anim.id == animationId;
-        });
-        if (anim != animations.end()) {
-            anim->timeLine.setElapsed(anim->timeLine.duration());
-            unredirect(window);
-            return true;
-        }
-    }
-    return false;
+    return d->change(animationId, [this](EffectWindow *window, AniData &anim) {
+        anim.timeLine.setElapsed(anim.timeLine.duration());
+        unredirect(window);
+    });
 }
 
 bool AnimationEffect::cancel(quint64 animationId)
@@ -530,55 +502,12 @@ float AnimationEffect::progress(const AniData &a) const
 
 int AnimationEffect::metaData(MetaType type, uint meta)
 {
-    switch (type) {
-    case SourceAnchor:
-        return ((meta >> 5) & 0x1f);
-    case TargetAnchor:
-        return (meta & 0x1f);
-    case RelativeSourceX:
-    case RelativeSourceY:
-    case RelativeTargetX:
-    case RelativeTargetY: {
-        const int shift = 10 + type - RelativeSourceX;
-        return ((meta >> shift) & 1);
-    }
-    case Axis:
-        return ((meta >> 10) & 3);
-    default:
-        return 0;
-    }
+    return Facet::facet_animation_meta(meta, type);
 }
 
 void AnimationEffect::setMetaData(MetaType type, uint value, uint &meta)
 {
-    switch (type) {
-    case SourceAnchor:
-        meta &= ~(0x1f << 5);
-        meta |= ((value & 0x1f) << 5);
-        break;
-    case TargetAnchor:
-        meta &= ~(0x1f);
-        meta |= (value & 0x1f);
-        break;
-    case RelativeSourceX:
-    case RelativeSourceY:
-    case RelativeTargetX:
-    case RelativeTargetY: {
-        const int shift = 10 + type - RelativeSourceX;
-        if (value) {
-            meta |= (1 << shift);
-        } else {
-            meta &= ~(1 << shift);
-        }
-        break;
-    }
-    case Axis:
-        meta &= ~(3 << 10);
-        meta |= ((value & 3) << 10);
-        break;
-    default:
-        break;
-    }
+    Facet::facet_animation_set_meta(meta, type, value);
 }
 
 void AnimationEffect::triggerRepaint()

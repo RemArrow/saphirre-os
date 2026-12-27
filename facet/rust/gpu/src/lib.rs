@@ -4,6 +4,7 @@
 
 //! Finds out from OpenGL's texts which graphics card and driver this is, and whether that needs special care.
 #![forbid(unsafe_code)]
+pub mod choice;
 mod class;
 pub mod names;
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! Decides when to start drawing the next frame: as late as possible, so that it shows the latest mouse position,
 //! but early enough to be done when the display takes it. All times are nanoseconds of the monotonic clock.
 #![forbid(unsafe_code)]
+pub mod light;
 #[cfg(test)]
 mod tests;
 

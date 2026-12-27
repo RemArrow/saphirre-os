@@ -9,6 +9,7 @@
 #include "core/backendoutput.h"
 #include "core/outputlayer.h"
 #include "core/pixelgrid.h"
+#include "core/regionbridge.h"
 #include "core/renderdevice.h"
 #include "core/renderviewport.h"
 #include "effect/effect.h"
@@ -18,6 +19,7 @@
 #include "scene/surfaceitem.h"
 #include "scene/windowitem.h"
 
+#include "facet/areas.h"
 #include "facet/tree.h"
 
 namespace KWin
@@ -138,20 +140,12 @@ Rect RenderView::mapToDeviceCoordinatesContained(const Rect &logicalGeometry) co
 
 Region RenderView::mapToDeviceCoordinatesAligned(const Region &logicalGeometry) const
 {
-    Region ret;
-    for (const Rect &logicalRect : logicalGeometry.rects()) {
-        ret |= mapToDeviceCoordinatesAligned(logicalRect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_aligned({viewport(), scale(), m_renderOffset}, RegionBridge::view(logicalGeometry), Facet::Mapping::ToDevice));
 }
 
 Region RenderView::mapToDeviceCoordinatesContained(const Region &logicalGeometry) const
 {
-    Region ret;
-    for (const Rect &logicalRect : logicalGeometry.rects()) {
-        ret |= mapToDeviceCoordinatesContained(logicalRect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_aligned({viewport(), scale(), m_renderOffset}, RegionBridge::view(logicalGeometry), Facet::Mapping::ToDevice, true, true));
 }
 
 RectF RenderView::mapFromDeviceCoordinates(const RectF &deviceGeometry) const
@@ -166,11 +160,7 @@ Rect RenderView::mapFromDeviceCoordinatesAligned(const Rect &deviceGeometry) con
 
 Region RenderView::mapFromDeviceCoordinatesAligned(const Region &deviceGeometry) const
 {
-    Region ret;
-    for (const Rect &deviceRect : deviceGeometry.rects()) {
-        ret |= mapFromDeviceCoordinatesAligned(deviceRect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_aligned({viewport(), scale(), m_renderOffset}, RegionBridge::view(deviceGeometry), Facet::Mapping::FromDevice));
 }
 
 QPoint RenderView::renderOffset() const

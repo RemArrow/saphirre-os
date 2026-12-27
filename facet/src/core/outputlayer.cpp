@@ -5,9 +5,12 @@
 */
 
 #include "outputlayer.h"
+#include "facet/planes.h"
 #include "scene/surfaceitem.h"
 #include "scene/surfaceitem_wayland.h"
 #include "wayland/surface.h"
+
+#include <QVarLengthArray>
 
 namespace KWin
 {
@@ -253,37 +256,20 @@ int OutputLayer::maxZpos() const
 
 QList<FormatInfo> OutputLayer::filterAndSortFormats(const FormatModifierMap &formats, uint32_t requiredAlphaBits, BackendOutput::ColorPowerTradeoff tradeoff)
 {
-    QList<FormatInfo> ret;
+    QVarLengthArray<FormatInfo, 64> known;
+    QVarLengthArray<Facet::Format, 64> order;
     for (auto it = formats.begin(); it != formats.end(); it++) {
-        const auto info = FormatInfo::get(it.key());
-        if (!info) {
-            continue;
+        if (const auto info = FormatInfo::get(it.key())) {
+            order.push_back({uint32_t(known.size()), info->bitsPerColor, info->alphaBits, info->bitsPerPixel, info->floatingPoint});
+            known.push_back(*info);
         }
-        if (info->alphaBits < requiredAlphaBits) {
-            continue;
-        }
-        if (info->bitsPerColor < 8) {
-            continue;
-        }
-        ret.push_back(*info);
     }
-    std::ranges::sort(ret, [tradeoff](const FormatInfo &before, const FormatInfo &after) {
-        if (tradeoff == BackendOutput::ColorPowerTradeoff::PreferAccuracy && before.bitsPerColor != after.bitsPerColor) {
-            return before.bitsPerColor > after.bitsPerColor;
-        }
-        if (before.floatingPoint != after.floatingPoint) {
-            return !before.floatingPoint;
-        }
-        const bool beforeHasAlpha = before.alphaBits != 0;
-        const bool afterHasAlpha = after.alphaBits != 0;
-        if (beforeHasAlpha != afterHasAlpha) {
-            return beforeHasAlpha;
-        }
-        if (before.bitsPerPixel != after.bitsPerPixel) {
-            return before.bitsPerPixel < after.bitsPerPixel;
-        }
-        return before.bitsPerColor > after.bitsPerColor;
-    });
+    const size_t count = Facet::facet_formats(order.data(), order.size(), requiredAlphaBits, tradeoff == BackendOutput::ColorPowerTradeoff::PreferAccuracy);
+    QList<FormatInfo> ret;
+    ret.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        ret.push_back(known[order[i].index]);
+    }
     return ret;
 }
 

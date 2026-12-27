@@ -46,6 +46,27 @@ const RELATIVE: u32 = 10;
 impl Meta {
     fn anchor(self, end: usize) -> u32 { self.0 >> ANCHORS[end] & 0x1f }
     fn set_anchor(&mut self, end: usize, anchor: u32) { self.0 = self.0 & !(0x1f << ANCHORS[end]) | anchor << ANCHORS[end]; }
+
+    /// Where the number for one of `AnimationEffect::MetaType` is, and how large it can be.
+    fn place(kind: u32) -> Option<(u32, u32)> {
+        match kind {
+            0 | 1 => Some((ANCHORS[kind as usize], 0x1f)),
+            2..=5 => Some((RELATIVE + kind - 2, 1)),
+            6 => Some((RELATIVE, 3)),
+            _ => None,
+        }
+    }
+
+    pub fn get(self, kind: u32) -> u32 { Self::place(kind).map_or(0, |(shift, most)| self.0 >> shift & most) }
+
+    pub fn set(&mut self, kind: u32, value: u32) {
+        if let Some((shift, most)) = Self::place(kind) {
+            // Some are just yes or no, and take any number for yes.
+            let value = if most == 1 { u32::from(value != 0) } else { value & most };
+            self.0 = self.0 & !(most << shift) | value << shift;
+        }
+    }
+
     fn is_relative(self, end: usize, axis: usize) -> bool { self.0 >> (RELATIVE as usize + 2 * end + axis) & 1 == 1 }
 }
 

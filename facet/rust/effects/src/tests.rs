@@ -131,6 +131,20 @@ fn fingers_stop_at_the_last_desktop() {
 
 mod animate {
     use crate::animate::{Attribute, Change, Extent, Meta, Pair, Running, extent};
+
+    #[test]
+    fn numbers_in_meta() {
+        let mut meta = Meta(0);
+        for (kind, value) in [(0, 0x15), (1, 0x2a), (3, 7), (5, 1), (9, 9)] {
+            meta.set(kind, value);
+        }
+        assert_eq!(meta, Meta(0x15 << 5 | 0xa | 1 << 11 | 1 << 13));
+        assert_eq!([0, 1, 2, 3, 4, 5, 6, 7].map(|kind| meta.get(kind)), [0x15, 0xa, 0, 1, 0, 1, 2, 0]);
+        // The axis has the same place as two of the others.
+        meta.set(6, 5);
+        meta.set(5, 0);
+        assert_eq!(meta, Meta(0x15 << 5 | 0xa | 1 << 10));
+    }
     use facet_geometry::{Point, Rect};
 
     const SCREEN: Rect<f64> = Rect { left: 1000.0, top: 0.0, right: 2000.0, bottom: 800.0 };

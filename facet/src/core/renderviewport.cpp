@@ -6,9 +6,10 @@
 */
 #include "core/renderviewport.h"
 #include "core/pixelgrid.h"
+#include "core/regionbridge.h"
 #include "core/rendertarget.h"
 
-#include "facet/view.h"
+#include "facet/areas.h"
 
 namespace KWin
 {
@@ -100,11 +101,7 @@ Rect RenderViewport::mapToDeviceCoordinatesAligned(const Rect &logicalGeometry) 
 
 Region RenderViewport::mapToDeviceCoordinatesAligned(const Region &logicalGeometry) const
 {
-    Region ret;
-    for (const Rect &logicalRect : logicalGeometry.rects()) {
-        ret |= mapToDeviceCoordinatesAligned(logicalRect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_aligned(coordinates(*this), RegionBridge::view(logicalGeometry), Facet::Mapping::ToDevice, false, true));
 }
 
 RectF RenderViewport::mapFromDeviceCoordinates(const RectF &deviceGeometry) const
@@ -124,20 +121,12 @@ Rect RenderViewport::mapFromDeviceCoordinatesContained(const Rect &deviceGeometr
 
 Region RenderViewport::mapFromDeviceCoordinatesAligned(const Region &deviceGeometry) const
 {
-    Region ret;
-    for (const Rect &deviceRect : deviceGeometry.rects()) {
-        ret |= mapFromDeviceCoordinatesAligned(deviceRect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_aligned(coordinates(*this), RegionBridge::view(deviceGeometry), Facet::Mapping::FromDevice));
 }
 
 Region RenderViewport::mapFromDeviceCoordinatesContained(const Region &deviceGeometry) const
 {
-    Region ret;
-    for (const Rect &deviceRect : deviceGeometry.rects()) {
-        ret |= mapFromDeviceCoordinatesContained(deviceRect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_aligned(coordinates(*this), RegionBridge::view(deviceGeometry), Facet::Mapping::FromDevice, true));
 }
 
 RectF RenderViewport::mapToRenderTarget(const RectF &logicalGeometry) const
@@ -162,11 +151,7 @@ QPointF RenderViewport::mapToRenderTarget(const QPointF &logicalGeometry) const
 
 Region RenderViewport::mapToRenderTarget(const Region &logicalGeometry) const
 {
-    Region ret;
-    for (const auto &rect : logicalGeometry.rects()) {
-        ret += mapToRenderTarget(rect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_target(coordinates(*this), RegionBridge::view(logicalGeometry), Facet::Mapping::ToTarget, m_transform.kind(), m_transformBounds));
 }
 
 RectF RenderViewport::mapToRenderTargetTexture(const RectF &logicalGeometry) const
@@ -191,11 +176,7 @@ QPointF RenderViewport::mapToRenderTargetTexture(const QPointF &logicalGeometry)
 
 Region RenderViewport::mapToRenderTargetTexture(const Region &logicalGeometry) const
 {
-    Region ret;
-    for (const auto &rect : logicalGeometry.rects()) {
-        ret += mapToRenderTargetTexture(rect);
-    }
-    return ret;
+    return RegionBridge::take<Region>(Facet::facet_region_target(coordinates(*this), RegionBridge::view(logicalGeometry), Facet::Mapping::ToTexture));
 }
 
 }

@@ -36,6 +36,7 @@ impl View {
         r.translated(-self.rect.left, -self.rect.top).scaled(self.scale, self.scale).translated(x, y)
     }
 
+    #[inline]
     pub fn logical(self, r: Rect<f64>) -> Rect<f64> {
         let [x, y] = self.offset.map(f64::from);
         let inv = 1.0 / self.scale;
@@ -56,6 +57,7 @@ impl View {
         if whole { scaled.rounded().translated(x, y).into() } else { scaled.translated(x.into(), y.into()) }
     }
 
+    #[inline]
     pub fn map(self, r: Rect<f64>, how: Mapping, whole: bool, turn: Transform, bounds: Pixels) -> Rect<f64> {
         match how {
             Mapping::ToDevice => self.device(r),
@@ -78,6 +80,7 @@ impl View {
     }
 
     /// Keep the order of rounding and adding the offset. It differs between the two viewport classes.
+    #[inline]
     pub fn aligned(self, r: Rect<f64>, how: Mapping, inside: bool, shift_last: bool) -> Rect<i32> {
         let view = if shift_last { View { offset: [0; 2], ..self } } else { self };
         let mapped = view.map(r, how, false, Transform::Normal, Pixels::default());

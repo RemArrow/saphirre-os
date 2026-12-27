@@ -231,6 +231,11 @@ case $name in
     done ;;
   endings)
     sed -n '/^bool AnimationEffect::cancel(/,/^}/p; /^void AnimationEffect::postPaintScreen(/,/^}/p; /^void AnimationEffect::_windowDeleted(/,/^}/p' "$ours/effect/animationeffect.cpp" > "$out/endings-new.inc" ;;
+  retarget)
+    functions='/^bool AnimationEffect::\(retarget\|freezeInTime\|redirect\|complete\)(/,/^}/p'
+    git -C "$ROOT" show "$original:facet/src/effect/animationeffect.cpp" | sed -n "$functions" > "$out/retarget-old.inc"
+    sed -n "$functions" "$ours/effect/animationeffect.cpp" > "$out/retarget-new.inc"
+    sed -n '/^    bool change(quint64 id/,/^    }/p' "$ours/effect/animationeffect.cpp" > "$out/retarget-class.inc" ;;
   lamp)
     itemgeometry
     new="core/rect.cpp core/region.cpp" here=quads-new.cpp
@@ -665,6 +670,29 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
         sed -n '/^static RenderGeometry clipQuads/,/^}/p' "$from/scene/itemrenderer_opengl.cpp"
         sed -n '/^namespace KWin/,/^} .. namespace/p' "$from/scene/opengl/atlas.cpp" | sed '1,2d; $d'; } > "$out/scene-$side.inc"
     done ;;
+  planes)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src" compositor.cpp compositor.h core/outputlayer.cpp | tar -x -C "$out/original"
+    # Only the types of these two, and nothing that asks for a graphics card.
+    mkdir -p "$out/core"
+    { echo '#pragma once'; echo '#include "core/region.h"'; echo 'namespace KWin {'; sed -n '/^class KWIN_EXPORT OutputTransform/,/^};/p' "$ours/core/output.h"; echo '}'; } > "$out/core/output.h"
+    { echo '#pragma once'; echo 'namespace KWin {'; sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h"; echo '}'; } > "$out/core/outputlayer.h"
+    { printf '#include <QMatrix4x4>\n#include "core/output.h"\n#include "core/regionbridge.h"\n#include "facet/transform.h"\nnamespace KWin {\n'
+      sed -n '/^OutputTransform::Kind OutputTransform::kind/,/^LogicalOutput::LogicalOutput/{/^LogicalOutput/!p}' "$ours/core/output.cpp"; echo '}'; } > "$out/turn.cpp"
+    here=turn.cpp
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      sed -n '/^    struct LayerData/,/^    };/p; /^    std::pair<QList<Compositor::LayerData>/,/;$/p; /^    std::unordered_.*m_\(primaryViews\|overlay[A-Za-z]*\|brokenCursors\);/p; /m_allowOverlaysEnv;/p' "$from/compositor.h" | sed 's/Compositor::LayerData/LayerData/' > "$out/planes-class-$side.inc"
+      { sed -n '/^static bool isTearingRequested(/,/^}/p; /^static QList<QByteArray> splitPathList(/,/^}/p; /^static RenderDevice \*selectRenderDevice(/,/^}/p
+          /^static \(Rect map[A-Za-z]*\|Facet::Raster raster\|Facet::Light light\)(/,/^}/p; /^static bool \(prepareDirectScanout\|prepareRendering\|renderLayer\)(/,/^}/p
+          /^static OutputLayer \*findLayer(/,/^}/p; /^static std::optional<std::unordered_map<OutputLayer \*, Item \*>> assignLayers(/,/^}/p; /^struct LayerPlan/,/^};/p
+          /^std::pair<QList<Compositor::LayerData>/,/^}/p; /^void Compositor::composite(/,/^}/p' "$from/compositor.cpp"
+        sed -n '/^QList<FormatInfo> OutputLayer::filterAndSortFormats(/,/^}/p' "$from/core/outputlayer.cpp" | sed 's/^QList<FormatInfo> OutputLayer::/static QList<FormatInfo> /'; } |
+        sed 's/qobject_cast</dynamic_cast</g; s/BackendOutput::ColorPowerTradeoff/Tradeoff/g; s/const FormatModifierMap &/const QMap<uint32_t, int> \&/' > "$out/planes-$side.inc"
+    done
+    # See planes.cpp for what is wrong with these.
+    sed -i '/^        if (!fallback1) {/,/^        }/s/assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);/assignLayers(primaryView, scenePlusCursor, allowedOutputLayers); if (!idealLayerAssignments) idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);/
+      s/^    .. every item below the scene needs to be treated as an underlay/    noteTies(sortedLayers);/' "$out/planes-old.inc" ;;
   gpu)
     old="opengl/glplatform.cpp utils/version.cpp" new="opengl/glplatform.cpp utils/version.cpp"
     git -C "$ROOT" archive "$original:facet/src" opengl/glplatform.cpp opengl/glplatform.h utils/version.cpp utils/version.h effect/globals.h | tar -x -C "$out/original"

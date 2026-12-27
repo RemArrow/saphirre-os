@@ -49,6 +49,9 @@ enum class Extent {
 extern "C" {
 // Either from or to may be missing.
 void facet_animation_complete(uint32_t attribute, uint32_t &meta, FPx2 *from, FPx2 *to, const RectF &screen, const RectF &window);
+// The kind is one of AnimationEffect::MetaType.
+uint32_t facet_animation_meta(uint32_t meta, uint32_t kind);
+void facet_animation_set_meta(uint32_t &meta, uint32_t kind, uint32_t value);
 Motion facet_animation_motion(const Change &change, double value, float progress, const RectF &window);
 Turn facet_animation_turn(const Change &change, float progress, const RectF &window);
 Rect facet_animation_clip(const Change &change, const Rect &window, float progress);

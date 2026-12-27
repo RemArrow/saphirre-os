@@ -3,10 +3,12 @@
 
 //! What is on the screen, as parts for the graphics card. Everything here works without one.
 #![forbid(unsafe_code)]
+pub mod areas;
 pub mod atlas;
 pub mod border;
 pub mod mesh;
 pub mod paint;
+pub mod planes;
 pub mod shadow;
 pub mod surface;
 #[cfg(test)]
