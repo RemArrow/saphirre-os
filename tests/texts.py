@@ -8,7 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOCALES = ROOT / ".build/core/usr/share/locale"
 # A heading in the settings for keys. KDE has it in no language but English, too.
-KNOWN = {"Task Manager"}
+# And where somebody else is logged in, on the lock screen: KDE 6.8 ships those two in no language either.
+KNOWN = {"Task Manager", "User logged in on console number\4TTY %1", "User logged in on console (X display number)\4on TTY %1 (Display %2)"}
 STRING = r'"((?:[^"\\]|\\.)*)"'
 CALL = re.compile(r"\b(i18nd|i18ndc|i18ndp|i18ndcp)\(\s*" + STRING + r"((?:\s*,\s*" + STRING + r")+)")
 

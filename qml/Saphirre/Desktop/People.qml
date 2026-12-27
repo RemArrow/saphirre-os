@@ -81,7 +81,7 @@ ListView {
             rightPadding: leftPadding
             text: [
                 person.isSession && !person.model.session
-                    ? i18ndc("plasma_lookandfeel_org.kde.lookandfeel", "Nobody logged in on that session", "Unused")
+                    ? i18ndc("libkworkspace", "… location (TTY or X display)", "Unused")
                     : person.model.realName || person.model.name,
                 person.where
             ].filter(t => t).join("\n")
