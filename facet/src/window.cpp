@@ -24,6 +24,7 @@
 #include "facet/area.h"
 #include "facet/click.h"
 #include "facet/drag.h"
+#include "facet/front.h"
 #include "facet/limits.h"
 #include "facet/maximize.h"
 #include "facet/tiles.h"
@@ -542,53 +543,23 @@ void Window::updateLayer()
 
 Layer Window::belongsToLayer() const
 {
-    if (isOutline()) {
-        return NormalLayer;
-    }
-    if (isUnmanaged() || isInternal()) {
-        return OverlayLayer;
-    }
-    if (isPictureInPicture()) {
-        return PopupLayer;
-    }
-    if (isInputMethod()) {
-        return OverlayLayer;
-    }
-    if (isLockScreenOverlay() && waylandServer()->isScreenLocked()) {
-        return OverlayLayer;
-    }
-    if (isDesktop()) {
-        return DesktopLayer;
-    }
-    if (isSplash()) { // no damn annoying splashscreens
-        return NormalLayer; // getting in the way of everything else
-    }
-    if (isDock() || isAppletPopup()) {
-        return AboveLayer;
-    }
-    if (isPopupWindow()) {
-        return PopupLayer;
-    }
-    if (isOnScreenDisplay()) {
-        return OnScreenDisplayLayer;
-    }
-    if (isNotification()) {
-        return NotificationLayer;
-    }
-    if (isCriticalNotification()) {
-        return CriticalNotificationLayer;
-    }
-    if (keepBelow()) {
-        return BelowLayer;
-    }
-    if (isActiveFullScreen()) {
-        return ActiveLayer;
-    }
-    if (keepAbove()) {
-        return AboveLayer;
-    }
-
-    return NormalLayer;
+    return Layer(Facet::facet_window_layer({
+        .outline = isOutline(),
+        .onItsOwn = isUnmanaged() || isInternal(),
+        .pictureInPicture = isPictureInPicture(),
+        .keyboard = isInputMethod(),
+        .overLock = isLockScreenOverlay() && waylandServer()->isScreenLocked(),
+        .desktop = isDesktop(),
+        .splash = isSplash(),
+        .panel = isDock() || isAppletPopup(),
+        .popup = isPopupWindow(),
+        .onScreenDisplay = isOnScreenDisplay(),
+        .notification = isNotification(),
+        .critical = isCriticalNotification(),
+        .keepBelow = keepBelow(),
+        .activeFullScreen = isActiveFullScreen(),
+        .keepAbove = keepAbove(),
+    }));
 }
 
 bool Window::belongsToDesktop() const
@@ -1916,44 +1887,8 @@ void Window::updateInteractiveMoveResizeCursor()
     if (isDeleted()) {
         return;
     }
-    Gravity gravity = interactiveMoveResizeGravity();
-    if (!isResizable()) {
-        gravity = Gravity::Center;
-    }
-    CursorShape c = Qt::ArrowCursor;
-    switch (gravity) {
-    case Gravity::TopLeft:
-        c = KWin::ExtendedCursor::SizeNorthWest;
-        break;
-    case Gravity::BottomRight:
-        c = KWin::ExtendedCursor::SizeSouthEast;
-        break;
-    case Gravity::BottomLeft:
-        c = KWin::ExtendedCursor::SizeSouthWest;
-        break;
-    case Gravity::TopRight:
-        c = KWin::ExtendedCursor::SizeNorthEast;
-        break;
-    case Gravity::Top:
-        c = KWin::ExtendedCursor::SizeNorth;
-        break;
-    case Gravity::Bottom:
-        c = KWin::ExtendedCursor::SizeSouth;
-        break;
-    case Gravity::Left:
-        c = KWin::ExtendedCursor::SizeWest;
-        break;
-    case Gravity::Right:
-        c = KWin::ExtendedCursor::SizeEast;
-        break;
-    default:
-        if (isInteractiveMoveResize()) {
-            c = Qt::ClosedHandCursor;
-        } else {
-            c = Qt::ArrowCursor;
-        }
-        break;
-    }
+    const Gravity gravity = isResizable() ? interactiveMoveResizeGravity() : Gravity(Gravity::Center);
+    const CursorShape c = ExtendedCursor::Shape(Facet::facet_frame_pointer(gravity, isInteractiveMoveResize()));
     if (c == m_interactiveMoveResize.cursor) {
         return;
     }
@@ -2051,38 +1986,16 @@ void Window::keyPressEvent(QKeyCombination key_combination)
     if (!isInteractiveMove() && !isInteractiveResize()) {
         return;
     }
-    bool is_control = key_combination.keyboardModifiers() & Qt::CTRL;
-    bool is_alt = key_combination.keyboardModifiers() & Qt::ALT;
-    int delta = is_control ? 1 : is_alt ? 32
-                                        : 8;
     QPointF pos = interactiveMoveResizeAnchor();
-    switch (key_combination.key()) {
-    case Qt::Key_Left:
-        pos.rx() -= delta;
-        break;
-    case Qt::Key_Right:
-        pos.rx() += delta;
-        break;
-    case Qt::Key_Up:
-        pos.ry() -= delta;
-        break;
-    case Qt::Key_Down:
-        pos.ry() += delta;
-        break;
-    case Qt::Key_Space:
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
-        setInteractiveMoveResizePointerButtonDown(false);
-        finishInteractiveMoveResize(false);
-        updateInteractiveMoveResizeCursor();
-        break;
-    case Qt::Key_Escape:
-        setInteractiveMoveResizePointerButtonDown(false);
-        finishInteractiveMoveResize(true);
-        updateInteractiveMoveResizeCursor();
-        break;
-    default:
+    const auto modifiers = key_combination.keyboardModifiers();
+    const Facet::FrameKey key = Facet::facet_frame_key(key_combination.key(), modifiers & Qt::CTRL, modifiers & Qt::ALT, pos);
+    if (key == Facet::FrameKey::Other) {
         return;
+    }
+    if (key != Facet::FrameKey::Step) {
+        setInteractiveMoveResizePointerButtonDown(false);
+        finishInteractiveMoveResize(key == Facet::FrameKey::Cancel);
+        updateInteractiveMoveResizeCursor();
     }
     input()->pointer()->warp(pos);
 }
@@ -2103,29 +2016,7 @@ void Window::dontInteractiveMoveResize()
 
 Gravity Window::mouseGravity() const
 {
-    if (isDecorated()) {
-        switch (decoration()->sectionUnderMouse()) {
-        case Qt::BottomLeftSection:
-            return Gravity::BottomLeft;
-        case Qt::BottomRightSection:
-            return Gravity::BottomRight;
-        case Qt::BottomSection:
-            return Gravity::Bottom;
-        case Qt::LeftSection:
-            return Gravity::Left;
-        case Qt::RightSection:
-            return Gravity::Right;
-        case Qt::TopSection:
-            return Gravity::Top;
-        case Qt::TopLeftSection:
-            return Gravity::TopLeft;
-        case Qt::TopRightSection:
-            return Gravity::TopRight;
-        default:
-            return Gravity::Center;
-        }
-    }
-    return Gravity::Center;
+    return isDecorated() ? Facet::facet_frame_held(decoration()->sectionUnderMouse()) : Gravity::Center;
 }
 
 void Window::endInteractiveMoveResize()

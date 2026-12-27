@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 pub mod area;
 pub mod drag;
+pub mod frame;
 pub mod limits;
 pub mod maximize;
 pub mod room;

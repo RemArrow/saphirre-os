@@ -266,6 +266,42 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
         /^void VirtualDesktopManager::gestureReleasedY/,/^void VirtualDesktopManager::initSwitch/{/initSwitch/!p}
         /^inline int VirtualDesktopGrid::/,/^}/p' "$from"/virtualdesktops.{h,cpp} > "$out/desktops-$side.inc"
     done ;;
+  desktops)
+    git -C "$ROOT" show "$original:facet/src/virtualdesktops.cpp" > "$out/original/virtualdesktops.cpp"
+    functions='/^static bool s_loadingDesktopSettings/p; /^void VirtualDesktop::set/,/^}/p; /^VirtualDesktopGrid::VirtualDesktopGrid()/,/^}/p
+      /^[A-Za-z]* \**VirtualDesktopGrid::/,/^}/p
+      /^[A-Za-z]* \**VirtualDesktopManager::\(defaultName\|desktopFor[A-Za-z0-9]*\|insertDesktop\|renumber\|replaceCurrent\|[a-z]*VirtualDesktop\|currentDesktop\)(/,/^}/p
+      /^[A-Za-z]* \**VirtualDesktopManager::\(set\(Current\|Count\|Rows\|PerOutputVirtualDesktops\)\|updateLayout\|load\|save\|init[A-Za-z]*Output\)(/,/^}/p'
+    sed -n "$functions" "$out/original/virtualdesktops.cpp" > "$out/desktops-old.inc"
+    sed -n "$functions" "$ours/virtualdesktops.cpp" > "$out/desktops-new.inc" ;;
+  options)
+    for file in options.cpp options.h; do git -C "$ROOT" show "$original:facet/src/$file" > "$out/original/$file"; done
+    # The class is the same on both sides. Signals write down that they were sent.
+    sed -n '/^enum XwaylandEavesdropsMode/,/^class Settings;/{/^class/!p}; /^class KWIN_EXPORT Options : public QObject/,/^};/p' "$out/original/options.h" |
+      sed '/^Q_SIGNALS:/,/^private:/s/^    void \([a-zA-Z0-9]*\)(\(.*\));$/    void \1(\2) { say(this, "\1"); }/
+        s/KWIN_EXPORT //; s/^\(private\|Q_SIGNALS\):/public:/; /Q_OBJECT\|QML_[A-Z]*\|Q_ENUM/d' > "$out/options-class.inc"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^Options::Options(/,/^{/p' "$from/options.cpp"; echo '}'; sed -n '/^Options::~Options()/,/^}/p' "$from/options.cpp"
+        sed -n '/^Options \*Options::create/,/^#endif/p' "$from/options.cpp" | sed '/^Options \*Options::create/,/^}/d; /^#endif/d'; } > "$out/options-$side.inc"
+    done ;;
+  rules)
+    new="core/rect.cpp core/region.cpp"
+    for file in rules.cpp rules.h; do git -C "$ROOT" show "$original:facet/src/$file" > "$out/original/$file"; done
+    sed -n '/^enum PlacementPolicy/,/^};/p; /^enum class FocusStealingPreventionLevel/,/^};/p' "$ours/options.h" > "$out/rules-types.inc"
+    # KWin forgets to write these two; ours has had them for longer.
+    sed -i 's/^    WRITE_FORCE_RULE(adaptivesync, Adaptivesync, );/&\n    WRITE_FORCE_RULE(tearing, Tearing, );\n    WRITE_SET_RULE(excludefromcapture, Excludefromcapture, );/' "$out/original/rules.cpp"
+    # Everything but the list of all rules, which is about files and timers.
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^#ifndef KCMRULES .. only for kwin core/,/^QDebug &operator<</p' "$from/rules.h" | sed '/^class KWIN_EXPORT RuleBook/,/^};/d; /^inline bool RuleBook::/,/^}/d'
+        sed -n '/^\(Rules::Rules()\|static_assert(int(Rules::\)/,/^RuleBook::RuleBook()/{/^RuleBook/!p}' "$from/rules.cpp"; echo '#endif'; } > "$out/rules-$side.inc"
+    done ;;
+  fronts)
+    git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
+    functions='/^Layer Window::belongsToLayer(/,/^}/p; /^Gravity Window::mouseGravity(/,/^}/p; /^void Window::\(keyPressEvent\|updateInteractiveMoveResizeCursor\)(/,/^}/p'
+    sed -n "$functions" "$out/original/window.cpp" > "$out/fronts-old.inc"
+    sed -n "$functions" "$ours/window.cpp" > "$out/fronts-new.inc" ;;
   displays)
     new=core/rect.cpp
     for file in outputconfigurationstore.{cpp,h}; do git -C "$ROOT" show "$original:facet/src/$file" > "$out/original/$file"; done

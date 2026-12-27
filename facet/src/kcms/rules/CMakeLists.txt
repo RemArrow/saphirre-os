@@ -40,7 +40,8 @@ set(kcm_libs
 if (KWIN_BUILD_ACTIVITIES)
     set(kcm_libs ${kcm_libs} Plasma::Activities)
 endif()
-target_link_libraries(KWinRulesObjects ${kcm_libs} ${kwin_kcm_rules_XCB_LIBS})
+target_link_libraries(KWinRulesObjects ${kcm_libs} ${kwin_kcm_rules_XCB_LIBS} facet)
 
 kcmutils_add_qml_kcm(kcm_kwinrules SOURCES kcmrules.cpp)
 target_link_libraries(kcm_kwinrules PRIVATE KWinRulesObjects)
+target_link_options(kcm_kwinrules PRIVATE "LINKER:--exclude-libs,libfacet.a")

@@ -6,6 +6,7 @@
 */
 
 #include "kcmrules.h"
+#include "facet/rules.h"
 #include "rulesettings.h"
 
 #include <QDBusConnection>
@@ -312,12 +313,20 @@ QModelIndex KCMKWinRules::findRuleWithProperties(const QVariantMap &info, bool w
     const QString wmclass_class = info.value("resourceClass").toString();
     const QString wmclass_name = info.value("resourceName").toString();
     const QString role = info.value("role").toString();
-    const WindowType type = static_cast<WindowType>(info.value("type").toInt());
     const QString title = info.value("caption").toString();
     const QString machine = info.value("clientMachine").toString();
-    const bool isLocalHost = info.value("localhost").toBool();
-    const QString tag = info.value("tag").toString();
     const bool hasTransientParent = info.value("hasTransientParent").toBool();
+    const Facet::RuleWindow window{
+        .kind = info.value("type").toInt(),
+        .local = info.value("localhost").toBool(),
+        .hasParent = hasTransientParent,
+        .name = wmclass_name,
+        .windowClass = wmclass_class,
+        .role = role,
+        .machine = machine,
+        .title = title,
+        .tag = QString(),
+    };
 
     int bestMatchRow = -1;
     int bestMatchScore = 0;
@@ -326,16 +335,9 @@ QModelIndex KCMKWinRules::findRuleWithProperties(const QVariantMap &info, bool w
         const RuleSettings *settings = m_ruleBookModel->ruleSettingsAt(row);
 
         // If the rule doesn't match try the next one
-        const Rules rule = Rules(settings);
-        /* clang-format off */
-        if (!rule.matchWMClass(wmclass_class, wmclass_name)
-                || !rule.matchType(type)
-                || !rule.matchRole(role)
-                || !rule.matchTitle(title)
-                || !rule.matchClientMachine(machine, isLocalHost)) {
+        if (!Rules(settings).matchApplication(window)) {
             continue;
         }
-        /* clang-format on */
 
         if (settings->wmclassmatch() != Rules::ExactMatch) {
             continue; // too generic

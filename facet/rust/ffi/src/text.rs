@@ -13,3 +13,8 @@ impl Utf16 {
     /// The text must still be there, for as long as what comes back is used.
     pub unsafe fn letters<'a>(&self) -> &'a [u16] { unsafe { crate::slice(self.data, self.len) } }
 }
+
+/// For Qt to read. The letters must still be there then.
+impl From<&[u16]> for Utf16 {
+    fn from(letters: &[u16]) -> Utf16 { Utf16 { data: letters.as_ptr(), len: letters.len() } }
+}

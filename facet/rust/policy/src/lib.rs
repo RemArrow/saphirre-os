@@ -4,8 +4,11 @@
 //! Window rules, virtual desktops, focus order, the window switcher and window shortcuts.
 #![forbid(unsafe_code)]
 
+pub mod commands;
 pub mod desktops;
 pub mod focus;
+pub mod layers;
 pub mod permission;
+pub mod rules;
 pub mod shortcut;
 pub mod switcher;

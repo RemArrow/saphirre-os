@@ -5,8 +5,9 @@
     SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2012 Martin Gräßlin <m.graesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "options.h"
 
@@ -15,6 +16,8 @@
 #include "utils/common.h"
 
 #ifndef KCMRULES
+
+#include "facet/commands.h"
 
 #include <QProcess>
 
@@ -78,6 +81,7 @@ Options::Options(QObject *parent)
     , CmdAllModKey(Options::defaultKeyCmdAllModKey())
     , electric_border_maximize(false)
     , electric_border_tiling(false)
+    , electric_border_all_screen_corner(false)
     , electric_border_corner_ratio(0.0)
     , borderless_maximized_windows(false)
     , condensed_title(false)
@@ -107,6 +111,73 @@ Options *Options::create(QQmlEngine *, QJSEngine *)
     return options;
 }
 
+// A setting that says when it changes. What it becomes when somebody wishes something can depend on the others.
+#define SETTING(Name, Type, member, allowed, changed) \
+    void Options::set##Name(Type wish)                \
+    {                                                 \
+        const auto value = decltype(member)(allowed); \
+        if (member != value) {                        \
+            member = value;                           \
+            Q_EMIT changed;                           \
+        }                                             \
+    }
+
+SETTING(ClickRaise, bool, m_clickRaise, m_autoRaise || wish, clickRaiseChanged())
+SETTING(AutoRaiseInterval, int, m_autoRaiseInterval, m_focusPolicy == ClickToFocus ? 0 : wish, autoRaiseIntervalChanged())
+SETTING(DelayFocusInterval, int, m_delayFocusInterval, m_focusPolicy == ClickToFocus ? 0 : wish, delayFocusIntervalChanged())
+SETTING(NextFocusPrefersMouse, bool, m_nextFocusPrefersMouse, wish, nextFocusPrefersMouseChanged())
+SETTING(SeparateScreenFocus, bool, m_separateScreenFocus, wish, separateScreenFocusChanged(value))
+SETTING(XwaylandCrashPolicy, XwaylandCrashPolicy, m_xwaylandCrashPolicy, wish, xwaylandCrashPolicyChanged())
+SETTING(XwaylandMaxCrashCount, int, m_xwaylandMaxCrashCount, wish, xwaylandMaxCrashCountChanged())
+SETTING(XwaylandEavesdrops, XwaylandEavesdropsMode, m_xwaylandEavesdrops, wish, xwaylandEavesdropsChanged())
+SETTING(XwaylandEavesdropsMouse, bool, m_xwaylandEavesdropsMouse, wish, xwaylandEavesdropsMouseChanged())
+SETTING(XWaylandEisNoPrompt, bool, m_xwaylandEisNoPrompt, wish, xwaylandEisNoPromptChanged())
+SETTING(XWaylandEisNoPromptApps, const QStringList &, m_xwaylandEisNoPromptApps, wish, xwaylandEisNoPromptAppsChanged())
+SETTING(Placement, PlacementPolicy, m_placement, wish, placementChanged())
+SETTING(ActivationDesktopPolicy, ActivationDesktopPolicy, m_activationDesktopPolicy, wish, activationDesktopPolicyChanged())
+SETTING(BorderSnapZone, int, m_borderSnapZone, wish, borderSnapZoneChanged())
+SETTING(WindowSnapZone, int, m_windowSnapZone, wish, windowSnapZoneChanged())
+SETTING(CenterSnapZone, int, m_centerSnapZone, wish, centerSnapZoneChanged())
+SETTING(SnapOnlyWhenOverlapping, bool, m_snapOnlyWhenOverlapping, wish, snapOnlyWhenOverlappingChanged())
+SETTING(EdgeBarrier, int, m_edgeBarrier, wish, edgeBarrierChanged())
+SETTING(CornerBarrier, bool, m_cornerBarrier, wish, cornerBarrierChanged())
+SETTING(RollOverDesktops, bool, m_rollOverDesktops, wish, rollOverDesktopsChanged(value))
+SETTING(PerOutputVirtualDesktops, bool, m_perOutputVirtualDesktops, wish, perOutputVirtualDesktopsChanged(value))
+SETTING(OperationTitlebarDblClick, WindowOperation, OpTitlebarDblClick, wish, operationTitlebarDblClickChanged())
+SETTING(OperationMaxButtonLeftClick, WindowOperation, opMaxButtonLeftClick, wish, operationMaxButtonLeftClickChanged())
+SETTING(OperationMaxButtonRightClick, WindowOperation, opMaxButtonRightClick, wish, operationMaxButtonRightClickChanged())
+SETTING(OperationMaxButtonMiddleClick, WindowOperation, opMaxButtonMiddleClick, wish, operationMaxButtonMiddleClickChanged())
+SETTING(CommandActiveTitlebar1, MouseCommand, CmdActiveTitlebar1, wish, commandActiveTitlebar1Changed())
+SETTING(CommandActiveTitlebar2, MouseCommand, CmdActiveTitlebar2, wish, commandActiveTitlebar2Changed())
+SETTING(CommandActiveTitlebar3, MouseCommand, CmdActiveTitlebar3, wish, commandActiveTitlebar3Changed())
+SETTING(CommandInactiveTitlebar1, MouseCommand, CmdInactiveTitlebar1, wish, commandInactiveTitlebar1Changed())
+SETTING(CommandInactiveTitlebar2, MouseCommand, CmdInactiveTitlebar2, wish, commandInactiveTitlebar2Changed())
+SETTING(CommandInactiveTitlebar3, MouseCommand, CmdInactiveTitlebar3, wish, commandInactiveTitlebar3Changed())
+SETTING(CommandWindow1, MouseCommand, CmdWindow1, wish, commandWindow1Changed())
+SETTING(CommandWindow2, MouseCommand, CmdWindow2, wish, commandWindow2Changed())
+SETTING(CommandWindow3, MouseCommand, CmdWindow3, wish, commandWindow3Changed())
+SETTING(CommandWindowWheel, MouseCommand, CmdWindowWheel, wish, commandWindowWheelChanged())
+SETTING(CommandAll1, MouseCommand, CmdAll1, wish, commandAll1Changed())
+SETTING(CommandAll2, MouseCommand, CmdAll2, wish, commandAll2Changed())
+SETTING(CommandAll3, MouseCommand, CmdAll3, wish, commandAll3Changed())
+SETTING(KeyCmdAllModKey, uint, CmdAllModKey, wish, keyCmdAllModKeyChanged())
+SETTING(DoubleClickBorderToMaximize, bool, m_doubleClickBorderToMaximize, wish, doubleClickBorderToMaximizeChanged())
+SETTING(CondensedTitle, bool, condensed_title, wish, condensedTitleChanged())
+SETTING(ElectricBorderMaximize, bool, electric_border_maximize, wish, electricBorderMaximizeChanged())
+SETTING(ElectricBorderTiling, bool, electric_border_tiling, wish, electricBorderTilingChanged())
+SETTING(ElectricBorderCornerRatio, float, electric_border_corner_ratio, wish, electricBorderCornerRatioChanged())
+SETTING(ElectricBorderAllScreenCorner, bool, electric_border_all_screen_corner, wish, electricBorderAllScreenCornerChanged())
+SETTING(BorderlessMaximizedWindows, bool, borderless_maximized_windows, wish, borderlessMaximizedWindowsChanged())
+SETTING(KillPingTimeout, int, m_killPingTimeout, wish, killPingTimeoutChanged())
+SETTING(CompositingMode, int, m_compositingMode, wish, compositingModeChanged())
+SETTING(AllowTearing, bool, m_allowTearing, wish, allowTearingChanged())
+SETTING(InteractiveWindowMoveEnabled, bool, m_interactiveWindowMoveEnabled, wish, interactiveWindowMoveEnabledChanged())
+SETTING(PictureInPictureHomeCorner, Qt::Corner, m_pictureInPictureHomeCorner, wish, pictureInPictureHomeCornerChanged())
+SETTING(PictureInPictureMargin, int, m_pictureInPictureMargin, wish, pictureInPictureMarginChanged())
+SETTING(OverlayVirtualKeyboardOnWindows, bool, m_overlayVirtualKeyboardOnWindows, wish, overlayVirtualKeyboardOnWindowsChanged())
+
+#undef SETTING
+
 void Options::setFocusPolicy(FocusPolicy focusPolicy)
 {
     if (m_focusPolicy == focusPolicy) {
@@ -119,82 +190,6 @@ void Options::setFocusPolicy(FocusPolicy focusPolicy)
         setAutoRaiseInterval(0);
         setDelayFocusInterval(0);
     }
-}
-
-void Options::setNextFocusPrefersMouse(bool nextFocusPrefersMouse)
-{
-    if (m_nextFocusPrefersMouse == nextFocusPrefersMouse) {
-        return;
-    }
-    m_nextFocusPrefersMouse = nextFocusPrefersMouse;
-    Q_EMIT nextFocusPrefersMouseChanged();
-}
-
-void Options::setXwaylandCrashPolicy(XwaylandCrashPolicy crashPolicy)
-{
-    if (m_xwaylandCrashPolicy == crashPolicy) {
-        return;
-    }
-    m_xwaylandCrashPolicy = crashPolicy;
-    Q_EMIT xwaylandCrashPolicyChanged();
-}
-
-void Options::setXwaylandMaxCrashCount(int maxCrashCount)
-{
-    if (m_xwaylandMaxCrashCount == maxCrashCount) {
-        return;
-    }
-    m_xwaylandMaxCrashCount = maxCrashCount;
-    Q_EMIT xwaylandMaxCrashCountChanged();
-}
-
-void Options::setXwaylandEavesdrops(XwaylandEavesdropsMode mode)
-{
-    if (m_xwaylandEavesdrops == mode) {
-        return;
-    }
-    m_xwaylandEavesdrops = mode;
-    Q_EMIT xwaylandEavesdropsChanged();
-}
-
-void Options::setXwaylandEavesdropsMouse(bool eavesdropsMouse)
-{
-    if (m_xwaylandEavesdropsMouse == eavesdropsMouse) {
-        return;
-    }
-    m_xwaylandEavesdropsMouse = eavesdropsMouse;
-    Q_EMIT xwaylandEavesdropsMouseChanged();
-}
-
-void Options::setXWaylandEisNoPrompt(bool doNotPrompt)
-{
-    if (m_xwaylandEisNoPrompt == doNotPrompt) {
-        return;
-    }
-    m_xwaylandEisNoPrompt = doNotPrompt;
-    Q_EMIT xwaylandEisNoPromptChanged();
-}
-
-void Options::setXWaylandEisNoPromptApps(const QStringList &apps)
-{
-    if (m_xwaylandEisNoPromptApps == apps) {
-        return;
-    }
-    m_xwaylandEisNoPromptApps = apps;
-    Q_EMIT xwaylandEisNoPromptAppsChanged();
-}
-
-void Options::setClickRaise(bool clickRaise)
-{
-    if (m_autoRaise) {
-        // important: autoRaise implies ClickRaise
-        clickRaise = true;
-    }
-    if (m_clickRaise == clickRaise) {
-        return;
-    }
-    m_clickRaise = clickRaise;
-    Q_EMIT clickRaiseChanged();
 }
 
 void Options::setAutoRaise(bool autoRaise)
@@ -213,129 +208,6 @@ void Options::setAutoRaise(bool autoRaise)
     Q_EMIT autoRaiseChanged();
 }
 
-void Options::setAutoRaiseInterval(int autoRaiseInterval)
-{
-    if (m_focusPolicy == ClickToFocus) {
-        autoRaiseInterval = 0;
-    }
-    if (m_autoRaiseInterval == autoRaiseInterval) {
-        return;
-    }
-    m_autoRaiseInterval = autoRaiseInterval;
-    Q_EMIT autoRaiseIntervalChanged();
-}
-
-void Options::setDelayFocusInterval(int delayFocusInterval)
-{
-    if (m_focusPolicy == ClickToFocus) {
-        delayFocusInterval = 0;
-    }
-    if (m_delayFocusInterval == delayFocusInterval) {
-        return;
-    }
-    m_delayFocusInterval = delayFocusInterval;
-    Q_EMIT delayFocusIntervalChanged();
-}
-
-void Options::setSeparateScreenFocus(bool separateScreenFocus)
-{
-    if (m_separateScreenFocus == separateScreenFocus) {
-        return;
-    }
-    m_separateScreenFocus = separateScreenFocus;
-    Q_EMIT separateScreenFocusChanged(m_separateScreenFocus);
-}
-
-void Options::setPlacement(PlacementPolicy placement)
-{
-    if (m_placement == placement) {
-        return;
-    }
-    m_placement = placement;
-    Q_EMIT placementChanged();
-}
-
-void Options::setActivationDesktopPolicy(ActivationDesktopPolicy activationDesktopPolicy)
-{
-    if (m_activationDesktopPolicy == activationDesktopPolicy) {
-        return;
-    }
-    m_activationDesktopPolicy = activationDesktopPolicy;
-    Q_EMIT activationDesktopPolicyChanged();
-}
-
-void Options::setBorderSnapZone(int borderSnapZone)
-{
-    if (m_borderSnapZone == borderSnapZone) {
-        return;
-    }
-    m_borderSnapZone = borderSnapZone;
-    Q_EMIT borderSnapZoneChanged();
-}
-
-void Options::setWindowSnapZone(int windowSnapZone)
-{
-    if (m_windowSnapZone == windowSnapZone) {
-        return;
-    }
-    m_windowSnapZone = windowSnapZone;
-    Q_EMIT windowSnapZoneChanged();
-}
-
-void Options::setCenterSnapZone(int centerSnapZone)
-{
-    if (m_centerSnapZone == centerSnapZone) {
-        return;
-    }
-    m_centerSnapZone = centerSnapZone;
-    Q_EMIT centerSnapZoneChanged();
-}
-
-void Options::setSnapOnlyWhenOverlapping(bool snapOnlyWhenOverlapping)
-{
-    if (m_snapOnlyWhenOverlapping == snapOnlyWhenOverlapping) {
-        return;
-    }
-    m_snapOnlyWhenOverlapping = snapOnlyWhenOverlapping;
-    Q_EMIT snapOnlyWhenOverlappingChanged();
-}
-
-void Options::setEdgeBarrier(int edgeBarrier)
-{
-    if (m_edgeBarrier == edgeBarrier) {
-        return;
-    }
-    m_edgeBarrier = edgeBarrier;
-    Q_EMIT edgeBarrierChanged();
-}
-
-void Options::setCornerBarrier(bool cornerBarrier)
-{
-    if (m_cornerBarrier == cornerBarrier) {
-        return;
-    }
-    m_cornerBarrier = cornerBarrier;
-    Q_EMIT cornerBarrierChanged();
-}
-
-void Options::setRollOverDesktops(bool rollOverDesktops)
-{
-    if (m_rollOverDesktops == rollOverDesktops) {
-        return;
-    }
-    m_rollOverDesktops = rollOverDesktops;
-    Q_EMIT rollOverDesktopsChanged(m_rollOverDesktops);
-}
-
-void Options::setPerOutputVirtualDesktops(bool perOutputVirtualDesktops)
-{
-    if (m_perOutputVirtualDesktops == perOutputVirtualDesktops) {
-        return;
-    }
-    m_perOutputVirtualDesktops = perOutputVirtualDesktops;
-    Q_EMIT perOutputVirtualDesktopsChanged(m_perOutputVirtualDesktops);
-}
-
 void Options::setFocusStealingPreventionLevel(FocusStealingPreventionLevel focusStealingPreventionLevel)
 {
     if (!focusPolicyIsReasonable()) {
@@ -348,260 +220,9 @@ void Options::setFocusStealingPreventionLevel(FocusStealingPreventionLevel focus
     Q_EMIT focusStealingPreventionLevelChanged();
 }
 
-void Options::setOperationTitlebarDblClick(WindowOperation operationTitlebarDblClick)
-{
-    if (OpTitlebarDblClick == operationTitlebarDblClick) {
-        return;
-    }
-    OpTitlebarDblClick = operationTitlebarDblClick;
-    Q_EMIT operationTitlebarDblClickChanged();
-}
-
-void Options::setOperationMaxButtonLeftClick(WindowOperation op)
-{
-    if (opMaxButtonLeftClick == op) {
-        return;
-    }
-    opMaxButtonLeftClick = op;
-    Q_EMIT operationMaxButtonLeftClickChanged();
-}
-
-void Options::setOperationMaxButtonRightClick(WindowOperation op)
-{
-    if (opMaxButtonRightClick == op) {
-        return;
-    }
-    opMaxButtonRightClick = op;
-    Q_EMIT operationMaxButtonRightClickChanged();
-}
-
-void Options::setOperationMaxButtonMiddleClick(WindowOperation op)
-{
-    if (opMaxButtonMiddleClick == op) {
-        return;
-    }
-    opMaxButtonMiddleClick = op;
-    Q_EMIT operationMaxButtonMiddleClickChanged();
-}
-
-void Options::setCommandActiveTitlebar1(MouseCommand commandActiveTitlebar1)
-{
-    if (CmdActiveTitlebar1 == commandActiveTitlebar1) {
-        return;
-    }
-    CmdActiveTitlebar1 = commandActiveTitlebar1;
-    Q_EMIT commandActiveTitlebar1Changed();
-}
-
-void Options::setCommandActiveTitlebar2(MouseCommand commandActiveTitlebar2)
-{
-    if (CmdActiveTitlebar2 == commandActiveTitlebar2) {
-        return;
-    }
-    CmdActiveTitlebar2 = commandActiveTitlebar2;
-    Q_EMIT commandActiveTitlebar2Changed();
-}
-
-void Options::setCommandActiveTitlebar3(MouseCommand commandActiveTitlebar3)
-{
-    if (CmdActiveTitlebar3 == commandActiveTitlebar3) {
-        return;
-    }
-    CmdActiveTitlebar3 = commandActiveTitlebar3;
-    Q_EMIT commandActiveTitlebar3Changed();
-}
-
-void Options::setCommandInactiveTitlebar1(MouseCommand commandInactiveTitlebar1)
-{
-    if (CmdInactiveTitlebar1 == commandInactiveTitlebar1) {
-        return;
-    }
-    CmdInactiveTitlebar1 = commandInactiveTitlebar1;
-    Q_EMIT commandInactiveTitlebar1Changed();
-}
-
-void Options::setCommandInactiveTitlebar2(MouseCommand commandInactiveTitlebar2)
-{
-    if (CmdInactiveTitlebar2 == commandInactiveTitlebar2) {
-        return;
-    }
-    CmdInactiveTitlebar2 = commandInactiveTitlebar2;
-    Q_EMIT commandInactiveTitlebar2Changed();
-}
-
-void Options::setCommandInactiveTitlebar3(MouseCommand commandInactiveTitlebar3)
-{
-    if (CmdInactiveTitlebar3 == commandInactiveTitlebar3) {
-        return;
-    }
-    CmdInactiveTitlebar3 = commandInactiveTitlebar3;
-    Q_EMIT commandInactiveTitlebar3Changed();
-}
-
-void Options::setCommandWindow1(MouseCommand commandWindow1)
-{
-    if (CmdWindow1 == commandWindow1) {
-        return;
-    }
-    CmdWindow1 = commandWindow1;
-    Q_EMIT commandWindow1Changed();
-}
-
-void Options::setCommandWindow2(MouseCommand commandWindow2)
-{
-    if (CmdWindow2 == commandWindow2) {
-        return;
-    }
-    CmdWindow2 = commandWindow2;
-    Q_EMIT commandWindow2Changed();
-}
-
-void Options::setCommandWindow3(MouseCommand commandWindow3)
-{
-    if (CmdWindow3 == commandWindow3) {
-        return;
-    }
-    CmdWindow3 = commandWindow3;
-    Q_EMIT commandWindow3Changed();
-}
-
-void Options::setCommandWindowWheel(MouseCommand commandWindowWheel)
-{
-    if (CmdWindowWheel == commandWindowWheel) {
-        return;
-    }
-    CmdWindowWheel = commandWindowWheel;
-    Q_EMIT commandWindowWheelChanged();
-}
-
-void Options::setCommandAll1(MouseCommand commandAll1)
-{
-    if (CmdAll1 == commandAll1) {
-        return;
-    }
-    CmdAll1 = commandAll1;
-    Q_EMIT commandAll1Changed();
-}
-
-void Options::setCommandAll2(MouseCommand commandAll2)
-{
-    if (CmdAll2 == commandAll2) {
-        return;
-    }
-    CmdAll2 = commandAll2;
-    Q_EMIT commandAll2Changed();
-}
-
-void Options::setCommandAll3(MouseCommand commandAll3)
-{
-    if (CmdAll3 == commandAll3) {
-        return;
-    }
-    CmdAll3 = commandAll3;
-    Q_EMIT commandAll3Changed();
-}
-
-void Options::setKeyCmdAllModKey(uint keyCmdAllModKey)
-{
-    if (CmdAllModKey == keyCmdAllModKey) {
-        return;
-    }
-    CmdAllModKey = keyCmdAllModKey;
-    Q_EMIT keyCmdAllModKeyChanged();
-}
-
-void Options::setDoubleClickBorderToMaximize(bool maximize)
-{
-    if (m_doubleClickBorderToMaximize == maximize) {
-        return;
-    }
-    m_doubleClickBorderToMaximize = maximize;
-    Q_EMIT doubleClickBorderToMaximizeChanged();
-}
-
-void Options::setCondensedTitle(bool condensedTitle)
-{
-    if (condensed_title == condensedTitle) {
-        return;
-    }
-    condensed_title = condensedTitle;
-    Q_EMIT condensedTitleChanged();
-}
-
-void Options::setElectricBorderMaximize(bool electricBorderMaximize)
-{
-    if (electric_border_maximize == electricBorderMaximize) {
-        return;
-    }
-    electric_border_maximize = electricBorderMaximize;
-    Q_EMIT electricBorderMaximizeChanged();
-}
-
-void Options::setElectricBorderTiling(bool electricBorderTiling)
-{
-    if (electric_border_tiling == electricBorderTiling) {
-        return;
-    }
-    electric_border_tiling = electricBorderTiling;
-    Q_EMIT electricBorderTilingChanged();
-}
-
-void Options::setElectricBorderCornerRatio(float electricBorderCornerRatio)
-{
-    if (electric_border_corner_ratio == electricBorderCornerRatio) {
-        return;
-    }
-    electric_border_corner_ratio = electricBorderCornerRatio;
-    Q_EMIT electricBorderCornerRatioChanged();
-}
-
-void Options::setElectricBorderAllScreenCorner(bool electricBorderAllScreenCorner)
-{
-    if (electric_border_all_screen_corner == electricBorderAllScreenCorner) {
-        return;
-    }
-    electric_border_all_screen_corner = electricBorderAllScreenCorner;
-    Q_EMIT electricBorderAllScreenCornerChanged();
-}
-
-void Options::setBorderlessMaximizedWindows(bool borderlessMaximizedWindows)
-{
-    if (borderless_maximized_windows == borderlessMaximizedWindows) {
-        return;
-    }
-    borderless_maximized_windows = borderlessMaximizedWindows;
-    Q_EMIT borderlessMaximizedWindowsChanged();
-}
-
-void Options::setKillPingTimeout(int killPingTimeout)
-{
-    if (m_killPingTimeout == killPingTimeout) {
-        return;
-    }
-    m_killPingTimeout = killPingTimeout;
-    Q_EMIT killPingTimeoutChanged();
-}
-
-void Options::setCompositingMode(int compositingMode)
-{
-    if (m_compositingMode == static_cast<CompositingType>(compositingMode)) {
-        return;
-    }
-    m_compositingMode = static_cast<CompositingType>(compositingMode);
-    Q_EMIT compositingModeChanged();
-}
-
 bool Options::allowTearing() const
 {
     return m_allowTearing;
-}
-
-void Options::setAllowTearing(bool allow)
-{
-    if (allow != m_allowTearing) {
-        m_allowTearing = allow;
-        Q_EMIT allowTearingChanged();
-    }
 }
 
 bool Options::interactiveWindowMoveEnabled() const
@@ -609,25 +230,9 @@ bool Options::interactiveWindowMoveEnabled() const
     return m_interactiveWindowMoveEnabled;
 }
 
-void Options::setInteractiveWindowMoveEnabled(bool set)
-{
-    if (set != m_interactiveWindowMoveEnabled) {
-        m_interactiveWindowMoveEnabled = set;
-        Q_EMIT interactiveWindowMoveEnabledChanged();
-    }
-}
-
 Qt::Corner Options::pictureInPictureHomeCorner() const
 {
     return m_pictureInPictureHomeCorner;
-}
-
-void Options::setPictureInPictureHomeCorner(Qt::Corner corner)
-{
-    if (m_pictureInPictureHomeCorner != corner) {
-        m_pictureInPictureHomeCorner = corner;
-        Q_EMIT pictureInPictureHomeCornerChanged();
-    }
 }
 
 int Options::pictureInPictureMargin() const
@@ -635,25 +240,9 @@ int Options::pictureInPictureMargin() const
     return m_pictureInPictureMargin;
 }
 
-void Options::setPictureInPictureMargin(int margin)
-{
-    if (m_pictureInPictureMargin != margin) {
-        m_pictureInPictureMargin = margin;
-        Q_EMIT pictureInPictureMarginChanged();
-    }
-}
-
 bool Options::overlayVirtualKeyboardOnWindows() const
 {
     return m_overlayVirtualKeyboardOnWindows;
-}
-
-void Options::setOverlayVirtualKeyboardOnWindows(bool overlay)
-{
-    if (overlay != m_overlayVirtualKeyboardOnWindows) {
-        m_overlayVirtualKeyboardOnWindows = overlay;
-        Q_EMIT overlayVirtualKeyboardOnWindowsChanged();
-    }
 }
 
 void Options::reparseConfiguration()
@@ -700,30 +289,12 @@ void Options::loadConfig()
 
     // Compositing
     const KConfigGroup config(m_settings->config(), QStringLiteral("Compositing"));
-    CompositingType compositingMode = NoCompositing;
-    QString compositingBackend = config.readEntry("Backend", "OpenGL");
-    if (compositingBackend == "QPainter") {
-        compositingMode = QPainterCompositing;
-    } else {
-        compositingMode = OpenGLCompositing;
+    const QByteArray forced = qgetenv("KWIN_COMPOSE");
+    if (!forced.isEmpty()) {
+        qCDebug(KWIN_CORE) << "KWIN_COMPOSE is" << forced;
     }
-
-    if (const char *c = getenv("KWIN_COMPOSE")) {
-        switch (c[0]) {
-        case 'O':
-            qCDebug(KWIN_CORE) << "Compositing forced to OpenGL mode by environment variable";
-            compositingMode = OpenGLCompositing;
-            break;
-        case 'Q':
-            qCDebug(KWIN_CORE) << "Compositing forced to QPainter mode by environment variable";
-            compositingMode = QPainterCompositing;
-            break;
-        default:
-            qCDebug(KWIN_CORE) << "Unknown KWIN_COMPOSE mode set, ignoring";
-            break;
-        }
-    }
-    setCompositingMode(compositingMode);
+    const bool painted = forced.startsWith('Q') || (!forced.startsWith('O') && config.readEntry("Backend", "OpenGL") == "QPainter");
+    setCompositingMode(painted ? QPainterCompositing : OpenGLCompositing);
 }
 
 void Options::syncFromKcfgc()
@@ -767,128 +338,25 @@ void Options::syncFromKcfgc()
     setPictureInPictureMargin(m_settings->pictureInPictureMargin());
 }
 
+static_assert(Options::NoOp == 5018 && Options::MouseActivateRaiseOnReleaseAndPassClick == 28 && Options::MouseWheelNothing == 5, "commands.rs has the same numbers");
+
 // restricted should be true for operations that the user may not be able to repeat
 // if the window is moved out of the workspace (e.g. if the user moves a window
 // by the titlebar, and moves it too high beneath Kicker at the top edge, they
 // may not be able to move it back, unless they know about Meta+LMB)
 Options::WindowOperation Options::windowOperation(const QString &name, bool restricted)
 {
-    if (name == QLatin1StringView("Move")) {
-        return restricted ? MoveOp : UnrestrictedMoveOp;
-    } else if (name == QLatin1StringView("Resize")) {
-        return restricted ? ResizeOp : UnrestrictedResizeOp;
-    } else if (name == QLatin1StringView("Maximize")) {
-        return MaximizeOp;
-    } else if (name == QLatin1StringView("Minimize")) {
-        return MinimizeOp;
-    } else if (name == QLatin1StringView("Close")) {
-        return CloseOp;
-    } else if (name == QLatin1StringView("OnAllDesktops")) {
-        return OnAllDesktopsOp;
-    } else if (name == QLatin1StringView("Maximize (vertical only)")) {
-        return VMaximizeOp;
-    } else if (name == QLatin1StringView("Maximize (horizontal only)")) {
-        return HMaximizeOp;
-    } else if (name == QLatin1StringView("Lower")) {
-        return LowerOp;
-    }
-    return NoOp;
+    return WindowOperation(Facet::facet_command_operation(name, restricted));
 }
 
 Options::MouseCommand Options::mouseCommand(const QString &name, bool restricted)
 {
-    QString lowerName = name.toLower();
-    if (lowerName == QLatin1StringView("raise")) {
-        return MouseRaise;
-    }
-    if (lowerName == QLatin1StringView("lower")) {
-        return MouseLower;
-    }
-    if (lowerName == QLatin1StringView("operations menu")) {
-        return MouseOperationsMenu;
-    }
-    if (lowerName == QLatin1StringView("toggle raise and lower")) {
-        return MouseToggleRaiseAndLower;
-    }
-    if (lowerName == QLatin1StringView("activate and raise")) {
-        return MouseActivateAndRaise;
-    }
-    if (lowerName == QLatin1StringView("activate and lower")) {
-        return MouseActivateAndLower;
-    }
-    if (lowerName == QLatin1StringView("activate")) {
-        return MouseActivate;
-    }
-    if (lowerName == QLatin1StringView("activate, pass click and raise on release")) {
-        return MouseActivateRaiseOnReleaseAndPassClick;
-    }
-    if (lowerName == QLatin1StringView("activate, raise and pass click")) {
-        return MouseActivateRaiseAndPassClick;
-    }
-    if (lowerName == QLatin1StringView("activate and pass click")) {
-        return MouseActivateAndPassClick;
-    }
-    if (lowerName == QLatin1StringView("scroll")) {
-        return MouseNothing;
-    }
-    if (lowerName == QLatin1StringView("activate and scroll")) {
-        return MouseActivateAndPassClick;
-    }
-    if (lowerName == QLatin1StringView("activate, raise and scroll")) {
-        return MouseActivateRaiseAndPassClick;
-    }
-    if (lowerName == QLatin1StringView("activate, raise and move")) {
-        return restricted ? MouseActivateRaiseAndMove : MouseActivateRaiseAndUnrestrictedMove;
-    }
-    if (lowerName == QLatin1StringView("activate, raise and resize")) {
-        return restricted ? MouseActivateRaiseAndResize : MouseActivateRaiseAndUnrestrictedResize;
-    }
-    if (lowerName == QLatin1StringView("move")) {
-        return restricted ? MouseMove : MouseUnrestrictedMove;
-    }
-    if (lowerName == QLatin1StringView("resize")) {
-        return restricted ? MouseResize : MouseUnrestrictedResize;
-    }
-    if (lowerName == QLatin1StringView("minimize")) {
-        return MouseMinimize;
-    }
-    if (lowerName == QLatin1StringView("close")) {
-        return MouseClose;
-    }
-    if (lowerName == QLatin1StringView("increase opacity")) {
-        return MouseOpacityMore;
-    }
-    if (lowerName == QLatin1StringView("decrease opacity")) {
-        return MouseOpacityLess;
-    }
-    if (lowerName == QLatin1StringView("nothing")) {
-        return MouseNothing;
-    }
-    return MouseNothing;
+    return MouseCommand(Facet::facet_command_named(name, restricted));
 }
 
 Options::MouseWheelCommand Options::mouseWheelCommand(const QString &name)
 {
-    QString lowerName = name.toLower();
-    if (lowerName == QLatin1StringView("raise/lower")) {
-        return MouseWheelRaiseLower;
-    }
-    if (lowerName == QLatin1StringView("maximize/restore")) {
-        return MouseWheelMaximizeRestore;
-    }
-    if (lowerName == QLatin1StringView("above/below")) {
-        return MouseWheelAboveBelow;
-    }
-    if (lowerName == QLatin1StringView("previous/next desktop")) {
-        return MouseWheelPreviousNextDesktop;
-    }
-    if (lowerName == QLatin1StringView("change opacity")) {
-        return MouseWheelChangeOpacity;
-    }
-    if (lowerName == QLatin1StringView("nothing")) {
-        return MouseWheelNothing;
-    }
-    return MouseWheelNothing;
+    return MouseWheelCommand(Facet::facet_command_wheel(name));
 }
 
 bool Options::condensedTitle() const
@@ -898,20 +366,7 @@ bool Options::condensedTitle() const
 
 Options::MouseCommand Options::wheelToMouseCommand(MouseWheelCommand com, qreal delta) const
 {
-    switch (com) {
-    case MouseWheelRaiseLower:
-        return delta < 0 ? MouseRaise : MouseLower;
-    case MouseWheelMaximizeRestore:
-        return delta < 0 ? MouseMaximize : MouseRestore;
-    case MouseWheelAboveBelow:
-        return delta < 0 ? MouseAbove : MouseBelow;
-    case MouseWheelPreviousNextDesktop:
-        return delta < 0 ? MousePreviousDesktop : MouseNextDesktop;
-    case MouseWheelChangeOpacity:
-        return delta < 0 ? MouseOpacityMore : MouseOpacityLess;
-    default:
-        return MouseNothing;
-    }
+    return MouseCommand(Facet::facet_command_turned(com, delta < 0));
 }
 #endif
 

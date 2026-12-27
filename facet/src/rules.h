@@ -3,13 +3,16 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2004 Lubos Lunak <l.lunak@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
 
 #include <QList>
+
+#include <array>
 
 #include "options.h"
 #include "utils/common.h"
@@ -28,6 +31,12 @@ class RuleBookSettings;
 class VirtualDesktop;
 
 enum class DecorationPolicy;
+
+namespace Facet
+{
+struct RuleAsks;
+struct RuleWindow;
+}
 
 #ifndef KCMRULES // only for kwin core
 
@@ -76,8 +85,7 @@ public:
     bool checkExcludeFromCapture(bool exclude, bool init = false) const;
 
 private:
-    MaximizeMode checkMaximizeVert(MaximizeMode mode, bool init) const;
-    MaximizeMode checkMaximizeHoriz(MaximizeMode mode, bool init) const;
+    qreal checkOpacity(bool active, qreal s) const;
     QList<Rules *> rules;
 };
 
@@ -86,7 +94,6 @@ private:
 class Rules
 {
 public:
-    Rules();
     explicit Rules(const RuleSettings *);
     enum Type {
         Position = 1 << 0,
@@ -135,6 +142,7 @@ public:
         RegExpMatch,
         LastStringMatch = RegExpMatch,
     };
+    // rulesettings.kcfg has its limits from these.
     enum SetRule {
         UnusedSetRule = Unused,
         SetRuleDummy = 256, // so that it's at least short int
@@ -143,6 +151,48 @@ public:
         UnusedForceRule = Unused,
         ForceRuleDummy = 256, // so that it's at least short int
     };
+    // Everything that a rule can decide. The first ones can only be forced or left alone, the others can also be applied once
+    // or remembered. rust/policy/src/rules.rs knows this order.
+    enum class Subject {
+        Placement,
+        Minsize,
+        Maxsize,
+        Opacityactive,
+        Opacityinactive,
+        Decocolor,
+        Fsplevel,
+        Fpplevel,
+        Acceptfocus,
+        Closeable,
+        Disableglobalshortcuts,
+        Layer,
+        Adaptivesync,
+        Tearing,
+        Position,
+        Size,
+        Ignoregeometry,
+        Desktops,
+        Screen,
+        Activity,
+        Maximizevert,
+        Maximizehoriz,
+        Minimize,
+        Skiptaskbar,
+        Skippager,
+        Skipswitcher,
+        Above,
+        Below,
+        Fullscreen,
+        Decorationpolicy,
+        Shortcut,
+        Desktopfile,
+        Excludefromcapture,
+    };
+    // How strongly the rule wants to decide that: one of the values from Unused to ForceTemporarily.
+    int strength(Subject subject) const
+    {
+        return m_strengths[size_t(subject)];
+    }
     void write(RuleSettings *) const;
     void writeRemembered(RuleSettings *) const;
     bool isEmpty() const;
@@ -152,67 +202,16 @@ public:
     bool discardUsed(bool withdrawn);
     bool match(const Window *c) const;
     bool update(Window *, int selection);
-    bool applyPlacement(PlacementPolicy &placement) const;
-    bool applyGeometry(RectF &rect, bool init) const;
-    // use 'invalidPoint' with applyPosition, unlike QSize() and Rect(), QPoint() is a valid point
-    bool applyPosition(QPointF &pos, bool init) const;
-    bool applySize(QSizeF &s, bool init) const;
-    bool applyMinSize(QSizeF &s) const;
-    bool applyMaxSize(QSizeF &s) const;
-    bool applyOpacityActive(qreal &s) const;
-    bool applyOpacityInactive(qreal &s) const;
-    bool applyIgnoreGeometry(bool &ignore, bool init) const;
-    bool applyDesktops(QList<VirtualDesktop *> &desktops, bool init) const;
-    bool applyScreen(int &desktop, bool init) const;
-    bool applyActivity(QStringList &activity, bool init) const;
-    bool applyMaximizeVert(MaximizeMode &mode, bool init) const;
-    bool applyMaximizeHoriz(MaximizeMode &mode, bool init) const;
-    bool applyMinimize(bool &minimized, bool init) const;
-    bool applySkipTaskbar(bool &skip, bool init) const;
-    bool applySkipPager(bool &skip, bool init) const;
-    bool applySkipSwitcher(bool &skip, bool init) const;
-    bool applyKeepAbove(bool &above, bool init) const;
-    bool applyKeepBelow(bool &below, bool init) const;
-    bool applyFullScreen(bool &fs, bool init) const;
-    bool applyDecorationPolicy(KWin::DecorationPolicy &policy, bool init) const;
-    bool applyDecoColor(QString &schemeFile) const;
-    bool applyFSP(FocusStealingPreventionLevel &fsp) const;
-    bool applyFPP(FocusStealingPreventionLevel &fpp) const;
-    bool applyAcceptFocus(bool &focus) const;
-    bool applyCloseable(bool &closeable) const;
-    bool applyStrictGeometry(bool &strict) const;
-    bool applyShortcut(QString &shortcut, bool init) const;
-    bool applyDisableGlobalShortcuts(bool &disable) const;
-    bool applyDesktopFile(QString &desktopFile, bool init) const;
-    bool applyLayer(enum Layer &layer) const;
-    bool applyAdaptiveSync(bool &adaptivesync) const;
-    bool applyTearing(bool &tearing) const;
-    bool applyExcludeFromCapture(bool &exclude, bool init) const;
+#else
+    // Whether the rule is for windows like this one, no matter if it is enabled and what it says about tags and parents.
+    bool matchApplication(const Facet::RuleWindow &window) const;
+#endif
 
 private:
-#endif
-    bool matchType(WindowType match_type) const;
-    bool matchWMClass(const QString &match_class, const QString &match_name) const;
-    bool matchRole(const QString &match_role) const;
-    bool matchTitle(const QString &match_title) const;
-    bool matchClientMachine(const QString &match_machine, bool local) const;
-    bool matchTag(const QString &match_tag) const;
-    bool matchTransientParent(const Window *transientParent) const;
-#ifdef KCMRULES
-
-private:
-#endif
-    void readFromSettings(const RuleSettings *settings);
-    static ForceRule convertForceRule(int v);
-    static QString getDecoColor(const QString &themeName);
-#ifndef KCMRULES
-    static bool checkSetRule(SetRule rule, bool init);
-    static bool checkForceRule(ForceRule rule);
-    static bool checkSetStop(SetRule rule);
-    static bool checkForceStop(ForceRule rule);
-#endif
+    friend class WindowRules;
+    Facet::RuleAsks asks() const;
+    std::array<int, size_t(Subject::Excludefromcapture) + 1> m_strengths;
     enum Layer layer;
-    ForceRule layerrule;
     QString m_id;
     bool m_enabled = true;
     QString description;
@@ -231,69 +230,37 @@ private:
     BoolMatch hastransientparentmatch;
     WindowTypes types; // types for matching
     PlacementPolicy placement;
-    ForceRule placementrule;
     QPoint position;
-    SetRule positionrule;
     QSize size;
-    SetRule sizerule;
     QSize minsize;
-    ForceRule minsizerule;
     QSize maxsize;
-    ForceRule maxsizerule;
     int opacityactive;
-    ForceRule opacityactiverule;
     int opacityinactive;
-    ForceRule opacityinactiverule;
     bool ignoregeometry;
-    SetRule ignoregeometryrule;
     QStringList desktops;
-    SetRule desktopsrule;
     int screen;
-    SetRule screenrule;
     QStringList activity;
-    SetRule activityrule;
     bool maximizevert;
-    SetRule maximizevertrule;
     bool maximizehoriz;
-    SetRule maximizehorizrule;
     bool minimize;
-    SetRule minimizerule;
     bool skiptaskbar;
-    SetRule skiptaskbarrule;
     bool skippager;
-    SetRule skippagerrule;
     bool skipswitcher;
-    SetRule skipswitcherrule;
     bool above;
-    SetRule aboverule;
     bool below;
-    SetRule belowrule;
     bool fullscreen;
-    SetRule fullscreenrule;
     KWin::DecorationPolicy decorationpolicy;
-    SetRule decorationpolicyrule;
     QString decocolor;
-    ForceRule decocolorrule;
     FocusStealingPreventionLevel fsplevel;
     FocusStealingPreventionLevel fpplevel;
-    ForceRule fsplevelrule;
-    ForceRule fpplevelrule;
     bool acceptfocus;
-    ForceRule acceptfocusrule;
     bool closeable;
-    ForceRule closeablerule;
     QString shortcut;
-    SetRule shortcutrule;
     bool disableglobalshortcuts;
-    ForceRule disableglobalshortcutsrule;
     QString desktopfile;
-    SetRule desktopfilerule;
     bool adaptivesync;
-    ForceRule adaptivesyncrule;
     bool tearing;
-    ForceRule tearingrule;
     bool excludefromcapture;
-    SetRule excludefromcapturerule;
     friend QDebug &operator<<(QDebug &stream, const Rules *);
 };
 
@@ -328,32 +295,6 @@ private:
 inline bool RuleBook::areUpdatesDisabled() const
 {
     return m_updatesDisabled;
-}
-
-inline bool Rules::checkSetRule(SetRule rule, bool init)
-{
-    if (rule > (SetRule)DontAffect) { // Unused or DontAffect
-        if (rule == (SetRule)Force || rule == (SetRule)ApplyNow
-            || rule == (SetRule)ForceTemporarily || init) {
-            return true;
-        }
-    }
-    return false;
-}
-
-inline bool Rules::checkForceRule(ForceRule rule)
-{
-    return rule == (ForceRule)Force || rule == (ForceRule)ForceTemporarily;
-}
-
-inline bool Rules::checkSetStop(SetRule rule)
-{
-    return rule != UnusedSetRule;
-}
-
-inline bool Rules::checkForceStop(ForceRule rule)
-{
-    return rule != UnusedForceRule;
 }
 
 inline WindowRules::WindowRules(const QList<Rules *> &r)

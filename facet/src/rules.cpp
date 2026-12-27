@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2004 Lubos Lunak <l.lunak@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "rules.h"
@@ -15,6 +16,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QTemporaryFile>
+#include <QVarLengthArray>
 #include <kconfig.h>
 
 #ifndef KCMRULES
@@ -25,6 +27,7 @@
 #endif
 
 #include "core/output.h"
+#include "facet/rules.h"
 #include "input.h"
 #include "rulebooksettings.h"
 #include "rulesettings.h"
@@ -35,161 +38,77 @@
 namespace KWin
 {
 
-Rules::Rules()
-    : layerrule(UnusedForceRule)
-    , wmclassmatch(UnimportantMatch)
-    , wmclasscomplete(UnimportantMatch)
-    , windowrolematch(UnimportantMatch)
-    , titlematch(UnimportantMatch)
-    , clientmachinematch(UnimportantMatch)
-    , tagmatch(UnimportantMatch)
-    , hastransientparent(false)
-    , hastransientparentmatch(UnimportantBoolMatch)
-    , types(NET::AllTypesMask)
-    , placementrule(UnusedForceRule)
-    , positionrule(UnusedSetRule)
-    , sizerule(UnusedSetRule)
-    , minsizerule(UnusedForceRule)
-    , maxsizerule(UnusedForceRule)
-    , opacityactiverule(UnusedForceRule)
-    , opacityinactiverule(UnusedForceRule)
-    , ignoregeometryrule(UnusedSetRule)
-    , desktopsrule(UnusedSetRule)
-    , screenrule(UnusedSetRule)
-    , activityrule(UnusedSetRule)
-    , maximizevertrule(UnusedSetRule)
-    , maximizehorizrule(UnusedSetRule)
-    , minimizerule(UnusedSetRule)
-    , skiptaskbarrule(UnusedSetRule)
-    , skippagerrule(UnusedSetRule)
-    , skipswitcherrule(UnusedSetRule)
-    , aboverule(UnusedSetRule)
-    , belowrule(UnusedSetRule)
-    , fullscreenrule(UnusedSetRule)
-    , decorationpolicyrule(UnusedSetRule)
-    , decocolorrule(UnusedForceRule)
-    , fsplevelrule(UnusedForceRule)
-    , fpplevelrule(UnusedForceRule)
-    , acceptfocusrule(UnusedForceRule)
-    , closeablerule(UnusedForceRule)
-    , shortcutrule(UnusedSetRule)
-    , disableglobalshortcutsrule(UnusedForceRule)
-    , desktopfilerule(UnusedSetRule)
-    , adaptivesyncrule(UnusedForceRule)
-    , tearingrule(UnusedForceRule)
-    , excludefromcapturerule(UnusedSetRule)
-{
-}
+static_assert(int(Rules::Subject::Decocolor) == 5 && int(Rules::Subject::Position) == 14 && int(Rules::Subject::Size) == 15 && int(Rules::Subject::Excludefromcapture) == 32,
+              "rules.rs has the same order");
+static_assert(Rules::ForceTemporarily == 6 && Rules::RegExpMatch == 3 && AppletPopupMask == 1 << int(WindowType::AppletPopup), "rules.rs has the same numbers");
 
-#define READ_MATCH_STRING(var, func) \
-    var = settings->var() func;      \
-    var##match = static_cast<StringMatch>(settings->var##match())
-
-#define READ_SET_RULE(var) \
-    var = settings->var(); \
-    var##rule = static_cast<SetRule>(settings->var##rule())
-
-#define READ_FORCE_RULE(var, func) \
-    var = func(settings->var());   \
-    var##rule = convertForceRule(settings->var##rule())
+// What a rule can ask of a window's texts, and everything that it can decide: the member, and the name in the settings' functions.
+#define TEXTS(X) \
+    X(wmclass, Wmclass) X(windowrole, Windowrole) X(title, Title) X(clientmachine, Clientmachine) X(tag, Tag)
+#define SUBJECTS(X)                                                                                                 \
+    X(placement, Placement) X(minsize, Minsize) X(maxsize, Maxsize) X(opacityactive, Opacityactive)                 \
+    X(opacityinactive, Opacityinactive) X(decocolor, Decocolor) X(fsplevel, Fsplevel) X(fpplevel, Fpplevel)         \
+    X(acceptfocus, Acceptfocus) X(closeable, Closeable) X(disableglobalshortcuts, Disableglobalshortcuts)           \
+    X(layer, Layer) X(adaptivesync, Adaptivesync) X(tearing, Tearing) X(position, Position) X(size, Size)           \
+    X(ignoregeometry, Ignoregeometry) X(desktops, Desktops) X(screen, Screen) X(activity, Activity)                 \
+    X(maximizevert, Maximizevert) X(maximizehoriz, Maximizehoriz) X(minimize, Minimize) X(skiptaskbar, Skiptaskbar) \
+    X(skippager, Skippager) X(skipswitcher, Skipswitcher) X(above, Above) X(below, Below) X(fullscreen, Fullscreen) \
+    X(decorationpolicy, Decorationpolicy) X(shortcut, Shortcut) X(desktopfile, Desktopfile)                         \
+    X(excludefromcapture, Excludefromcapture)
 
 Rules::Rules(const RuleSettings *settings)
+    : m_id(settings->currentGroup())
+    , m_enabled(settings->enabled())
+    , description(settings->description())
+    , wmclasscomplete(settings->wmclasscomplete())
+    , hastransientparent(settings->hastransientparent())
+    , hastransientparentmatch(BoolMatch(settings->hastransientparentmatch()))
+    , types(settings->types())
 {
-    readFromSettings(settings);
-}
-
-void Rules::readFromSettings(const RuleSettings *settings)
-{
-    m_id = settings->currentGroup();
-    m_enabled = settings->enabled();
-    description = settings->description();
     if (description.isEmpty()) {
         description = settings->descriptionLegacy();
     }
-    READ_MATCH_STRING(wmclass, );
-    wmclasscomplete = settings->wmclasscomplete();
-    READ_MATCH_STRING(windowrole, );
-    READ_MATCH_STRING(title, );
-    READ_MATCH_STRING(clientmachine, .toLower());
-    READ_MATCH_STRING(tag, );
-    hastransientparent = settings->hastransientparent();
-    hastransientparentmatch = static_cast<BoolMatch>(settings->hastransientparentmatch());
-    types = WindowTypes(settings->types());
-    READ_FORCE_RULE(placement, );
-    READ_SET_RULE(position);
-    READ_SET_RULE(size);
-    if (size.isEmpty() && sizerule != static_cast<SetRule>(Remember)) {
-        sizerule = UnusedSetRule;
-    }
-    READ_FORCE_RULE(minsize, );
+#define READ_TEXT(var, Name) \
+    var = settings->var();   \
+    var##match = StringMatch(settings->var##match());
+    TEXTS(READ_TEXT)
+#undef READ_TEXT
+    clientmachine = clientmachine.toLower();
+
+#define READ(var, Name)                   \
+    var = decltype(var)(settings->var()); \
+    m_strengths[size_t(Subject::Name)] = settings->var##rule();
+    SUBJECTS(READ)
+#undef READ
     if (!minsize.isValid()) {
         minsize = QSize(1, 1);
     }
-    READ_FORCE_RULE(maxsize, );
     if (maxsize.isEmpty()) {
         maxsize = QSize(32767, 32767);
     }
-    READ_FORCE_RULE(opacityactive, );
-    READ_FORCE_RULE(opacityinactive, );
-    READ_SET_RULE(ignoregeometry);
-    READ_SET_RULE(desktops);
-    READ_SET_RULE(screen);
-    READ_SET_RULE(activity);
-    READ_SET_RULE(maximizevert);
-    READ_SET_RULE(maximizehoriz);
-    READ_SET_RULE(minimize);
-    READ_SET_RULE(skiptaskbar);
-    READ_SET_RULE(skippager);
-    READ_SET_RULE(skipswitcher);
-    READ_SET_RULE(above);
-    READ_SET_RULE(below);
-    READ_SET_RULE(fullscreen);
-    READ_SET_RULE(decorationpolicy);
-    READ_FORCE_RULE(decocolor, getDecoColor);
-    if (decocolor.isEmpty()) {
-        decocolorrule = UnusedForceRule;
+    if (!decocolor.isEmpty()) {
+        // find the actual scheme file
+        decocolor = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+                                           QLatin1StringView("color-schemes/") + decocolor + QLatin1StringView(".colors"));
     }
-
-    READ_FORCE_RULE(fsplevel, FocusStealingPreventionLevel);
-    READ_FORCE_RULE(fpplevel, FocusStealingPreventionLevel);
-    READ_FORCE_RULE(acceptfocus, );
-    READ_FORCE_RULE(closeable, );
-    READ_SET_RULE(shortcut);
-    READ_FORCE_RULE(disableglobalshortcuts, );
-    READ_SET_RULE(desktopfile);
-    READ_FORCE_RULE(layer, );
-    READ_FORCE_RULE(adaptivesync, );
-    READ_FORCE_RULE(tearing, );
-    READ_SET_RULE(excludefromcapture);
+    Facet::facet_rule_tidy(m_strengths.data(), decocolor.isEmpty(), size.isEmpty());
 }
-
-#undef READ_MATCH_STRING
-#undef READ_SET_RULE
-#undef READ_FORCE_RULE
-#undef READ_FORCE_RULE2
 
 QString Rules::id() const
 {
     return m_id;
 }
 
-#define WRITE_MATCH_STRING(var, capital, force) \
-    settings->set##capital##match(var##match);  \
-    if (!var.isEmpty() || force) {              \
-        settings->set##capital(var);            \
-    }
+// The settings have a number for this.
+static int written(FocusStealingPreventionLevel level)
+{
+    return int(level);
+}
 
-#define WRITE_SET_RULE(var, capital, func)   \
-    settings->set##capital##rule(var##rule); \
-    if (var##rule != UnusedSetRule) {        \
-        settings->set##capital(func(var));   \
-    }
-
-#define WRITE_FORCE_RULE(var, capital, func) \
-    settings->set##capital##rule(var##rule); \
-    if (var##rule != UnusedForceRule) {      \
-        settings->set##capital(func(var));   \
-    }
+static const auto &written(const auto &value)
+{
+    return value;
+}
 
 void Rules::write(RuleSettings *settings) const
 {
@@ -197,615 +116,146 @@ void Rules::write(RuleSettings *settings) const
 
     settings->setEnabled(m_enabled);
     settings->setDescription(description);
+#define WRITE_TEXT(var, Name)               \
+    settings->set##Name##match(var##match); \
+    if (!var.isEmpty()) {                   \
+        settings->set##Name(var);           \
+    }
+    TEXTS(WRITE_TEXT)
+#undef WRITE_TEXT
     // always write wmclass
-    WRITE_MATCH_STRING(wmclass, Wmclass, true);
+    settings->setWmclass(wmclass);
     settings->setWmclasscomplete(wmclasscomplete);
-    WRITE_MATCH_STRING(windowrole, Windowrole, false);
-    WRITE_MATCH_STRING(title, Title, false);
-    WRITE_MATCH_STRING(clientmachine, Clientmachine, false);
-    WRITE_MATCH_STRING(tag, Tag, false);
     settings->setHastransientparentmatch(hastransientparentmatch);
     if (hastransientparentmatch != UnimportantBoolMatch) {
         settings->setHastransientparent(hastransientparent);
     }
     settings->setTypes(types);
-    WRITE_FORCE_RULE(placement, Placement, );
-    WRITE_SET_RULE(position, Position, );
-    WRITE_SET_RULE(size, Size, );
-    WRITE_FORCE_RULE(minsize, Minsize, );
-    WRITE_FORCE_RULE(maxsize, Maxsize, );
-    WRITE_FORCE_RULE(opacityactive, Opacityactive, );
-    WRITE_FORCE_RULE(opacityinactive, Opacityinactive, );
-    WRITE_SET_RULE(ignoregeometry, Ignoregeometry, );
-    WRITE_SET_RULE(desktops, Desktops, );
-    WRITE_SET_RULE(screen, Screen, );
-    WRITE_SET_RULE(activity, Activity, );
-    WRITE_SET_RULE(maximizevert, Maximizevert, );
-    WRITE_SET_RULE(maximizehoriz, Maximizehoriz, );
-    WRITE_SET_RULE(minimize, Minimize, );
-    WRITE_SET_RULE(skiptaskbar, Skiptaskbar, );
-    WRITE_SET_RULE(skippager, Skippager, );
-    WRITE_SET_RULE(skipswitcher, Skipswitcher, );
-    WRITE_SET_RULE(above, Above, );
-    WRITE_SET_RULE(below, Below, );
-    WRITE_SET_RULE(fullscreen, Fullscreen, );
-    WRITE_SET_RULE(decorationpolicy, Decorationpolicy, );
-
-    auto colorToString = [](const QString &value) -> QString {
-        if (value.endsWith(QLatin1StringView(".colors"))) {
-            return QFileInfo(value).baseName();
-        } else {
-            return value;
-        }
-    };
-    WRITE_FORCE_RULE(decocolor, Decocolor, colorToString);
-    const auto focusStealingLevelToInt = [](FocusStealingPreventionLevel fsp) {
-        return int(fsp);
-    };
-    WRITE_FORCE_RULE(fsplevel, Fsplevel, focusStealingLevelToInt);
-    WRITE_FORCE_RULE(fpplevel, Fpplevel, focusStealingLevelToInt);
-    WRITE_FORCE_RULE(acceptfocus, Acceptfocus, );
-    WRITE_FORCE_RULE(closeable, Closeable, );
-    WRITE_SET_RULE(shortcut, Shortcut, );
-    WRITE_FORCE_RULE(disableglobalshortcuts, Disableglobalshortcuts, );
-    WRITE_SET_RULE(desktopfile, Desktopfile, );
-    WRITE_FORCE_RULE(layer, Layer, );
-    WRITE_FORCE_RULE(adaptivesync, Adaptivesync, );
-    WRITE_FORCE_RULE(tearing, Tearing, );
-    WRITE_SET_RULE(excludefromcapture, Excludefromcapture, );
+#define WRITE(var, Name)                                \
+    settings->set##Name##rule(strength(Subject::Name)); \
+    if (strength(Subject::Name) != Unused) {            \
+        settings->set##Name(written(var));              \
+    }
+    SUBJECTS(WRITE)
+#undef WRITE
+    if (strength(Subject::Decocolor) != Unused && decocolor.endsWith(QLatin1StringView(".colors"))) {
+        settings->setDecocolor(QFileInfo(decocolor).baseName());
+    }
 }
-
-#undef WRITE_MATCH_STRING
-#undef WRITE_SET_RULE
-#undef WRITE_FORCE_RULE
 
 // returns true if it doesn't affect anything
 bool Rules::isEmpty() const
 {
-    return placementrule == UnusedForceRule
-        && positionrule == UnusedSetRule
-        && sizerule == UnusedSetRule
-        && minsizerule == UnusedForceRule
-        && maxsizerule == UnusedForceRule
-        && opacityactiverule == UnusedForceRule
-        && opacityinactiverule == UnusedForceRule
-        && ignoregeometryrule == UnusedSetRule
-        && desktopsrule == UnusedSetRule
-        && screenrule == UnusedSetRule
-        && activityrule == UnusedSetRule
-        && maximizevertrule == UnusedSetRule
-        && maximizehorizrule == UnusedSetRule
-        && minimizerule == UnusedSetRule
-        && skiptaskbarrule == UnusedSetRule
-        && skippagerrule == UnusedSetRule
-        && skipswitcherrule == UnusedSetRule
-        && aboverule == UnusedSetRule
-        && belowrule == UnusedSetRule
-        && fullscreenrule == UnusedSetRule
-        && decorationpolicyrule == UnusedSetRule
-        && decocolorrule == UnusedForceRule
-        && fsplevelrule == UnusedForceRule
-        && fpplevelrule == UnusedForceRule
-        && acceptfocusrule == UnusedForceRule
-        && closeablerule == UnusedForceRule
-        && shortcutrule == UnusedSetRule
-        && disableglobalshortcutsrule == UnusedForceRule
-        && desktopfilerule == UnusedSetRule
-        && layerrule == UnusedForceRule
-        && adaptivesyncrule == UnusedForceRule
-        && tearingrule == UnusedForceRule
-        && excludefromcapturerule == UnusedSetRule;
+    return m_strengths == decltype(m_strengths){};
 }
 
-Rules::ForceRule Rules::convertForceRule(int v)
+Facet::RuleAsks Rules::asks() const
 {
-    if (v == DontAffect || v == Force || v == ForceTemporarily) {
-        return static_cast<ForceRule>(v);
-    }
-    return UnusedForceRule;
+    return {
+        .enabled = m_enabled,
+        .withName = wmclasscomplete,
+        .parent = hastransientparentmatch == ExactBoolMatch ? (hastransientparent ? 1 : -1) : 0,
+        .kinds = types,
+        .windowClass = {wmclass, wmclassmatch},
+        .role = {windowrole, windowrolematch},
+        .machine = {clientmachine, clientmachinematch},
+        .title = {title, titlematch},
+        .tag = {tag, tagmatch},
+    };
 }
 
-QString Rules::getDecoColor(const QString &themeName)
+static bool finds(Facet::Utf16 expression, Facet::Utf16 text)
 {
-    if (themeName.isEmpty()) {
-        return QString();
-    }
-    // find the actual scheme file
-    return QStandardPaths::locate(QStandardPaths::GenericDataLocation,
-                                  QLatin1StringView("color-schemes/") + themeName + QLatin1StringView(".colors"));
+    const auto string = [](const Facet::Utf16 &letters) {
+        return QString(reinterpret_cast<const QChar *>(letters.data), letters.len);
+    };
+    return QRegularExpression(string(expression)).match(string(text)).hasMatch();
 }
 
-bool typeMatchesMask(WindowType type, WindowTypes mask)
+#ifdef KCMRULES
+bool Rules::matchApplication(const Facet::RuleWindow &window) const
 {
-    switch (type) {
-        // clang-format off
-#define CHECK_TYPE_MASK( type ) \
-case WindowType:: type: \
-    if( int(mask) & int(type##Mask) ) \
-        return true; \
-    break;
-        // clang-format on
-        CHECK_TYPE_MASK(Normal)
-        CHECK_TYPE_MASK(Desktop)
-        CHECK_TYPE_MASK(Dock)
-        CHECK_TYPE_MASK(Toolbar)
-        CHECK_TYPE_MASK(Menu)
-        CHECK_TYPE_MASK(Dialog)
-        CHECK_TYPE_MASK(Override)
-        CHECK_TYPE_MASK(TopMenu)
-        CHECK_TYPE_MASK(Utility)
-        CHECK_TYPE_MASK(Splash)
-        CHECK_TYPE_MASK(DropdownMenu)
-        CHECK_TYPE_MASK(PopupMenu)
-        CHECK_TYPE_MASK(Tooltip)
-        CHECK_TYPE_MASK(Notification)
-        CHECK_TYPE_MASK(ComboBox)
-        CHECK_TYPE_MASK(DNDIcon)
-        CHECK_TYPE_MASK(OnScreenDisplay)
-        CHECK_TYPE_MASK(CriticalNotification)
-        CHECK_TYPE_MASK(AppletPopup)
-#undef CHECK_TYPE_MASK
-    default:
-        break;
-    }
-    return false;
+    Facet::RuleAsks rule = asks();
+    rule.enabled = true;
+    rule.tag.how = UnimportantMatch;
+    rule.parent = 0;
+    return Facet::facet_rule_fits(rule, window, finds).fits;
 }
-
-bool Rules::matchType(WindowType match_type) const
-{
-    if (types != AllTypesMask) {
-        if (match_type == WindowType::Unknown) {
-            match_type = WindowType::Normal; // WindowType::Unknown->WindowType::Normal is only here for matching
-        }
-        if (!typeMatchesMask(match_type, types)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Rules::matchWMClass(const QString &match_class, const QString &match_name) const
-{
-    if (wmclassmatch != UnimportantMatch) {
-        // TODO optimize?
-        QString cwmclass = wmclasscomplete
-            ? match_name + ' ' + match_class
-            : match_class;
-        if (wmclassmatch == RegExpMatch && !QRegularExpression(wmclass).match(cwmclass).hasMatch()) {
-            return false;
-        }
-        if (wmclassmatch == ExactMatch && cwmclass != wmclass) {
-            return false;
-        }
-        if (wmclassmatch == SubstringMatch && !cwmclass.contains(wmclass)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Rules::matchRole(const QString &match_role) const
-{
-    if (windowrolematch != UnimportantMatch) {
-        if (windowrolematch == RegExpMatch && !QRegularExpression(windowrole).match(match_role).hasMatch()) {
-            return false;
-        }
-        if (windowrolematch == ExactMatch && match_role != windowrole) {
-            return false;
-        }
-        if (windowrolematch == SubstringMatch && !match_role.contains(windowrole)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Rules::matchTitle(const QString &match_title) const
-{
-    if (titlematch != UnimportantMatch) {
-        if (titlematch == RegExpMatch && !QRegularExpression(title).match(match_title).hasMatch()) {
-            return false;
-        }
-        if (titlematch == ExactMatch && title != match_title) {
-            return false;
-        }
-        if (titlematch == SubstringMatch && !match_title.contains(title)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Rules::matchClientMachine(const QString &match_machine, bool local) const
-{
-    if (clientmachinematch != UnimportantMatch) {
-        // if it's localhost, check also "localhost" before checking hostname
-        if (match_machine != "localhost" && local
-            && matchClientMachine("localhost", true)) {
-            return true;
-        }
-        if (clientmachinematch == RegExpMatch
-            && !QRegularExpression(clientmachine).match(match_machine).hasMatch()) {
-            return false;
-        }
-        if (clientmachinematch == ExactMatch
-            && clientmachine != match_machine) {
-            return false;
-        }
-        if (clientmachinematch == SubstringMatch
-            && !match_machine.contains(clientmachine)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Rules::matchTag(const QString &match_tag) const
-{
-    if (tagmatch != UnimportantMatch) {
-        if (tagmatch == RegExpMatch && !QRegularExpression(tag).match(match_tag).hasMatch()) {
-            return false;
-        }
-        if (tagmatch == ExactMatch && tag != match_tag) {
-            return false;
-        }
-        if (tagmatch == SubstringMatch && !match_tag.contains(tag)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Rules::matchTransientParent(const Window *transientParent) const
-{
-    if (hastransientparentmatch == ExactBoolMatch) {
-        return bool(transientParent) == hastransientparent;
-    }
-    return true;
-}
+#endif
 
 #ifndef KCMRULES
 bool Rules::match(const Window *c) const
 {
-    if (!m_enabled) {
-        return false;
-    }
-    if (!matchType(c->windowType())) {
-        return false;
-    }
-    if (!matchWMClass(c->resourceClass(), c->resourceName())) {
-        return false;
-    }
-    if (!matchRole(c->windowRole())) {
-        return false;
-    }
-    if (!matchClientMachine(c->clientMachine()->hostName(), c->clientMachine()->isLocal())) {
-        return false;
-    }
-    if (titlematch != UnimportantMatch) { // track title changes to rematch rules
+    // All in one call, because the texts that the window gives away only last as long as that.
+    const auto [fits, byTitle] = Facet::facet_rule_fits(asks(), {
+        .kind = int(c->windowType()),
+        .local = c->clientMachine()->isLocal(),
+        .hasParent = c->transientFor() != nullptr,
+        .name = c->resourceName(),
+        .windowClass = c->resourceClass(),
+        .role = c->windowRole(),
+        .machine = c->clientMachine()->hostName(),
+        .title = c->captionNormal(),
+        .tag = c->tag(),
+    }, finds);
+    if (byTitle) { // track title changes to rematch rules
         QObject::connect(c, &Window::captionNormalChanged, c, &Window::evaluateWindowRules, Qt::UniqueConnection);
     }
-    if (!matchTitle(c->captionNormal())) {
-        return false;
-    }
-    if (!matchTag(c->tag())) {
-        return false;
-    }
-    if (!matchTransientParent(c->transientFor())) {
-        return false;
-    }
-    return true;
+    return fits;
 }
-
-#define NOW_REMEMBER(_T_, _V_) ((selection & _T_) && (_V_##rule == (SetRule)Remember))
 
 bool Rules::update(Window *c, int selection)
 {
     // TODO check this setting is for this client ?
     bool updated = false;
-    if NOW_REMEMBER (Position, position) {
-        if (!c->isFullScreen()) {
-            QPoint new_pos = position;
-            // don't use the position in the direction which is maximized
-            if ((c->maximizeMode() & MaximizeHorizontal) == 0) {
-                new_pos.setX(c->pos().x());
-            }
-            if ((c->maximizeMode() & MaximizeVertical) == 0) {
-                new_pos.setY(c->pos().y());
-            }
-            updated = updated || position != new_pos;
-            position = new_pos;
-        }
+#define REMEMBER(type, var, Name, value)                             \
+    if ((selection & type) && strength(Subject::Name) == Remember) { \
+        if (const decltype(var) now = value; var != now) {           \
+            var = now;                                               \
+            updated = true;                                          \
+        }                                                            \
     }
-    if NOW_REMEMBER (Size, size) {
-        if (!c->isFullScreen()) {
-            QSize new_size = size;
-            // don't use the position in the direction which is maximized
-            if ((c->maximizeMode() & MaximizeHorizontal) == 0) {
-                new_size.setWidth(c->size().width());
-            }
-            if ((c->maximizeMode() & MaximizeVertical) == 0) {
-                new_size.setHeight(c->size().height());
-            }
-            updated = updated || size != new_size;
-            size = new_size;
-        }
+    const MaximizeMode maximized = c->maximizeMode();
+    if (!c->isFullScreen()) {
+        // don't use the position and the size in the direction which is maximized
+        const auto unless = [maximized](MaximizeMode direction, int old, qreal now) {
+            return maximized & direction ? old : int(now);
+        };
+        REMEMBER(Position, position, Position, QPoint(unless(MaximizeHorizontal, position.x(), c->pos().x()), unless(MaximizeVertical, position.y(), c->pos().y())))
+        REMEMBER(Size, size, Size, QSize(unless(MaximizeHorizontal, size.width(), c->size().width()), unless(MaximizeVertical, size.height(), c->size().height())))
     }
-    if NOW_REMEMBER (Desktops, desktops) {
-        updated = updated || desktops != c->desktopIds();
-        desktops = c->desktopIds();
-    }
-    if NOW_REMEMBER (Screen, screen) {
-        const int index = workspace()->outputOrder().indexOf(c->output());
-        updated = updated || screen != index;
-        screen = index;
-    }
-    if NOW_REMEMBER (Activity, activity) {
-        updated = updated || activity != c->activities();
-        activity = c->activities();
-    }
-    if NOW_REMEMBER (MaximizeVert, maximizevert) {
-        updated = updated || maximizevert != bool(c->maximizeMode() & MaximizeVertical);
-        maximizevert = c->maximizeMode() & MaximizeVertical;
-    }
-    if NOW_REMEMBER (MaximizeHoriz, maximizehoriz) {
-        updated = updated || maximizehoriz != bool(c->maximizeMode() & MaximizeHorizontal);
-        maximizehoriz = c->maximizeMode() & MaximizeHorizontal;
-    }
-    if NOW_REMEMBER (Minimize, minimize) {
-        updated = updated || minimize != c->isMinimized();
-        minimize = c->isMinimized();
-    }
-    if NOW_REMEMBER (SkipTaskbar, skiptaskbar) {
-        updated = updated || skiptaskbar != c->skipTaskbar();
-        skiptaskbar = c->skipTaskbar();
-    }
-    if NOW_REMEMBER (SkipPager, skippager) {
-        updated = updated || skippager != c->skipPager();
-        skippager = c->skipPager();
-    }
-    if NOW_REMEMBER (SkipSwitcher, skipswitcher) {
-        updated = updated || skipswitcher != c->skipSwitcher();
-        skipswitcher = c->skipSwitcher();
-    }
-    if NOW_REMEMBER (Above, above) {
-        updated = updated || above != c->keepAbove();
-        above = c->keepAbove();
-    }
-    if NOW_REMEMBER (Below, below) {
-        updated = updated || below != c->keepBelow();
-        below = c->keepBelow();
-    }
-    if NOW_REMEMBER (Fullscreen, fullscreen) {
-        updated = updated || fullscreen != c->isFullScreen();
-        fullscreen = c->isFullScreen();
-    }
-    if NOW_REMEMBER (DecorationPolicy, decorationpolicy) {
-        updated = updated || decorationpolicy != c->decorationPolicy();
-        decorationpolicy = c->decorationPolicy();
-    }
-    if NOW_REMEMBER (DesktopFile, desktopfile) {
-        updated = updated || desktopfile != c->desktopFileName();
-        desktopfile = c->desktopFileName();
-    }
+    REMEMBER(Desktops, desktops, Desktops, c->desktopIds())
+    REMEMBER(Screen, screen, Screen, workspace()->outputOrder().indexOf(c->output()))
+    REMEMBER(Activity, activity, Activity, c->activities())
+    REMEMBER(MaximizeVert, maximizevert, Maximizevert, maximized & MaximizeVertical)
+    REMEMBER(MaximizeHoriz, maximizehoriz, Maximizehoriz, maximized & MaximizeHorizontal)
+    REMEMBER(Minimize, minimize, Minimize, c->isMinimized())
+    REMEMBER(SkipTaskbar, skiptaskbar, Skiptaskbar, c->skipTaskbar())
+    REMEMBER(SkipPager, skippager, Skippager, c->skipPager())
+    REMEMBER(SkipSwitcher, skipswitcher, Skipswitcher, c->skipSwitcher())
+    REMEMBER(Above, above, Above, c->keepAbove())
+    REMEMBER(Below, below, Below, c->keepBelow())
+    REMEMBER(Fullscreen, fullscreen, Fullscreen, c->isFullScreen())
+    REMEMBER(DecorationPolicy, decorationpolicy, Decorationpolicy, c->decorationPolicy())
+    REMEMBER(DesktopFile, desktopfile, Desktopfile, c->desktopFileName())
+#undef REMEMBER
     return updated;
 }
 
-#undef NOW_REMEMBER
-
-#define WRITE_REMEMBERED(var, capital)      \
-    if (var##rule == (SetRule)Remember) {   \
-        settings->set##capital(var);        \
-    }
-
 void Rules::writeRemembered(RuleSettings *settings) const
 {
-    WRITE_REMEMBERED(position, Position);
-    WRITE_REMEMBERED(size, Size);
-    WRITE_REMEMBERED(desktops, Desktops);
-    WRITE_REMEMBERED(screen, Screen);
-    WRITE_REMEMBERED(activity, Activity);
-    WRITE_REMEMBERED(maximizevert, Maximizevert);
-    WRITE_REMEMBERED(maximizehoriz, Maximizehoriz);
-    WRITE_REMEMBERED(minimize, Minimize);
-    WRITE_REMEMBERED(skiptaskbar, Skiptaskbar);
-    WRITE_REMEMBERED(skippager, Skippager);
-    WRITE_REMEMBERED(skipswitcher, Skipswitcher);
-    WRITE_REMEMBERED(above, Above);
-    WRITE_REMEMBERED(below, Below);
-    WRITE_REMEMBERED(fullscreen, Fullscreen);
-    WRITE_REMEMBERED(decorationpolicy, Decorationpolicy);
-    WRITE_REMEMBERED(desktopfile, Desktopfile);
+#define WRITE(var, Name)                       \
+    if (strength(Subject::Name) == Remember) { \
+        settings->set##Name(written(var));     \
+    }
+    SUBJECTS(WRITE)
+#undef WRITE
 }
-
-#undef WRITE_REMEMBERED
-
-#define APPLY_RULE(var, name, type)                     \
-    bool Rules::apply##name(type &arg, bool init) const \
-    {                                                   \
-        if (checkSetRule(var##rule, init))              \
-            arg = this->var;                            \
-        return checkSetStop(var##rule);                 \
-    }
-
-#define APPLY_FORCE_RULE(var, name, type)    \
-    bool Rules::apply##name(type &arg) const \
-    {                                        \
-        if (checkForceRule(var##rule))       \
-            arg = this->var;                 \
-        return checkForceStop(var##rule);    \
-    }
-
-APPLY_FORCE_RULE(placement, Placement, PlacementPolicy)
-
-bool Rules::applyGeometry(RectF &rect, bool init) const
-{
-    QPointF p = rect.topLeft();
-    QSizeF s = rect.size();
-    bool ret = false; // no short-circuiting
-    if (applyPosition(p, init)) {
-        rect.moveTopLeft(p);
-        ret = true;
-    }
-    if (applySize(s, init)) {
-        rect.setSize(s);
-        ret = true;
-    }
-    return ret;
-}
-
-bool Rules::applyPosition(QPointF &pos, bool init) const
-{
-    if (this->position != invalidPoint && checkSetRule(positionrule, init)) {
-        pos = this->position;
-    }
-    return checkSetStop(positionrule);
-}
-
-bool Rules::applySize(QSizeF &s, bool init) const
-{
-    if (this->size.isValid() && checkSetRule(sizerule, init)) {
-        s = this->size;
-    }
-    return checkSetStop(sizerule);
-}
-
-bool Rules::applyOpacityActive(qreal &s) const
-{
-    if (checkForceRule(opacityactiverule)) {
-        s = opacityactive / 100.0;
-    } else if (checkForceRule(opacityinactiverule)) {
-        s = 1.0;
-    }
-    return checkForceStop(opacityactiverule) || checkForceStop(opacityinactiverule);
-}
-
-bool Rules::applyOpacityInactive(qreal &s) const
-{
-    if (checkForceRule(opacityinactiverule)) {
-        s = opacityinactive / 100.0;
-    } else if (checkForceRule(opacityactiverule)) {
-        s = 1.0;
-    }
-    return checkForceStop(opacityactiverule) || checkForceStop(opacityinactiverule);
-}
-
-APPLY_FORCE_RULE(minsize, MinSize, QSizeF)
-APPLY_FORCE_RULE(maxsize, MaxSize, QSizeF)
-APPLY_RULE(ignoregeometry, IgnoreGeometry, bool)
-
-APPLY_RULE(screen, Screen, int)
-APPLY_RULE(activity, Activity, QStringList)
-APPLY_FORCE_RULE(layer, Layer, enum Layer)
-
-bool Rules::applyDesktops(QList<VirtualDesktop *> &vds, bool init) const
-{
-    if (checkSetRule(desktopsrule, init)) {
-        vds.clear();
-        for (auto id : desktops) {
-            if (auto vd = VirtualDesktopManager::self()->desktopForId(id)) {
-                vds << vd;
-            }
-        }
-    }
-    return checkSetStop(desktopsrule);
-}
-
-bool Rules::applyMaximizeHoriz(MaximizeMode &mode, bool init) const
-{
-    if (checkSetRule(maximizehorizrule, init)) {
-        mode = static_cast<MaximizeMode>((maximizehoriz ? MaximizeHorizontal : 0) | (mode & MaximizeVertical));
-    }
-    return checkSetStop(maximizehorizrule);
-}
-
-bool Rules::applyMaximizeVert(MaximizeMode &mode, bool init) const
-{
-    if (checkSetRule(maximizevertrule, init)) {
-        mode = static_cast<MaximizeMode>((maximizevert ? MaximizeVertical : 0) | (mode & MaximizeHorizontal));
-    }
-    return checkSetStop(maximizevertrule);
-}
-
-APPLY_RULE(minimize, Minimize, bool)
-APPLY_RULE(skiptaskbar, SkipTaskbar, bool)
-APPLY_RULE(skippager, SkipPager, bool)
-APPLY_RULE(skipswitcher, SkipSwitcher, bool)
-APPLY_RULE(above, KeepAbove, bool)
-APPLY_RULE(below, KeepBelow, bool)
-APPLY_RULE(fullscreen, FullScreen, bool)
-APPLY_RULE(decorationpolicy, DecorationPolicy, KWin::DecorationPolicy)
-APPLY_FORCE_RULE(decocolor, DecoColor, QString)
-APPLY_FORCE_RULE(fsplevel, FSP, FocusStealingPreventionLevel)
-APPLY_FORCE_RULE(fpplevel, FPP, FocusStealingPreventionLevel)
-APPLY_FORCE_RULE(acceptfocus, AcceptFocus, bool)
-APPLY_FORCE_RULE(closeable, Closeable, bool)
-APPLY_RULE(shortcut, Shortcut, QString)
-APPLY_FORCE_RULE(disableglobalshortcuts, DisableGlobalShortcuts, bool)
-APPLY_RULE(desktopfile, DesktopFile, QString)
-APPLY_FORCE_RULE(adaptivesync, AdaptiveSync, bool)
-APPLY_FORCE_RULE(tearing, Tearing, bool)
-APPLY_RULE(excludefromcapture, ExcludeFromCapture, bool)
-
-#undef APPLY_RULE
-#undef APPLY_FORCE_RULE
-
-#define DISCARD_USED_SET_RULE(var)                                                                     \
-    do {                                                                                               \
-        if (var##rule == (SetRule)ApplyNow || (withdrawn && var##rule == (SetRule)ForceTemporarily)) { \
-            var##rule = UnusedSetRule;                                                                 \
-            changed = true;                                                                            \
-        }                                                                                              \
-    } while (false)
-#define DISCARD_USED_FORCE_RULE(var)                                 \
-    do {                                                             \
-        if (withdrawn && var##rule == (ForceRule)ForceTemporarily) { \
-            var##rule = UnusedForceRule;                             \
-            changed = true;                                          \
-        }                                                            \
-    } while (false)
 
 bool Rules::discardUsed(bool withdrawn)
 {
-    bool changed = false;
-    DISCARD_USED_FORCE_RULE(placement);
-    DISCARD_USED_SET_RULE(position);
-    DISCARD_USED_SET_RULE(size);
-    DISCARD_USED_FORCE_RULE(minsize);
-    DISCARD_USED_FORCE_RULE(maxsize);
-    DISCARD_USED_FORCE_RULE(opacityactive);
-    DISCARD_USED_FORCE_RULE(opacityinactive);
-    DISCARD_USED_SET_RULE(ignoregeometry);
-    DISCARD_USED_SET_RULE(desktops);
-    DISCARD_USED_SET_RULE(screen);
-    DISCARD_USED_SET_RULE(activity);
-    DISCARD_USED_SET_RULE(maximizevert);
-    DISCARD_USED_SET_RULE(maximizehoriz);
-    DISCARD_USED_SET_RULE(minimize);
-    DISCARD_USED_SET_RULE(skiptaskbar);
-    DISCARD_USED_SET_RULE(skippager);
-    DISCARD_USED_SET_RULE(skipswitcher);
-    DISCARD_USED_SET_RULE(above);
-    DISCARD_USED_SET_RULE(below);
-    DISCARD_USED_SET_RULE(fullscreen);
-    DISCARD_USED_SET_RULE(decorationpolicy);
-    DISCARD_USED_FORCE_RULE(decocolor);
-    DISCARD_USED_FORCE_RULE(fsplevel);
-    DISCARD_USED_FORCE_RULE(fpplevel);
-    DISCARD_USED_FORCE_RULE(acceptfocus);
-    DISCARD_USED_FORCE_RULE(closeable);
-    DISCARD_USED_SET_RULE(shortcut);
-    DISCARD_USED_FORCE_RULE(disableglobalshortcuts);
-    DISCARD_USED_SET_RULE(desktopfile);
-    DISCARD_USED_FORCE_RULE(layer);
-    DISCARD_USED_FORCE_RULE(adaptivesync);
-    DISCARD_USED_FORCE_RULE(tearing);
-    DISCARD_USED_SET_RULE(excludefromcapture);
-
-    return changed;
+    return Facet::facet_rule_spend(m_strengths.data(), m_strengths.size(), withdrawn);
 }
-#undef DISCARD_USED_SET_RULE
-#undef DISCARD_USED_FORCE_RULE
 
 #endif
 
@@ -819,49 +269,68 @@ QDebug &operator<<(QDebug &stream, const Rules *r)
 void WindowRules::update(Window *c, int selection)
 {
     bool updated = false;
-    for (QList<Rules *>::ConstIterator it = rules.constBegin();
-         it != rules.constEnd();
-         ++it) {
-        if ((*it)->update(c, selection)) { // no short-circuiting here
-            updated = true;
-        }
+    for (Rules *rule : std::as_const(rules)) {
+        updated |= rule->update(c, selection);
     }
     if (updated) {
         workspace()->rulebook()->requestDiskStorage();
     }
 }
 
-#define CHECK_RULE(rule, type)                                      \
-    type WindowRules::check##rule(type arg, bool init) const        \
-    {                                                               \
-        if (rules.count() == 0)                                     \
-            return arg;                                             \
-        type ret = arg;                                             \
-        for (QList<Rules *>::ConstIterator it = rules.constBegin(); \
-             it != rules.constEnd();                                \
-             ++it) {                                                \
-            if ((*it)->apply##rule(ret, init))                      \
-                break;                                              \
-        }                                                           \
-        return ret;                                                 \
+// The rule that decides something, if one does. Most windows have no rules at all.
+static const Rules *decisive(const QList<Rules *> &rules, Rules::Subject subject, bool init = false)
+{
+    if (rules.isEmpty()) {
+        return nullptr;
+    }
+    QVarLengthArray<int, 16> strengths;
+    for (const Rules *rule : rules) {
+        strengths.append(rule->strength(subject));
+    }
+    return rules.value(Facet::facet_rules_decisive(strengths.constData(), strengths.size(), init));
+}
+
+#define CHECK_RULE(Function, type, Name, var)                            \
+    type WindowRules::check##Function(type arg, bool init) const         \
+    {                                                                    \
+        const Rules *rule = decisive(rules, Rules::Subject::Name, init); \
+        return rule ? rule->var : arg;                                   \
+    }
+#define CHECK_FORCE_RULE(Function, type, Name, var)                \
+    type WindowRules::check##Function(type arg) const              \
+    {                                                              \
+        const Rules *rule = decisive(rules, Rules::Subject::Name); \
+        return rule ? rule->var : arg;                             \
     }
 
-#define CHECK_FORCE_RULE(rule, type)                           \
-    type WindowRules::check##rule(type arg) const              \
-    {                                                          \
-        if (rules.count() == 0)                                \
-            return arg;                                        \
-        type ret = arg;                                        \
-        for (QList<Rules *>::ConstIterator it = rules.begin(); \
-             it != rules.end();                                \
-             ++it) {                                           \
-            if ((*it)->apply##rule(ret))                       \
-                break;                                         \
-        }                                                      \
-        return ret;                                            \
-    }
+CHECK_FORCE_RULE(Placement, PlacementPolicy, Placement, placement)
+CHECK_FORCE_RULE(MinSize, QSizeF, Minsize, minsize)
+CHECK_FORCE_RULE(MaxSize, QSizeF, Maxsize, maxsize)
+CHECK_FORCE_RULE(DecoColor, QString, Decocolor, decocolor)
+CHECK_FORCE_RULE(FSP, FocusStealingPreventionLevel, Fsplevel, fsplevel)
+CHECK_FORCE_RULE(FPP, FocusStealingPreventionLevel, Fpplevel, fpplevel)
+CHECK_FORCE_RULE(AcceptFocus, bool, Acceptfocus, acceptfocus)
+CHECK_FORCE_RULE(Closeable, bool, Closeable, closeable)
+CHECK_FORCE_RULE(DisableGlobalShortcuts, bool, Disableglobalshortcuts, disableglobalshortcuts)
+CHECK_FORCE_RULE(Layer, Layer, Layer, layer)
+CHECK_FORCE_RULE(AdaptiveSync, bool, Adaptivesync, adaptivesync)
+CHECK_FORCE_RULE(Tearing, bool, Tearing, tearing)
+CHECK_RULE(IgnoreGeometry, bool, Ignoregeometry, ignoregeometry)
+CHECK_RULE(Activity, QStringList, Activity, activity)
+CHECK_RULE(Minimize, bool, Minimize, minimize)
+CHECK_RULE(SkipTaskbar, bool, Skiptaskbar, skiptaskbar)
+CHECK_RULE(SkipPager, bool, Skippager, skippager)
+CHECK_RULE(SkipSwitcher, bool, Skipswitcher, skipswitcher)
+CHECK_RULE(KeepAbove, bool, Above, above)
+CHECK_RULE(KeepBelow, bool, Below, below)
+CHECK_RULE(FullScreen, bool, Fullscreen, fullscreen)
+CHECK_RULE(DecorationPolicy, KWin::DecorationPolicy, Decorationpolicy, decorationpolicy)
+CHECK_RULE(Shortcut, QString, Shortcut, shortcut)
+CHECK_RULE(DesktopFile, QString, Desktopfile, desktopfile)
+CHECK_RULE(ExcludeFromCapture, bool, Excludefromcapture, excludefromcapture)
 
-CHECK_FORCE_RULE(Placement, PlacementPolicy)
+#undef CHECK_RULE
+#undef CHECK_FORCE_RULE
 
 RectF WindowRules::checkGeometry(RectF rect, bool init) const
 {
@@ -877,78 +346,72 @@ RectF WindowRules::checkGeometrySafe(RectF rect, bool init) const
 std::optional<QPointF> WindowRules::checkPositionSafe(bool init) const
 {
     const auto ret = checkPosition(invalidPoint, init);
-    if (ret == invalidPoint) {
-        return std::nullopt;
-    }
     const auto outputs = workspace()->outputs();
-    const bool inAnyOutput = std::any_of(outputs.begin(), outputs.end(), [ret](const auto output) {
+    const bool inAnyOutput = ret != invalidPoint && std::ranges::any_of(outputs, [ret](const auto output) {
         return output->geometryF().contains(ret);
     });
-    if (inAnyOutput) {
-        return ret;
-    } else {
-        return std::nullopt;
-    }
+    return inAnyOutput ? std::optional(ret) : std::nullopt;
 }
 
-CHECK_RULE(Position, QPointF)
-CHECK_RULE(Size, QSizeF)
-CHECK_FORCE_RULE(MinSize, QSizeF)
-CHECK_FORCE_RULE(MaxSize, QSizeF)
-CHECK_FORCE_RULE(OpacityActive, qreal)
-CHECK_FORCE_RULE(OpacityInactive, qreal)
-CHECK_RULE(IgnoreGeometry, bool)
+QPointF WindowRules::checkPosition(QPointF pos, bool init) const
+{
+    const Rules *rule = decisive(rules, Rules::Subject::Position, init);
+    return rule && rule->position != invalidPoint ? rule->position : pos;
+}
 
-CHECK_RULE(Desktops, QList<VirtualDesktop *>)
-CHECK_RULE(Activity, QStringList)
-CHECK_RULE(MaximizeVert, MaximizeMode)
-CHECK_RULE(MaximizeHoriz, MaximizeMode)
+QSizeF WindowRules::checkSize(QSizeF s, bool init) const
+{
+    const Rules *rule = decisive(rules, Rules::Subject::Size, init);
+    return rule && rule->size.isValid() ? rule->size : s;
+}
+
+qreal WindowRules::checkOpacity(bool active, qreal s) const
+{
+    QVarLengthArray<Facet::RuleOpacity, 16> opacities;
+    for (const Rules *rule : rules) {
+        const int whenActive = rule->strength(Rules::Subject::Opacityactive), whenInactive = rule->strength(Rules::Subject::Opacityinactive);
+        opacities.append(active ? Facet::RuleOpacity{whenActive, whenInactive, rule->opacityactive} : Facet::RuleOpacity{whenInactive, whenActive, rule->opacityinactive});
+    }
+    return Facet::facet_rules_opacity(opacities.constData(), opacities.size(), s);
+}
+
+qreal WindowRules::checkOpacityActive(qreal s) const
+{
+    return checkOpacity(true, s);
+}
+
+qreal WindowRules::checkOpacityInactive(qreal s) const
+{
+    return checkOpacity(false, s);
+}
+
+QList<VirtualDesktop *> WindowRules::checkDesktops(QList<VirtualDesktop *> desktops, bool init) const
+{
+    if (const Rules *rule = decisive(rules, Rules::Subject::Desktops, init)) {
+        desktops.clear();
+        for (const QString &id : rule->desktops) {
+            if (auto desktop = VirtualDesktopManager::self()->desktopForId(id)) {
+                desktops << desktop;
+            }
+        }
+    }
+    return desktops;
+}
 
 MaximizeMode WindowRules::checkMaximize(MaximizeMode mode, bool init) const
 {
-    bool vert = checkMaximizeVert(mode, init) & MaximizeVertical;
-    bool horiz = checkMaximizeHoriz(mode, init) & MaximizeHorizontal;
-    return static_cast<MaximizeMode>((vert ? MaximizeVertical : 0) | (horiz ? MaximizeHorizontal : 0));
+    const Rules *vertical = decisive(rules, Rules::Subject::Maximizevert, init);
+    const Rules *horizontal = decisive(rules, Rules::Subject::Maximizehoriz, init);
+    return MaximizeMode(((vertical ? vertical->maximizevert : mode & MaximizeVertical) ? MaximizeVertical : 0)
+                        | ((horizontal ? horizontal->maximizehoriz : mode & MaximizeHorizontal) ? MaximizeHorizontal : 0));
 }
 
 LogicalOutput *WindowRules::checkOutput(LogicalOutput *output, bool init) const
 {
-    if (rules.isEmpty()) {
-        return output;
-    }
-    int ret = workspace()->outputOrder().indexOf(output);
-    for (Rules *rule : rules) {
-        if (rule->applyScreen(ret, init)) {
-            break;
-        }
-    }
-    LogicalOutput *ruleOutput = workspace()->outputOrder().value(ret);
+    const Rules *rule = decisive(rules, Rules::Subject::Screen, init);
+    LogicalOutput *ruleOutput = rule ? workspace()->outputOrder().value(rule->screen) : nullptr;
     return ruleOutput ? ruleOutput : output;
 }
-
-CHECK_RULE(Minimize, bool)
-CHECK_RULE(SkipTaskbar, bool)
-CHECK_RULE(SkipPager, bool)
-CHECK_RULE(SkipSwitcher, bool)
-CHECK_RULE(KeepAbove, bool)
-CHECK_RULE(KeepBelow, bool)
-CHECK_RULE(FullScreen, bool)
-CHECK_RULE(DecorationPolicy, KWin::DecorationPolicy)
-CHECK_FORCE_RULE(DecoColor, QString)
-CHECK_FORCE_RULE(FSP, FocusStealingPreventionLevel)
-CHECK_FORCE_RULE(FPP, FocusStealingPreventionLevel)
-CHECK_FORCE_RULE(AcceptFocus, bool)
-CHECK_FORCE_RULE(Closeable, bool)
-CHECK_RULE(Shortcut, QString)
-CHECK_FORCE_RULE(DisableGlobalShortcuts, bool)
-CHECK_RULE(DesktopFile, QString)
-CHECK_FORCE_RULE(Layer, Layer)
-CHECK_FORCE_RULE(AdaptiveSync, bool)
-CHECK_FORCE_RULE(Tearing, bool)
-CHECK_RULE(ExcludeFromCapture, bool)
-
-#undef CHECK_RULE
-#undef CHECK_FORCE_RULE
 
 RuleBook::RuleBook()
     : m_updateTimer(new QTimer(this))
@@ -1043,28 +506,23 @@ void RuleBook::save()
 
 void RuleBook::discardUsed(Window *c, bool withdrawn)
 {
-    for (QList<Rules *>::Iterator it = m_rules.begin();
-         it != m_rules.end();) {
-        if (c->rules()->contains(*it)) {
-            const auto index = m_book->indexForId((*it)->id());
-            if ((*it)->discardUsed(withdrawn)) {
-                if (index) {
-                    RuleSettings *setting = m_book->ruleSettingsAt(index.value());
-                    (*it)->write(setting);
-                }
-            }
-            if ((*it)->isEmpty()) {
-                c->removeRule(*it);
-                Rules *r = *it;
-                it = m_rules.erase(it);
-                delete r;
-                if (index) {
-                    m_book->removeRuleSettingsAt(index.value());
-                }
-                continue;
+    const auto rules = m_rules;
+    for (Rules *rule : rules) {
+        if (!c->rules()->contains(rule)) {
+            continue;
+        }
+        const auto index = m_book->indexForId(rule->id());
+        if (rule->discardUsed(withdrawn) && index) {
+            rule->write(m_book->ruleSettingsAt(*index));
+        }
+        if (rule->isEmpty()) {
+            c->removeRule(rule);
+            m_rules.removeOne(rule);
+            delete rule;
+            if (index) {
+                m_book->removeRuleSettingsAt(*index);
             }
         }
-        ++it;
     }
     if (m_book->usrIsSaveNeeded()) {
         requestDiskStorage();

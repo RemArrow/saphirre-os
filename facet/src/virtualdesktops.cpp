@@ -185,21 +185,10 @@ VirtualDesktopGrid::~VirtualDesktopGrid() = default;
 
 void VirtualDesktopGrid::update(const QSize &size, const QList<VirtualDesktop *> &desktops)
 {
-    // Set private variables
     m_size = size;
-    const uint width = size.width();
-    const uint height = size.height();
-
     m_grid.clear();
-    auto it = desktops.begin();
-    auto end = desktops.end();
-    for (uint y = 0; y < height; ++y) {
-        QList<VirtualDesktop *> row;
-        for (uint x = 0; x < width && it != end; ++x) {
-            row << *it;
-            it++;
-        }
-        m_grid << row;
+    for (int y = 0; y < size.height(); ++y) {
+        m_grid << desktops.mid(y * size.width(), size.width());
     }
 }
 
@@ -211,11 +200,8 @@ QPoint VirtualDesktopGrid::gridCoords(uint id) const
 QPoint VirtualDesktopGrid::gridCoords(VirtualDesktop *vd) const
 {
     for (int y = 0; y < m_grid.count(); ++y) {
-        const auto &row = m_grid.at(y);
-        for (int x = 0; x < row.count(); ++x) {
-            if (row.at(x) == vd) {
-                return QPoint(x, y);
-            }
+        if (const int x = m_grid.at(y).indexOf(vd); x >= 0) {
+            return QPoint(x, y);
         }
     }
     return QPoint(-1, -1);
@@ -223,14 +209,8 @@ QPoint VirtualDesktopGrid::gridCoords(VirtualDesktop *vd) const
 
 VirtualDesktop *VirtualDesktopGrid::at(const QPoint &coords) const
 {
-    if (coords.y() >= m_grid.count()) {
-        return nullptr;
-    }
-    const auto &row = m_grid.at(coords.y());
-    if (coords.x() >= row.count()) {
-        return nullptr;
-    }
-    return row.at(coords.x());
+    const int y = coords.y();
+    return y >= 0 && y < m_grid.size() ? m_grid.at(y).value(coords.x()) : nullptr;
 }
 
 KWIN_SINGLETON_FACTORY_VARIABLE(VirtualDesktopManager, s_manager)
@@ -344,6 +324,35 @@ VirtualDesktop *VirtualDesktopManager::desktopForId(const QString &id) const
     return nullptr;
 }
 
+VirtualDesktop *VirtualDesktopManager::insertDesktop(uint position, const QString &name, const QString &id)
+{
+    auto *desktop = new VirtualDesktop(this);
+    desktop->setX11DesktopNumber(position + 1);
+    desktop->setId(id);
+    desktop->setName(name.isEmpty() ? defaultName(position + 1) : name);
+    connect(desktop, &VirtualDesktop::nameChanged, this, &VirtualDesktopManager::save);
+    m_desktops.insert(position, desktop);
+    return desktop;
+}
+
+void VirtualDesktopManager::renumber()
+{
+    for (int i = 0; i < m_desktops.size(); ++i) {
+        m_desktops[i]->setX11DesktopNumber(i + 1);
+    }
+}
+
+// Screens that show a desktop that is gone show another one instead.
+void VirtualDesktopManager::replaceCurrent(const QList<VirtualDesktop *> &gone, VirtualDesktop *next)
+{
+    for (const auto &[output, current] : m_currentDesktops.asKeyValueRange()) {
+        if (gone.contains(current)) {
+            VirtualDesktop *const previous = std::exchange(current, next);
+            Q_EMIT currentChanged(previous, next, output);
+        }
+    }
+}
+
 VirtualDesktop *VirtualDesktopManager::createVirtualDesktop(uint position, const QString &name)
 {
     // too many, can't insert new ones
@@ -353,24 +362,8 @@ VirtualDesktop *VirtualDesktopManager::createVirtualDesktop(uint position, const
 
     position = std::clamp(position, 0u, static_cast<uint>(m_desktops.count()));
 
-    QString desktopName = name;
-    if (desktopName.isEmpty()) {
-        desktopName = defaultName(position + 1);
-    }
-
-    auto *vd = new VirtualDesktop(this);
-    vd->setX11DesktopNumber(position + 1);
-    vd->setId(generateDesktopId());
-    vd->setName(desktopName);
-
-    connect(vd, &VirtualDesktop::nameChanged, this, &VirtualDesktopManager::save);
-
-    m_desktops.insert(position, vd);
-
-    // update the id of displaced desktops
-    for (uint i = position + 1; i < (uint)m_desktops.count(); ++i) {
-        m_desktops[i]->setX11DesktopNumber(i + 1);
-    }
+    VirtualDesktop *vd = insertDesktop(position, name, generateDesktopId());
+    renumber();
 
     save();
 
@@ -398,19 +391,8 @@ void VirtualDesktopManager::removeVirtualDesktop(VirtualDesktop *desktop)
     const int i = m_desktops.indexOf(desktop);
     m_desktops.remove(i);
 
-    for (int j = i; j < m_desktops.count(); ++j) {
-        m_desktops[j]->setX11DesktopNumber(j + 1);
-    }
-
-    VirtualDesktop *newDesktop = (i < m_desktops.count()) ? m_desktops.at(i) : m_desktops.constLast();
-
-    for (const auto &[output, currentDesktop] : m_currentDesktops.asKeyValueRange()) {
-        if (currentDesktop != desktop) {
-            continue;
-        }
-        currentDesktop = newDesktop;
-        Q_EMIT currentChanged(desktop, newDesktop, output);
-    }
+    renumber();
+    replaceCurrent({desktop}, m_desktops.value(i, m_desktops.constLast()));
 
     updateLayout();
     save();
@@ -437,10 +419,7 @@ void VirtualDesktopManager::moveVirtualDesktop(VirtualDesktop *desktop, int posi
     }
 
     m_desktops.move(sourcePosition, position);
-
-    for (int i = 0; i < m_desktops.size(); ++i) {
-        m_desktops[i]->setX11DesktopNumber(i + 1);
-    }
+    renumber();
 
     updateLayout();
 
@@ -512,30 +491,14 @@ void VirtualDesktopManager::setCount(uint count)
     if ((uint)m_desktops.count() > count) {
         const auto desktopsToRemove = m_desktops.mid(count);
         m_desktops.resize(count);
-        for (const auto &[output, currentDesktop] : m_currentDesktops.asKeyValueRange()) {
-            if (!desktopsToRemove.contains(currentDesktop)) {
-                continue;
-            }
-            VirtualDesktop *oldDesktop = currentDesktop;
-            currentDesktop = m_desktops.last();
-            Q_EMIT currentChanged(oldDesktop, currentDesktop, output);
-        }
+        replaceCurrent(desktopsToRemove, m_desktops.last());
         for (auto desktop : desktopsToRemove) {
             Q_EMIT desktopRemoved(desktop);
             desktop->deleteLater();
         }
     } else {
         while (uint(m_desktops.count()) < count) {
-            auto vd = new VirtualDesktop(this);
-            const int x11Number = m_desktops.count() + 1;
-            vd->setX11DesktopNumber(x11Number);
-            vd->setName(defaultName(x11Number));
-            if (!s_loadingDesktopSettings) {
-                vd->setId(generateDesktopId());
-            }
-            m_desktops << vd;
-            newDesktops << vd;
-            connect(vd, &VirtualDesktop::nameChanged, this, &VirtualDesktopManager::save);
+            newDesktops << insertDesktop(m_desktops.count(), QString(), s_loadingDesktopSettings ? QString() : generateDesktopId());
         }
     }
 
@@ -585,8 +548,9 @@ void VirtualDesktopManager::load()
     }
 
     KConfigGroup group(m_config, QStringLiteral("Desktops"));
-    const int n = group.readEntry("Number", 1);
-    setCount(n);
+    setCount(group.readEntry("Number", 1));
+    // KWin's original goes on with the number from the file, and crashes if that is more than there can be, or less than one.
+    const int n = count();
 
     for (int i = 1; i <= n; i++) {
         QString s = group.readEntry(QStringLiteral("Name_%1").arg(i), i18n("Desktop %1", i));
@@ -773,11 +737,7 @@ void VirtualDesktopManager::updateLegacyPlasmaVirtualDesktops(VirtualDesktop *ac
 {
     const QList<PlasmaVirtualDesktopInterface *> deskIfaces = m_virtualDesktopManagement->desktops();
     for (auto *deskInt : deskIfaces) {
-        if (deskInt->id() == activeDesktop->id()) {
-            deskInt->setActive(true);
-        } else {
-            deskInt->setActive(false);
-        }
+        deskInt->setActive(deskInt->id() == activeDesktop->id());
     }
 }
 

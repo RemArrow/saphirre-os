@@ -549,6 +549,9 @@ private Q_SLOTS:
 
 private:
     VirtualDesktop *neighbor(VirtualDesktop *desktop, Direction direction, bool wrap) const;
+    VirtualDesktop *insertDesktop(uint position, const QString &name, const QString &id);
+    void renumber();
+    void replaceCurrent(const QList<VirtualDesktop *> &gone, VirtualDesktop *next);
     void endSwipe(bool horizontal, double offset);
     /**
      * @returns A default name for the given @p desktop
