@@ -200,6 +200,42 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     functions='/^void Window::updateInteractiveMoveResize(/,/^}/p; /^bool Window::performMousePressCommand(/,/^}/p'
     sed -n "$functions" "$out/original/window.cpp" > "$out/steps-old.inc"
     sed -n "$functions" "$ours/window.cpp" > "$out/steps-new.inc" ;;
+  filters)
+    new="core/rect.cpp"
+    git -C "$ROOT" archive "$original:facet/src" input.cpp popup_input_filter.cpp {keyboard,pointer,tablet,touch}_input.cpp window.cpp | tar -x -C "$out/original"
+    sed -n '/^    enum MouseCommand/,/^    };/p; /^    enum WindowOperation/,/^    };/p' "$ours/options.h" > "$out/filters-options.inc"
+    sed -n '/^enum Order {/,/^};/p' "$ours/input.h" > "$out/filters-order.inc"
+    { sed -n '/^enum class [A-Za-z]* {/,/^};/p' "$ours"/{core/inputdevice,globalshortcuts}.h; sed -n '/^struct [A-Za-z]*Event$/,/^};/p' "$ours/input_event.h"; } > "$out/filters-events.inc"
+    plain='/^ *Q_OBJECT$/d; s/^\(Q_SIGNALS\|private\|protected\):/public:/; s/void decorationChanged();/void decorationChanged() {}/; s/virtual void init();/virtual void init() {}/; s/void init() override;/void init() override {}/'
+    sed -n '/^class KWIN_EXPORT InputEventFilter/,/^};/p; /^class KWIN_EXPORT InputDeviceHandler/,/^};/p; /^class .*MouseWheelAccumulator/,/^};/p' "$ours/input.h" | sed "$plain" > "$out/filters-handler.inc"
+    sed -n '/^class KWIN_EXPORT TouchInputRedirection/,/^};/p' "$ours/touch_input.h" | sed "$plain" > "$out/filters-touch.inc"
+    functions='/^\(InputEventFilter\|bool InputEventFilter\|int InputEventFilter\)::/,/^}/p; /^class \(LockScreen\|Effects\|MoveResize\|WindowSelector\|GlobalShortcut\|InternalWindowEvent\|DecorationEvent\|TabBoxInput\|WindowActionInput\|DragAndDropInput\)Filter/,/^};/p
+      /^[a-z]* MouseWheelAccumulator::/,/^}/p; /^\(static \)\?std::optional<Options::MouseCommand> [a-z]/,/^}/p; /^static \(bool commandsForAll\|Qt::MouseButton buttonOfPen\)(/,/^}/p
+      /^static AbstractDropHandler/,/^}/p
+      /^Window \*InputRedirection::findToplevel(/,/^}/p; /^InputDeviceHandler::InputDeviceHandler(/,/^}/p; /^InputDeviceHandler::~/p
+      /InputDeviceHandler::\(set[A-Z][a-z]*\|update[A-Za-z]*\|hover\|focus\|decoration\)(/,/^}/p
+      /^PopupInputFilter::/,/^}/p; /^[a-z]* PopupInputFilter::/,/^}/p; /KeyboardInputRedirection::\(pickFocus\|update\)(/,/^}/p; /::focusUpdatesBlocked(/,/^}/p
+      /^TouchInputRedirection::TouchInputRedirection(/,/^}/p; /^TouchInputRedirection::~/p; /TouchInputRedirection::\(positionValid\|focusUpdate\|cleanupDecoration\|process[A-Z][a-z]*\|cancel\|frame\)(/,/^}/p
+      /Window::\(getMouse[A-Za-z]*\|getWheelCommand\|mousePressCommandConsumesEvent\|processDecorationButtonPress\|titlebarPositionUnderMouse\)(/,/^}/p'
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^class PopupInputFilter/,/^};/p' "$ours/popup_input_filter.h"
+        [[ $side == old ]] || sed -n '/^inline Facet::Sight sight(/,/^}/p; /^template<typename Test>/,/^}/p' "$ours/inputtarget.h"
+        sed -n "$functions" "$from"/{input,popup_input_filter,keyboard_input,pointer_input,tablet_input,touch_input,window}.cpp; } | sed "$plain; s/KSldApp/Locker/g" > "$out/filters-$side.inc"
+    done ;;
+  aim)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src" pointer_input.cpp tablet_input.cpp pointer_input.h workspace.cpp | tar -x -C "$out/original"
+    sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/aim-types.inc"
+    functions='/^static bool screenContainsPos(/,/^}/p; /^PointerInputRedirection::EdgeBarrierType/,/^}/p; /TabletInputRedirection::\(setPosition\|trackNextOutput\)(/,/^}/p
+      /^[A-Za-z]* PointerInputRedirection::\(edgeBarrier\|apply[A-Za-z]*\|updatePosition\|updatePointerConstraints\|updateAfterScreenChange\|breakPointerConstraints\|disconnectConfined[A-Za-z]*\|warp\|supportsWarping\)(/,/^}/p'
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^static .* geometries(/,/^}/p; /^LogicalOutput \*Workspace::outputAt(/,/^}/p' "$from/workspace.cpp"
+        sed -n '/^static QPointF confineToBoundingBox/,/^}/p' "$from/tablet_input.cpp"
+        sed -n "$functions" "$from"/{pointer,tablet}_input.cpp; } > "$out/aim-$side.inc"
+    done
+    sed -i '/^    m_lastMoveTime = time;$/d' "$out/aim-old.inc" ;;
   permission)
     for file in activation x11window; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
     functions='/^bool Workspace::allowFullClientRaising(/,/^}/p; /^static bool coversScreenOf(/,/^}/p; /^static bool answersLastInteraction(/,/^}/p
@@ -402,13 +438,10 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
           sed 's/WaylandWindow::/XdgToplevelWindow::/; s/changeMaximizeRecursion/changeRecursion/'; } > "$out/sizes-$side.inc"
     done ;;
   areas)
-    git -C "$ROOT" archive "$original:facet/src" window.cpp pointer_input.cpp pointer_input.h | tar -x -C "$out/original"
-    sed -n '/^    enum class EdgeBarrierType/,/^    };/p' "$out/original/pointer_input.h" > "$out/areas-types.inc"
-    functions='/^RectF Window::keepInArea(/,/^}/p; /^void Window::checkOffscreenPosition(/,/^}/p; /^RectF Window::moveToArea(/,/^}/p
-      /^static QPointF confineToBoundingBox/,/^}/p; /^PointerInputRedirection::EdgeBarrierType/,/^}/p
-      /^qreal PointerInputRedirection::edgeBarrier(/,/^}/p; /^QPointF PointerInputRedirection::applyEdgeBarrier(/,/^}/p'
-    sed -n "$functions" "$out"/original/{window,pointer_input}.cpp > "$out/areas-old.inc"
-    sed -n "$functions" "$ours"/{window,pointer_input}.cpp > "$out/areas-new.inc" ;;
+    git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
+    functions='/^RectF Window::keepInArea(/,/^}/p; /^void Window::checkOffscreenPosition(/,/^}/p; /^RectF Window::moveToArea(/,/^}/p'
+    sed -n "$functions" "$out/original/window.cpp" > "$out/areas-old.inc"
+    sed -n "$functions" "$ours/window.cpp" > "$out/areas-new.inc" ;;
   tree) . "$ROOT/tests/facet/tree.sh" ;;
   scene)
     new="core/rect.cpp core/region.cpp"

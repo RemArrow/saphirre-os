@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2013, 2016 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "keyboard_input.h"
 
@@ -14,6 +15,7 @@
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "inputmethod.h"
+#include "inputtarget.h"
 #include "keyboard_layout.h"
 #include "keyboard_repeat.h"
 #include "wayland/datadevice.h"
@@ -212,26 +214,9 @@ void KeyboardInputRedirection::reconfigure()
 Window *KeyboardInputRedirection::pickFocus() const
 {
     if (waylandServer()->isScreenLocked()) {
-        const QList<Window *> &stacking = Workspace::self()->stackingOrder();
-        if (!stacking.isEmpty()) {
-            auto it = stacking.end();
-            do {
-                --it;
-                Window *t = (*it);
-                if (t->isDeleted()) {
-                    // a deleted window doesn't get mouse events
-                    continue;
-                }
-                if (!t->isLockScreen()) {
-                    continue;
-                }
-                if (!t->readyForPainting()) {
-                    continue;
-                }
-                return t;
-            } while (it != stacking.begin());
-        }
-        return nullptr;
+        return topmost(Facet::Search::LockedKeys, [](Window *) {
+            return true;
+        });
     }
 
     if (input()->isSelectingWindow()) {

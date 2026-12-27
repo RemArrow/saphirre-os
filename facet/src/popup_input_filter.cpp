@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2017 Martin Graesslin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 */
 #include "popup_input_filter.h"
+#include "facet/target.h"
 #include "input_event.h"
 #include "internalwindow.h"
 #include "keyboard_input.h"
@@ -55,28 +57,23 @@ void PopupInputFilter::handleWindowFocusChanged()
     cancelPopups();
 }
 
-bool PopupInputFilter::pointerButton(PointerButtonEvent *event)
+bool PopupInputFilter::pressed(const QPointF &pos)
 {
     if (m_popupWindows.isEmpty()) {
         return false;
     }
-    if (event->state == PointerButtonState::Pressed) {
-        auto pointerFocus = input()->findToplevel(event->position);
-        if (!pointerFocus || !Window::belongToSameApplication(pointerFocus, m_popupWindows.constLast())) {
-            // a press on a window (or no window) not belonging to the popup window
-            cancelPopups();
-            // filter out this press
-            return true;
-        }
-        if (pointerFocus && pointerFocus->isDecorated()) {
-            // test whether it is on the decoration
-            if (!pointerFocus->clientGeometry().contains(event->position)) {
-                cancelPopups();
-                return true;
-            }
-        }
+    const Window *window = input()->findToplevel(pos);
+    const bool related = window && Window::belongToSameApplication(window, m_popupWindows.constLast());
+    if (!Facet::facet_target_closes_popups(related, related && window->isDecorated(), related && window->clientGeometry().contains(pos))) {
+        return false;
     }
-    return false;
+    cancelPopups();
+    return true;
+}
+
+bool PopupInputFilter::pointerButton(PointerButtonEvent *event)
+{
+    return event->state == PointerButtonState::Pressed && pressed(event->position);
 }
 
 bool PopupInputFilter::keyboardKey(KeyboardKeyEvent *event)
@@ -110,48 +107,12 @@ bool PopupInputFilter::keyboardKey(KeyboardKeyEvent *event)
 
 bool PopupInputFilter::touchDown(TouchDownEvent *event)
 {
-    if (m_popupWindows.isEmpty()) {
-        return false;
-    }
-    auto pointerFocus = input()->findToplevel(event->pos);
-    if (!pointerFocus || !Window::belongToSameApplication(pointerFocus, m_popupWindows.constLast())) {
-        // a touch on a window (or no window) not belonging to the popup window
-        cancelPopups();
-        // filter out this touch
-        return true;
-    }
-    if (pointerFocus && pointerFocus->isDecorated()) {
-        // test whether it is on the decoration
-        if (!pointerFocus->clientGeometry().contains(event->pos)) {
-            cancelPopups();
-            return true;
-        }
-    }
-    return false;
+    return pressed(event->pos);
 }
 
 bool PopupInputFilter::tabletToolTipEvent(TabletToolTipEvent *event)
 {
-    if (m_popupWindows.isEmpty()) {
-        return false;
-    }
-    if (event->type == TabletToolTipEvent::Type::Press) {
-        auto tabletFocus = input()->findToplevel(event->position);
-        if (!tabletFocus || !Window::belongToSameApplication(tabletFocus, m_popupWindows.constLast())) {
-            // a touch on a window (or no window) not belonging to the popup window
-            cancelPopups();
-            // filter out this touch
-            return true;
-        }
-        if (tabletFocus && tabletFocus->isDecorated()) {
-            // test whether it is on the decoration
-            if (!tabletFocus->clientGeometry().contains(event->position)) {
-                cancelPopups();
-                return true;
-            }
-        }
-    }
-    return false;
+    return event->type == TabletToolTipEvent::Type::Press && pressed(event->position);
 }
 
 void PopupInputFilter::focus(Window *popup)

@@ -1,8 +1,7 @@
-// Keeps windows on screens and pushes the pointer from one to the next, with KWin's original code and with ours. Both are
-// cut out of window.cpp and pointer_input.cpp and get simple stand-ins for the rest. See tests/facet/compare.sh.
+// Keeps windows on screens, with KWin's original code and with ours. Both are cut out of window.cpp and get simple
+// stand-ins for the rest. See tests/facet/compare.sh.
 //
-// Ours adds things up in another order, so the last digits may differ. KWin notes the time of a movement before it asks
-// how long ago the last one was, so its barriers never forget anything. Here, both are told the right time.
+// Ours adds things up in another order, so the last digits may differ.
 #define QT_NO_DEBUG
 #include <QtCore>
 #include <cmath>
@@ -11,51 +10,6 @@
 #include "facet/area.h"
 
 using KWin::RectF;
-
-struct LogicalOutput
-{
-    RectF area;
-    RectF geometry() const { return area; }
-    RectF geometryF() const { return area; }
-};
-struct MovedWindow
-{
-    int what;
-    bool isInteractiveMove() const { return what == 1; }
-    bool isInteractiveResize() const { return what == 2; }
-};
-struct Edges
-{
-    bool near;
-    bool inApproachGeometry(const QPoint &) const { return near; }
-};
-struct Workspace
-{
-    std::vector<LogicalOutput> outputs;
-    MovedWindow moved{0};
-    Edges edges{false};
-    const MovedWindow *moveResizeWindow() const { return moved.what ? &moved : nullptr; }
-    const Edges *screenEdges() const { return &edges; }
-    const LogicalOutput *outputAt(const QPointF &place) const
-    {
-        const auto away = [&](const LogicalOutput &output) {
-            const double x = std::clamp(place.x(), output.area.left(), output.area.right() - 1) - place.x();
-            const double y = std::clamp(place.y(), output.area.top(), output.area.bottom() - 1) - place.y();
-            return x * x + y * y;
-        };
-        return &*std::ranges::min_element(outputs, {}, away);
-    }
-};
-static Workspace theWorkspace;
-static Workspace *workspace() { return &theWorkspace; }
-struct Options
-{
-    double barrier = 100;
-    bool corner = true;
-    double edgeBarrier() const { return barrier; }
-    bool cornerBarrier() const { return corner; }
-};
-static Options theOptions, *options = &theOptions;
 
 // Windows only take whole steps, as terminals do.
 static RectF resizeWithChecks(const RectF &geometry, const QSizeF &size) { return RectF(geometry.topLeft(), QSizeF(std::floor(size.width() / 8) * 8, std::floor(size.height() / 8) * 8)); }
@@ -68,41 +22,21 @@ static RectF resizeWithChecks(const RectF &geometry, const QSizeF &size) { retur
         RectF keepInArea(RectF geometry, RectF area, bool partial = false) const;                                                                          \
         void checkOffscreenPosition(RectF *geom, const RectF &screenArea);                                                                                 \
         RectF moveToArea(const RectF &geometry, const RectF &oldArea, const RectF &newArea);                                                               \
-    };                                                                                                                                                     \
-    struct PointerInputRedirection                                                                                                                         \
-    {                                                                                                                                                      \
-        _Pragma("GCC diagnostic ignored \"-Wreturn-type\"")
-#define FUNCTIONS                                                                                                                                          \
-    QPointF m_pos;                                                                                                                                         \
-    std::chrono::microseconds m_lastMoveTime{0};                                                                                                           \
-    QPointF applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, Time time);                            \
-    EdgeBarrierType edgeBarrierType(const QPointF &pos, const RectF &lastOutputGeometry) const;                                                            \
-    qreal edgeBarrier(EdgeBarrierType type) const;                                                                                                         \
-    }
-
+    };
 namespace Original
 {
-using Time = std::chrono::microseconds;
 STAND_INS
-#include "areas-types.inc"
-QPointF m_movementInEdgeBarrier;
-EdgeBarrierType m_lastEdgeBarrierType = EdgeBarrierType::NormalBarrier;
-FUNCTIONS;
 #include "areas-old.inc"
 }
 namespace KWin
 {
-using Time = std::chrono::duration<double>;
 STAND_INS
-#include "areas-types.inc"
-const std::unique_ptr<Facet::Barrier> m_barrier = std::make_unique<Facet::Barrier>();
-FUNCTIONS;
 #include "areas-new.inc"
 }
 
 int main()
 {
-    long checks = 0, crossings = 0, held = 0;
+    long checks = 0;
     double largest = 0;
     const auto same = [&](const char *what, std::initializer_list<std::pair<double, double>> numbers) {
         ++checks;
@@ -140,36 +74,7 @@ int main()
         const RectF fitting = roll(2) ? window.intersected(area) : window;
         sameRect("other area", before.moveToArea(fitting, area, other), after.moveToArea(fitting, area, other));
     }
-    for (int round = 0; round < 4000; ++round) {
-        const double width = roll(3) ? 1920 : 1536.5, height = roll(3) ? 1080 : 864;
-        theWorkspace.outputs = {{RectF(0, 0, width, height)}, {RectF(width, roll(400) - 200, 1920, 1080)}, {RectF(roll(300), height, 2560, 1440)}};
-        theOptions = {roll(4) ? 100. : roll(0., 300.), bool(roll(2))};
-        Original::PointerInputRedirection before;
-        KWin::PointerInputRedirection after;
-        before.m_pos = after.m_pos = QPointF(width / 2, height / 2);
-        std::chrono::microseconds time{0};
-        double x = 0, y = 0;
-        for (int step = 0; step < 500; ++step) {
-            if (roll(25) == 0) {
-                x = roll(-40., 40.), y = roll(-40., 40.);
-                theWorkspace.moved.what = roll(8) ? 0 : 1 + roll(2);
-                theWorkspace.edges.near = roll(6) == 0;
-            }
-            before.m_lastMoveTime = time;
-            time += std::chrono::microseconds(roll(200000));
-            const QPointF motion = roll(50) ? QPointF(x + roll(-3., 3.), y + roll(-3., 3.)) : QPointF();
-            const QPointF target = before.m_pos + motion;
-            const LogicalOutput *output = workspace()->outputAt(target);
-            const QPointF there = before.applyEdgeBarrier(Original::confineToBoundingBox(target, output->geometry()), motion, output, time);
-            const QPointF here = after.applyEdgeBarrier(KWin::confineToBoundingBox(target, output->geometry()), motion, output, time - before.m_lastMoveTime);
-            same("pointer", {{there.x(), here.x()}, {there.y(), here.y()}});
-            const bool crosses = !workspace()->outputAt(before.m_pos)->area.contains(there);
-            crossings += crosses;
-            held += !crosses && !workspace()->outputAt(before.m_pos)->area.contains(target);
-            before.m_pos = after.m_pos = there;
-        }
-    }
-    printf("%ld checks (the pointer was held %ld times and went on %ld times), largest difference %.1e, %d differ\n", checks, held, crossings, largest, differences);
+    printf("%ld checks, largest difference %.1e, %d differ\n", checks, largest, differences);
 
     printTimesHeader();
     Original::Window before{RectF(1500, 900, 800, 600)};

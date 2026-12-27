@@ -69,18 +69,8 @@ void TouchInputRedirection::init()
 
 bool TouchInputRedirection::focusUpdatesBlocked()
 {
-    if (m_windowUpdatedInCycle) {
-        return true;
-    }
-    m_windowUpdatedInCycle = true;
-    if (waylandServer()->seat()->isDragTouch()) {
-        return true;
-    }
-    if (m_activeTouchPoints.count() > 1) {
-        // first touch defines focus
-        return true;
-    }
-    return false;
+    // Once for each event, and the first finger decides
+    return std::exchange(m_windowUpdatedInCycle, true) || waylandServer()->seat()->isDragTouch() || m_activeTouchPoints.count() > 1;
 }
 
 bool TouchInputRedirection::positionValid() const

@@ -16,10 +16,11 @@
 
 #include "core/inputdevice.h"
 #include "core/output.h"
+#include "core/regionbridge.h"
 #include "cursorsource.h"
 #include "decorations/decoratedwindow.h"
 #include "effect/effecthandler.h"
-#include "facet/area.h"
+#include "facet/aim.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "mousebuttons.h"
@@ -45,6 +46,7 @@
 #include <KLocalizedString>
 
 #include <QHoverEvent>
+#include <QVarLengthArray>
 #include <QWindow>
 
 #include <linux/input.h>
@@ -57,19 +59,9 @@ namespace KWin
 static bool screenContainsPos(const QPointF &pos)
 {
     const auto outputs = workspace()->outputs();
-    for (const LogicalOutput *output : outputs) {
-        if (output->geometry().contains(flooredPoint(pos))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static QPointF confineToBoundingBox(const QPointF &pos, const RectF &boundingBox)
-{
-    double x = pos.x(), y = pos.y();
-    Facet::facet_pointer_confine(x, y, boundingBox);
-    return QPointF(x, y);
+    return std::ranges::any_of(outputs, [at = flooredPoint(pos)](const LogicalOutput *output) {
+        return output->geometry().contains(at);
+    });
 }
 
 PointerInputRedirection::PointerInputRedirection(InputRedirection *parent)
@@ -570,21 +562,8 @@ bool PointerInputRedirection::areButtonsPressed() const
 
 bool PointerInputRedirection::focusUpdatesBlocked()
 {
-    if (waylandServer()->seat()->isDragPointer()) {
-        // ignore during drag and drop
-        return true;
-    }
-    if (waylandServer()->seat()->isTouchSequence()) {
-        // ignore during touch operations
-        return true;
-    }
-    if (input()->isSelectingWindow()) {
-        return true;
-    }
-    if (areButtonsPressed()) {
-        return true;
-    }
-    return false;
+    const auto seat = waylandServer()->seat();
+    return seat->isDragPointer() || seat->isTouchSequence() || input()->isSelectingWindow() || areButtonsPressed();
 }
 
 void PointerInputRedirection::cleanupDecoration(Decoration::DecoratedWindowImpl *old, Decoration::DecoratedWindowImpl *now)
@@ -743,107 +722,26 @@ void PointerInputRedirection::updatePointerConstraints()
     // don't necessarily match the confinement region,
     // since Wayland commits are applied asynchronously
 
-    const bool shouldConfine = s->confinedPointerRegion()
-        && s->confinedPointerRegion()->contains(focus()->mapToLocal(m_pos));
+    const QPointF localPos = focus()->mapToLocal(m_pos);
+    const auto confinement = s->confinedPointerRegion();
+    const bool shouldConfine = confinement && confinement->contains(localPos);
     if (m_confined != shouldConfine) {
         m_confined = shouldConfine;
         s->setPointerConfined(m_confined);
     }
 
-    const bool shouldLock = s->lockedPointerRegion()
-        && s->lockedPointerRegion()->contains(focus()->mapToLocal(m_pos));
+    const auto lock = s->lockedPointerRegion();
+    const bool shouldLock = lock && lock->contains(localPos);
     if (m_locked != shouldLock) {
         m_locked = shouldLock;
         s->setPointerLocked(m_locked);
         if (!shouldLock) {
             const auto hint = s->lockedPointerHint();
-            if (hint && hint->x() >= 0 && hint->y() >= 0 && focus() && hint->x() < focus()->width() && hint->y() < focus()->height()) {
+            if (hint && focus() && RectF(QPointF(), focus()->size()).contains(*hint)) {
                 processWarp(focus()->mapFromLocal(*hint), waylandServer()->seat()->timestamp());
             }
         }
     }
-}
-
-QPointF PointerInputRedirection::applyPointerConfinement(const QPointF &pos) const
-{
-    if (!m_confined || !focus() || !focus()->surface() || !focus()->surface()->confinedPointerRegion()) {
-        return pos;
-    }
-    const auto s = focus()->surface();
-    const RegionF region = *s->confinedPointerRegion();
-
-    const QPointF localPos = focus()->mapToLocal(pos);
-    if (region.contains(localPos)) {
-        return pos;
-    }
-
-    const QPointF currentPos = focus()->mapToLocal(m_pos);
-
-    // allow either x or y to pass
-    QPointF p(currentPos.x(), localPos.y());
-    if (region.contains(p)) {
-        return focus()->mapFromLocal(p);
-    }
-
-    p = QPointF(localPos.x(), currentPos.y());
-    if (region.contains(p)) {
-        return focus()->mapFromLocal(p);
-    }
-
-    return m_pos;
-}
-
-PointerInputRedirection::EdgeBarrierType PointerInputRedirection::edgeBarrierType(const QPointF &pos, const RectF &lastOutputGeometry) const
-{
-    constexpr qreal cornerThreshold = 15;
-    const auto moveResizeWindow = workspace()->moveResizeWindow();
-    const bool onCorner = Facet::facet_pointer_near_corner(pos.x(), pos.y(), lastOutputGeometry, cornerThreshold);
-    if (moveResizeWindow && moveResizeWindow->isInteractiveMove()) {
-        return EdgeBarrierType::WindowMoveBarrier;
-    } else if (moveResizeWindow && moveResizeWindow->isInteractiveResize()) {
-        return EdgeBarrierType::WindowResizeBarrier;
-    } else if (options->cornerBarrier() && onCorner) {
-        return EdgeBarrierType::CornerBarrier;
-    } else if (workspace()->screenEdges()->inApproachGeometry(pos.toPoint())) {
-        return EdgeBarrierType::EdgeElementBarrier;
-    } else {
-        return EdgeBarrierType::NormalBarrier;
-    }
-}
-
-qreal PointerInputRedirection::edgeBarrier(EdgeBarrierType type) const
-{
-    const auto barrierWidth = options->edgeBarrier();
-    switch (type) {
-    case EdgeBarrierType::WindowMoveBarrier:
-    case EdgeBarrierType::WindowResizeBarrier:
-        return 1.5 * barrierWidth;
-    case EdgeBarrierType::EdgeElementBarrier:
-        return 2 * barrierWidth;
-    case EdgeBarrierType::CornerBarrier:
-        return 2000;
-    case EdgeBarrierType::NormalBarrier:
-        return barrierWidth;
-    default:
-        Q_UNREACHABLE();
-        return 0;
-    }
-}
-
-QPointF PointerInputRedirection::applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, std::chrono::duration<double> elapsed)
-{
-    // edge barriers are counter-productive for absolute motion, and
-    // looping over all outputs isn't necessary while it stays on one
-    if (relativeMotion.isNull() || currentOutput->geometryF().contains(m_pos)) {
-        Facet::facet_barrier_release(*m_barrier);
-        return pos;
-    }
-    const LogicalOutput *lastOutput = workspace()->outputAt(m_pos);
-    const QPointF held = confineToBoundingBox(pos, lastOutput->geometry());
-    const auto type = edgeBarrierType(held, lastOutput->geometry());
-    double x = held.x(), y = held.y();
-    Facet::facet_barrier_push(*m_barrier, pos.x(), pos.y(), x, y, int(type), edgeBarrier(type), elapsed.count());
-    return QPointF(x, y);
 }
 
 void PointerInputRedirection::updatePosition(const QPointF &pos, const QPointF &relativeMotion, std::chrono::microseconds time)
@@ -853,21 +751,32 @@ void PointerInputRedirection::updatePosition(const QPointF &pos, const QPointF &
         // locked pointer should not move
         return;
     }
-    // verify that at least one screen contains the pointer position
-    const LogicalOutput *currentOutput = workspace()->outputAt(pos);
-    QPointF p = confineToBoundingBox(pos, currentOutput->geometry());
-    p = applyEdgeBarrier(p, relativeMotion, currentOutput, elapsed);
-    p = applyPointerConfinement(p);
-    if (p == m_pos) {
-        // didn't change due to confinement
-        return;
-    }
-    // verify screen confinement
-    if (!screenContainsPos(p)) {
-        return;
-    }
 
-    m_pos = p;
+    const auto outputs = workspace()->outputs();
+    QVarLengthArray<RectF, 8> screens;
+    for (const LogicalOutput *output : outputs) {
+        screens.append(output->geometryF());
+    }
+    const Window *pulled = workspace()->moveResizeWindow();
+    const Facet::Motion motion{
+        .from = m_pos,
+        .to = pos,
+        .relative = !relativeMotion.isNull(),
+        .seconds = std::chrono::duration<double>(elapsed).count(),
+        .resistance = double(options->edgeBarrier()),
+        .corners = bool(options->cornerBarrier()),
+        .pulled = pulled && pulled->isInteractiveMove() ? Facet::Pulled::Window
+            : pulled && pulled->isInteractiveResize()   ? Facet::Pulled::Border
+                                                        : Facet::Pulled::Nothing,
+    };
+    const auto region = m_confined && focus() && focus()->surface() ? focus()->surface()->confinedPointerRegion() : std::nullopt;
+    const Facet::Cage cage = region ? Facet::Cage{RegionBridge::view(*region), focus()->mapFromLocal(QPointF())} : Facet::Cage{};
+    const auto hidden = [](const QPointF &at) {
+        return workspace()->screenEdges()->inApproachGeometry(at.toPoint());
+    };
+    if (!Facet::facet_aim(motion, *m_barrier, screens.constData(), screens.size(), region ? &cage : nullptr, hidden, m_pos)) {
+        return;
+    }
 
     workspace()->setActiveOutput(m_pos);
     m_cursor->updateCursorOutputs(m_pos);

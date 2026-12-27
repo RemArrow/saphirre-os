@@ -27,10 +27,6 @@ RectF facet_area_keep_reachable(const RectF &window, const RectF &screen);
 RectF facet_area_carry_over(const RectF &window, const RectF &oldArea, const RectF &newArea);
 RectF facet_area_above_keyboard(const RectF &window, const RectF &keyboard, const RectF &area);
 void facet_pointer_confine(double &x, double &y, const RectF &screen);
-bool facet_pointer_near_corner(double x, double y, const RectF &screen, double distance);
-void facet_barrier_release(Barrier &barrier);
-// The pointer is held at x and y on its way to the target, and both become where it ends up.
-void facet_barrier_push(Barrier &barrier, double targetX, double targetY, double &x, double &y, int kind, double strength, double seconds);
 }
 
 }

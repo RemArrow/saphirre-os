@@ -64,6 +64,11 @@ version = "0.1.0"
 [[package]]
 name = "facet-input"
 version = "0.1.0"
+dependencies = [
+ "facet-displays",
+ "facet-geometry",
+ "facet-placement",
+]
 
 [[package]]
 name = "facet-keys"

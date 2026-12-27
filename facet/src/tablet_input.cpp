@@ -184,18 +184,12 @@ void TabletInputRedirection::trackNextOutput()
         }
 
         tabletToolCount++;
-        if (device->outputName().isEmpty()) {
-            device->setOutputName(outputs.constFirst()->name());
-            changedDevice = device;
-            continue;
+        // The first one comes after the last one, and after none or one that is gone
+        auto it = std::ranges::find(outputs, device->outputName(), &LogicalOutput::name);
+        if (it != outputs.end()) {
+            ++it;
         }
-
-        auto it = std::find_if(outputs.begin(), outputs.end(), [device](const auto &output) {
-            return output->name() == device->outputName();
-        });
-        ++it;
-        auto nextOutput = it == outputs.end() ? outputs.first() : *it;
-        device->setOutputName(nextOutput->name());
+        device->setOutputName((it == outputs.end() ? outputs.first() : *it)->name());
         changedDevice = device;
     }
     const QString message = tabletToolCount == 1 ? i18n("Tablet moved to %1", changedDevice->outputName()) : i18n("Tablets switched outputs");

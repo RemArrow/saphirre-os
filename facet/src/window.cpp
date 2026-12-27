@@ -22,6 +22,7 @@
 #include "decorations/decoratedwindow.h"
 #include "decorations/decorationpalette.h"
 #include "facet/area.h"
+#include "facet/click.h"
 #include "facet/drag.h"
 #include "facet/limits.h"
 #include "facet/maximize.h"
@@ -820,27 +821,7 @@ Qt::Edge Window::titlebarPosition() const
 
 bool Window::titlebarPositionUnderMouse() const
 {
-    if (!isDecorated()) {
-        return false;
-    }
-    const auto sectionUnderMouse = decoration()->sectionUnderMouse();
-    if (sectionUnderMouse == Qt::TitleBarArea) {
-        return true;
-    }
-    // check other sections based on titlebarPosition
-    switch (titlebarPosition()) {
-    case Qt::TopEdge:
-        return (sectionUnderMouse == Qt::TopLeftSection || sectionUnderMouse == Qt::TopSection || sectionUnderMouse == Qt::TopRightSection);
-    case Qt::LeftEdge:
-        return (sectionUnderMouse == Qt::TopLeftSection || sectionUnderMouse == Qt::LeftSection || sectionUnderMouse == Qt::BottomLeftSection);
-    case Qt::RightEdge:
-        return (sectionUnderMouse == Qt::BottomRightSection || sectionUnderMouse == Qt::RightSection || sectionUnderMouse == Qt::TopRightSection);
-    case Qt::BottomEdge:
-        return (sectionUnderMouse == Qt::BottomLeftSection || sectionUnderMouse == Qt::BottomSection || sectionUnderMouse == Qt::BottomRightSection);
-    default:
-        // nothing
-        return false;
-    }
+    return isDecorated() && Facet::facet_click_on_title_bar(decoration()->sectionUnderMouse(), titlebarPosition());
 }
 
 void Window::setMinimized(bool set)
@@ -1544,43 +1525,21 @@ void Window::destroyWindowManagementInterface()
     m_windowManagementInterface = nullptr;
 }
 
+static std::optional<Options::MouseCommand> mouseCommand(int number)
+{
+    return number < 0 ? std::nullopt : std::optional(Options::MouseCommand(number));
+}
+
 std::optional<Options::MouseCommand> Window::getMousePressCommand(Qt::MouseButton button) const
 {
-    if (button == Qt::NoButton) {
-        return std::nullopt;
-    }
-    if (isActive()) {
-        if (options->isClickRaise() && !isMostRecentlyRaised()) {
-            return Options::MouseActivateRaiseAndPassClick;
-        }
-    } else {
-        switch (button) {
-        case Qt::LeftButton:
-            return options->commandWindow1();
-        case Qt::MiddleButton:
-            return options->commandWindow2();
-        case Qt::RightButton:
-            return options->commandWindow3();
-        default:
-            // all other buttons pass Activate & Pass Client
-            return Options::MouseActivateAndPassClick;
-        }
-    }
-    return std::nullopt;
+    const bool active = isActive();
+    const bool behind = active && options->isClickRaise() && !isMostRecentlyRaised();
+    return mouseCommand(Facet::facet_click_press(button, active, behind, {options->commandWindow1(), options->commandWindow2(), options->commandWindow3()}));
 }
 
 std::optional<Options::MouseCommand> Window::getMouseReleaseCommand(Qt::MouseButton button) const
 {
-    switch (button) {
-    case Qt::LeftButton:
-        return options->commandWindow1();
-    case Qt::MiddleButton:
-        return options->commandWindow2();
-    case Qt::RightButton:
-        return options->commandWindow3();
-    default:
-        return std::nullopt;
-    }
+    return mouseCommand(Facet::facet_click_chosen(button, {options->commandWindow1(), options->commandWindow2(), options->commandWindow3()}));
 }
 
 std::optional<Options::MouseCommand> Window::getWheelCommand(Qt::Orientation orientation) const
@@ -1593,42 +1552,7 @@ std::optional<Options::MouseCommand> Window::getWheelCommand(Qt::Orientation ori
 
 bool Window::mousePressCommandConsumesEvent(Options::MouseCommand command) const
 {
-    switch (command) {
-    case Options::MouseRaise:
-    case Options::MouseLower:
-    case Options::MouseOperationsMenu:
-    case Options::MouseToggleRaiseAndLower:
-    case Options::MouseMaximize:
-    case Options::MouseRestore:
-    case Options::MouseMinimize:
-    case Options::MouseAbove:
-    case Options::MouseBelow:
-    case Options::MousePreviousDesktop:
-    case Options::MouseNextDesktop:
-    case Options::MouseOpacityMore:
-    case Options::MouseOpacityLess:
-    case Options::MouseClose:
-    case Options::MouseResize:
-    case Options::MouseUnrestrictedResize:
-    case Options::MouseActivateRaiseAndResize:
-    case Options::MouseActivateRaiseAndUnrestrictedResize:
-        return true;
-    case Options::MouseActivateRaiseAndPassClick:
-    case Options::MouseActivateRaiseOnReleaseAndPassClick:
-    case Options::MouseActivateAndPassClick:
-    case Options::MouseNothing:
-        return false;
-    case Options::MouseActivateAndLower:
-    case Options::MouseActivateAndRaise:
-    case Options::MouseActivate:
-        return !isActive() && rules()->checkAcceptFocus(acceptsFocus());
-    case Options::MouseActivateRaiseAndMove:
-    case Options::MouseActivateRaiseAndUnrestrictedMove:
-    case Options::MouseMove:
-    case Options::MouseUnrestrictedMove:
-        return isMovableAcrossScreens();
-    }
-    return false;
+    return Facet::facet_click_consumes(command, isActive(), rules()->checkAcceptFocus(acceptsFocus()), isMovableAcrossScreens());
 }
 
 bool Window::performMousePressCommand(Options::MouseCommand cmd, const QPointF &globalPos)
@@ -2349,63 +2273,23 @@ void Window::processDecorationMove(const QPointF &localPos, const QPointF &globa
 
 bool Window::processDecorationButtonPress(const QPointF &localPos, const QPointF &globalPos, Qt::MouseButton button, bool ignoreMenu)
 {
-    Options::MouseCommand com = Options::MouseNothing;
-    bool active = isActive();
-    if (!wantsInput()) { // we cannot be active, use it anyway
-        active = true;
-    }
-
-    // check whether it is a double click
     if (button == Qt::LeftButton) {
-        if (m_decoration.doubleClickTimer.isValid()) {
-            const qint64 interval = m_decoration.doubleClickTimer.elapsed();
-            m_decoration.doubleClickTimer.invalidate();
-            if (interval > QGuiApplication::styleHints()->mouseDoubleClickInterval()) {
-                m_decoration.doubleClickTimer.start(); // expired -> new first click and pot. init
-            } else {
-                Options::WindowOperation operation;
-                switch (decoration()->sectionUnderMouse()) {
-                case Qt::TitleBarArea:
-                    operation = options->operationTitlebarDblClick();
-                    break;
-                case Qt::LeftSection:
-                case Qt::RightSection:
-                    operation = options->doubleClickBorderToMaximize() ? Options::HMaximizeOp : Options::NoOp;
-                    break;
-                case Qt::TopSection:
-                case Qt::BottomSection:
-                    operation = options->doubleClickBorderToMaximize() ? Options::VMaximizeOp : Options::NoOp;
-                    break;
-                case Qt::TopLeftSection:
-                case Qt::TopRightSection:
-                case Qt::BottomLeftSection:
-                case Qt::BottomRightSection:
-                    operation = options->doubleClickBorderToMaximize() ? Options::MaximizeOp : Options::NoOp;
-                    break;
-                default:
-                    operation = Options::NoOp;
-                    break;
-                }
-                workspace()->performWindowOperation(this, operation);
-                dontInteractiveMoveResize();
-                return false;
-            }
-        } else {
-            m_decoration.doubleClickTimer.start(); // new first click and pot. init, could be invalidated by release - see below
+        auto &timer = m_decoration.doubleClickTimer;
+        if (timer.isValid() && timer.elapsed() <= QGuiApplication::styleHints()->mouseDoubleClickInterval()) {
+            timer.invalidate();
+            workspace()->performWindowOperation(this, Options::WindowOperation(Facet::facet_click_double(decoration()->sectionUnderMouse(), options->operationTitlebarDblClick(), options->doubleClickBorderToMaximize())));
+            dontInteractiveMoveResize();
+            return false;
         }
+        timer.start(); // new first click and pot. init, could be invalidated by release - see below
     }
 
-    if (button == Qt::LeftButton) {
-        com = active ? options->commandActiveTitlebar1() : options->commandInactiveTitlebar1();
-    } else if (button == Qt::MiddleButton) {
-        com = active ? options->commandActiveTitlebar2() : options->commandInactiveTitlebar2();
-    } else if (button == Qt::RightButton) {
-        com = active ? options->commandActiveTitlebar3() : options->commandInactiveTitlebar3();
-    }
-    if (button == Qt::LeftButton
-        && com != Options::MouseOperationsMenu // actions where it's not possible to get the matching
-        && com != Options::MouseMinimize) // mouse release event
-    {
+    // A window that can't be active looks and works as if it always were.
+    const bool active = isActive() || !wantsInput();
+    const auto press = Facet::facet_click_frame(button, {active ? options->commandActiveTitlebar1() : options->commandInactiveTitlebar1(),
+                                                         active ? options->commandActiveTitlebar2() : options->commandInactiveTitlebar2(),
+                                                         active ? options->commandActiveTitlebar3() : options->commandInactiveTitlebar3()});
+    if (press.pulls) {
         setInteractiveMoveResizeGravity(mouseGravity());
         setInteractiveMoveResizePointerButtonDown(true);
         setInteractiveMoveResizeAnchor(globalPos);
@@ -2417,11 +2301,10 @@ bool Window::processDecorationButtonPress(const QPointF &localPos, const QPointF
     }
     // In the new API the decoration may process the menu action to display an inactive tab's menu.
     // If the event is unhandled then the core will create one for the active window in the group.
-    if (!ignoreMenu || com != Options::MouseOperationsMenu) {
-        performMousePressCommand(com, globalPos);
+    if (!ignoreMenu || press.command != Options::MouseOperationsMenu) {
+        performMousePressCommand(Options::MouseCommand(press.command), globalPos);
     }
-    return !( // Return events that should be passed to the decoration in the new API
-        com == Options::MouseRaise || com == Options::MouseOperationsMenu || com == Options::MouseActivateAndRaise || com == Options::MouseActivate || com == Options::MouseActivateRaiseAndPassClick || com == Options::MouseActivateAndPassClick || com == Options::MouseNothing);
+    return press.handled;
 }
 
 void Window::processDecorationButtonRelease(Qt::MouseButton button)

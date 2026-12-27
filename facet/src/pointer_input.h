@@ -161,14 +161,6 @@ public:
     void processFrame(KWin::InputDevice *device = nullptr);
 
 private:
-    enum class EdgeBarrierType {
-        NormalBarrier,
-        WindowMoveBarrier,
-        // WindowResize is separate from WindowMove since there is edge snapping during resize, so a different resistance might be desirable
-        WindowResizeBarrier,
-        EdgeElementBarrier,
-        CornerBarrier,
-    };
     void processWarp(const QPointF &pos, std::chrono::microseconds time, InputDevice *device = nullptr);
     enum class MotionType {
         Motion,
@@ -185,10 +177,6 @@ private:
     void updateToReset();
     void updatePosition(const QPointF &pos, const QPointF &relativeMotion, std::chrono::microseconds time);
     void updateButton(uint32_t button, PointerButtonState state);
-    QPointF applyEdgeBarrier(const QPointF &pos, const QPointF &relativeMotion, const LogicalOutput *currentOutput, std::chrono::duration<double> elapsed);
-    EdgeBarrierType edgeBarrierType(const QPointF &pos, const RectF &lastOutputGeometry) const;
-    qreal edgeBarrier(EdgeBarrierType type) const;
-    QPointF applyPointerConfinement(const QPointF &pos) const;
     void disconnectConfinedPointerRegionConnection();
     void disconnectPointerConstraintsConnection();
     void breakPointerConstraints(SurfaceInterface *surface);

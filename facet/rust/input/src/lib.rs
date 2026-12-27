@@ -1,6 +1,12 @@
-//! Makes sense of what fingers do on touchpads and touchscreens.
+//! Decides what input does: which window gets it, what a click means for a window, and what fingers do on touchpads and
+//! touchscreens.
 #![forbid(unsafe_code)]
 pub mod wheel;
+pub mod target;
+pub mod click;
+pub mod aim;
+pub mod filter;
+pub mod swipe;
 mod gestures;
 
 pub use gestures::{Event, Kind, Motion, PinchDirection, Recognizer, SwipeDirection, pinch_progress, swipe_progress};

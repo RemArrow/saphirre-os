@@ -5,8 +5,9 @@
     SPDX-FileCopyrightText: 2013 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "input.h"
 
@@ -15,6 +16,8 @@
 #include "core/inputdevice.h"
 #include "core/session.h"
 #include "effect/effecthandler.h"
+#include "facet/click.h"
+#include "facet/filter.h"
 #include "gestures.h"
 #include "globalshortcuts.h"
 #include "hide_cursor_spy.h"
@@ -22,6 +25,7 @@
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "inputmethod.h"
+#include "inputtarget.h"
 #include "keyboard_input.h"
 #include "main.h"
 #include "mousebuttons.h"
@@ -307,10 +311,7 @@ public:
             ScreenLocker::Locker::self()->userActivity();
         }
 
-        auto window = input()->findToplevel(event->position);
-        if (window && window->isClient() && window->isLockScreen()) {
-            workspace()->activateWindow(window);
-        }
+        activateAt(event->position);
 
         auto seat = waylandServer()->seat();
         if (pointerSurfaceAllowed()) {
@@ -330,10 +331,7 @@ public:
             ScreenLocker::Locker::self()->userActivity();
         }
 
-        auto window = input()->findToplevel(event->position);
-        if (window && window->isClient() && window->isLockScreen()) {
-            workspace()->activateWindow(window);
-        }
+        activateAt(event->position);
 
         auto seat = waylandServer()->seat();
         if (pointerSurfaceAllowed()) {
@@ -514,13 +512,18 @@ public:
     }
 
 private:
+    void activateAt(const QPointF &pos)
+    {
+        Window *window = input()->findToplevel(pos);
+        if (window && window->isClient() && window->isLockScreen()) {
+            workspace()->activateWindow(window);
+        }
+    }
     bool surfaceAllowed(SurfaceInterface *s) const
     {
         if (s) {
-            if (Window *t = waylandServer()->findWindow(s)) {
-                return t->isLockScreen() || t->isInputMethod() || t->isLockScreenOverlay();
-            }
-            return false;
+            const Window *window = waylandServer()->findWindow(s);
+            return window && Facet::facet_target_trusted(sight(window));
         }
         return true;
     }
@@ -544,24 +547,15 @@ public:
     }
     bool pointerMotion(PointerMotionEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->pointerMotion(event);
+        return effects && effects->pointerMotion(event);
     }
     bool pointerButton(PointerButtonEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->pointerButton(event);
+        return effects && effects->pointerButton(event);
     }
     bool pointerAxis(PointerAxisEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->pointerAxis(event);
+        return effects && effects->pointerAxis(event);
     }
     bool keyboardKey(KeyboardKeyEvent *event) override
     {
@@ -585,85 +579,54 @@ public:
     }
     bool touchDown(TouchDownEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->touchDown(event->id, event->pos, event->time);
+        return effects && effects->touchDown(event->id, event->pos, event->time);
     }
     bool touchMotion(TouchMotionEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->touchMotion(event->id, event->pos, event->time);
+        return effects && effects->touchMotion(event->id, event->pos, event->time);
     }
     bool touchUp(TouchUpEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->touchUp(event->id, event->time);
+        return effects && effects->touchUp(event->id, event->time);
     }
     bool touchCancel() override
     {
-        effects->touchCancel();
+        if (effects) {
+            effects->touchCancel();
+        }
         return false;
     }
     bool tabletToolProximityEvent(TabletToolProximityEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletToolProximityEvent(event);
+        return effects && effects->tabletToolProximityEvent(event);
     }
     bool tabletToolAxisEvent(TabletToolAxisEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletToolAxisEvent(event);
+        return effects && effects->tabletToolAxisEvent(event);
     }
     bool tabletToolTipEvent(TabletToolTipEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletToolTipEvent(event);
+        return effects && effects->tabletToolTipEvent(event);
     }
     bool tabletToolButtonEvent(TabletToolButtonEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletToolButtonEvent(event->button, event->pressed, event->tool, event->time);
+        return effects && effects->tabletToolButtonEvent(event->button, event->pressed, event->tool, event->time);
     }
     bool tabletPadButtonEvent(TabletPadButtonEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletPadButtonEvent(event->button, event->pressed, event->time, event->device);
+        return effects && effects->tabletPadButtonEvent(event->button, event->pressed, event->time, event->device);
     }
     bool tabletPadStripEvent(TabletPadStripEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletPadStripEvent(event->number, event->position, event->isFinger, event->time, event->device);
+        return effects && effects->tabletPadStripEvent(event->number, event->position, event->isFinger, event->time, event->device);
     }
     bool tabletPadRingEvent(TabletPadRingEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletPadRingEvent(event->number, event->position, event->isFinger, event->time, event->device);
+        return effects && effects->tabletPadRingEvent(event->number, event->position, event->isFinger, event->time, event->device);
     }
     bool tabletPadDialEvent(TabletPadDialEvent *event) override
     {
-        if (!effects) {
-            return false;
-        }
-        return effects->tabletPadDialEvent(event->number, event->delta, event->time, event->device);
+        return effects && effects->tabletPadDialEvent(event->number, event->delta, event->time, event->device);
     }
 };
 
@@ -689,10 +652,8 @@ public:
         if (!window) {
             return false;
         }
-        if (event->state == PointerButtonState::Released) {
-            if ((event->buttons & (Qt::MouseButton::LeftButton | Qt::MouseButton::RightButton)) == 0) {
-                window->endInteractiveMoveResize();
-            }
+        if (event->state == PointerButtonState::Released && !(event->buttons & (Qt::LeftButton | Qt::RightButton))) {
+            window->endInteractiveMoveResize();
         }
         return true;
     }
@@ -719,11 +680,7 @@ public:
 
     bool touchDown(TouchDownEvent *event) override
     {
-        Window *window = workspace()->moveResizeWindow();
-        if (!window) {
-            return false;
-        }
-        return true;
+        return workspace()->moveResizeWindow() != nullptr;
     }
 
     bool touchMotion(TouchMotionEvent *event) override
@@ -732,11 +689,7 @@ public:
         if (!window) {
             return false;
         }
-        if (!m_set) {
-            m_id = event->id;
-            m_set = true;
-        }
-        if (m_id == event->id) {
+        if (Facet::facet_puller_moves(m_puller, event->id)) {
             window->updateInteractiveMoveResize(event->pos, input()->keyboardModifiers());
         }
         return true;
@@ -748,36 +701,22 @@ public:
         if (!window) {
             return false;
         }
-        if (m_id == event->id || !m_set) {
+        const bool letsGo = Facet::facet_puller_lets_go(m_puller, event->id);
+        if (letsGo) {
             window->endInteractiveMoveResize();
-            m_set = false;
-            // pass through to update decoration filter later on
-            return false;
         }
-        m_set = false;
-        return true;
+        // pass through to update decoration filter later on
+        return !letsGo;
     }
 
     bool tabletToolProximityEvent(TabletToolProximityEvent *event) override
     {
-        Window *window = workspace()->moveResizeWindow();
-        if (!window) {
-            return false;
-        }
-
-        return true;
+        return workspace()->moveResizeWindow() != nullptr;
     }
 
     bool tabletToolTipEvent(TabletToolTipEvent *event) override
     {
-        Window *window = workspace()->moveResizeWindow();
-        if (!window) {
-            return false;
-        }
-        if (!input()->tablet()->haveImplicitGrab()) {
-            window->endInteractiveMoveResize();
-        }
-        return true;
+        return penChanged();
     }
 
     bool tabletToolAxisEvent(TabletToolAxisEvent *event) override
@@ -793,21 +732,20 @@ public:
 
     bool tabletToolButtonEvent(TabletToolButtonEvent *event) override
     {
-        Window *window = workspace()->moveResizeWindow();
-        if (!window) {
-            return false;
-        }
-
-        if (!input()->tablet()->haveImplicitGrab()) {
-            window->endInteractiveMoveResize();
-        }
-
-        return true;
+        return penChanged();
     }
 
 private:
-    qint32 m_id = 0;
-    bool m_set = false;
+    bool penChanged()
+    {
+        Window *window = workspace()->moveResizeWindow();
+        if (window && !input()->tablet()->haveImplicitGrab()) {
+            window->endInteractiveMoveResize();
+        }
+        return window != nullptr;
+    }
+
+    Facet::Puller m_puller;
 };
 
 class WindowSelectorFilter : public InputEventFilter
@@ -826,13 +764,11 @@ public:
         if (!m_active) {
             return false;
         }
-        if (event->state == PointerButtonState::Released) {
-            if (event->buttons == Qt::NoButton) {
-                if (event->button == Qt::RightButton) {
-                    cancel();
-                } else {
-                    accept(event->position);
-                }
+        if (event->state == PointerButtonState::Released && event->buttons == Qt::NoButton) {
+            if (event->button == Qt::RightButton) {
+                cancel();
+            } else {
+                accept(event->position);
             }
         }
         return true;
@@ -851,31 +787,14 @@ public:
 
         if (event->state == KeyboardKeyState::Repeated || event->state == KeyboardKeyState::Pressed) {
             // x11 variant does this on key press, so do the same
-            if (event->key == Qt::Key_Escape) {
+            const auto choice = Facet::facet_filter_choice(event->key, event->modifiers & Qt::ControlModifier);
+            if (choice.cancel) {
                 cancel();
-            } else if (event->key == Qt::Key_Enter || event->key == Qt::Key_Return || event->key == Qt::Key_Space) {
+            } else if (choice.accept) {
                 accept(input()->globalPointer());
             }
             if (input()->supportsPointerWarping()) {
-                int mx = 0;
-                int my = 0;
-                if (event->key == Qt::Key_Left) {
-                    mx = -10;
-                }
-                if (event->key == Qt::Key_Right) {
-                    mx = 10;
-                }
-                if (event->key == Qt::Key_Up) {
-                    my = -10;
-                }
-                if (event->key == Qt::Key_Down) {
-                    my = 10;
-                }
-                if (event->modifiers & Qt::ControlModifier) {
-                    mx /= 10;
-                    my /= 10;
-                }
-                input()->warpPointer(input()->globalPointer() + QPointF(mx, my));
+                input()->warpPointer(input()->globalPointer() + QPointF(choice.x, choice.y));
             }
         }
         // filter out while selecting a window
@@ -993,18 +912,7 @@ private:
 
 qreal MouseWheelAccumulator::accumulate(PointerAxisEvent *event)
 {
-    const qreal delta = event->deltaV120 != 0 ? event->deltaV120 / 120.0 : event->delta / 15.0;
-    if (std::signbit(m_scrollDistance) != std::signbit(delta)) {
-        m_scrollDistance = 0;
-    }
-    m_scrollDistance += delta;
-    if (std::abs(m_scrollDistance) >= 1.0) {
-        const qreal ret = m_scrollDistance;
-        m_scrollDistance = std::fmod(m_scrollDistance, 1.0f);
-        return ret - m_scrollDistance;
-    } else {
-        return 0;
-    }
+    return Facet::facet_wheel_steps(m_scrollDistance, event->delta, event->deltaV120);
 }
 
 void MouseWheelAccumulator::reset()
@@ -1025,34 +933,16 @@ public:
 
     bool pointerButton(PointerButtonEvent *event) override
     {
-        if (event->state == PointerButtonState::Pressed) {
-            if (input()->shortcuts()->processPointerPressed(event->modifiers, event->buttons)) {
-                return true;
-            }
-        }
-        return false;
+        return event->state == PointerButtonState::Pressed && input()->shortcuts()->processPointerPressed(event->modifiers, event->buttons);
     }
     bool pointerAxis(PointerAxisEvent *event) override
     {
         if (event->modifiers == Qt::NoModifier) {
             return false;
         }
-        PointerAxisDirection direction = PointerAxisUp;
-        if (event->orientation == Qt::Horizontal) {
-            if (event->delta > 0) {
-                direction = PointerAxisRight;
-            } else if (event->delta < 0) {
-                direction = PointerAxisLeft;
-            }
-            return input()->shortcuts()->processAxis(event->modifiers, direction, m_horizontalAccumulator.accumulate(event));
-        } else {
-            if (event->delta > 0) {
-                direction = PointerAxisDown;
-            } else if (event->delta < 0) {
-                direction = PointerAxisUp;
-            }
-            return input()->shortcuts()->processAxis(event->modifiers, direction, m_verticalAccumulator.accumulate(event));
-        }
+        const bool sideways = event->orientation == Qt::Horizontal;
+        const auto steps = (sideways ? m_horizontalAccumulator : m_verticalAccumulator).accumulate(event);
+        return input()->shortcuts()->processAxis(event->modifiers, PointerAxisDirection(Facet::facet_wheel_direction(sideways, event->delta)), steps);
     }
     bool keyboardKey(KeyboardKeyEvent *event) override
     {
@@ -1092,174 +982,110 @@ public:
     bool swipeGestureBegin(PointerSwipeGestureBeginEvent *event) override
     {
         m_touchpadGestureFingerCount = event->fingerCount;
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processSwipeStart(DeviceType::Touchpad, event->fingerCount);
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processSwipeStart(DeviceType::Touchpad, event->fingerCount);
+        return true;
     }
     bool swipeGestureUpdate(PointerSwipeGestureUpdateEvent *event) override
     {
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processSwipeUpdate(DeviceType::Touchpad, event->delta);
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processSwipeUpdate(DeviceType::Touchpad, event->delta);
+        return true;
     }
     bool swipeGestureCancelled(PointerSwipeGestureCancelEvent *event) override
     {
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processSwipeCancel(DeviceType::Touchpad);
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processSwipeCancel(DeviceType::Touchpad);
+        return true;
     }
     bool swipeGestureEnd(PointerSwipeGestureEndEvent *event) override
     {
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processSwipeEnd(DeviceType::Touchpad);
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processSwipeEnd(DeviceType::Touchpad);
+        return true;
     }
     bool pinchGestureBegin(PointerPinchGestureBeginEvent *event) override
     {
         m_touchpadGestureFingerCount = event->fingerCount;
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processPinchStart(event->fingerCount);
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processPinchStart(event->fingerCount);
+        return true;
     }
     bool pinchGestureUpdate(PointerPinchGestureUpdateEvent *event) override
     {
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processPinchUpdate(event->scale, event->angleDelta, event->delta);
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processPinchUpdate(event->scale, event->angleDelta, event->delta);
+        return true;
     }
     bool pinchGestureEnd(PointerPinchGestureEndEvent *event) override
     {
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processPinchEnd();
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processPinchEnd();
+        return true;
     }
     bool pinchGestureCancelled(PointerPinchGestureCancelEvent *event) override
     {
-        if (m_touchpadGestureFingerCount >= 3) {
-            input()->shortcuts()->processPinchCancel();
-            return true;
-        } else {
+        if (m_touchpadGestureFingerCount < 3) {
             return false;
         }
+        input()->shortcuts()->processPinchCancel();
+        return true;
     }
     bool touchDown(TouchDownEvent *event) override
     {
-        if (m_gestureTaken) {
+        const auto step = Facet::facet_swipe_down(m_swipe.get(), event->id, event->pos, event->time.count(), screenAt(event->pos));
+        if (step == Facet::SwipeStep::Cancel) {
             input()->shortcuts()->processSwipeCancel(DeviceType::Touchscreen);
-            m_gestureCancelled = true;
-            return true;
-        } else {
-            if (m_touchPoints.isEmpty()) {
-                m_lastTouchDownTime = event->time;
-            } else {
-                if (event->time - m_lastTouchDownTime > 250ms) {
-                    m_gestureCancelled = true;
-                    return false;
-                }
-                m_lastTouchDownTime = event->time;
-                auto output = workspace()->outputAt(event->pos);
-                auto physicalSize = output->orientateSize(output->physicalSize());
-                if (!physicalSize.isValid()) {
-                    physicalSize = QSize(190, 100);
-                }
-                float xfactor = physicalSize.width() / (float)output->geometry().width();
-                float yfactor = physicalSize.height() / (float)output->geometry().height();
-                bool distanceMatch = std::any_of(m_touchPoints.constBegin(), m_touchPoints.constEnd(), [event, xfactor, yfactor](const auto &point) {
-                    QPointF p = event->pos - point;
-                    return std::abs(xfactor * p.x()) + std::abs(yfactor * p.y()) < 50;
-                });
-                if (!distanceMatch) {
-                    m_gestureCancelled = true;
-                    return false;
-                }
-            }
-            m_touchPoints.insert(event->id, event->pos);
-            if (m_touchPoints.count() >= 3 && !m_gestureCancelled) {
-                m_gestureTaken = true;
-                m_syntheticCancel = true;
-                input()->processFilters(&InputEventFilter::touchCancel);
-                m_syntheticCancel = false;
-                input()->shortcuts()->processSwipeStart(DeviceType::Touchscreen, m_touchPoints.count());
-                return true;
-            }
+        } else if (step == Facet::SwipeStep::Start) {
+            m_syntheticCancel = true;
+            input()->processFilters(&InputEventFilter::touchCancel);
+            m_syntheticCancel = false;
+            input()->shortcuts()->processSwipeStart(DeviceType::Touchscreen, Facet::facet_swipe_fingers(m_swipe.get()));
         }
-        return false;
+        return step != Facet::SwipeStep::Pass;
     }
 
     bool touchMotion(TouchMotionEvent *event) override
     {
-        if (m_gestureTaken) {
-            if (m_gestureCancelled) {
-                return true;
-            }
-            auto output = workspace()->outputAt(event->pos);
-            const auto physicalSize = output->orientateSize(output->physicalSize());
-            const float xfactor = physicalSize.width() / (float)output->geometry().width();
-            const float yfactor = physicalSize.height() / (float)output->geometry().height();
-
-            auto &point = m_touchPoints[event->id];
-            const QPointF dist = event->pos - point;
-            const QPointF delta = QPointF(xfactor * dist.x(), yfactor * dist.y());
-            input()->shortcuts()->processSwipeUpdate(DeviceType::Touchscreen, 5 * delta / m_touchPoints.size());
-            point = event->pos;
-            return true;
+        QPointF way;
+        const auto step = Facet::facet_swipe_motion(m_swipe.get(), event->id, event->pos, screenAt(event->pos), way);
+        if (step == Facet::SwipeStep::Move) {
+            input()->shortcuts()->processSwipeUpdate(DeviceType::Touchscreen, way);
         }
-        return false;
+        return step != Facet::SwipeStep::Pass;
     }
 
     bool touchUp(TouchUpEvent *event) override
     {
-        m_touchPoints.remove(event->id);
-        if (m_gestureTaken) {
-            if (!m_gestureCancelled) {
-                input()->shortcuts()->processSwipeEnd(DeviceType::Touchscreen);
-                m_gestureCancelled = true;
-            }
-            m_gestureTaken &= m_touchPoints.count() > 0;
-            m_gestureCancelled &= m_gestureTaken;
-            return true;
-        } else {
-            m_gestureCancelled &= m_touchPoints.count() > 0;
-            return false;
+        const auto step = Facet::facet_swipe_up(m_swipe.get(), event->id);
+        if (step == Facet::SwipeStep::End) {
+            input()->shortcuts()->processSwipeEnd(DeviceType::Touchscreen);
         }
+        return step != Facet::SwipeStep::Pass;
     }
 
     bool touchCancel() override
     {
-        if (m_syntheticCancel) {
-            return false;
-        }
-        const bool oldGestureTaken = m_gestureTaken;
-        m_gestureTaken = false;
-        m_gestureCancelled = false;
-        m_touchPoints.clear();
-        return oldGestureTaken;
+        return !m_syntheticCancel && Facet::facet_swipe_cancel(m_swipe.get());
     }
 
     bool touchFrame() override
     {
-        return m_gestureTaken;
+        return Facet::facet_swipe_taken(m_swipe.get());
     }
 
     bool tabletToolTipEvent(TabletToolTipEvent *event) override
@@ -1279,12 +1105,18 @@ public:
     }
 
 private:
-    bool m_gestureTaken = false;
-    bool m_gestureCancelled = false;
+    static Facet::SwipeScreen screenAt(const QPointF &pos)
+    {
+        const LogicalOutput *output = workspace()->outputAt(pos);
+        if (!output) {
+            return {};
+        }
+        const QSize real = output->orientateSize(output->physicalSize()), size = output->geometry().size();
+        return {real.width(), real.height(), size.width(), size.height()};
+    }
+
+    std::unique_ptr<Facet::Swipe, decltype(&Facet::facet_swipe_free)> m_swipe{Facet::facet_swipe_new(), Facet::facet_swipe_free};
     bool m_syntheticCancel = false;
-    std::chrono::microseconds m_lastTouchDownTime = std::chrono::microseconds::zero();
-    QPointF m_lastAverageDistance;
-    QMap<int32_t, QPointF> m_touchPoints;
     int m_touchpadGestureFingerCount = 0;
     MouseWheelAccumulator m_horizontalAccumulator;
     MouseWheelAccumulator m_verticalAccumulator;
@@ -1296,93 +1128,38 @@ private:
 namespace
 {
 
-static std::optional<Options::MouseCommand> globalWindowAction(Qt::MouseButton button, Qt::KeyboardModifiers modifiers)
+static bool commandsForAll(Qt::KeyboardModifiers held, bool constrained)
 {
-    if (modifiers != options->commandAllModifier()) {
-        return std::nullopt;
-    }
-    if (workspace()->globalShortcutsDisabled()) {
-        return std::nullopt;
-    }
-    switch (button) {
-    case Qt::LeftButton:
-        return options->commandAll1();
-    case Qt::MiddleButton:
-        return options->commandAll2();
-    case Qt::RightButton:
-        return options->commandAll3();
-    default:
-        return std::nullopt;
-    }
+    return Facet::facet_click_everywhere(held.toInt(), options->commandAllModifier(), workspace()->globalShortcutsDisabled(), constrained);
 }
 
-static std::optional<Options::MouseCommand> windowActionForPointerButtonPress(PointerButtonEvent *event, Window *window)
+static std::optional<Options::MouseCommand> globalWindowAction(Qt::MouseButton button, Qt::KeyboardModifiers modifiers, bool constrained = false)
 {
-    if (!input()->pointer()->isConstrained()) {
-        if (const auto command = globalWindowAction(event->button, event->modifiersRelevantForShortcuts)) {
-            return command;
-        }
-    }
-
-    return window->getMousePressCommand(event->button);
-}
-
-static std::optional<Options::MouseCommand> windowActionForTouchDown(Window *window)
-{
-    if (const auto command = globalWindowAction(Qt::LeftButton, input()->modifiersRelevantForGlobalShortcuts())) {
-        return command;
-    } else {
-        return window->getMousePressCommand(Qt::LeftButton);
-    }
-}
-
-static std::optional<Options::MouseCommand> windowActionForTabletTipDown(Window *window)
-{
-    if (const auto command = globalWindowAction(Qt::LeftButton, input()->modifiersRelevantForGlobalShortcuts())) {
-        return command;
-    } else {
-        return window->getMousePressCommand(Qt::LeftButton);
-    }
-}
-
-static std::optional<Options::MouseCommand> windowActionForTabletButtonPress(TabletToolButtonEvent *event, Window *window)
-{
-    const auto button = event->button == BTN_STYLUS ? Qt::MiddleButton : Qt::RightButton;
-    if (const auto command = globalWindowAction(button, input()->modifiersRelevantForGlobalShortcuts())) {
-        return command;
-    } else {
-        return window->getMousePressCommand(button);
-    }
-}
-
-std::optional<Options::MouseCommand> globalWindowWheelAction(PointerAxisEvent *event)
-{
-    if (event->orientation != Qt::Vertical) {
+    if (!commandsForAll(modifiers, constrained)) {
         return std::nullopt;
     }
-    if (event->modifiersRelevantForGlobalShortcuts != options->commandAllModifier()) {
-        return std::nullopt;
-    }
-    if (input()->pointer()->isConstrained() || workspace()->globalShortcutsDisabled()) {
-        return std::nullopt;
-    }
-    const auto ret = options->operationWindowMouseWheel((event->inverted ? -1 : 1) * event->delta);
-    if (ret == Options::MouseCommand::MouseNothing) {
-        return std::nullopt;
-    } else {
-        return ret;
-    }
+    const int command = Facet::facet_click_chosen(button, {options->commandAll1(), options->commandAll2(), options->commandAll3()});
+    return command < 0 ? std::nullopt : std::optional(Options::MouseCommand(command));
 }
 
-std::optional<Options::MouseCommand> windowWheelCommand(PointerAxisEvent *event, Window *window)
+static std::optional<Options::MouseCommand> windowAction(Window *window, Qt::MouseButton button, Qt::KeyboardModifiers modifiers, bool constrained = false)
 {
-    if (const auto globalCommand = globalWindowWheelAction(event)) {
-        return globalCommand;
-    } else if (const auto command = window->getWheelCommand(event->orientation)) {
-        return command;
-    } else {
+    const auto command = globalWindowAction(button, modifiers, constrained);
+    return command ? command : window->getMousePressCommand(button);
+}
+
+static Qt::MouseButton buttonOfPen(TabletToolButtonEvent *event)
+{
+    return event->button == BTN_STYLUS ? Qt::MiddleButton : Qt::RightButton;
+}
+
+static std::optional<Options::MouseCommand> globalWindowWheelAction(PointerAxisEvent *event)
+{
+    if (event->orientation != Qt::Vertical || !commandsForAll(event->modifiersRelevantForGlobalShortcuts, input()->pointer()->isConstrained())) {
         return std::nullopt;
     }
+    const auto command = options->operationWindowMouseWheel((event->inverted ? -1 : 1) * event->delta);
+    return command == Options::MouseNothing ? std::nullopt : std::optional(command);
 }
 
 }
@@ -1405,12 +1182,10 @@ public:
     }
     bool pointerMotion(PointerMotionEvent *event) override
     {
-        if (!input()->pointer()->focus() || !input()->pointer()->focus()->isInternal()) {
-            return false;
-        }
-        QWindow *internal = static_cast<InternalWindow *>(input()->pointer()->focus())->handle();
+        const InternalWindow *focus = internalFocus(input()->pointer());
+        // the handle can be nullptr if the tooltip gets closed while focus updates are blocked
+        QWindow *internal = focus ? focus->handle() : nullptr;
         if (!internal) {
-            // the handle can be nullptr if the tooltip gets closed while focus updates are blocked
             return false;
         }
         QWindowSystemInterface::handleMouseEvent(internal,
@@ -1424,12 +1199,10 @@ public:
     }
     bool pointerButton(PointerButtonEvent *event) override
     {
-        if (!input()->pointer()->focus() || !input()->pointer()->focus()->isInternal()) {
-            return false;
-        }
-        QWindow *internal = static_cast<InternalWindow *>(input()->pointer()->focus())->handle();
+        const InternalWindow *focus = internalFocus(input()->pointer());
+        // the handle can be nullptr if the tooltip gets closed while focus updates are blocked
+        QWindow *internal = focus ? focus->handle() : nullptr;
         if (!internal) {
-            // the handle can be nullptr if the tooltip gets closed while focus updates are blocked
             return false;
         }
         QWindowSystemInterface::handleMouseEvent(internal,
@@ -1443,12 +1216,10 @@ public:
     }
     bool pointerAxis(PointerAxisEvent *event) override
     {
-        if (!input()->pointer()->focus() || !input()->pointer()->focus()->isInternal()) {
-            return false;
-        }
-        QWindow *internal = static_cast<InternalWindow *>(input()->pointer()->focus())->handle();
+        const InternalWindow *focus = internalFocus(input()->pointer());
+        // the handle can be nullptr if the tooltip gets closed while focus updates are blocked
+        QWindow *internal = focus ? focus->handle() : nullptr;
         if (!internal) {
-            // the handle can be nullptr if the tooltip gets closed while focus updates are blocked
             return false;
         }
         const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(event->timestamp);
@@ -1469,11 +1240,9 @@ public:
     bool touchDown(TouchDownEvent *event) override
     {
         auto seat = waylandServer()->seat();
-        if (seat->isTouchSequence()) {
-            // something else is getting the events
-            return false;
-        }
-        if (!input()->touch()->focus() || !input()->touch()->focus()->isInternal()) {
+        const InternalWindow *focus = internalFocus(input()->touch());
+        // something else may be getting the events
+        if (seat->isTouchSequence() || !focus) {
             return false;
         }
 
@@ -1486,8 +1255,7 @@ public:
         touchPoint.state = QEventPoint::State::Pressed;
         touchPoint.pressure = 1;
 
-        QWindow *internal = static_cast<InternalWindow *>(input()->touch()->focus())->handle();
-        QWindowSystemInterface::handleTouchEvent(internal, m_touchDevice.get(), m_touchPoints, input()->keyboardModifiers());
+        QWindowSystemInterface::handleTouchEvent(focus->handle(), m_touchDevice.get(), m_touchPoints, input()->keyboardModifiers());
 
         touchPoint.state = QEventPoint::State::Stationary;
         return true;
@@ -1542,7 +1310,7 @@ public:
 
     bool tabletToolProximityEvent(TabletToolProximityEvent *event) override
     {
-        if (!input()->tablet()->focus() || !input()->tablet()->focus()->isInternal()) {
+        if (!internalFocus(input()->tablet())) {
             return false;
         }
 
@@ -1555,11 +1323,11 @@ public:
 
     bool tabletToolAxisEvent(TabletToolAxisEvent *event) override
     {
-        if (!input()->tablet()->focus() || !input()->tablet()->focus()->isInternal()) {
+        const InternalWindow *focus = internalFocus(input()->tablet());
+        if (!focus) {
             return false;
         }
-
-        QWindow *internal = static_cast<InternalWindow *>(input()->tablet()->focus())->handle();
+        QWindow *internal = focus->handle();
         if (!internal) {
             return true;
         }
@@ -1574,11 +1342,11 @@ public:
 
     bool tabletToolTipEvent(TabletToolTipEvent *event) override
     {
-        if (!input()->tablet()->focus() || !input()->tablet()->focus()->isInternal()) {
+        const InternalWindow *focus = internalFocus(input()->tablet());
+        if (!focus) {
             return false;
         }
-
-        QWindow *internal = static_cast<InternalWindow *>(input()->tablet()->focus())->handle();
+        QWindow *internal = focus->handle();
         if (!internal) {
             return true;
         }
@@ -1593,6 +1361,12 @@ public:
     }
 
 private:
+    static const InternalWindow *internalFocus(const InputDeviceHandler *device)
+    {
+        const Window *focus = device->focus();
+        return focus && focus->isInternal() ? static_cast<const InternalWindow *>(focus) : nullptr;
+    }
+
     std::unique_ptr<QPointingDevice> m_touchDevice;
     std::unique_ptr<QPointingDevice> m_tabletDevice;
     QList<QWindowSystemInterface::TouchPoint> m_touchPoints;
@@ -1689,13 +1463,10 @@ public:
         if (seat->isTouchSequence()) {
             return false;
         }
-        if (input()->touch()->decorationPressId() != -1) {
-            // already on a decoration, ignore further touch points, but filter out
-            return true;
-        }
         auto decoration = input()->touch()->decoration();
-        if (!decoration) {
-            return false;
+        const auto answer = onFrame(Facet::FrameTouch::Down, event->id);
+        if (answer != Facet::FilterAnswer::Act) {
+            return answer == Facet::FilterAnswer::Take;
         }
 
         input()->touch()->setDecorationPressId(event->id);
@@ -1716,15 +1487,9 @@ public:
     bool touchMotion(TouchMotionEvent *event) override
     {
         auto decoration = input()->touch()->decoration();
-        if (!decoration) {
-            return false;
-        }
-        if (input()->touch()->decorationPressId() == -1) {
-            return false;
-        }
-        if (input()->touch()->decorationPressId() != qint32(event->id)) {
-            // ignore, but filter out
-            return true;
+        const auto answer = onFrame(Facet::FrameTouch::Motion, event->id);
+        if (answer != Facet::FilterAnswer::Act) {
+            return answer == Facet::FilterAnswer::Take;
         }
         m_lastGlobalTouchPos = event->pos;
         m_lastLocalTouchPos = event->pos - decoration->window()->pos();
@@ -1737,32 +1502,21 @@ public:
     bool touchUp(TouchUpEvent *event) override
     {
         auto decoration = input()->touch()->decoration();
-        if (!decoration) {
-            // can happen when quick tiling
-            if (input()->touch()->decorationPressId() == event->id) {
-                m_lastGlobalTouchPos = QPointF();
-                m_lastLocalTouchPos = QPointF();
-                input()->touch()->setDecorationPressId(-1);
-                return true;
-            }
-            return false;
-        }
-        if (input()->touch()->decorationPressId() == -1) {
-            return false;
-        }
-        if (input()->touch()->decorationPressId() != qint32(event->id)) {
-            // ignore, but filter out
-            return true;
+        const auto answer = onFrame(Facet::FrameTouch::Up, event->id);
+        if (answer != Facet::FilterAnswer::Act) {
+            return answer == Facet::FilterAnswer::Take;
         }
 
-        // send mouse up
-        QMouseEvent e(QEvent::MouseButtonRelease, m_lastLocalTouchPos, m_lastGlobalTouchPos, Qt::LeftButton, Qt::MouseButtons(), input()->keyboardModifiers());
-        e.setAccepted(false);
-        QCoreApplication::sendEvent(decoration->decoration(), &e);
-        decoration->window()->processDecorationButtonRelease(Qt::LeftButton);
+        if (decoration) { // it can be gone after quick tiling
+            // send mouse up
+            QMouseEvent e(QEvent::MouseButtonRelease, m_lastLocalTouchPos, m_lastGlobalTouchPos, Qt::LeftButton, Qt::MouseButtons(), input()->keyboardModifiers());
+            e.setAccepted(false);
+            QCoreApplication::sendEvent(decoration->decoration(), &e);
+            decoration->window()->processDecorationButtonRelease(Qt::LeftButton);
 
-        QHoverEvent leaveEvent(QEvent::HoverLeave, QPointF(), QPointF());
-        QCoreApplication::sendEvent(decoration->decoration(), &leaveEvent);
+            QHoverEvent leaveEvent(QEvent::HoverLeave, QPointF(), QPointF());
+            QCoreApplication::sendEvent(decoration->decoration(), &leaveEvent);
+        }
 
         m_lastGlobalTouchPos = QPointF();
         m_lastLocalTouchPos = QPointF();
@@ -1833,6 +1587,11 @@ public:
     }
 
 private:
+    static Facet::FilterAnswer onFrame(Facet::FrameTouch touch, qint32 finger)
+    {
+        return Facet::facet_filter_on_frame(touch, input()->touch()->decorationPressId(), finger, input()->touch()->decoration());
+    }
+
     QPointF m_lastGlobalTouchPos;
     QPointF m_lastLocalTouchPos;
     MouseWheelAccumulator m_accumulator;
@@ -1848,21 +1607,15 @@ public:
     }
     bool pointerMotion(PointerMotionEvent *event) override
     {
-        if (!workspace()->tabbox() || !workspace()->tabbox()->isGrabbed()) {
-            return false;
-        }
-        return workspace()->tabbox()->pointerMotion(event);
+        return isGrabbed() && workspace()->tabbox()->pointerMotion(event);
     }
     bool pointerButton(PointerButtonEvent *event) override
     {
-        if (!workspace()->tabbox() || !workspace()->tabbox()->isGrabbed()) {
-            return false;
-        }
-        return workspace()->tabbox()->pointerButton(event);
+        return isGrabbed() && workspace()->tabbox()->pointerButton(event);
     }
     bool keyboardKey(KeyboardKeyEvent *event) override
     {
-        if (!workspace()->tabbox() || !workspace()->tabbox()->isGrabbed()) {
+        if (!isGrabbed()) {
             return false;
         }
 
@@ -1881,10 +1634,13 @@ public:
     }
     bool pointerAxis(PointerAxisEvent *event) override
     {
-        if (!workspace()->tabbox() || !workspace()->tabbox()->isGrabbed()) {
-            return false;
-        }
-        return workspace()->tabbox()->pointerAxis(event);
+        return isGrabbed() && workspace()->tabbox()->pointerAxis(event);
+    }
+
+private:
+    static bool isGrabbed()
+    {
+        return workspace()->tabbox() && workspace()->tabbox()->isGrabbed();
     }
 };
 #endif
@@ -1939,7 +1695,7 @@ public:
             if (!window || !window->isClient()) {
                 return false;
             }
-            if (const auto command = windowActionForPointerButtonPress(event, window)) {
+            if (const auto command = windowAction(window, event->button, event->modifiersRelevantForShortcuts, input()->pointer()->isConstrained())) {
                 return window->performMousePressCommand(*command, event->position);
             }
             return false;
@@ -1966,7 +1722,10 @@ public:
         if (!window || !window->isClient()) {
             return false;
         }
-        const auto command = windowWheelCommand(event, window);
+        auto command = globalWindowWheelAction(event);
+        if (!command) {
+            command = window->getWheelCommand(event->orientation);
+        }
         if (!command) {
             return false;
         }
@@ -1985,7 +1744,7 @@ public:
         if (!window || !window->isClient()) {
             return false;
         }
-        if (const auto command = windowActionForTouchDown(window)) {
+        if (const auto command = windowAction(window, Qt::LeftButton, input()->modifiersRelevantForGlobalShortcuts())) {
             return window->performMousePressCommand(*command, event->pos);
         }
         return false;
@@ -2010,7 +1769,7 @@ public:
         }
 
         if (event->type == TabletToolTipEvent::Press) {
-            if (const auto command = windowActionForTabletTipDown(window)) {
+            if (const auto command = windowAction(window, Qt::LeftButton, input()->modifiersRelevantForGlobalShortcuts())) {
                 return window->performMousePressCommand(*command, event->position);
             }
         } else {
@@ -2030,11 +1789,11 @@ public:
         }
 
         if (event->pressed) {
-            if (const auto command = windowActionForTabletButtonPress(event, window)) {
+            if (const auto command = windowAction(window, buttonOfPen(event), input()->modifiersRelevantForGlobalShortcuts())) {
                 return window->performMousePressCommand(*command, input()->tablet()->position());
             }
         } else {
-            const auto command = window->getMouseReleaseCommand(event->button == BTN_STYLUS ? Qt::MiddleButton : Qt::RightButton);
+            const auto command = window->getMouseReleaseCommand(buttonOfPen(event));
             if (command) {
                 window->performMouseReleaseCommand(*command, input()->tablet()->position());
             }
@@ -2649,9 +2408,6 @@ public:
         if (!seat->isDragPointer()) {
             return false;
         }
-        if (seat->isDragTouch()) {
-            return true;
-        }
 
         motion(event->position, event->timestamp);
         return true;
@@ -2662,9 +2418,6 @@ public:
         auto seat = waylandServer()->seat();
         if (!seat->isDragPointer()) {
             return false;
-        }
-        if (seat->isDragTouch()) {
-            return true;
         }
         seat->setTimestamp(event->timestamp);
         if (event->state == PointerButtonState::Pressed) {
@@ -2684,9 +2437,6 @@ public:
         if (!seat->isDragPointer()) {
             return false;
         }
-        if (seat->isDragTouch()) {
-            return true;
-        }
 
         seat->notifyPointerFrame();
         return true;
@@ -2694,11 +2444,7 @@ public:
 
     bool touchDown(TouchDownEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        if (seat->isDragPointer()) {
-            return true;
-        }
-        return seat->isDragTouch();
+        return waylandServer()->seat()->isDragPointer() || waylandServer()->seat()->isDragTouch();
     }
     bool touchMotion(TouchMotionEvent *event) override
     {
@@ -2761,12 +2507,7 @@ public:
 
     bool tabletToolProximityEvent(TabletToolProximityEvent *event) override
     {
-        SeatInterface *seat = waylandServer()->seat();
-        if (!seat->isDragTablet()) {
-            return false;
-        }
-
-        return true;
+        return waylandServer()->seat()->isDragTablet();
     }
 
     bool tabletToolAxisEvent(TabletToolAxisEvent *event) override
@@ -2801,12 +2542,7 @@ public:
 
     bool tabletToolButtonEvent(TabletToolButtonEvent *event) override
     {
-        SeatInterface *seat = waylandServer()->seat();
-        if (!seat->isDragTablet()) {
-            return false;
-        }
-
-        return true;
+        return waylandServer()->seat()->isDragTablet();
     }
 
 private:
@@ -2820,34 +2556,11 @@ private:
 
     Window *pickDragTarget(const QPointF &pos) const
     {
-        const QList<Window *> stacking = workspace()->stackingOrder();
-        if (stacking.isEmpty()) {
-            return nullptr;
-        }
-        auto it = stacking.end();
-        do {
-            --it;
-            Window *window = (*it);
-            if (auto toplevelDrag = waylandServer()->seat()->xdgTopleveldrag(); toplevelDrag && toplevelDrag->toplevel() && toplevelDrag->toplevel()->surface() == window->surface()) {
-                continue;
-            }
-            if (window->isDeleted()) {
-                continue;
-            }
-            if (!window->isClient()) {
-                continue;
-            }
-            if (!window->isOnCurrentActivity() || !window->isOnCurrentDesktop() || window->isMinimized() || window->isHidden() || window->isHiddenByShowDesktop()) {
-                continue;
-            }
-            if (!window->readyForPainting()) {
-                continue;
-            }
-            if (window->hitTest(pos)) {
-                return window;
-            }
-        } while (it != stacking.begin());
-        return nullptr;
+        return topmost(Facet::Search::Drop, [&pos](Window *window) {
+            // Not the window that hangs at the pointer itself
+            const auto dragged = waylandServer()->seat()->xdgTopleveldrag();
+            return !(dragged && dragged->toplevel() && dragged->toplevel()->surface() == window->surface()) && window->hitTest(pos);
+        });
     }
 
     void setupDraggedToplevel()
@@ -3467,34 +3180,9 @@ Window *InputRedirection::findToplevel(const QPointF &pos)
             return nullptr;
         }
     }
-    const QList<Window *> &stacking = Workspace::self()->stackingOrder();
-    if (stacking.isEmpty()) {
-        return nullptr;
-    }
-    auto it = stacking.end();
-    do {
-        --it;
-        Window *window = (*it);
-        if (window->isDeleted()) {
-            // a deleted window doesn't get mouse events
-            continue;
-        }
-        if (!window->isOnCurrentActivity() || !window->isOnCurrentDesktop() || window->isMinimized() || window->isHidden() || window->isHiddenByShowDesktop()) {
-            continue;
-        }
-        if (!window->readyForPainting()) {
-            continue;
-        }
-        if (isScreenLocked) {
-            if (!window->isLockScreen() && !window->isInputMethod() && !window->isLockScreenOverlay()) {
-                continue;
-            }
-        }
-        if (window->hitTest(pos)) {
-            return window;
-        }
-    } while (it != stacking.begin());
-    return nullptr;
+    return topmost(isScreenLocked ? Facet::Search::LockedEvent : Facet::Search::Event, [&pos](Window *window) {
+        return window->hitTest(pos);
+    });
 }
 
 Qt::KeyboardModifiers InputRedirection::keyboardModifiers() const
@@ -3623,7 +3311,6 @@ bool InputDeviceHandler::setHover(Window *window)
     if (m_hover.window == window) {
         return false;
     }
-    auto old = m_hover.window;
     disconnect(m_hover.surfaceCreatedConnection);
     m_hover.surfaceCreatedConnection = QMetaObject::Connection();
 
@@ -3662,35 +3349,19 @@ void InputDeviceHandler::setDecoration(Decoration::DecoratedWindowImpl *decorati
 
 void InputDeviceHandler::updateFocus()
 {
-    Window *focus = m_hover.window;
-
-    if (m_focus.decoration) {
-        focus = nullptr;
-    } else if (m_hover.window && !m_hover.window->surface() && !m_hover.window->isInternal()) {
-        // The surface has not yet been created (special XWayland case).
-        // Therefore listen for its creation.
-        if (!m_hover.surfaceCreatedConnection) {
-            m_hover.surfaceCreatedConnection = connect(m_hover.window, &Window::surfaceChanged,
-                                                       this, &InputDeviceHandler::update);
-        }
-        focus = nullptr;
+    Window *hover = m_hover.window;
+    const auto focus = Facet::facet_target_focus(m_focus.decoration, hover, hover && hover->surface(), hover && hover->isInternal());
+    if (focus == Facet::Focus::Later && !m_hover.surfaceCreatedConnection) {
+        m_hover.surfaceCreatedConnection = connect(hover, &Window::surfaceChanged, this, &InputDeviceHandler::update);
     }
-
-    setFocus(focus);
+    setFocus(focus == Facet::Focus::Window ? hover : nullptr);
 }
 
 void InputDeviceHandler::updateDecoration()
 {
-    Decoration::DecoratedWindowImpl *decoration = nullptr;
-    auto hover = m_hover.window.data();
-    if (hover && hover->decoratedWindow()) {
-        if (!hover->clientGeometry().contains(position())) {
-            // input device above decoration
-            decoration = hover->decoratedWindow();
-        }
-    }
-
-    setDecoration(decoration);
+    Window *hover = m_hover.window;
+    const bool aboveFrame = hover && hover->decoratedWindow() && !hover->clientGeometry().contains(position());
+    setDecoration(aboveFrame ? hover->decoratedWindow() : nullptr);
 }
 
 void InputDeviceHandler::update()
@@ -3698,22 +3369,12 @@ void InputDeviceHandler::update()
     if (!m_inited) {
         return;
     }
-
-    Window *window = nullptr;
-    if (positionValid()) {
-        window = input()->findToplevel(position());
-    }
     // Always set the window at the position of the input device.
-    setHover(window);
-
-    if (focusUpdatesBlocked()) {
-        workspace()->updateFocusMousePosition(position());
-        return;
+    setHover(positionValid() ? input()->findToplevel(position()) : nullptr);
+    if (!focusUpdatesBlocked()) {
+        updateDecoration();
+        updateFocus();
     }
-
-    updateDecoration();
-    updateFocus();
-
     workspace()->updateFocusMousePosition(position());
 }
 

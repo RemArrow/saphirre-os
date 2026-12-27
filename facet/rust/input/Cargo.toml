@@ -1,10 +1,15 @@
 [package]
 name = "facet-input"
-description = "Makes sense of what fingers do"
+description = "Decides what input does"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[dependencies]
+facet-displays = { path = "../displays" }
+facet-geometry = { path = "../geometry" }
+facet-placement = { path = "../placement" }
 
 [lints]
 workspace = true

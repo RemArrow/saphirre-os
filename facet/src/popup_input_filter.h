@@ -30,6 +30,8 @@ public:
 private:
     void handleWindowAdded(Window *client);
     void handleWindowFocusChanged();
+    // Closes all popups if the press isn't meant for their program, and says whether it did.
+    bool pressed(const QPointF &pos);
     void focus(Window *popup);
     void cancelPopups();
 
