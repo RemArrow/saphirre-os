@@ -10,11 +10,13 @@
 #![forbid(unsafe_code)]
 mod attempt;
 mod layout;
+mod ready;
 #[cfg(test)]
 mod tests;
 
 pub use attempt::{Attempt, Contact, Patience};
 pub use layout::{Part, Parts, Screen};
+pub use ready::Uses;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

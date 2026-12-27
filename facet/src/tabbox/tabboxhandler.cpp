@@ -12,6 +12,7 @@
 
 // own
 #include "clientmodel.h"
+#include "facet/switcher.h"
 #include "scripting/scripting.h"
 #include "switcheritem.h"
 #include "tabbox_logging.h"
@@ -324,48 +325,7 @@ void TabBoxHandler::hide(bool abort)
 
 QModelIndex TabBoxHandler::nextPrev(bool forward) const
 {
-    QModelIndex ret;
-    QAbstractItemModel *model = d->clientModel();
-    if (forward) {
-        int column = d->index.column() + 1;
-        int row = d->index.row();
-        if (column == model->columnCount()) {
-            column = 0;
-            row++;
-            if (row == model->rowCount()) {
-                row = 0;
-            }
-        }
-        ret = model->index(row, column);
-        if (!ret.isValid()) {
-            ret = model->index(0, 0);
-        }
-    } else {
-        int column = d->index.column() - 1;
-        int row = d->index.row();
-        if (column < 0) {
-            column = model->columnCount() - 1;
-            row--;
-            if (row < 0) {
-                row = model->rowCount() - 1;
-            }
-        }
-        ret = model->index(row, column);
-        if (!ret.isValid()) {
-            row = model->rowCount() - 1;
-            for (int i = model->columnCount() - 1; i >= 0; i--) {
-                ret = model->index(row, i);
-                if (ret.isValid()) {
-                    break;
-                }
-            }
-        }
-    }
-    if (ret.isValid()) {
-        return ret;
-    } else {
-        return d->index;
-    }
+    return d->clientModel()->index(Facet::facet_switcher_step(d->index.row(), d->clientModel()->rowCount(), forward), 0);
 }
 
 void TabBoxHandler::setCurrentIndex(const QModelIndex &index)

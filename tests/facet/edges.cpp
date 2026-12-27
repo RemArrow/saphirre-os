@@ -8,6 +8,7 @@
 #include "core/region.h"
 #include "effect/globals.h"
 #include "facet/edges.h"
+#include "facet/edgeuse.h"
 
 using namespace KWin;
 using namespace std::chrono_literals;

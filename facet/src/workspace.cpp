@@ -25,8 +25,10 @@
 #include "cursor.h"
 #include "dbusinterface.h"
 #include "effect/effecthandler.h"
+#include "facet/desk.h"
 #include "facet/displays.h"
 #include "facet/placement.h"
+#include "facet/room.h"
 #include "facet/stack.h"
 #include "focuschain.h"
 #include "input.h"
@@ -90,6 +92,7 @@
 #include <QDBusPendingCall>
 #include <QMetaProperty>
 #include <ranges>
+#include <span>
 
 namespace KWin
 {
@@ -1179,25 +1182,20 @@ void Workspace::updateCurrentActivity(const QString &new_activity)
 #endif
 }
 
+static QVarLengthArray<Rect, 8> geometries(const QList<LogicalOutput *> &outputs)
+{
+    QVarLengthArray<Rect, 8> ret;
+    for (const LogicalOutput *output : outputs) {
+        ret.append(output->geometry());
+    }
+    return ret;
+}
+
 LogicalOutput *Workspace::outputAt(const QPointF &pos) const
 {
-    LogicalOutput *bestOutput = nullptr;
-    qreal minDistance;
-
-    for (LogicalOutput *output : std::as_const(m_outputs)) {
-        const RectF geo = output->geometry();
-
-        const QPointF closestPoint(std::clamp(pos.x(), geo.x(), geo.x() + geo.width() - 1),
-                                   std::clamp(pos.y(), geo.y(), geo.y() + geo.height() - 1));
-
-        const QPointF ray = closestPoint - pos;
-        const qreal distance = ray.x() * ray.x() + ray.y() * ray.y();
-        if (!bestOutput || distance < minDistance) {
-            minDistance = distance;
-            bestOutput = output;
-        }
-    }
-    return bestOutput;
+    const auto screens = geometries(m_outputs);
+    const auto closest = Facet::facet_desk_screen_at(screens.constData(), screens.size(), pos.x(), pos.y());
+    return closest < 0 ? nullptr : m_outputs[closest];
 }
 
 LogicalOutput *Workspace::findOutput(const QString &name) const
@@ -1216,10 +1214,7 @@ LogicalOutput *Workspace::findOutput(LogicalOutput *reference, Direction directi
     if (from < 0) {
         return reference;
     }
-    QVarLengthArray<Rect, 8> screens;
-    for (const LogicalOutput *output : m_outputs) {
-        screens.append(output->geometry());
-    }
+    const auto screens = geometries(m_outputs);
     return m_outputs[Facet::facet_display_neighbor(screens.constData(), screens.size(), from, direction, wrapAround)];
 }
 
@@ -1249,38 +1244,40 @@ void Workspace::slotOutputBackendOutputsQueried()
 
 static const int s_dpmsTimeout = environmentVariableIntValue("KWIN_DPMS_WORKAROUND_TIMEOUT").value_or(2000);
 
-static QString generateDescription(BackendOutput *output, const QList<BackendOutput *> &relevantOutputs)
+static std::vector<Facet::Plugged> plugged(const QList<BackendOutput *> &outputs)
 {
-    if (output->isInternal() && std::ranges::count_if(relevantOutputs, &BackendOutput::isInternal) == 1) {
+    return outputs | std::views::transform([](BackendOutput *output) {
+        return Facet::Plugged{
+            .uuid = output->uuid(),
+            .source = output->replicationSource(),
+            .maker = output->manufacturer(),
+            .model = output->model(),
+            .serial = output->serialNumber(),
+            .enabled = output->isEnabled(),
+            .special = output->isNonDesktop(),
+            .internal = output->isInternal(),
+        };
+    }) | std::ranges::to<std::vector>();
+}
+
+static QString generateDescription(BackendOutput *output, Facet::DisplayName name)
+{
+    switch (name) {
+    case Facet::DisplayName::BuiltIn:
         return i18n("Built-in Screen");
-    }
-    const bool hasModel = !output->manufacturer().isEmpty() && !output->model().isEmpty();
-    if (!hasModel) {
+    case Facet::DisplayName::Connector:
         return output->name();
-    }
-    const bool shouldShowConnector = std::ranges::any_of(relevantOutputs, [output](BackendOutput *other) {
-        return other != output
-            && other->manufacturer() == output->manufacturer()
-            && other->model() == output->model()
-            && other->serialNumber() == output->serialNumber();
-    });
-    if (shouldShowConnector) {
-        return i18nc("Display label: manufacturer + model name + connector name", "%1 %2 %3",
-                     output->manufacturer(), output->model(), output->name());
-    }
-    const bool shouldShowSerialNumber = !output->serialNumber().isEmpty()
-        && std::ranges::any_of(relevantOutputs, [output](BackendOutput *other) {
-        return other != output
-            && other->manufacturer() == output->manufacturer()
-            && other->model() == output->model();
-    });
-    if (shouldShowSerialNumber) {
-        return i18nc("Display label: manufacturer + model name + serial number", "%1 %2 %3",
-                     output->manufacturer(), output->model(), output->serialNumber());
-    } else {
+    case Facet::DisplayName::Model:
         return i18nc("Display label: manufacturer + model name", "%1 %2",
                      output->manufacturer(), output->model());
+    case Facet::DisplayName::ModelAndConnector:
+        return i18nc("Display label: manufacturer + model name + connector name", "%1 %2 %3",
+                     output->manufacturer(), output->model(), output->name());
+    case Facet::DisplayName::ModelAndSerial:
+        return i18nc("Display label: manufacturer + model name + serial number", "%1 %2 %3",
+                     output->manufacturer(), output->model(), output->serialNumber());
     }
+    Q_UNREACHABLE();
 }
 
 void Workspace::updateOutputs()
@@ -1299,16 +1296,12 @@ void Workspace::updateOutputs()
     for (BackendOutput *output : availableOutputs) {
         output->setAutoRotateAvailable(m_orientationSensor->isAvailable());
         output->setAutoBrightnessAvailable(m_lightSensor->isAvailable());
-        if (!wantsToManage(output)) {
-            continue;
-        }
-        const auto replicationSource = std::ranges::find_if(availableOutputs, [output](BackendOutput *other) {
-            return other->uuid() == output->replicationSource();
-        });
-        if (replicationSource != availableOutputs.end() && (*replicationSource)->isEnabled()) {
-            continue;
-        }
-        newBackendOutputs.append(output);
+    }
+    const auto candidates = plugged(availableOutputs);
+    std::vector<size_t> found(candidates.size());
+    found.resize(Facet::facet_desk_with_windows(candidates.data(), candidates.size(), found.data()));
+    for (const size_t i : found) {
+        newBackendOutputs.append(availableOutputs[i]);
     }
 
     // The workspace requires at least one output connected.
@@ -1337,7 +1330,9 @@ void Workspace::updateOutputs()
         topLeftMostCoordinates.setX(std::min(topLeftMostCoordinates.x(), output->position().x()));
         topLeftMostCoordinates.setY(std::min(topLeftMostCoordinates.y(), output->position().y()));
     }
-    for (BackendOutput *output : newBackendOutputs) {
+    std::vector<Facet::DisplayName> names(newBackendOutputs.size());
+    Facet::facet_desk_names(plugged(newBackendOutputs).data(), names.data(), names.size());
+    for (const auto &[output, name] : std::views::zip(newBackendOutputs, names)) {
         const auto existing = std::ranges::find_if(oldLogicalOutputs, [output](LogicalOutput *logical) {
             return output == logical->backendOutput();
         });
@@ -1349,7 +1344,7 @@ void Workspace::updateOutputs()
         // update geometry
         m_outputs.back()->setData(output->position() - topLeftMostCoordinates, output->modeSize(),
                                   output->refreshRate(), output->transform(), output->scale(),
-                                  generateDescription(output, newBackendOutputs));
+                                  generateDescription(output, name));
         if (existing != oldLogicalOutputs.end()) {
             Q_EMIT m_outputs.back()->changed();
         }
@@ -2326,38 +2321,20 @@ void Workspace::saveOldScreenSizes()
     }
 }
 
+static Facet::Panel panel(const Window *window)
+{
+    return Facet::Panel{
+        .left = window->strutRect(StrutAreaLeft),
+        .top = window->strutRect(StrutAreaTop),
+        .right = window->strutRect(StrutAreaRight),
+        .bottom = window->strutRect(StrutAreaBottom),
+        .screen = {window->output()->geometry(), window->output()->geometryF()},
+    };
+}
+
 RectF Workspace::adjustClientArea(Window *window, const RectF &area) const
 {
-    RectF adjustedArea = area;
-
-    RectF strutLeft = window->strutRect(StrutAreaLeft);
-    RectF strutRight = window->strutRect(StrutAreaRight);
-    RectF strutTop = window->strutRect(StrutAreaTop);
-    RectF strutBottom = window->strutRect(StrutAreaBottom);
-
-    // Handle struts at xinerama edges that are inside the virtual screen.
-    // They're given in virtual screen coordinates, make them affect only
-    // their xinerama screen.
-    RectF screenArea = clientArea(ScreenArea, window);
-    strutLeft.setLeft(std::max(strutLeft.left(), screenArea.left()));
-    strutRight.setRight(std::min(strutRight.right(), screenArea.right()));
-    strutTop.setTop(std::max(strutTop.top(), screenArea.top()));
-    strutBottom.setBottom(std::min(strutBottom.bottom(), screenArea.bottom()));
-
-    if (strutLeft.intersects(area)) {
-        adjustedArea.setLeft(strutLeft.right());
-    }
-    if (strutRight.intersects(area)) {
-        adjustedArea.setRight(strutRight.left());
-    }
-    if (strutTop.intersects(area)) {
-        adjustedArea.setTop(strutTop.bottom());
-    }
-    if (strutBottom.intersects(area)) {
-        adjustedArea.setBottom(strutBottom.top());
-    }
-
-    return adjustedArea;
+    return Facet::facet_room_beside(panel(window), area);
 }
 
 void Workspace::scheduleRearrange()
@@ -2370,56 +2347,27 @@ void Workspace::rearrange(const QHash<Window *, LogicalOutput *> &oldOutputs)
     Q_EMIT aboutToRearrange();
     m_rearrangeTimer.stop();
 
-    const QList<VirtualDesktop *> desktops = VirtualDesktopManager::self()->desktops();
-
-    RectF workArea = m_geometry;
-    StrutRects restrictedArea;
-    QHash<const LogicalOutput *, RectF> screenAreas;
+    QVarLengthArray<Facet::Screen, 8> screens;
     for (const LogicalOutput *output : std::as_const(m_outputs)) {
-        screenAreas[output] = output->geometryF();
+        screens.append({output->geometry(), output->geometryF()});
     }
-
-    for (Window *window : std::as_const(m_windows)) {
-        if (!window->hasStrut()) {
-            continue;
+    QVarLengthArray<Facet::Panel, 8> panels;
+    for (const Window *window : std::as_const(m_windows)) {
+        if (window->hasStrut()) {
+            panels.append(panel(window));
         }
-        RectF r = adjustClientArea(window, m_geometry);
-
-        // This happens sometimes when the workspace size changes and the
-        // struted windows haven't repositioned yet
-        if (!r.isValid()) {
-            continue;
-        }
-        // sanity check that a strut doesn't exclude a complete screen geometry
-        // this is a violation to EWMH, as KWin just ignores the strut
-        for (const LogicalOutput *output : std::as_const(m_outputs)) {
-            if (!r.intersects(output->geometry())) {
-                qCDebug(KWIN_CORE) << "Adjusted client area would exclude a complete screen, ignore";
-                r = m_geometry;
-                break;
-            }
-        }
-        StrutRects strutRegion = window->strutRects();
-        const Rect clientsScreenRect = window->output()->geometry();
-        for (int i = strutRegion.size() - 1; i >= 0; --i) {
-            const StrutRect clipped = StrutRect(strutRegion[i].intersected(clientsScreenRect), strutRegion[i].area());
-            if (clipped.isEmpty()) {
-                strutRegion.removeAt(i);
-            } else {
-                strutRegion[i] = clipped;
-            }
-        }
-
-        const auto vds = window->isOnAllDesktops() ? desktops : window->desktops();
-        workArea &= r;
-        restrictedArea += strutRegion;
-        for (LogicalOutput *output : std::as_const(m_outputs)) {
-            const auto geo = screenAreas[output].intersected(adjustClientArea(window, output->geometryF()));
-            // ignore the geometry if it results in the screen getting removed completely
-            if (!geo.isEmpty()) {
-                screenAreas[output] = geo;
-            }
-        }
+    }
+    QVarLengthArray<RectF, 8> free(screens.size());
+    QVarLengthArray<Facet::Strip, 32> strips(4 * panels.size());
+    size_t used;
+    const RectF workArea = Facet::facet_room(m_geometry, screens.constData(), free.data(), screens.size(), panels.constData(), panels.size(), strips.data(), used);
+    QHash<const LogicalOutput *, RectF> screenAreas;
+    for (qsizetype i = 0; i < screens.size(); ++i) {
+        screenAreas[m_outputs[i]] = free[i];
+    }
+    StrutRects restrictedArea;
+    for (const auto &[place, edge] : std::span(strips.constData(), used)) {
+        restrictedArea.append(StrutRect(place, StrutArea(edge)));
     }
 
     if (m_workArea != workArea || m_restrictedArea != restrictedArea || m_screenAreas != screenAreas) {
@@ -2431,6 +2379,7 @@ void Workspace::rearrange(const QHash<Window *, LogicalOutput *> &oldOutputs)
 
 #if KWIN_BUILD_X11
         if (rootInfo()) {
+            const auto desktops = VirtualDesktopManager::self()->desktops();
             for (VirtualDesktop *desktop : desktops) {
                 NETRect r(Xcb::toXNative(workArea));
                 rootInfo()->setWorkArea(desktop->x11DesktopNumber(), r);

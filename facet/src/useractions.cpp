@@ -27,6 +27,8 @@
 
 #include "core/output.h"
 #include "cursor.h"
+#include "facet/shortcut.h"
+#include "facet/toward.h"
 #include "input.h"
 #include "options.h"
 #include "pointer_input.h"
@@ -56,9 +58,9 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QMenu>
-#include <QRegularExpression>
 #include <kauthorized.h>
 #include <kconfig.h>
+#include <ranges>
 
 #include "killwindow.h"
 #if KWIN_BUILD_TABBOX
@@ -1574,86 +1576,22 @@ void Workspace::switchWindow(Direction direction)
     if (!m_activeWindow) {
         return;
     }
-    Window *window = m_activeWindow;
+    const auto middle = [](const Window *window) {
+        return QPoint(window->x() + window->width() / 2, window->y() + window->height() / 2);
+    };
     VirtualDesktop *desktop = VirtualDesktopManager::self()->currentDesktop(m_activeWindow->output());
-
-    // Center of the active window
-    QPoint curPos(window->x() + window->width() / 2, window->y() + window->height() / 2);
-
-    if (!switchWindow(window, direction, curPos, desktop)) {
-        auto opposite = [&] {
-            switch (direction) {
-            case DirectionNorth:
-                return QPoint(curPos.x(), geometry().height());
-            case DirectionSouth:
-                return QPoint(curPos.x(), 0);
-            case DirectionEast:
-                return QPoint(0, curPos.y());
-            case DirectionWest:
-                return QPoint(geometry().width(), curPos.y());
-            default:
-                Q_UNREACHABLE();
-            }
-        };
-
-        switchWindow(window, direction, opposite(), desktop);
-    }
-}
-
-bool Workspace::switchWindow(Window *window, Direction direction, QPoint curPos, VirtualDesktop *desktop)
-{
-    Window *switchTo = nullptr;
-    int bestScore = 0;
-
-    QList<Window *> clist = stackingOrder();
-    for (auto i = clist.rbegin(); i != clist.rend(); ++i) {
-        auto other = *i;
-        if (!other->isClient()) {
-            continue;
-        }
-        if (other->wantsTabFocus() && *i != window && other->isOnDesktop(desktop) && !other->isMinimized() && (*i)->isOnCurrentActivity()) {
-            // Center of the other window
-            const QPoint otherCenter(other->x() + other->width() / 2, other->y() + other->height() / 2);
-
-            int distance;
-            int offset;
-            switch (direction) {
-            case DirectionNorth:
-                distance = curPos.y() - otherCenter.y();
-                offset = std::abs(otherCenter.x() - curPos.x());
-                break;
-            case DirectionEast:
-                distance = otherCenter.x() - curPos.x();
-                offset = std::abs(otherCenter.y() - curPos.y());
-                break;
-            case DirectionSouth:
-                distance = otherCenter.y() - curPos.y();
-                offset = std::abs(otherCenter.x() - curPos.x());
-                break;
-            case DirectionWest:
-                distance = curPos.x() - otherCenter.x();
-                offset = std::abs(otherCenter.y() - curPos.y());
-                break;
-            default:
-                distance = -1;
-                offset = -1;
-            }
-
-            if (distance > 0) {
-                // Inverse score
-                int score = distance + offset + ((offset * offset) / distance);
-                if (score < bestScore || !switchTo) {
-                    switchTo = other;
-                    bestScore = score;
-                }
-            }
+    QVarLengthArray<Window *, 64> windows;
+    QVarLengthArray<QPoint, 64> middles;
+    for (Window *window : stackingOrder() | std::views::reverse) {
+        if (window->isClient() && window->wantsTabFocus() && window != m_activeWindow && window->isOnDesktop(desktop) && !window->isMinimized() && window->isOnCurrentActivity()) {
+            windows.append(window);
+            middles.append(middle(window));
         }
     }
-    if (switchTo) {
-        activateWindow(switchTo);
+    const auto best = Facet::facet_window_toward(middles.constData(), middles.size(), middle(m_activeWindow), geometry().size(), direction);
+    if (best >= 0) {
+        activateWindow(windows[best]);
     }
-
-    return switchTo;
 }
 
 /**
@@ -1728,66 +1666,29 @@ void Workspace::slotMouseToCenter()
 
 void Window::setShortcut(const QString &_cut)
 {
-    QString cut = rules()->checkShortcut(_cut);
-    auto updateShortcut = [this](const QKeySequence &cut = QKeySequence()) {
-        if (_shortcut == cut) {
-            return;
-        }
-        _shortcut = cut;
-        setShortcutInternal();
-    };
-    if (cut.isEmpty()) {
-        updateShortcut();
-        return;
-    }
-    if (cut == shortcut().toString()) {
+    const QString cut = rules()->checkShortcut(_cut);
+    if (!cut.isEmpty() && cut == shortcut().toString()) {
         return; // no change
     }
-    // Format:
-    // base+(abcdef)<space>base+(abcdef)
-    // E.g. Alt+Ctrl+(ABCDEF);Meta+X,Meta+(ABCDEF)
-    if (!cut.contains(QLatin1Char('(')) && !cut.contains(QLatin1Char(')')) && !cut.contains(QLatin1StringView(" - "))) {
-        if (workspace()->shortcutAvailable(cut, this)) {
-            updateShortcut(QKeySequence(cut));
-        } else {
-            updateShortcut();
-        }
+    QList<QKeySequence> keys;
+    Facet::facet_shortcuts(cut, &keys, [](void *list, const char16_t *text, size_t len) {
+        static_cast<QList<QKeySequence> *>(list)->append(QKeySequence(QString::fromUtf16(text, len)));
+    });
+    // Only one that stands alone may begin with nothing, as ",Meta+X" does.
+    if (keys.size() > 1 || cut.contains(u'(') || cut.contains(u')')) {
+        keys.removeIf(std::mem_fn(&QKeySequence::isEmpty));
+    }
+    if (keys.contains(_shortcut)) { // current one is in the list
         return;
     }
-    static const QRegularExpression reg(QStringLiteral("(.*\\+)\\((.*)\\)"));
-    QList<QKeySequence> keys;
-    const QStringList groups = cut.split(QStringLiteral(" - "));
-    for (auto it = groups.begin(); it != groups.end(); ++it) {
-        const QRegularExpressionMatch match = reg.match(*it);
-        if (match.hasMatch()) {
-            const QString base = match.captured(1);
-            const QString list = match.captured(2);
-            for (int i = 0; i < list.length(); ++i) {
-                QKeySequence c(base + list[i]);
-                if (!c.isEmpty()) {
-                    keys.append(c);
-                }
-            }
-        } else {
-            // regexp doesn't match, so it should be a normal shortcut
-            QKeySequence c(*it);
-            if (!c.isEmpty()) {
-                keys.append(c);
-            }
-        }
+    const auto free = std::ranges::find_if(keys, [this](const QKeySequence &key) {
+        return workspace()->shortcutAvailable(key, this);
+    });
+    const QKeySequence chosen = free == keys.end() ? QKeySequence() : *free;
+    if (_shortcut != chosen) {
+        _shortcut = chosen;
+        setShortcutInternal();
     }
-    for (auto it = keys.constBegin(); it != keys.cend(); ++it) {
-        if (_shortcut == *it) { // current one is in the list
-            return;
-        }
-    }
-    for (auto it = keys.cbegin(); it != keys.cend(); ++it) {
-        if (workspace()->shortcutAvailable(*it, this)) {
-            updateShortcut(*it);
-            return;
-        }
-    }
-    updateShortcut();
 }
 
 void Window::setShortcutInternal()

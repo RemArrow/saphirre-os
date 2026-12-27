@@ -13,7 +13,7 @@ mod region;
 mod tests;
 mod transform;
 
-pub use number::Number;
+pub use number::{Number, max, min};
 pub use point::Point;
 pub use rect::{Margins, Rect};
 pub use region::{

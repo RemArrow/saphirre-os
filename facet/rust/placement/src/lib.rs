@@ -13,8 +13,10 @@ pub mod area;
 pub mod drag;
 pub mod limits;
 pub mod maximize;
+pub mod room;
 mod snap;
 mod stack;
+pub mod toward;
 #[cfg(test)]
 mod tests;
 
@@ -160,10 +162,24 @@ pub enum Side {
     Down,
 }
 
-/// The first edge of another window between `from` and `limit`, for a window that moves or grows towards one side.
+/// Where the edge of a window at `from` goes when the window moves or grows towards one side: to the first edge of another
+/// window, or to the end of `area`. If it is there already, it goes on to the end of `beyond`, which is behind that.
 ///
-/// With `before`, that is the edge that it would bump into. Otherwise it is the other window's far edge.
-pub fn next_edge(window: &Rect<f64>, others: &[Other], side: Side, from: f64, limit: f64, before: bool) -> f64 {
+/// With `before`, the other window's edge is the one that it would bump into. Otherwise it is the far one.
+pub fn pack(window: &Rect<f64>, area: &Rect<f64>, beyond: &Rect<f64>, others: &[Other], side: Side, from: f64, before: bool) -> f64 {
+    let end = |area: &Rect<f64>| match side {
+        Side::Left => area.left,
+        Side::Right => area.right,
+        Side::Up => area.top,
+        Side::Down => area.bottom,
+    };
+    let room = |limit: &f64| if matches!(side, Side::Left | Side::Up) { from > *limit } else { from < *limit };
+    let limit = Some(end(area)).filter(room).or_else(|| Some(end(beyond)).filter(room));
+    limit.map_or(from, |limit| next_edge(window, others, side, from, limit, before))
+}
+
+/// The first edge of another window between `from` and `limit`.
+fn next_edge(window: &Rect<f64>, others: &[Other], side: Side, from: f64, limit: f64, before: bool) -> f64 {
     let sideways = matches!(side, Side::Left | Side::Right);
     let mut nearest = limit;
     for Other { frame, .. } in others {

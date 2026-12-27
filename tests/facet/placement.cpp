@@ -56,11 +56,11 @@ struct VirtualDesktopManager
     struct Workspace \
     { \
         QList<Window *> m_windows; \
-        RectF area; \
+        RectF area, beside; \
         const QList<Window *> &stackingOrder() const { return m_windows; } \
         QPointF cascadeOffset(const RectF &area) const { return QPointF(area.width() / 48.0, area.height() / 48.0); } \
         RectF clientArea(int, const Window *) const { return area; } \
-        RectF clientArea(int, const Window *, const QPointF &) const { return area; } \
+        RectF clientArea(int, const Window *, const QPointF &pos) const { return area.contains(pos) ? area : beside; } \
         qreal packPositionLeft(const Window *window, qreal oldX, bool leftEdge) const; \
         qreal packPositionRight(const Window *window, qreal oldX, bool rightEdge) const; \
         qreal packPositionUp(const Window *window, qreal oldY, bool topEdge) const; \
@@ -93,7 +93,7 @@ int main()
 {
     Original::Placement before;
     KWin::Placement after;
-    int checks = 0, cascaded = 0, covering = 0;
+    int checks = 0, cascaded = 0, covering = 0, further = 0;
     const auto check = [&](const char *what, bool good) {
         ++checks;
         if (!good && ++differences < 20) {
@@ -132,6 +132,8 @@ int main()
         std::shuffle(list.begin(), list.end(), dice);
         Original::workspace()->m_windows = KWin::workspace()->m_windows = list;
         Original::workspace()->area = KWin::workspace()->area = area;
+        // The next screen, which isn't always there.
+        Original::workspace()->beside = KWin::workspace()->beside = roll(3) ? area.translated(area.width() * (roll(3) - 1), area.height() * (roll(3) - 1)) : area;
         return area;
     };
 
@@ -148,13 +150,15 @@ int main()
         for (const bool edge : {true, false}) {
             const auto a = Original::workspace();
             const auto b = KWin::workspace();
-            check("left", a->packPositionLeft(window, window->frame.left(), edge) == b->packPositionLeft(window, window->frame.left(), edge));
+            const qreal left = a->packPositionLeft(window, window->frame.left(), edge);
+            further += window->frame.left() <= area.left() && left != window->frame.left();
+            check("left", left == b->packPositionLeft(window, window->frame.left(), edge));
             check("right", a->packPositionRight(window, window->frame.right(), edge) == b->packPositionRight(window, window->frame.right(), edge));
             check("up", a->packPositionUp(window, window->frame.top(), edge) == b->packPositionUp(window, window->frame.top(), edge));
             check("down", a->packPositionDown(window, window->frame.bottom(), edge) == b->packPositionDown(window, window->frame.bottom(), edge));
         }
     }
-    printf("%d places, %d differ (%d windows cascaded, %d in the corner)\n", checks, differences, cascaded, covering);
+    printf("%d places, %d differ (%d windows cascaded, %d in the corner, %d went to the next screen)\n", checks, differences, cascaded, covering, further);
 
     printTimesHeader();
     for (const int count : {5, 40}) {

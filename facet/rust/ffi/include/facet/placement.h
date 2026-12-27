@@ -48,7 +48,8 @@ void facet_place_smart(double width, double height, const RectF &area, const Oth
 // The other windows start with the one at the bottom. x and y are how far to move at a time.
 RectF facet_place_cascade(const RectF &window, const RectF &area, double x, double y, const Other *others, size_t len);
 void facet_place_staggered(Stagger &stagger, double width, double height, const Rect &area, int &x, int &y);
-double facet_place_next_edge(const RectF &window, const Other *others, size_t len, Side side, double from, double limit, bool before);
+// The second area is on the screen behind the edge that the window goes to.
+double facet_place_pack(const RectF &window, const RectF &area, const RectF &beyond, const Other *others, size_t len, Side side, double from, bool before);
 void facet_snap_position(const RectF &window, const RectF &area, const RectF *others, size_t len, const Zones &zones, double adjust, bool maximizedX, bool maximizedY, bool unrestricted, double &x, double &y);
 RectF facet_snap_size(const RectF &window, const RectF &area, const RectF *others, size_t len, const Zones &zones, Gravity::Kind gravity);
 }

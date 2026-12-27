@@ -12,6 +12,7 @@
 #pragma once
 
 #include "input_event.h"
+#include "tabbox/tabboxconfig.h"
 #include "tabbox/tabboxhandler.h"
 
 #include <QKeySequence>
@@ -48,27 +49,13 @@ public:
     explicit TabBoxHandlerImpl(TabBox *tabBox);
     ~TabBoxHandlerImpl() override;
 
-    int activeScreen() const override;
-    Window *activeClient() const override;
     QString desktopName(Window *client) const override;
-    Window *nextClientFocusChain(Window *client) const override;
-    Window *firstClientFocusChain() const override;
-    bool isInFocusChain(Window *client) const override;
-    QList<Window *> stackingOrder() const override;
-    void raiseClient(Window *client) const override;
-    Window *clientToAddToList(Window *client) const override;
-    Window *desktopClient() const override;
+    QList<Window *> windows(Window *first) const override;
     void activateAndClose() override;
     void highlightWindows(Window *window = nullptr, QWindow *controller = nullptr) override;
     bool noModifierGrab() const override;
 
 private:
-    bool checkDesktop(Window *client) const;
-    bool checkActivity(Window *client) const;
-    bool checkApplications(Window *client) const;
-    bool checkMinimized(Window *client) const;
-    bool checkMultiScreen(Window *client) const;
-
     TabBox *m_tabBox;
 };
 
@@ -194,8 +181,6 @@ public:
 
     void initShortcuts();
 
-    Window *nextClientStatic(Window *) const;
-    Window *previousClientStatic(Window *) const;
     void keyPress(const KeyboardKeyEvent &keyEvent);
     void modifiersReleased();
 
@@ -218,15 +203,6 @@ public Q_SLOTS:
     void show();
     void close(bool abort = false);
     void accept(bool closeTabBox = true);
-    void slotWalkThroughWindows();
-    void slotWalkBackThroughWindows();
-    void slotWalkThroughWindowsAlternative();
-    void slotWalkBackThroughWindowsAlternative();
-    void slotWalkThroughCurrentAppWindows();
-    void slotWalkBackThroughCurrentAppWindows();
-    void slotWalkThroughCurrentAppWindowsAlternative();
-    void slotWalkBackThroughCurrentAppWindowsAlternative();
-
     void handlerReady();
 
     bool toggle(ElectricBorder eb);
@@ -238,13 +214,6 @@ Q_SIGNALS:
     void tabBoxKeyEvent(QKeyEvent *);
 
 private:
-    enum Direction {
-        Backward = -1,
-        Steady = 0,
-        Forward = 1,
-    };
-
-private:
     explicit TabBox(QObject *parent);
     void loadConfig(const KConfigGroup &config, TabBoxConfig &tabBoxConfig);
     void watchWindow(Window *window);
@@ -253,17 +222,12 @@ private:
     void handleWindowClosed(Window *window);
 
     bool startKDEWalkThroughWindows(bool forward, TabBoxMode mode); // TabBoxWindowsMode | TabBoxWindowsAlternativeMode
-    void navigatingThroughWindows(bool forward, const QList<QKeySequence> &shortcut, TabBoxMode mode); // TabBoxWindowsMode | TabBoxWindowsAlternativeMode
-    void KDEWalkThroughWindows(bool forward);
+    void navigatingThroughWindows(TabBoxMode mode, bool forward); // TabBoxWindowsMode | TabBoxWindowsAlternativeMode
     void CDEWalkThroughWindows(bool forward);
     void KDEOneStepThroughWindows(bool forward, TabBoxMode mode); // TabBoxWindowsMode | TabBoxWindowsAlternativeMode
-    QList<QKeySequence> activationShortcut(TabBoxMode mode) const; // forward shortcut that activates the given mode
     bool establishTabBoxGrab();
     void removeTabBoxGrab();
-    template<typename Slot>
-    QAction *key(const KLazyLocalizedString &actionName, Slot slot, const QList<QKeySequence> &shortcuts = QList<QKeySequence>());
-
-    Direction matchShortcuts(const KeyboardKeyEvent &keyEvent, const QList<QKeySequence> &forward, const QList<QKeySequence> &backward) const;
+    QAction *key(int which, const QList<QKeySequence> &shortcuts);
 
     bool toggleMode(TabBoxMode mode);
 
@@ -279,20 +243,24 @@ private:
     QTimer m_delayedShowTimer;
     int m_displayRefcount;
 
-    TabBoxConfig m_defaultConfig;
-    TabBoxConfig m_alternativeConfig;
-    TabBoxConfig m_defaultCurrentApplicationConfig;
-    TabBoxConfig m_alternativeCurrentApplicationConfig;
+    std::array<TabBoxConfig, TABBOX_MODE_COUNT> m_configs;
     // false if an effect has referenced the tabbox
     // true if tabbox is active (independent on showTabbox setting)
     bool m_isShown;
     bool m_tabGrab;
     // true if tabbox is in modal mode which does not require holding a modifier
     bool m_noModifierGrab;
-    QList<QKeySequence> m_cutWalkThroughWindows, m_cutWalkThroughWindowsReverse;
-    QList<QKeySequence> m_cutWalkThroughWindowsAlternative, m_cutWalkThroughWindowsAlternativeReverse;
-    QList<QKeySequence> m_cutWalkThroughCurrentAppWindows, m_cutWalkThroughCurrentAppWindowsReverse;
-    QList<QKeySequence> m_cutWalkThroughCurrentAppWindowsAlternative, m_cutWalkThroughCurrentAppWindowsAlternativeReverse;
+    struct Shortcut
+    {
+        Shortcut() = default;
+        explicit Shortcut(const QList<QKeySequence> &sequences);
+        // Whether one of the modifiers that belong to it is pressed
+        bool isHeld() const;
+
+        QList<uint32_t> keys;
+        Qt::KeyboardModifiers held;
+    };
+    std::array<Shortcut, 2 * TABBOX_MODE_COUNT> m_shortcuts; // forward and backward for each mode
     bool m_forcedGlobalMouseGrab;
     bool m_ready; // indicates whether the config is completely loaded
     QList<ElectricBorder> m_borderActivate, m_borderAlternativeActivate;

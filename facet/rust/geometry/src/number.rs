@@ -21,5 +21,5 @@ impl Number for f64 {
 }
 
 /// Like C++'s `std::min` and `std::max`, also in what they do with "not a number".
-pub(crate) fn min<T: Number>(a: T, b: T) -> T { if b < a { b } else { a } }
-pub(crate) fn max<T: Number>(a: T, b: T) -> T { if a < b { b } else { a } }
+pub fn min<T: Number>(a: T, b: T) -> T { if b < a { b } else { a } }
+pub fn max<T: Number>(a: T, b: T) -> T { if a < b { b } else { a } }

@@ -24,6 +24,7 @@
 #include "cursor.h"
 #include "effect/effecthandler.h"
 #include "facet/edges.h"
+#include "facet/edgeuse.h"
 #include "gestures.h"
 #include "main.h"
 #include "pointer_input.h"
@@ -215,67 +216,33 @@ void Edge::unreserve(QObject *object)
 
 bool Edge::activatesForPointer() const
 {
-    if (input()->pointer()->isConstrained()) {
-        return false;
-    }
-
-    // Most actions do not handle drag and drop properly yet
-    // but at least allow "show desktop" and "application launcher".
-    if (waylandServer()->seat()->isDragPointer()) {
-        if (!m_edges->isDesktopSwitching() && m_action != ElectricActionNone && m_action != ElectricActionShowDesktop && m_action != ElectricActionApplicationLauncher) {
-            return false;
-        }
-        // Don't activate edge when a mouse button is pressed, except when
-        // moving a window. Dragging a scroll bar all the way to the edge
-        // shouldn't activate the edge.
-    } else if (input()->pointer()->areButtonsPressed()) {
-        auto c = Workspace::self()->moveResizeWindow();
-        if (!c || c->isInteractiveResize()) {
-            return false;
-        }
-    }
-
-    if (m_client) {
-        return true;
-    }
-    const bool isMovingWindow = Workspace::self()->moveResizeWindow() && !Workspace::self()->moveResizeWindow()->isInteractiveResize();
-    if (m_edges->isDesktopSwitching() || (m_edges->isDesktopSwitchingMovingClients() && isMovingWindow)) {
-        VirtualDesktop *currentDesktop = VirtualDesktopManager::self()->currentDesktop(m_output);
-        const bool canSwitch = (isLeft() && VirtualDesktopManager::self()->toLeft(currentDesktop, options->isRollOverDesktops()) != currentDesktop)
-            || (isRight() && VirtualDesktopManager::self()->toRight(currentDesktop, options->isRollOverDesktops()) != currentDesktop)
-            || (isBottom() && VirtualDesktopManager::self()->below(currentDesktop, options->isRollOverDesktops()) != currentDesktop)
-            || (isTop() && VirtualDesktopManager::self()->above(currentDesktop, options->isRollOverDesktops()) != currentDesktop);
-        if (canSwitch) {
-            return true;
-        }
-    }
-    if (!m_callBacks.isEmpty()) {
-        return true;
-    }
-    if (m_action != ElectricActionNone) {
-        return true;
-    }
-    return false;
+    const Window *held = workspace()->moveResizeWindow();
+    const bool moving = held && !held->isInteractiveResize();
+    const auto leadsOn = [this] {
+        VirtualDesktopManager *vds = VirtualDesktopManager::self();
+        VirtualDesktop *desktop = vds->currentDesktop(m_output);
+        const bool wrap = options->isRollOverDesktops();
+        return (isLeft() && vds->toLeft(desktop, wrap) != desktop)
+            || (isRight() && vds->toRight(desktop, wrap) != desktop)
+            || (isBottom() && vds->below(desktop, wrap) != desktop)
+            || (isTop() && vds->above(desktop, wrap) != desktop);
+    };
+    return Facet::facet_edge_ready({
+        .confined = input()->pointer()->isConstrained(),
+        .dragging = waylandServer()->seat()->isDragPointer(),
+        .pressed = input()->pointer()->areButtonsPressed(),
+        .moving = moving,
+        .switching = m_edges->isDesktopSwitching(),
+        .leadsOn = (m_edges->isDesktopSwitching() || (m_edges->isDesktopSwitchingMovingClients() && moving)) && leadsOn(),
+        .panel = m_client != nullptr,
+        .callbacks = !m_callBacks.isEmpty(),
+        .action = m_action,
+    });
 }
 
 bool Edge::activatesForTouchGesture() const
 {
-    if (!isScreenEdge()) {
-        return false;
-    }
-    if (m_blocked) {
-        return false;
-    }
-    if (m_client) {
-        return true;
-    }
-    if (m_touchAction != ElectricActionNone) {
-        return true;
-    }
-    if (!m_touchCallbacks.isEmpty()) {
-        return true;
-    }
-    return false;
+    return isScreenEdge() && !m_blocked && (m_client || m_touchAction != ElectricActionNone || !m_touchCallbacks.isEmpty());
 }
 
 bool Edge::triggersFor(const QPoint &cursorPos) const
@@ -628,21 +595,17 @@ void ScreenEdges::init()
     updateLayout();
     recreateEdges();
 }
-static ElectricBorderAction electricBorderAction(const QString &name)
+
+static ElectricBorderAction electricBorderAction(const KConfigGroup &config, const char *border)
 {
-    QString lowerName = name.toLower();
-    if (lowerName == QLatin1StringView("showdesktop")) {
-        return ElectricActionShowDesktop;
-    } else if (lowerName == QLatin1StringView("lockscreen")) {
-        return ElectricActionLockScreen;
-    } else if (lowerName == QLatin1StringView("krunner")) {
-        return ElectricActionKRunner;
-    } else if (lowerName == QLatin1StringView("activitymanager")) {
-        return ElectricActionActivityManager;
-    } else if (lowerName == QLatin1StringView("applicationlauncher")) {
-        return ElectricActionApplicationLauncher;
-    }
-    return ElectricActionNone;
+    static const QHash<QString, ElectricBorderAction> actions{
+        {QStringLiteral("showdesktop"), ElectricActionShowDesktop},
+        {QStringLiteral("lockscreen"), ElectricActionLockScreen},
+        {QStringLiteral("krunner"), ElectricActionKRunner},
+        {QStringLiteral("activitymanager"), ElectricActionActivityManager},
+        {QStringLiteral("applicationlauncher"), ElectricActionApplicationLauncher},
+    };
+    return actions.value(config.readEntry(border, "None").toLower(), ElectricActionNone);
 }
 
 void ScreenEdges::reconfigure()
@@ -678,96 +641,58 @@ void ScreenEdges::reconfigure()
     setAllScreenCorners(windowsConfig.readEntry("ElectricBorderAllScreenCorner", true));
 
     KConfigGroup borderConfig = m_config->group(QStringLiteral("ElectricBorders"));
-    setActionForBorder(ElectricTopLeft, &m_actionTopLeft,
-                       electricBorderAction(borderConfig.readEntry("TopLeft", "None")));
-    setActionForBorder(ElectricTop, &m_actionTop,
-                       electricBorderAction(borderConfig.readEntry("Top", "None")));
-    setActionForBorder(ElectricTopRight, &m_actionTopRight,
-                       electricBorderAction(borderConfig.readEntry("TopRight", "None")));
-    setActionForBorder(ElectricRight, &m_actionRight,
-                       electricBorderAction(borderConfig.readEntry("Right", "None")));
-    setActionForBorder(ElectricBottomRight, &m_actionBottomRight,
-                       electricBorderAction(borderConfig.readEntry("BottomRight", "None")));
-    setActionForBorder(ElectricBottom, &m_actionBottom,
-                       electricBorderAction(borderConfig.readEntry("Bottom", "None")));
-    setActionForBorder(ElectricBottomLeft, &m_actionBottomLeft,
-                       electricBorderAction(borderConfig.readEntry("BottomLeft", "None")));
-    setActionForBorder(ElectricLeft, &m_actionLeft,
-                       electricBorderAction(borderConfig.readEntry("Left", "None")));
+    setActionForBorder(ElectricTopLeft, &m_actionTopLeft, electricBorderAction(borderConfig, "TopLeft"));
+    setActionForBorder(ElectricTop, &m_actionTop, electricBorderAction(borderConfig, "Top"));
+    setActionForBorder(ElectricTopRight, &m_actionTopRight, electricBorderAction(borderConfig, "TopRight"));
+    setActionForBorder(ElectricRight, &m_actionRight, electricBorderAction(borderConfig, "Right"));
+    setActionForBorder(ElectricBottomRight, &m_actionBottomRight, electricBorderAction(borderConfig, "BottomRight"));
+    setActionForBorder(ElectricBottom, &m_actionBottom, electricBorderAction(borderConfig, "Bottom"));
+    setActionForBorder(ElectricBottomLeft, &m_actionBottomLeft, electricBorderAction(borderConfig, "BottomLeft"));
+    setActionForBorder(ElectricLeft, &m_actionLeft, electricBorderAction(borderConfig, "Left"));
 
     borderConfig = m_config->group(QStringLiteral("TouchEdges"));
-    setActionForTouchBorder(ElectricTop, electricBorderAction(borderConfig.readEntry("Top", "None")));
-    setActionForTouchBorder(ElectricRight, electricBorderAction(borderConfig.readEntry("Right", "None")));
-    setActionForTouchBorder(ElectricBottom, electricBorderAction(borderConfig.readEntry("Bottom", "None")));
-    setActionForTouchBorder(ElectricLeft, electricBorderAction(borderConfig.readEntry("Left", "None")));
+    setActionForTouchBorder(ElectricTop, electricBorderAction(borderConfig, "Top"));
+    setActionForTouchBorder(ElectricRight, electricBorderAction(borderConfig, "Right"));
+    setActionForTouchBorder(ElectricBottom, electricBorderAction(borderConfig, "Bottom"));
+    setActionForTouchBorder(ElectricLeft, electricBorderAction(borderConfig, "Left"));
+}
+
+// An edge with an action is reserved, one without isn't.
+static void changeAction(const std::vector<std::unique_ptr<Edge>> &edges, ElectricBorder border, ElectricBorderAction oldValue, ElectricBorderAction newValue, void (Edge::*setAction)(ElectricBorderAction))
+{
+    for (const auto &edge : edges) {
+        if (edge->border() != border) {
+            continue;
+        }
+        if (oldValue == ElectricActionNone) {
+            edge->reserve();
+        }
+        if (newValue == ElectricActionNone) {
+            edge->unreserve();
+        }
+        (edge.get()->*setAction)(newValue);
+    }
 }
 
 void ScreenEdges::setActionForBorder(ElectricBorder border, ElectricBorderAction *oldValue, ElectricBorderAction newValue)
 {
-    if (*oldValue == newValue) {
-        return;
-    }
-    if (*oldValue == ElectricActionNone) {
-        // have to reserve
-        for (const auto &edge : m_edges) {
-            if (edge->border() == border) {
-                edge->reserve();
-            }
-        }
-    }
-    if (newValue == ElectricActionNone) {
-        // have to unreserve
-        for (const auto &edge : m_edges) {
-            if (edge->border() == border) {
-                edge->unreserve();
-            }
-        }
-    }
-    *oldValue = newValue;
-    // update action on all Edges for given border
-    for (const auto &edge : m_edges) {
-        if (edge->border() == border) {
-            edge->setAction(newValue);
-        }
+    if (const auto old = std::exchange(*oldValue, newValue); old != newValue) {
+        changeAction(m_edges, border, old, newValue, &Edge::setAction);
     }
 }
 
 void ScreenEdges::setActionForTouchBorder(ElectricBorder border, ElectricBorderAction newValue)
 {
-    auto it = m_touchCallbacks.find(border);
-    ElectricBorderAction oldValue = ElectricActionNone;
-    if (it != m_touchCallbacks.end()) {
-        oldValue = it.value();
-    }
+    const ElectricBorderAction oldValue = m_touchCallbacks.value(border, ElectricActionNone);
     if (oldValue == newValue) {
         return;
     }
-    if (oldValue == ElectricActionNone) {
-        // have to reserve
-        for (const auto &edge : m_edges) {
-            if (edge->border() == border) {
-                edge->reserve();
-            }
-        }
-    }
     if (newValue == ElectricActionNone) {
-        // have to unreserve
-        for (const auto &edge : m_edges) {
-            if (edge->border() == border) {
-                edge->unreserve();
-            }
-        }
-
-        m_touchCallbacks.erase(it);
+        m_touchCallbacks.remove(border);
     } else {
         m_touchCallbacks.insert(border, newValue);
     }
-    // update action on all Edges for given border
-    for (const auto &edge : m_edges) {
-        if (edge->border() == border) {
-            edge->setTouchAction(newValue);
-        }
-    }
+    changeAction(m_edges, border, oldValue, newValue, &Edge::setTouchAction);
 }
 
 void ScreenEdges::updateLayout()
@@ -855,6 +780,11 @@ void ScreenEdges::recreateEdges()
     }
 }
 
+static bool leadsToDesktops(ElectricBorder border, Qt::Orientations layout)
+{
+    return Facet::facet_edge_switches(border, layout & Qt::Horizontal, layout & Qt::Vertical);
+}
+
 std::unique_ptr<Edge> ScreenEdges::createEdge(ElectricBorder border, const Rect &geometry, LogicalOutput *output, bool createAction)
 {
     std::unique_ptr<Edge> edge = std::make_unique<Edge>(this);
@@ -877,17 +807,8 @@ std::unique_ptr<Edge> ScreenEdges::createEdge(ElectricBorder border, const Rect 
             edge->setTouchAction(touchAction);
         }
     }
-    if (isDesktopSwitching()) {
-        if (edge->isCorner()) {
-            edge->reserve();
-        } else {
-            if ((m_virtualDesktopLayout & Qt::Horizontal) && (edge->isLeft() || edge->isRight())) {
-                edge->reserve();
-            }
-            if ((m_virtualDesktopLayout & Qt::Vertical) && (edge->isTop() || edge->isBottom())) {
-                edge->reserve();
-            }
-        }
+    if (isDesktopSwitching() && leadsToDesktops(border, m_virtualDesktopLayout)) {
+        edge->reserve();
     }
     edge->checkBlocking();
     connect(edge.get(), &Edge::approaching, this, &ScreenEdges::approaching);
@@ -922,11 +843,7 @@ ElectricBorderAction ScreenEdges::actionForEdge(Edge *edge) const
 
 ElectricBorderAction ScreenEdges::actionForTouchEdge(Edge *edge) const
 {
-    auto it = m_touchCallbacks.find(edge->border());
-    if (it != m_touchCallbacks.end()) {
-        return it.value();
-    }
-    return ElectricActionNone;
+    return actionForTouchBorder(edge->border());
 }
 
 ElectricBorderAction ScreenEdges::actionForTouchBorder(ElectricBorder border) const
@@ -945,15 +862,8 @@ void ScreenEdges::reserveDesktopSwitching(bool isToReserve, Qt::Orientations o)
         return;
     }
     for (const auto &edge : m_edges) {
-        if (edge->isCorner()) {
+        if (leadsToDesktops(edge->border(), m_virtualDesktopLayout)) {
             isToReserve ? edge->reserve() : edge->unreserve();
-        } else {
-            if ((m_virtualDesktopLayout & Qt::Horizontal) && (edge->isLeft() || edge->isRight())) {
-                isToReserve ? edge->reserve() : edge->unreserve();
-            }
-            if ((m_virtualDesktopLayout & Qt::Vertical) && (edge->isTop() || edge->isBottom())) {
-                isToReserve ? edge->reserve() : edge->unreserve();
-            }
         }
     }
 }
@@ -1040,12 +950,9 @@ void ScreenEdges::deleteEdgeForClient(Window *window)
 
 bool ScreenEdges::inApproachGeometry(const QPoint &pos) const
 {
-    for (const auto &edge : m_edges) {
-        if (edge->approachGeometry().contains(pos)) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(m_edges, [&pos](const auto &edge) {
+        return edge->approachGeometry().contains(pos);
+    });
 }
 
 void ScreenEdges::handlePointerMotion(const QPointF &pos, std::chrono::microseconds timestamp)
@@ -1055,34 +962,20 @@ void ScreenEdges::handlePointerMotion(const QPointF &pos, std::chrono::microseco
         if (!edge->isReserved() || edge->isBlocked()) {
             continue;
         }
-        if (!edge->activatesForPointer()) {
-            if (edge->isApproaching()) {
-                edge->stopApproaching();
-            }
+        if (!edge->activatesForPointer() || (edge->client() && effects->activeFullScreenEffect())) {
+            edge->stopApproaching();
             continue;
         }
-        if (edge->client() && effects->activeFullScreenEffect()) {
-            if (edge->isApproaching()) {
-                edge->stopApproaching();
-            }
-            continue;
-        }
-        if (edge->approachGeometry().contains(pos.toPoint())) {
-            if (!edge->isApproaching()) {
-                edge->startApproaching();
-            } else {
-                edge->updateApproaching(pos);
-            }
+        if (!edge->approachGeometry().contains(pos.toPoint())) {
+            edge->stopApproaching();
+        } else if (!edge->isApproaching()) {
+            edge->startApproaching();
         } else {
-            if (edge->isApproaching()) {
-                edge->stopApproaching();
-            }
+            edge->updateApproaching(pos);
         }
         // always send event to all edges so that they can update their state
-        if (edge->check(pos.toPoint(), timestamp)) {
-            if (edge->client()) {
-                activatedForClient = true;
-            }
+        if (edge->check(pos.toPoint(), timestamp) && edge->client()) {
+            activatedForClient = true;
         }
     }
     if (activatedForClient) {

@@ -17,6 +17,7 @@
 #include "tabbox/tabboxconfig.h"
 // kwin
 #include "effect/effecthandler.h"
+#include "facet/switcher.h"
 #include "focuschain.h"
 #include "input.h"
 #include "input_event.h"
@@ -51,11 +52,6 @@ TabBoxHandlerImpl::~TabBoxHandlerImpl()
 {
 }
 
-int TabBoxHandlerImpl::activeScreen() const
-{
-    return workspace()->outputs().indexOf(workspace()->activeOutput());
-}
-
 QString TabBoxHandlerImpl::desktopName(Window *client) const
 {
     if (!client->isOnAllDesktops()) {
@@ -64,155 +60,62 @@ QString TabBoxHandlerImpl::desktopName(Window *client) const
     return VirtualDesktopManager::self()->currentDesktop(client->output())->name();
 }
 
-Window *TabBoxHandlerImpl::nextClientFocusChain(Window *client) const
+static Window *desktopWindow()
 {
-    return Workspace::self()->focusChain()->nextMostRecentlyUsed(client);
+    const auto &stacking = workspace()->stackingOrder();
+    const auto desktop = std::ranges::find_if(stacking, [](const Window *window) {
+        return !window->isDeleted() && window->isClient() && window->isDesktop() && window->isOnCurrentDesktop() && window->output() == workspace()->activeOutput();
+    });
+    return desktop == stacking.end() ? nullptr : *desktop;
 }
 
-Window *TabBoxHandlerImpl::firstClientFocusChain() const
+QList<Window *> TabBoxHandlerImpl::windows(Window *first) const
 {
-    return Workspace::self()->focusChain()->firstMostRecentlyUsed();
-}
-
-bool TabBoxHandlerImpl::isInFocusChain(Window *client) const
-{
-    return Workspace::self()->focusChain()->contains(client);
-}
-
-Window *TabBoxHandlerImpl::activeClient() const
-{
-    return Workspace::self()->activeWindow();
-}
-
-bool TabBoxHandlerImpl::checkDesktop(Window *client) const
-{
-    switch (config().clientDesktopMode()) {
-    case TabBoxConfig::AllDesktopsClients:
-        return true;
-    case TabBoxConfig::ExcludeCurrentDesktopClients:
-        return !client->isOnCurrentDesktop();
-    default: // TabBoxConfig::OnlyCurrentDesktopClients
-        return client->isOnCurrentDesktop();
-    }
-}
-
-bool TabBoxHandlerImpl::checkActivity(Window *client) const
-{
-    switch (config().clientActivitiesMode()) {
-    case TabBoxConfig::AllActivitiesClients:
-        return true;
-    case TabBoxConfig::ExcludeCurrentActivityClients:
-        return !client->isOnCurrentActivity();
-    default: // TabBoxConfig::OnlyCurrentActivityClients
-        return client->isOnCurrentActivity();
-    }
-}
-
-bool TabBoxHandlerImpl::checkApplications(Window *client) const
-{
-    const auto list = clientList();
-
-    switch (config().clientApplicationsMode()) {
-    case TabBoxConfig::OneWindowPerApplication:
-        // check if the list already contains an entry of this application
-        for (const Window *other : list) {
-            if (Window::belongToSameApplication(other, client, Window::SameApplicationCheck::AllowCrossProcesses)) {
-                return false;
-            }
-        }
-        return true;
-    case TabBoxConfig::AllWindowsCurrentApplication: {
-        const Window *active = tabBox->activeClient();
-        return active && Window::belongToSameApplication(active, client, Window::SameApplicationCheck::AllowCrossProcesses);
-    }
-    default: // TabBoxConfig::AllWindowsAllApplications
-        return true;
-    }
-}
-
-bool TabBoxHandlerImpl::checkMinimized(Window *client) const
-{
-    switch (config().clientMinimizedMode()) {
-    case TabBoxConfig::ExcludeMinimizedClients:
-        return !client->isMinimized();
-    case TabBoxConfig::OnlyMinimizedClients:
-        return client->isMinimized();
-    default: // TabBoxConfig::IgnoreMinimizedStatus
-        return true;
-    }
-}
-
-bool TabBoxHandlerImpl::checkMultiScreen(Window *client) const
-{
-    switch (config().clientMultiScreenMode()) {
-    case TabBoxConfig::IgnoreMultiScreen:
-        return true;
-    case TabBoxConfig::ExcludeCurrentScreenClients:
-        return client->output() != workspace()->activeOutput();
-    default: // TabBoxConfig::OnlyCurrentScreenClients
-        return client->output() == workspace()->activeOutput();
-    }
-}
-
-Window *TabBoxHandlerImpl::clientToAddToList(Window *client) const
-{
-    if (!client || client->isDeleted()) {
-        return nullptr;
-    }
-    Window *ret = nullptr;
-
-    bool addClient = checkDesktop(client)
-        && checkActivity(client)
-        && checkApplications(client)
-        && checkMinimized(client)
-        && checkMultiScreen(client);
-    addClient = addClient && client->wantsTabFocus() && !client->skipSwitcher();
-    if (addClient) {
-        // don't add windows that have modal dialogs
-        Window *modal = client->findModal();
-        if (modal == nullptr || modal == client) {
-            ret = client;
-        } else if (!clientList().contains(modal)) {
-            ret = modal;
-        } else {
-            // nothing
+    QList<Window *> order;
+    const bool stacked = config().clientSwitchingMode() == TabBoxConfig::StackingOrderSwitching;
+    if (stacked) {
+        std::ranges::copy_if(workspace()->stackingOrder(), std::back_inserter(order), &Window::isClient);
+    } else if (config().clientSwitchingMode() == TabBoxConfig::FocusChainSwitching) {
+        const FocusChain *chain = workspace()->focusChain();
+        Window *start = chain->contains(first) || !chain->firstMostRecentlyUsed() ? first : chain->firstMostRecentlyUsed();
+        for (Window *window = start; window && (order.isEmpty() || window != start); window = chain->nextMostRecentlyUsed(window)) {
+            order.append(window);
         }
     }
-    return ret;
-}
-
-QList<Window *> TabBoxHandlerImpl::stackingOrder() const
-{
-    const QList<Window *> stacking = Workspace::self()->stackingOrder();
-    QList<Window *> ret;
-    for (Window *window : stacking) {
+    std::vector<Facet::SwitcherWindow> windows;
+    for (Window *window : std::as_const(order)) {
         if (window->isDeleted()) {
             continue;
         }
-        if (window->isClient()) {
-            ret.append(window);
-        }
+        Window *modal = window->findModal();
+        windows.push_back(Facet::SwitcherWindow{
+            .window = window,
+            .modal = modal,
+            .modalMinimized = modal && modal->isMinimized(),
+            .minimized = window->isMinimized(),
+            .onDesktop = window->isOnCurrentDesktop(),
+            .onActivity = window->isOnCurrentActivity(),
+            .onScreen = window->output() == workspace()->activeOutput(),
+            .offered = window->wantsTabFocus() && !window->skipSwitcher(),
+        });
     }
-    return ret;
-}
-
-void TabBoxHandlerImpl::raiseClient(Window *c) const
-{
-    Workspace::self()->raiseWindow(c);
-}
-
-Window *TabBoxHandlerImpl::desktopClient() const
-{
-    const auto stackingOrder = Workspace::self()->stackingOrder();
-    for (Window *window : stackingOrder) {
-        if (window->isDeleted()) {
-            continue;
-        }
-        if (window->isClient() && window->isDesktop() && window->isOnCurrentDesktop() && window->output() == workspace()->activeOutput()) {
-            return window;
-        }
-    }
-    return nullptr;
+    const Facet::SwitcherRules rules{
+        .desktops = config().clientDesktopMode(),
+        .activities = config().clientActivitiesMode(),
+        .applications = config().clientApplicationsMode(),
+        .minimized = config().clientMinimizedMode(),
+        .screens = config().clientMultiScreenMode(),
+        .active = workspace()->activeWindow(),
+        .first = stacked ? first : nullptr,
+        .desktop = config().showDesktopMode() == TabBoxConfig::ShowDesktopClient ? desktopWindow() : nullptr,
+        .minimizedLast = config().orderMinimizedMode() == TabBoxConfig::GroupByMinimized,
+    };
+    const auto sameApplication = [](const Window *one, const Window *other) {
+        return Window::belongToSameApplication(one, other, Window::SameApplicationCheck::AllowCrossProcesses);
+    };
+    QList<Window *> list(windows.size() + 1);
+    list.resize(Facet::facet_switcher_list(windows.data(), windows.size(), rules, sameApplication, list.data()));
+    return list;
 }
 
 void TabBoxHandlerImpl::activateAndClose()
@@ -252,34 +155,6 @@ TabBox::TabBox()
     , m_ready(false)
 {
     m_isShown = false;
-    m_defaultConfig = TabBoxConfig();
-    m_defaultConfig.setClientDesktopMode(TabBoxConfig::OnlyCurrentDesktopClients);
-    m_defaultConfig.setClientActivitiesMode(TabBoxConfig::OnlyCurrentActivityClients);
-    m_defaultConfig.setClientApplicationsMode(TabBoxConfig::AllWindowsAllApplications);
-    m_defaultConfig.setOrderMinimizedMode(TabBoxConfig::NoGroupByMinimized);
-    m_defaultConfig.setClientMinimizedMode(TabBoxConfig::IgnoreMinimizedStatus);
-    m_defaultConfig.setShowDesktopMode(TabBoxConfig::DoNotShowDesktopClient);
-    m_defaultConfig.setClientMultiScreenMode(TabBoxConfig::IgnoreMultiScreen);
-    m_defaultConfig.setClientSwitchingMode(TabBoxConfig::FocusChainSwitching);
-    m_defaultConfig.setShowScreenMode(TabBoxConfig::ShowOnActiveScreen);
-
-    m_alternativeConfig = TabBoxConfig();
-    m_alternativeConfig.setClientDesktopMode(TabBoxConfig::AllDesktopsClients);
-    m_alternativeConfig.setClientActivitiesMode(TabBoxConfig::OnlyCurrentActivityClients);
-    m_alternativeConfig.setClientApplicationsMode(TabBoxConfig::AllWindowsAllApplications);
-    m_alternativeConfig.setOrderMinimizedMode(TabBoxConfig::NoGroupByMinimized);
-    m_alternativeConfig.setClientMinimizedMode(TabBoxConfig::IgnoreMinimizedStatus);
-    m_alternativeConfig.setShowDesktopMode(TabBoxConfig::DoNotShowDesktopClient);
-    m_alternativeConfig.setClientMultiScreenMode(TabBoxConfig::IgnoreMultiScreen);
-    m_alternativeConfig.setClientSwitchingMode(TabBoxConfig::FocusChainSwitching);
-    m_alternativeConfig.setShowScreenMode(TabBoxConfig::ShowOnActiveScreen);
-
-    m_defaultCurrentApplicationConfig = m_defaultConfig;
-    m_defaultCurrentApplicationConfig.setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
-
-    m_alternativeCurrentApplicationConfig = m_alternativeConfig;
-    m_alternativeCurrentApplicationConfig.setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
-
     m_tabBox = new TabBoxHandlerImpl(this);
     QTimer::singleShot(0, this, &TabBox::handlerReady);
 
@@ -297,51 +172,47 @@ TabBox::~TabBox() = default;
 
 void TabBox::handlerReady()
 {
-    m_tabBox->setConfig(m_defaultConfig);
+    m_tabBox->setConfig(m_configs[TabBoxWindowsMode]);
     reconfigure();
     m_ready = true;
 }
 
-template<typename Slot>
-QAction *TabBox::key(const KLazyLocalizedString &actionName, Slot slot, const QList<QKeySequence> &shortcuts)
+// Forward and backward for each mode
+static constexpr KLazyLocalizedString s_actions[] = {
+    kli18n("Walk Through Windows"),
+    kli18n("Walk Through Windows (Reverse)"),
+    kli18n("Walk Through Windows Alternative"),
+    kli18n("Walk Through Windows Alternative (Reverse)"),
+    kli18n("Walk Through Windows of Current Application"),
+    kli18n("Walk Through Windows of Current Application (Reverse)"),
+    kli18n("Walk Through Windows of Current Application Alternative"),
+    kli18n("Walk Through Windows of Current Application Alternative (Reverse)"),
+};
+
+QAction *TabBox::key(int which, const QList<QKeySequence> &shortcuts)
 {
     QAction *a = new QAction(this);
     a->setProperty("componentName", QStringLiteral("kwin"));
-    a->setObjectName(QString::fromUtf8(actionName.untranslatedText()));
-    a->setText(actionName.toString());
+    a->setObjectName(QString::fromUtf8(s_actions[which].untranslatedText()));
+    a->setText(s_actions[which].toString());
     KGlobalAccel::self()->setGlobalShortcut(a, shortcuts);
-    connect(a, &QAction::triggered, this, slot);
-    auto cuts = KGlobalAccel::self()->shortcut(a);
-    globalShortcutChanged(a, cuts);
+    connect(a, &QAction::triggered, this, [this, which] {
+        navigatingThroughWindows(TabBoxMode(which / 2), which % 2 == 0);
+    });
+    globalShortcutChanged(a, KGlobalAccel::self()->shortcut(a));
     return a;
 }
 
-static constexpr const auto s_windows = kli18n("Walk Through Windows");
-static constexpr const auto s_windowsRev = kli18n("Walk Through Windows (Reverse)");
-static constexpr const auto s_windowsAlt = kli18n("Walk Through Windows Alternative");
-static constexpr const auto s_windowsAltRev = kli18n("Walk Through Windows Alternative (Reverse)");
-static constexpr const auto s_app = kli18n("Walk Through Windows of Current Application");
-static constexpr const auto s_appRev = kli18n("Walk Through Windows of Current Application (Reverse)");
-static constexpr const auto s_appAlt = kli18n("Walk Through Windows of Current Application Alternative");
-static constexpr const auto s_appAltRev = kli18n("Walk Through Windows of Current Application Alternative (Reverse)");
-
 void TabBox::initShortcuts()
 {
-    QAction *windowsAction = key(s_windows, &TabBox::slotWalkThroughWindows, {Qt::MetaModifier | Qt::Key_Tab, Qt::AltModifier | Qt::Key_Tab});
-    QAction *windowsRevAction = key(s_windowsRev, &TabBox::slotWalkBackThroughWindows, {Qt::MetaModifier | Qt::ShiftModifier | Qt::Key_Tab, Qt::AltModifier | Qt::ShiftModifier | Qt::Key_Tab});
-    KGlobalAccel::setInverseShortcutActions(windowsAction, windowsRevAction);
-
-    QAction *appAction = key(s_app, &TabBox::slotWalkThroughCurrentAppWindows, {Qt::MetaModifier | Qt::Key_QuoteLeft, Qt::AltModifier | Qt::Key_QuoteLeft});
-    QAction *appRevAction = key(s_appRev, &TabBox::slotWalkBackThroughCurrentAppWindows, {Qt::MetaModifier | Qt::Key_AsciiTilde, Qt::AltModifier | Qt::Key_AsciiTilde});
-    KGlobalAccel::setInverseShortcutActions(appAction, appRevAction);
-
-    QAction *windowsAltAction = key(s_windowsAlt, &TabBox::slotWalkThroughWindowsAlternative);
-    QAction *windowsAltRevAction = key(s_windowsAltRev, &TabBox::slotWalkBackThroughWindowsAlternative);
-    KGlobalAccel::setInverseShortcutActions(windowsAltAction, windowsAltRevAction);
-
-    QAction *appAltAction = key(s_appAlt, &TabBox::slotWalkThroughCurrentAppWindowsAlternative);
-    QAction *appAltRevAction = key(s_appAltRev, &TabBox::slotWalkBackThroughCurrentAppWindowsAlternative);
-    KGlobalAccel::setInverseShortcutActions(appAltAction, appAltRevAction);
+    const auto keys = [this](TabBoxMode mode, const QList<QKeySequence> &forward = {}, const QList<QKeySequence> &backward = {}) {
+        QAction *action = key(2 * mode, forward);
+        KGlobalAccel::setInverseShortcutActions(action, key(2 * mode + 1, backward));
+    };
+    keys(TabBoxWindowsMode, {Qt::MetaModifier | Qt::Key_Tab, Qt::AltModifier | Qt::Key_Tab}, {Qt::MetaModifier | Qt::ShiftModifier | Qt::Key_Tab, Qt::AltModifier | Qt::ShiftModifier | Qt::Key_Tab});
+    keys(TabBoxCurrentAppWindowsMode, {Qt::MetaModifier | Qt::Key_QuoteLeft, Qt::AltModifier | Qt::Key_QuoteLeft}, {Qt::MetaModifier | Qt::Key_AsciiTilde, Qt::AltModifier | Qt::Key_AsciiTilde});
+    keys(TabBoxWindowsAlternativeMode);
+    keys(TabBoxCurrentAppWindowsAlternativeMode);
 
     connect(KGlobalAccel::self(), &KGlobalAccel::globalShortcutChanged, this, [this](QAction *action) {
         globalShortcutChanged(action, KGlobalAccel::self()->shortcut(action));
@@ -350,42 +221,34 @@ void TabBox::initShortcuts()
 
 void TabBox::globalShortcutChanged(QAction *action, const QList<QKeySequence> &seq)
 {
-    if (qstrcmp(qPrintable(action->objectName()), s_windows.untranslatedText()) == 0) {
-        m_cutWalkThroughWindows = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_windowsRev.untranslatedText()) == 0) {
-        m_cutWalkThroughWindowsReverse = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_app.untranslatedText()) == 0) {
-        m_cutWalkThroughCurrentAppWindows = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_appRev.untranslatedText()) == 0) {
-        m_cutWalkThroughCurrentAppWindowsReverse = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_windowsAlt.untranslatedText()) == 0) {
-        m_cutWalkThroughWindowsAlternative = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_windowsAltRev.untranslatedText()) == 0) {
-        m_cutWalkThroughWindowsAlternativeReverse = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_appAlt.untranslatedText()) == 0) {
-        m_cutWalkThroughCurrentAppWindowsAlternative = seq;
-    } else if (qstrcmp(qPrintable(action->objectName()), s_appAltRev.untranslatedText()) == 0) {
-        m_cutWalkThroughCurrentAppWindowsAlternativeReverse = seq;
+    for (size_t i = 0; i < m_shortcuts.size(); ++i) {
+        if (action->objectName() == QLatin1StringView(s_actions[i].untranslatedText())) {
+            m_shortcuts[i] = Shortcut(seq);
+        }
     }
+}
+
+TabBox::Shortcut::Shortcut(const QList<QKeySequence> &sequences)
+{
+    for (const QKeySequence &sequence : sequences) {
+        for (int i = 0; i < sequence.count(); ++i) {
+            keys.append(sequence[i].toCombined());
+        }
+        if (!sequence.isEmpty()) {
+            held |= sequence[sequence.count() - 1].keyboardModifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+        }
+    }
+}
+
+bool TabBox::Shortcut::isHeld() const
+{
+    return bool(input()->modifiersRelevantForGlobalShortcuts() & held);
 }
 
 void TabBox::setMode(TabBoxMode mode)
 {
     m_tabBoxMode = mode;
-    switch (mode) {
-    case TabBoxWindowsMode:
-        m_tabBox->setConfig(m_defaultConfig);
-        break;
-    case TabBoxWindowsAlternativeMode:
-        m_tabBox->setConfig(m_alternativeConfig);
-        break;
-    case TabBoxCurrentAppWindowsMode:
-        m_tabBox->setConfig(m_defaultCurrentApplicationConfig);
-        break;
-    case TabBoxCurrentAppWindowsAlternativeMode:
-        m_tabBox->setConfig(m_alternativeCurrentApplicationConfig);
-        break;
-    }
+    m_tabBox->setConfig(m_configs[mode]);
 }
 
 void TabBox::reset(bool partial_reset)
@@ -476,7 +339,7 @@ void TabBox::setCurrentIndex(QModelIndex index, bool notifyEffects)
 
 bool TabBox::haveActiveClient()
 {
-    return m_tabBox->index(m_tabBox->activeClient()).isValid();
+    return m_tabBox->index(workspace()->activeWindow()).isValid();
 }
 
 void TabBox::show()
@@ -512,15 +375,15 @@ void TabBox::reconfigure()
     KSharedConfigPtr c = kwinApp()->config();
     KConfigGroup config = c->group(QStringLiteral("TabBox"));
 
-    loadConfig(c->group(QStringLiteral("TabBox")), m_defaultConfig);
-    loadConfig(c->group(QStringLiteral("TabBoxAlternative")), m_alternativeConfig);
+    loadConfig(c->group(QStringLiteral("TabBox")), m_configs[TabBoxWindowsMode]);
+    loadConfig(c->group(QStringLiteral("TabBoxAlternative")), m_configs[TabBoxWindowsAlternativeMode]);
 
-    m_defaultCurrentApplicationConfig = m_defaultConfig;
-    m_defaultCurrentApplicationConfig.setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
-    m_alternativeCurrentApplicationConfig = m_alternativeConfig;
-    m_alternativeCurrentApplicationConfig.setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
+    m_configs[TabBoxCurrentAppWindowsMode] = m_configs[TabBoxWindowsMode];
+    m_configs[TabBoxCurrentAppWindowsMode].setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
+    m_configs[TabBoxCurrentAppWindowsAlternativeMode] = m_configs[TabBoxWindowsAlternativeMode];
+    m_configs[TabBoxCurrentAppWindowsAlternativeMode].setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
 
-    m_tabBox->setConfig(m_defaultConfig);
+    m_tabBox->setConfig(m_configs[TabBoxWindowsMode]);
 
     m_delayShowTime = config.readEntry<int>("DelayTime", 90);
 
@@ -691,37 +554,7 @@ void TabBox::grabbedKeyEvent(QKeyEvent *event)
     m_tabBox->grabbedKeyEvent(event);
 }
 
-static bool areModKeysDepressed(const QList<QKeySequence> &shortcuts)
-{
-    if (shortcuts.isEmpty()) {
-        return false;
-    }
-
-    for (const QKeySequence &seq : shortcuts) {
-        if (seq.isEmpty()) {
-            continue;
-        }
-        const Qt::KeyboardModifiers mod = seq[seq.count() - 1].keyboardModifiers();
-        const Qt::KeyboardModifiers mods = input()->modifiersRelevantForGlobalShortcuts();
-
-        if ((mod & Qt::ShiftModifier) && mods.testFlag(Qt::ShiftModifier)) {
-            return true;
-        }
-        if ((mod & Qt::ControlModifier) && mods.testFlag(Qt::ControlModifier)) {
-            return true;
-        }
-        if ((mod & Qt::AltModifier) && mods.testFlag(Qt::AltModifier)) {
-            return true;
-        }
-        if ((mod & Qt::MetaModifier) && mods.testFlag(Qt::MetaModifier)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-void TabBox::navigatingThroughWindows(bool forward, const QList<QKeySequence> &shortcut, TabBoxMode mode)
+void TabBox::navigatingThroughWindows(TabBoxMode mode, bool forward)
 {
     if (!m_ready || isGrabbed() || effects->hasActiveFullScreenEffect()) {
         return;
@@ -731,7 +564,7 @@ void TabBox::navigatingThroughWindows(bool forward, const QList<QKeySequence> &s
         //  CDE style raise / lower
         CDEWalkThroughWindows(forward);
     } else {
-        if (areModKeysDepressed(shortcut)) {
+        if (m_shortcuts[2 * mode + !forward].isHeld()) {
             startKDEWalkThroughWindows(forward, mode);
         } else {
             // if the shortcut has no modifiers, don't show the tabbox,
@@ -739,46 +572,6 @@ void TabBox::navigatingThroughWindows(bool forward, const QList<QKeySequence> &s
             KDEOneStepThroughWindows(forward, mode);
         }
     }
-}
-
-void TabBox::slotWalkThroughWindows()
-{
-    navigatingThroughWindows(true, m_cutWalkThroughWindows, TabBoxWindowsMode);
-}
-
-void TabBox::slotWalkBackThroughWindows()
-{
-    navigatingThroughWindows(false, m_cutWalkThroughWindowsReverse, TabBoxWindowsMode);
-}
-
-void TabBox::slotWalkThroughWindowsAlternative()
-{
-    navigatingThroughWindows(true, m_cutWalkThroughWindowsAlternative, TabBoxWindowsAlternativeMode);
-}
-
-void TabBox::slotWalkBackThroughWindowsAlternative()
-{
-    navigatingThroughWindows(false, m_cutWalkThroughWindowsAlternativeReverse, TabBoxWindowsAlternativeMode);
-}
-
-void TabBox::slotWalkThroughCurrentAppWindows()
-{
-    navigatingThroughWindows(true, m_cutWalkThroughCurrentAppWindows, TabBoxCurrentAppWindowsMode);
-}
-
-void TabBox::slotWalkBackThroughCurrentAppWindows()
-{
-    navigatingThroughWindows(false, m_cutWalkThroughCurrentAppWindowsReverse, TabBoxCurrentAppWindowsMode);
-}
-
-void TabBox::slotWalkThroughCurrentAppWindowsAlternative()
-{
-    navigatingThroughWindows(true, m_cutWalkThroughCurrentAppWindowsAlternative, TabBoxCurrentAppWindowsAlternativeMode);
-}
-
-void TabBox::slotWalkBackThroughCurrentAppWindowsAlternative()
-{
-    navigatingThroughWindows(false, m_cutWalkThroughCurrentAppWindowsAlternativeReverse, TabBoxCurrentAppWindowsAlternativeMode);
 }
 
 bool TabBox::toggle(ElectricBorder eb)
@@ -836,63 +629,39 @@ bool TabBox::startKDEWalkThroughWindows(bool forward, TabBoxMode mode)
     return true;
 }
 
-void TabBox::KDEWalkThroughWindows(bool forward)
-{
-    nextPrev(forward);
-}
-
 void TabBox::CDEWalkThroughWindows(bool forward)
 {
-    Window *c = nullptr;
     // this function find the first suitable client for unreasonable focus
     // policies - the topmost one, with some exceptions (can't be keepabove/below,
     // otherwise it gets stuck on them)
-    //     Q_ASSERT(Workspace::self()->block_stacking_updates == 0);
-    for (int i = Workspace::self()->stackingOrder().size() - 1; i >= 0; --i) {
-        auto t = Workspace::self()->stackingOrder().at(i);
-        if (t->isDeleted()) {
-            continue;
-        }
-        if (t->isClient() && t->isOnCurrentActivity() && t->isOnCurrentDesktop() && !t->isSpecialWindow()
-            && t->isShown() && t->wantsTabFocus()
-            && !t->keepAbove() && !t->keepBelow()) {
-            c = t;
-            break;
-        }
+    const auto &stacking = workspace()->stackingOrder();
+    const auto top = std::find_if(stacking.rbegin(), stacking.rend(), [](const Window *window) {
+        return !window->isDeleted() && window->isClient() && window->isOnCurrentActivity() && window->isOnCurrentDesktop() && !window->isSpecialWindow()
+            && window->isShown() && window->wantsTabFocus() && !window->keepAbove() && !window->keepBelow();
+    });
+    if (top == stacking.rend()) {
+        return;
     }
-    Window *nc = c;
-    bool options_traverse_all;
-    {
-        KConfigGroup group(kwinApp()->config(), QStringLiteral("TabBox"));
-        options_traverse_all = group.readEntry("TraverseAll", false);
+    Window *const current = *top;
+    const bool everyDesktop = KConfigGroup(kwinApp()->config(), QStringLiteral("TabBox")).readEntry("TraverseAll", false);
+    const auto &windows = workspace()->windows();
+    std::vector<Facet::SwitcherTurn> turns;
+    for (const Window *window : windows) {
+        const bool ready = (everyDesktop || window->isOnCurrentDesktop()) && !window->isMinimized() && window->wantsTabFocus() && !window->keepAbove() && !window->keepBelow() && window->isOnCurrentActivity();
+        turns.push_back({window->isClient(), ready});
     }
-
-    Window *firstClient = nullptr;
-    do {
-        nc = forward ? nextClientStatic(nc) : previousClientStatic(nc);
-        if (!firstClient) {
-            // When we see our first client for the second time,
-            // it's time to stop.
-            firstClient = nc;
-        } else if (nc == firstClient) {
-            // No candidates found.
-            nc = nullptr;
-            break;
-        }
-    } while (nc && nc != c && ((!options_traverse_all && !nc->isOnCurrentDesktop()) || nc->isMinimized() || !nc->wantsTabFocus() || nc->keepAbove() || nc->keepBelow() || !nc->isOnCurrentActivity()));
-    if (nc) {
-        if (c && c != nc) {
-            Workspace::self()->lowerWindow(c);
-        }
-        if (options->focusPolicyIsReasonable()) {
-            Workspace::self()->activateWindow(nc);
-        } else {
-            if (!nc->isOnCurrentDesktop()) {
-                VirtualDesktopManager::self()->setCurrent(nc->desktops().constLast(), nc->output());
-            }
-            Workspace::self()->raiseWindow(nc);
-        }
+    const auto next = Facet::facet_switcher_beside(turns.data(), turns.size(), windows.indexOf(current), forward);
+    if (next < 0) {
+        return;
     }
+    Window *const window = windows[next];
+    if (window != current) {
+        workspace()->lowerWindow(current);
+    }
+    if (!window->isOnCurrentDesktop()) {
+        VirtualDesktopManager::self()->setCurrent(window->desktops().constLast(), window->output());
+    }
+    workspace()->raiseWindow(window);
 }
 
 void TabBox::KDEOneStepThroughWindows(bool forward, TabBoxMode mode)
@@ -909,98 +678,18 @@ void TabBox::KDEOneStepThroughWindows(bool forward, TabBoxMode mode)
     }
 }
 
-// Tests whether a key event matches the shortcut for a given mode, either
-// forward or backward, returning the direction, or Steady for no match
-// Handles pitfalls with the Shift modifier
-TabBox::Direction TabBox::matchShortcuts(const KeyboardKeyEvent &keyEvent, const QList<QKeySequence> &forward, const QList<QKeySequence> &backward) const
-{
-    auto contains = [](const QList<QKeySequence> &shortcuts, const QKeyCombination key) -> bool {
-        for (const QKeySequence &shortcut : shortcuts) {
-            for (int i = 0; i < shortcut.count(); ++i) {
-                if (shortcut[i] == key) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
-    if (contains(forward, keyEvent.modifiers | keyEvent.key)) {
-        return Forward;
-    }
-    if (contains(backward, keyEvent.modifiers | keyEvent.key)) {
-        return Backward;
-    }
-    if (!(keyEvent.modifiers & Qt::ShiftModifier)) {
-        return Steady;
-    }
-
-    // Before testing the unshifted key (Ctrl+A vs. Ctrl+Shift+a etc.),
-    // see whether this is +Shift+Tab/Backtab and test that against
-    // +Shift+Backtab/Tab as well
-    if (keyEvent.key == Qt::Key_Tab || keyEvent.key == Qt::Key_Backtab) {
-        if (contains(forward, keyEvent.modifiers | Qt::Key_Backtab) || contains(forward, keyEvent.modifiers | Qt::Key_Tab)) {
-            return Forward;
-        }
-        if (contains(backward, keyEvent.modifiers | Qt::Key_Backtab) || contains(backward, keyEvent.modifiers | Qt::Key_Tab)) {
-            return Backward;
-        }
-    }
-
-    // if the shortcuts do not match, try matching again after filtering the shift key
-    // it is needed to handle correctly the ALT+~ shortcut for example as it is coded as ALT+SHIFT+~ in keyQt
-    if (contains(forward, (keyEvent.modifiers & ~Qt::ShiftModifier) | keyEvent.key)) {
-        return Forward;
-    }
-    if (contains(backward, (keyEvent.modifiers & ~Qt::ShiftModifier) | keyEvent.key)) {
-        return Backward;
-    }
-
-    return Steady;
-}
-
 void TabBox::keyPress(const KeyboardKeyEvent &keyEvent)
 {
     if (!m_tabGrab) {
         return;
     }
 
-    Direction direction(Steady);
-
-    const std::array<std::pair<QList<QKeySequence>, QList<QKeySequence>>, TABBOX_MODE_COUNT> shortcuts = {{
-        {m_cutWalkThroughWindows, m_cutWalkThroughWindowsReverse},
-        {m_cutWalkThroughWindowsAlternative, m_cutWalkThroughWindowsAlternativeReverse},
-        {m_cutWalkThroughCurrentAppWindows, m_cutWalkThroughCurrentAppWindowsReverse},
-        {m_cutWalkThroughCurrentAppWindowsAlternative, m_cutWalkThroughCurrentAppWindowsAlternativeReverse},
-    }};
-
-    const int currentModeIdx = static_cast<int>(mode());
-    for (int i = 0; i < TABBOX_MODE_COUNT; ++i) {
-        // Start checking from the current mode so in case of collision we stay
-        const int idx = (i + currentModeIdx) % TABBOX_MODE_COUNT;
-        const TabBoxMode testedMode = static_cast<TabBoxMode>(idx);
-
-        direction = matchShortcuts(keyEvent, shortcuts[idx].first, shortcuts[idx].second);
-        if (direction == Steady) {
-            continue;
-        }
-
-        // Check if we need to switch modes
-        if (testedMode != mode()) {
-            accept(false);
-            setMode(testedMode);
-            auto replayWithChangedTabboxMode = [this, direction]() {
-                reset();
-                nextPrev(direction == Forward);
-            };
-            QTimer::singleShot(50, this, replayWithChangedTabboxMode);
-            return;
-        }
-
-        break;
-    }
-
-    if (direction == Steady) {
+    std::array<Facet::SwitcherKeys, 2 * TABBOX_MODE_COUNT> shortcuts;
+    std::ranges::transform(m_shortcuts, shortcuts.begin(), [](const Shortcut &shortcut) {
+        return Facet::SwitcherKeys(shortcut.keys.constData(), shortcut.keys.size());
+    });
+    const auto found = Facet::facet_switcher_shortcut((keyEvent.modifiers | keyEvent.key).toCombined(), shortcuts.data(), shortcuts.size(), mode());
+    if (found < 0) {
         if (keyEvent.key == Qt::Key_Escape) {
             close(true);
         } else {
@@ -1010,17 +699,22 @@ void TabBox::keyPress(const KeyboardKeyEvent &keyEvent)
         return;
     }
 
-    // Do not wrap around list on key auto-repeat
-    if (keyEvent.state == KeyboardKeyState::Repeated) {
-        if (direction == Forward && m_tabBox->currentIndex().row() == m_tabBox->clientList().count() - 1) {
-            return;
-        } else if (direction == Backward && m_tabBox->currentIndex().row() == 0) {
-            return;
-        }
+    const bool forward = found % 2 == 0;
+    if (const auto wanted = TabBoxMode(found / 2); wanted != mode()) {
+        accept(false);
+        setMode(wanted);
+        QTimer::singleShot(50, this, [this, forward] {
+            reset();
+            nextPrev(forward);
+        });
+        return;
     }
 
-    // Finally apply the direction to iterate over the window list
-    KDEWalkThroughWindows(direction == Forward);
+    // Do not wrap around list on key auto-repeat
+    if (keyEvent.state == KeyboardKeyState::Repeated && m_tabBox->currentIndex().row() == (forward ? m_tabBox->clientList().count() - 1 : 0)) {
+        return;
+    }
+    nextPrev(forward);
 }
 
 void TabBox::close(bool abort)
@@ -1045,24 +739,9 @@ void TabBox::accept(bool closeTabBox)
     if (c) {
         Workspace::self()->activateWindow(c);
         if (c->isDesktop()) {
-            Workspace::self()->setShowingDesktop(!Workspace::self()->showingDesktop(), !m_defaultConfig.isHighlightWindows());
+            Workspace::self()->setShowingDesktop(!Workspace::self()->showingDesktop(), !m_configs[TabBoxWindowsMode].isHighlightWindows());
         }
     }
-}
-
-QList<QKeySequence> TabBox::activationShortcut(TabBoxMode mode) const
-{
-    switch (mode) {
-    case TabBoxWindowsMode:
-        return m_cutWalkThroughWindows;
-    case TabBoxWindowsAlternativeMode:
-        return m_cutWalkThroughWindowsAlternative;
-    case TabBoxCurrentAppWindowsMode:
-        return m_cutWalkThroughCurrentAppWindows;
-    case TabBoxCurrentAppWindowsAlternativeMode:
-        return m_cutWalkThroughCurrentAppWindowsAlternative;
-    }
-    return {};
 }
 
 void TabBox::modifiersReleased()
@@ -1073,69 +752,9 @@ void TabBox::modifiersReleased()
     // Close the switcher as soon as the modifier keys that activated it are no
     // longer held, even if a non-modifier key (e.g. Tab) is still pressed or
     // the keys are released out of order.
-    if (m_tabGrab && !areModKeysDepressed(activationShortcut(mode()))) {
+    if (m_tabGrab && !m_shortcuts[2 * mode()].isHeld()) {
         accept();
     }
-}
-
-/**
- * Auxiliary functions to travers all clients according to the static
- * order. Useful for the CDE-style Alt-tab feature.
- */
-Window *TabBox::nextClientStatic(Window *c) const
-{
-    const auto &list = Workspace::self()->windows();
-    if (!c || list.isEmpty()) {
-        return nullptr;
-    }
-    const int reference = list.indexOf(c);
-    if (reference == -1) {
-        return list.first();
-    }
-    for (int i = reference + 1; i < list.count(); ++i) {
-        Window *candidate = list[i];
-        if (candidate->isClient()) {
-            return candidate;
-        }
-    }
-    // wrap around
-    for (int i = 0; i < reference; ++i) {
-        Window *candidate = list[i];
-        if (candidate->isClient()) {
-            return candidate;
-        }
-    }
-    return nullptr;
-}
-
-/**
- * Auxiliary functions to travers all clients according to the static
- * order. Useful for the CDE-style Alt-tab feature.
- */
-Window *TabBox::previousClientStatic(Window *c) const
-{
-    const auto &list = Workspace::self()->windows();
-    if (!c || list.isEmpty()) {
-        return nullptr;
-    }
-    const int reference = list.indexOf(c);
-    if (reference == -1) {
-        return list.last();
-    }
-    for (int i = reference - 1; i >= 0; --i) {
-        Window *candidate = list[i];
-        if (candidate->isClient()) {
-            return candidate;
-        }
-    }
-    // wrap around
-    for (int i = list.size() - 1; i > reference; --i) {
-        Window *candidate = list[i];
-        if (candidate->isClient()) {
-            return candidate;
-        }
-    }
-    return nullptr;
 }
 
 bool TabBox::establishTabBoxGrab()

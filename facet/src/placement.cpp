@@ -572,68 +572,37 @@ void Workspace::customQuickTileWindow(QuickTileMode mode)
     m_activeWindow->handleCustomQuickTileShortcut(mode);
 }
 
+// \a behind is a place on the screen that comes after the one that the window is on.
+static qreal packPosition(const Window *window, const QList<Window *> &windows, Facet::Side side, const QPointF &behind, qreal from, bool before)
+{
+    const RectF area = workspace()->clientArea(MaximizeArea, window);
+    const RectF beyond = workspace()->clientArea(MaximizeArea, window, behind);
+    const Others others = KWin::others(window, windows);
+    return Facet::facet_place_pack(window->frameGeometry(), area, beyond, others.data(), others.size(), side, from, before);
+}
+
 qreal Workspace::packPositionLeft(const Window *window, qreal oldX, bool leftEdge) const
 {
-    qreal newX = clientArea(MaximizeArea, window).left();
-    if (oldX <= newX) { // try another Xinerama screen
-        newX = clientArea(MaximizeArea,
-                          window,
-                          QPointF(window->frameGeometry().left() - 1, window->frameGeometry().center().y()))
-                   .left();
-    }
-    if (oldX <= newX) {
-        return oldX;
-    }
-    const Others others = KWin::others(window, m_windows);
-    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Left, oldX, newX, leftEdge);
+    const RectF frame = window->frameGeometry();
+    return packPosition(window, m_windows, Facet::Side::Left, QPointF(frame.left() - 1, frame.center().y()), oldX, leftEdge);
 }
 
 qreal Workspace::packPositionRight(const Window *window, qreal oldX, bool rightEdge) const
 {
-    qreal newX = clientArea(MaximizeArea, window).right();
-    if (oldX >= newX) { // try another Xinerama screen
-        newX = clientArea(MaximizeArea,
-                          window,
-                          QPointF(window->frameGeometry().right(), window->frameGeometry().center().y()))
-                   .right();
-    }
-    if (oldX >= newX) {
-        return oldX;
-    }
-    const Others others = KWin::others(window, m_windows);
-    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Right, oldX, newX, rightEdge);
+    const RectF frame = window->frameGeometry();
+    return packPosition(window, m_windows, Facet::Side::Right, QPointF(frame.right(), frame.center().y()), oldX, rightEdge);
 }
 
 qreal Workspace::packPositionUp(const Window *window, qreal oldY, bool topEdge) const
 {
-    qreal newY = clientArea(MaximizeArea, window).top();
-    if (oldY <= newY) { // try another Xinerama screen
-        newY = clientArea(MaximizeArea,
-                          window,
-                          QPointF(window->frameGeometry().center().x(), window->frameGeometry().top() - 1))
-                   .top();
-    }
-    if (oldY <= newY) {
-        return oldY;
-    }
-    const Others others = KWin::others(window, m_windows);
-    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Up, oldY, newY, topEdge);
+    const RectF frame = window->frameGeometry();
+    return packPosition(window, m_windows, Facet::Side::Up, QPointF(frame.center().x(), frame.top() - 1), oldY, topEdge);
 }
 
 qreal Workspace::packPositionDown(const Window *window, qreal oldY, bool bottomEdge) const
 {
-    qreal newY = clientArea(MaximizeArea, window).bottom();
-    if (oldY >= newY) { // try another Xinerama screen
-        newY = clientArea(MaximizeArea,
-                          window,
-                          QPointF(window->frameGeometry().center().x(), window->frameGeometry().bottom()))
-                   .bottom();
-    }
-    if (oldY >= newY) {
-        return oldY;
-    }
-    const Others others = KWin::others(window, m_windows);
-    return Facet::facet_place_next_edge(window->frameGeometry(), others.data(), others.size(), Facet::Side::Down, oldY, newY, bottomEdge);
+    const RectF frame = window->frameGeometry();
+    return packPosition(window, m_windows, Facet::Side::Down, QPointF(frame.center().x(), frame.bottom()), oldY, bottomEdge);
 }
 
 } // namespace

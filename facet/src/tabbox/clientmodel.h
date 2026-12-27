@@ -76,7 +76,7 @@ public:
      */
     QList<Window *> clientList() const
     {
-        return m_mutableClientList;
+        return m_clientList;
     }
 
 public Q_SLOTS:
@@ -88,11 +88,7 @@ public Q_SLOTS:
     void activate(int index);
 
 private:
-    void createFocusChainClientList(Window *start);
-    void createStackingOrderClientList(Window *start);
-
     QList<Window *> m_clientList;
-    QList<Window *> m_mutableClientList;
 };
 
 } // namespace Tabbox

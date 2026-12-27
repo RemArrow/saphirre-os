@@ -24,10 +24,10 @@ extern "C" fn facet_place_staggered(stagger: &mut Stagger, width: f64, height: f
 /// # Safety
 /// `others` must point to `len` windows.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_place_next_edge(
-    window: &Rect<f64>, others: *const Other, len: usize, side: Side, from: f64, limit: f64, before: bool,
+unsafe extern "C" fn facet_place_pack(
+    window: &Rect<f64>, area: &Rect<f64>, beyond: &Rect<f64>, others: *const Other, len: usize, side: Side, from: f64, before: bool,
 ) -> f64 {
-    placement::next_edge(window, unsafe { slice(others, len) }, side, from, limit, before)
+    placement::pack(window, area, beyond, unsafe { slice(others, len) }, side, from, before)
 }
 
 /// Writes the new position to `x` and `y`.

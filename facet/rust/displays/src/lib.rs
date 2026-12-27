@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Picks sensible settings for a display that nobody has set up yet, and `store` keeps those of all others. A port of
-//! KWin's `outputconfigurationstore.cpp`. Also which screen is next to which, and what becomes of windows when one of them
-//! comes or goes.
+//! KWin's `outputconfigurationstore.cpp`. Also which screen is next to which, which ones there are and what people call
+//! them, and what becomes of windows when one of them comes or goes.
 #![forbid(unsafe_code)]
 pub mod comeback;
 pub mod curve;
+pub mod desk;
 pub mod file;
 pub mod json;
 pub mod modes;

@@ -597,7 +597,6 @@ private:
     template<typename T, typename Slot>
     QAction *initShortcut(const QString &actionName, const QString &description, const QKeySequence &shortcut, T *receiver, Slot slot, bool autoRepeat);
     void setupWindowShortcut(Window *window);
-    bool switchWindow(Window *window, Direction direction, QPoint curPos, VirtualDesktop *desktop);
     void desktopResized(const QHash<Window *, LogicalOutput *> &oldOutputs);
 
     QList<Window *> constrainedStackingOrder();

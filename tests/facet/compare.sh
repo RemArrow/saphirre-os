@@ -74,7 +74,7 @@ case $name in
   placement)
     git -C "$ROOT" show "$original:facet/src/placement.cpp" > "$out/original/placement.cpp"
     functions='/^std::optional<PlacementCommand> Placement::placeAtRandom/,/^}/p; /^static inline bool isIrrelevant/,/^QPointF Workspace::cascadeOffset/{/^QPointF/!p}
-      /^RectF Placement::cascadeIfCovering/,/^}/p; /^qreal Workspace::packPosition/,/^}/p'
+      /^RectF Placement::cascadeIfCovering/,/^}/p; /^static qreal packPosition(/,/^}/p; /^qreal Workspace::packPosition/,/^}/p'
     sed -n "$functions" "$out/original/placement.cpp" > "$out/placement-old.inc"
     sed -n "$functions" "$ours/placement.cpp" > "$out/placement-new.inc" ;;
   wheel)
@@ -263,10 +263,46 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
         /^[A-Za-z0-9_:]* Xkb::\(setNumLockConfig\|updateKeymap\|updateModifiers\|updateKey\|updateConsumedModifiers\|indexOf\|modifiersThat\|activeModifiers\|effectiveModifiers\|modifiersRelevantForGlobalShortcuts\|toKeysym\|toQtKey\|switchTo[A-Za-z]*\|setModifier[A-Za-z]*\|[a-z]*Modifiers\|modifiers\|numberOfLayouts\)(/,/^}/p
         /^QList<xkb_keysym_t> Xkb::keysymsFromQtKey(/,/^}/p; /^inline Qt::KeyboardModifiers Xkb::modifiers()/,/^}/p' "$from"/xkb.{cpp,h} | sed 's/KWin::Xkb::Modifier/Modifier/; /^void Xkb::forwardModifiers/,/^}/d'; } > "$out/keyboard-$side.inc"
     done ;;
+  desk)
+    new=core/rect.cpp
+    for file in workspace window utils/common; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$(basename "$file").cpp"; done
+    sed -n '/^StrutRect::StrutRect(/,/^}/p; /^StrutRect &StrutRect::operator=/,/^}/p' "$out/original/common.cpp" > "$out/desk-strut.inc"
+    sed -n '/^StrutRects Window::strutRects()/,/^}/p' "$out/original/window.cpp" > "$out/desk-window.inc"
+    # Of updateOutputs only the part that finds out which screens there are now.
+    functions='/^static bool wantsToManage(/,/^}/p; /^static std::vector<Facet::Plugged> plugged(/,/^}/p; /^static QString generateDescription(/,/^}/p
+      /^void Workspace::updateOutputs()/,/^    if (!m_activeOutput)/{s/^    if (!m_activeOutput).*/}/;p}
+      /^static QVarLengthArray<Rect, 8> geometries(/,/^}/p; /^LogicalOutput \*Workspace::outputAt(/,/^}/p; /^static Facet::Panel panel(/,/^}/p
+      /^RectF Workspace::\(adjustClientArea\|clientArea\)(/,/^}/p; /^void Workspace::rearrange(/,/^}/p'
+    sed -n "$functions" "$out/original/workspace.cpp" > "$out/desk-old.inc"
+    sed -n "$functions" "$ours/workspace.cpp" > "$out/desk-new.inc" ;;
+  actions)
+    new=core/rect.cpp
+    git -C "$ROOT" show "$original:facet/src/useractions.cpp" > "$out/original/useractions.cpp"
+    functions='/^\(void\|bool\) Workspace::switchWindow(/,/^}/p; /^void Window::setShortcut(/,/^}/p'
+    sed -n "$functions" "$out/original/useractions.cpp" > "$out/actions-old.inc"
+    sed -n "$functions" "$ours/useractions.cpp" > "$out/actions-new.inc" ;;
+  switcher)
+    new=tabbox/tabboxconfig.cpp
+    git -C "$ROOT" archive "$original:facet/src" tabbox/{clientmodel,tabboxhandler,tabbox}.cpp | tar -x -C "$out/original"
+    functions='/^int ClientModel::\(columnCount\|rowCount\)(/,/^}/p; /^QModelIndex ClientModel::index(/,/^}/p; /^void ClientModel::create/,/^}/p
+      /^QModelIndex TabBoxHandler::nextPrev(/,/^}/p; /^static Window \*desktopWindow(/,/^}/p; /^static bool areModKeysDepressed(/,/^}/p
+      /TabBoxHandlerImpl::\([A-Za-z]*\(FocusChain\|Client\)\|check[A-Z][A-Za-z]*\|clientToAddToList\|stackingOrder\|windows\)(/,/^}/p
+      /^static constexpr const auto s_/p; /^static constexpr KLazyLocalizedString s_actions/,/^};/p; /^template<typename Slot>/p; /^QAction \*TabBox::key(/,/^}/p
+      /^void TabBox::\(initShortcuts\|globalShortcutChanged\|navigatingThroughWindows\|slotWalk[A-Za-z]*\|[CK]DEWalkThroughWindows\|keyPress\|modifiersReleased\)(/,/^}/p
+      /^TabBox::Shortcut::Shortcut(/,/^}/p; /^bool TabBox::Shortcut::isHeld(/,/^}/p; /^TabBox::Direction TabBox::matchShortcuts(/,/^}/p
+      /^QList<QKeySequence> TabBox::activationShortcut(/,/^}/p; /^Window \*TabBox::[a-z]*ClientStatic(/,/^}/p'
+    sed -n "$functions" "$out"/original/tabbox/{clientmodel,tabboxhandler,tabbox}.cpp > "$out/switcher-old.inc"
+    sed -n "$functions" "$ours"/tabbox/{clientmodel,tabboxhandler,tabbox}.cpp > "$out/switcher-new.inc" ;;
+  edgeuse)
+    git -C "$ROOT" show "$original:facet/src/screenedge.cpp" > "$out/original/screenedge.cpp"
+    functions='/^bool Edge::activatesFor/,/^}/p; /^static ElectricBorderAction electricBorderAction(/,/^}/p; /^static void changeAction(/,/^}/p
+      /^static bool leadsToDesktops(/,/^}/p; /^void ScreenEdges::\(setActionFor[A-Za-z]*\|reserveDesktopSwitching\)(/,/^}/p'
+    sed -n "$functions" "$out/original/screenedge.cpp" > "$out/edgeuse-old.inc"
+    sed -n "$functions" "$ours/screenedge.cpp" > "$out/edgeuse-new.inc" ;;
   screens)
     new=core/rect.cpp
     for file in workspace placementtracker; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
-    functions='/^LogicalOutput \*Workspace::findOutput(LogicalOutput \*reference, Direction/,/^}/p; /^PlacementTracker::WindowData PlacementTracker::dataForWindow(/,/^}/p; /^void PlacementTracker::restore(/,/^}/p'
+    functions='/^static QVarLengthArray<Rect, 8> geometries(/,/^}/p; /^LogicalOutput \*Workspace::findOutput(LogicalOutput \*reference, Direction/,/^}/p; /^PlacementTracker::WindowData PlacementTracker::dataForWindow(/,/^}/p; /^void PlacementTracker::restore(/,/^}/p'
     sed -n '/^    struct WindowData/,/^    };/p' "$ours/placementtracker.h" > "$out/screens-data.inc"
     sed -n "$functions" "$out"/original/{workspace,placementtracker}.cpp > "$out/screens-old.inc"
     sed -n "$functions" "$ours"/{workspace,placementtracker}.cpp > "$out/screens-new.inc" ;;
@@ -333,7 +369,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       from="$ours"; [[ $side == new ]] || from="$out/original"
       functions=$(printf '/^%s/,/^}/p;' 'static bool is[LRTB][a-z]*Screen' 'void Edge::setGeometry' 'bool Edge::\(triggersFor\|check(\|canActivate\)' 'void Edge::markAsTriggered' \
         'void Edge::\(start\|stop\|update\)Approaching' 'void Edge::\(switchDesktop\|pushCursorBack\)' 'void ScreenEdges::\(recreateEdges\|create\|handlePointerMotion\)' \
-        'std::unique_ptr<Edge> ScreenEdges::createEdge' 'bool ScreenEdges::createEdgeForClient')
+        'static bool leadsToDesktops' 'std::unique_ptr<Edge> ScreenEdges::createEdge' 'bool ScreenEdges::createEdgeForClient')
       sed -n "/^static const int DISTANCE_RESET/p; $functions" "$from/screenedge.cpp" | sed 's/^ *QObject::connect(QCoreApplication::eventDispatcher.*unblockPush.*/unblock = unblockPush;/
         /connect(edge.get(), &Edge::approaching/d; /connect(client, &Window::closed/,/^    });/d; s/KWin:://g' > "$out/edges-$side.inc"
     done

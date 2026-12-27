@@ -81,41 +81,11 @@ public:
     ~TabBoxHandler() override;
 
     /**
-     * @return The id of the active screen
+     * @param first The window to begin with, or the one that comes first if they are in their stacking order
+     * @return The windows to show according to the config. If a window has a modal dialog, it is
+     * the dialog that will be returned.
      */
-    virtual int activeScreen() const = 0;
-    /**
-     * @return The current active Window or NULL
-     * if there is no active client.
-     */
-    virtual Window *activeClient() const = 0;
-    /**
-     * @param client The client which is starting point to find the next client
-     * @return The next Window in focus chain
-     */
-    virtual Window *nextClientFocusChain(Window *client) const = 0;
-    /**
-     * This method is used by the ClientModel to find an entrance into the focus chain in case
-     * there is no active Client.
-     *
-     * @return The first Client of the focus chain
-     * @since 4.9.1
-     */
-    virtual Window *firstClientFocusChain() const = 0;
-    /**
-     * Checks whether the given @p client is part of the focus chain at all.
-     * This is useful to figure out whether the currently active Client can be used
-     * as a starting point to construct the recently used list.
-     *
-     * In case the @p client is not in the focus chain it is recommended to use the
-     * Client returned by firstClientFocusChain.
-     *
-     * The method accepts a @c null Client and in that case @c false is returned.
-     * @param client The Client to check whether it is in the Focus Chain
-     * @return @c true in case the Client is part of the focus chain, @c false otherwise.
-     * @since 4.9.2
-     */
-    virtual bool isInFocusChain(Window *client) const = 0;
+    virtual QList<Window *> windows(Window *first) const = 0;
     /**
      * @param client The client whose desktop name should be retrieved
      * @return The desktop name of the given Window. If the client is
@@ -123,36 +93,8 @@ public:
      */
     virtual QString desktopName(Window *client) const = 0;
 
-    /**
-     * Raise a client (w/o activating it)
-     */
-    virtual void raiseClient(Window *c) const = 0;
-
     virtual void highlightWindows(Window *window = nullptr, QWindow *controller = nullptr) = 0;
 
-    /**
-     * @return The current stacking order of Windows
-     */
-    virtual QList<Window *> stackingOrder() const = 0;
-    /**
-     * Determines if given client will be added to the list:
-     * <UL>
-     * <LI>if the client wants to have tab focus.</LI>
-     * <LI>The client won't be added if it has modal dialogs</LI>
-     * <LI>In that case the modal dialog will be returned if it isn't already
-     * included</LI>
-     * <LI>Won't be added if it isn't on active screen when using separate
-     * screen focus</LI>
-     * </UL>
-     * @param client The client to be checked for inclusion
-     * @param allDesktops Add clients from all desktops or only from current
-     * @return The client to be included in the list or NULL if it isn't to be included
-     */
-    virtual Window *clientToAddToList(Window *client) const = 0;
-    /**
-     * @return The first desktop window in the stacking order.
-     */
-    virtual Window *desktopClient() const = 0;
     /**
      * Activates the currently selected client and closes the TabBox.
      */

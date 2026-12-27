@@ -10,13 +10,12 @@
 #include "clientmodel.h"
 #include "tabboxconfig.h"
 #include "window.h"
+#include "workspace.h"
 
 #include <KLocalizedString>
 
 #include <QIcon>
 #include <QUuid>
-
-#include <cmath>
 
 namespace KWin
 {
@@ -35,10 +34,6 @@ ClientModel::~ClientModel()
 QVariant ClientModel::data(const QModelIndex &index, int role) const
 {
     if (!index.isValid()) {
-        return QVariant();
-    }
-
-    if (m_clientList.isEmpty()) {
         return QVariant();
     }
 
@@ -114,8 +109,7 @@ QModelIndex ClientModel::index(int row, int column, const QModelIndex &parent) c
     if (row < 0 || column != 0 || parent.isValid()) {
         return QModelIndex();
     }
-    int index = row * columnCount();
-    if (index >= m_clientList.count() && !m_clientList.isEmpty()) {
+    if (row >= m_clientList.count() && !m_clientList.isEmpty()) {
         return QModelIndex();
     }
     return createIndex(row, 0);
@@ -135,124 +129,28 @@ QHash<int, QByteArray> ClientModel::roleNames() const
 
 QModelIndex ClientModel::index(Window *client) const
 {
-    const int index = m_clientList.indexOf(client);
-    if (index == -1) {
-        return QModelIndex();
-    }
-    int row = index / columnCount();
-    int column = index % columnCount();
-    return createIndex(row, column);
-}
-
-void ClientModel::createFocusChainClientList(Window *start)
-{
-    auto c = start;
-    if (!tabBox->isInFocusChain(c)) {
-        Window *firstClient = tabBox->firstClientFocusChain();
-        if (firstClient) {
-            c = firstClient;
-        }
-    }
-    auto stop = c;
-    do {
-        Window *add = tabBox->clientToAddToList(c);
-        if (add) {
-            m_mutableClientList += add;
-        }
-        c = tabBox->nextClientFocusChain(c);
-    } while (c && c != stop);
-}
-
-void ClientModel::createStackingOrderClientList(Window *start)
-{
-    // TODO: needs improvement
-    const QList<Window *> stacking = tabBox->stackingOrder();
-    if (stacking.isEmpty()) {
-        return;
-    }
-    auto c = stacking.first();
-    auto stop = c;
-    int index = 0;
-    while (c) {
-        Window *add = tabBox->clientToAddToList(c);
-        if (add) {
-            if (start == add) {
-                m_mutableClientList.removeAll(add);
-                m_mutableClientList.prepend(add);
-            } else {
-                m_mutableClientList += add;
-            }
-        }
-        if (index >= stacking.size() - 1) {
-            c = nullptr;
-        } else {
-            c = stacking[++index];
-        }
-
-        if (c == stop) {
-            break;
-        }
-    }
+    const int row = m_clientList.indexOf(client);
+    return row == -1 ? QModelIndex() : createIndex(row, 0);
 }
 
 void ClientModel::createClientList(bool partialReset)
 {
-    auto start = tabBox->activeClient();
     // TODO: new clients are not added at correct position
-    if (partialReset && !m_mutableClientList.isEmpty()) {
-        Window *firstClient = m_mutableClientList.constFirst();
-        if (!firstClient->isDeleted()) {
-            start = firstClient;
-        }
-    }
-
-    m_mutableClientList.clear();
-
-    switch (tabBox->config().clientSwitchingMode()) {
-    case TabBoxConfig::FocusChainSwitching: {
-        createFocusChainClientList(start);
-        break;
-    }
-    case TabBoxConfig::StackingOrderSwitching: {
-        createStackingOrderClientList(start);
-        break;
-    }
-    }
-
-    if (tabBox->config().orderMinimizedMode() == TabBoxConfig::GroupByMinimized) {
-        // Put all non-minimized included clients first.
-        std::stable_partition(m_mutableClientList.begin(), m_mutableClientList.end(), [](const auto &client) {
-            return !client->isMinimized();
-        });
-    }
-
-    if (!m_mutableClientList.isEmpty()
-        && tabBox->config().clientApplicationsMode() != TabBoxConfig::AllWindowsCurrentApplication
-        && tabBox->config().showDesktopMode() == TabBoxConfig::ShowDesktopClient) {
-        Window *desktopClient = tabBox->desktopClient();
-        if (desktopClient) {
-            m_mutableClientList.append(desktopClient);
-        }
-    }
-
-    if (m_clientList == m_mutableClientList) {
+    const bool keepsFirst = partialReset && !m_clientList.isEmpty() && !m_clientList.constFirst()->isDeleted();
+    const QList<Window *> list = tabBox->windows(keepsFirst ? m_clientList.constFirst() : workspace()->activeWindow());
+    if (m_clientList == list) {
         return;
     }
 
     beginResetModel();
-    m_clientList = m_mutableClientList;
+    m_clientList = list;
     endResetModel();
 }
 
 void ClientModel::close(int i)
 {
-    QModelIndex ind = index(i, 0);
-    if (!ind.isValid()) {
-        return;
-    }
-    Window *client = m_mutableClientList.at(i);
-    if (client) {
-        client->closeWindow();
+    if (i >= 0 && i < m_clientList.count()) {
+        m_clientList.at(i)->closeWindow();
     }
 }
 

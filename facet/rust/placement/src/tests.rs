@@ -66,12 +66,24 @@ fn staggering_starts_again_at_the_middle() {
 fn edges() {
     let window = Rect::new(400.0, 300.0, 600.0, 500.0);
     let others = [other(0.0, 0.0, 100.0, 800.0), other(200.0, 350.0, 50.0, 50.0), other(300.0, 600.0, 50.0, 50.0)];
-    assert_eq!(next_edge(&window, &others, Side::Left, 400.0, 0.0, true), 250.0);
-    assert_eq!(next_edge(&window, &others, Side::Left, 400.0, 0.0, false), 199.0);
-    assert_eq!(next_edge(&window, &others, Side::Left, 250.0, 0.0, true), 100.0);
-    assert_eq!(next_edge(&window, &others, Side::Right, 600.0, 1000.0, true), 1000.0);
-    assert_eq!(next_edge(&window, &others, Side::Up, 300.0, 0.0, true), 0.0);
-    assert_eq!(next_edge(&window, &[other(450.0, 700.0, 10.0, 10.0)], Side::Down, 500.0, 800.0, true), 700.0);
+    let to = |side, from, before| pack(&window, &AREA, &AREA, &others, side, from, before);
+    assert_eq!(to(Side::Left, 400.0, true), 250.0);
+    assert_eq!(to(Side::Left, 400.0, false), 199.0);
+    assert_eq!(to(Side::Left, 250.0, true), 100.0);
+    assert_eq!(to(Side::Right, 600.0, true), 1000.0);
+    assert_eq!(to(Side::Up, 300.0, true), 0.0);
+    assert_eq!(pack(&window, &AREA, &AREA, &[other(450.0, 700.0, 10.0, 10.0)], Side::Down, 500.0, true), 700.0);
+}
+
+#[test]
+fn a_window_at_the_edge_goes_on_to_the_next_screen() {
+    let window = Rect::new(0.0, 300.0, 200.0, 500.0);
+    let beside = Rect::new(-1000.0, 0.0, 0.0, 800.0);
+    assert_eq!(pack(&window, &AREA, &beside, &[], Side::Left, 0.0, true), -1000.0);
+    assert_eq!(pack(&window, &AREA, &beside, &[other(-300.0, 400.0, 100.0, 10.0)], Side::Left, 0.0, true), -200.0);
+    // There is none.
+    assert_eq!(pack(&window, &AREA, &AREA, &[], Side::Left, 0.0, true), 0.0);
+    assert_eq!(pack(&window, &AREA, &AREA, &[], Side::Down, 900.0, true), 900.0);
 }
 
 const ZONES: Zones = Zones { border: 10.0, window: 10.0, center: 0.0, only_beyond: false };
