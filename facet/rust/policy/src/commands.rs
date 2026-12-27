@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
 // SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
 // SPDX-FileCopyrightText: 2012 Martin Gräßlin <m.graesslin@kde.org>
+// SPDX-FileCopyrightText: 2013 Martin Gräßlin <mgraesslin@kde.org>
+// SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
+// SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
+// SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What clicks and the wheel do to a window, and how the settings file calls that.
 
 /// What a click does. Something restricted keeps the window where people can reach it again.
-#[repr(i32)]
+/// The numbers are those of `Options::MouseCommand`.
+#[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Raise,
@@ -48,6 +53,16 @@ fn small(name: &[u16]) -> String {
 }
 
 impl Command {
+    /// Whether the program doesn't hear of the click.
+    pub fn consumes(self, active: bool, focusable: bool, movable: bool) -> bool {
+        match self {
+            ActivateRaiseAndPassClick | ActivateRaiseOnReleaseAndPassClick | ActivateAndPassClick | Nothing => false,
+            ActivateAndLower | ActivateAndRaise | Activate => !active && focusable,
+            ActivateRaiseAndMove | ActivateRaiseAndUnrestrictedMove | Move | UnrestrictedMove => movable,
+            _ => true,
+        }
+    }
+
     /// Titles are restricted, because somebody who has moved one off the screen can't reach it any more.
     pub fn named(name: &[u16], restricted: bool) -> Command {
         let either = |restricts, free| if restricted { restricts } else { free };

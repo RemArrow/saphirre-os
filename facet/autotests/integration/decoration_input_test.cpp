@@ -65,6 +65,8 @@ private Q_SLOTS:
     void testModifierScrollOpacity_data();
     void testModifierScrollOpacity();
     void testTouchEvents();
+    void testInterruptedPress_data();
+    void testInterruptedPress();
     void testTooltipDoesntEatKeyEvents();
 
 private:
@@ -727,6 +729,50 @@ void DecorationInputTest::testTouchEvents()
     Test::touchUp(0, timestamp++);
     QCOMPARE(hoverMoveSpy.count(), 3);
     QCOMPARE(hoverLeaveSpy.count(), 2);
+}
+
+void DecorationInputTest::testInterruptedPress_data()
+{
+    QTest::addColumn<bool>("swipe");
+    QTest::addColumn<bool>("destroy");
+    QTest::newRow("cancel") << false << false;
+#if KWIN_BUILD_GLOBALSHORTCUTS
+    QTest::newRow("swipe") << true << false;
+#endif
+    QTest::newRow("decoration destroyed") << false << true;
+}
+
+void DecorationInputTest::testInterruptedPress()
+{
+    auto [window, surface, shellSurface, decoration] = showWindow();
+    QVERIFY(window);
+    QVERIFY(window->isDecorated());
+    const QPointF title(window->frameGeometry().center().x(), window->y() + window->frameMargins().top() / 2.0);
+    quint32 timestamp = 1;
+    Test::touchDown(0, title, timestamp++);
+    QCOMPARE(input()->touch()->decorationPressId(), 0);
+
+    QFETCH(bool, swipe);
+    QFETCH(bool, destroy);
+    if (swipe) {
+        Test::touchDown(1, title, timestamp++);
+        Test::touchDown(2, title, timestamp++);
+        QCOMPARE(input()->touch()->decorationPressId(), -1);
+        Test::touchMotion(0, title + QPointF(50, 0), timestamp++);
+        Test::touchUp(0, timestamp++);
+        Test::touchUp(1, timestamp++);
+        Test::touchUp(2, timestamp++);
+    } else if (destroy) {
+        decoration.reset();
+        shellSurface.reset();
+        QVERIFY(Test::waitForWindowClosed(window));
+        QTRY_VERIFY(!input()->touch()->decoration());
+        QCOMPARE(input()->touch()->decorationPressId(), -1);
+        Test::touchUp(0, timestamp++);
+    } else {
+        Test::touchCancel();
+    }
+    QCOMPARE(input()->touch()->decorationPressId(), -1);
 }
 
 void DecorationInputTest::testTooltipDoesntEatKeyEvents()

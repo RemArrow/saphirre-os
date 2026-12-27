@@ -1080,7 +1080,11 @@ public:
 
     bool touchCancel() override
     {
-        return !m_syntheticCancel && Facet::facet_swipe_cancel(m_swipe.get());
+        if (m_syntheticCancel || !Facet::facet_swipe_cancel(m_swipe.get())) {
+            return false;
+        }
+        input()->shortcuts()->processSwipeCancel(DeviceType::Touchscreen);
+        return true;
     }
 
     bool touchFrame() override
@@ -1522,6 +1526,18 @@ public:
         m_lastLocalTouchPos = QPointF();
         input()->touch()->setDecorationPressId(-1);
         return true;
+    }
+    bool touchCancel() override
+    {
+        auto touch = input()->touch();
+        if (touch->decorationPressId() != -1) {
+            touch->setDecorationPressId(-1);
+            // Stop a delayed move without clicking a title bar button.
+            if (auto decoration = touch->decoration()) {
+                decoration->window()->processDecorationButtonRelease(Qt::LeftButton);
+            }
+        }
+        return false;
     }
 
     bool tabletToolProximityEvent(TabletToolProximityEvent *event) override

@@ -18,6 +18,7 @@ struct QObject
 {
     QObject(void * = nullptr) {}
     virtual ~QObject() = default;
+    void destroyed() {}
     template<typename Sender, typename... Rest> static QMetaObject::Connection connect(const Sender &sender, Rest &&...) { return did("connect", sender), QMetaObject::Connection{true}; }
     template<typename Receiver, typename Slot> static QMetaObject::Connection connect(SeatInterface *, void (SeatInterface::*signal)(), Receiver *, Slot slot);
     template<typename Receiver, typename Slot> static QMetaObject::Connection connect(SeatInterface *, void (SeatInterface::*)(AbstractDataSource *, SurfaceInterface *, quint32, DragAndDropIcon *), Receiver *, Slot) { return {}; }

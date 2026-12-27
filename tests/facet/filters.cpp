@@ -3,8 +3,9 @@
 // dragging, choosing a window and the lock screen. The filters are cut out of input.cpp and popup_input_filter.cpp, and
 // what they ask of windows and devices out of window.cpp and the files for each device. See tests/facet/compare.sh.
 //
-// One thing differs on purpose: the original asks the effects about a cancelled touch even when there are none, and
-// crashes. So there are always effects when that happens here.
+// The original asks the effects about a cancelled touch even when there are none, so there are always effects here
+// when that happens. It also forgets to cancel a swipe and can leave a frame pressed after cancellation or loss of
+// the decoration. compare.sh corrects those two mistakes on the original side so later touches still match.
 #include <QtCore>
 #include <QtGui>
 #include <functional>

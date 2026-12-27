@@ -93,7 +93,13 @@ void TouchInputRedirection::focusUpdate(Window *focusOld, Window *focusNow)
 
 void TouchInputRedirection::cleanupDecoration(Decoration::DecoratedWindowImpl *old, Decoration::DecoratedWindowImpl *now)
 {
-    // nothing to do
+    clearDecorationPress();
+    if (old) {
+        disconnect(old, &QObject::destroyed, this, &TouchInputRedirection::clearDecorationPress);
+    }
+    if (now) {
+        connect(now, &QObject::destroyed, this, &TouchInputRedirection::clearDecorationPress);
+    }
 }
 
 void TouchInputRedirection::processDown(qint32 id, const QPointF &pos, std::chrono::microseconds time, InputDevice *device)

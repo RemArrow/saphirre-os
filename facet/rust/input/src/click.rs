@@ -6,42 +6,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a click or a turn of the wheel does to a window, apart from what the program in it does with it.
+pub use facet_policy::commands::Command;
 use Command::*;
-
-/// What people can choose for each button in the settings. The numbers are those of `Options::MouseCommand`.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
-    Raise,
-    Lower,
-    OperationsMenu,
-    ToggleRaiseAndLower,
-    ActivateAndRaise,
-    ActivateAndLower,
-    Activate,
-    ActivateRaiseAndPassClick,
-    ActivateAndPassClick,
-    Move,
-    UnrestrictedMove,
-    ActivateRaiseAndMove,
-    ActivateRaiseAndUnrestrictedMove,
-    Resize,
-    UnrestrictedResize,
-    ActivateRaiseAndResize,
-    ActivateRaiseAndUnrestrictedResize,
-    Maximize,
-    Restore,
-    Minimize,
-    NextDesktop,
-    PreviousDesktop,
-    Above,
-    Below,
-    OpacityMore,
-    OpacityLess,
-    Close,
-    Nothing,
-    ActivateRaiseOnReleaseAndPassClick,
-}
 
 /// Commands for the left, the middle and the right button.
 pub type Commands = [Command; 3];
@@ -72,18 +38,6 @@ pub fn press(button: u32, active: bool, behind: bool, commands: &Commands) -> Op
 /// Whether the commands for clicks anywhere in a window are the ones that count, because someone holds the key for them.
 /// `constrained` says that a program has caught the pointer, and gets everything.
 pub fn everywhere(held: u32, wanted: u32, shortcuts_off: bool, constrained: bool) -> bool { held == wanted && !shortcuts_off && !constrained }
-
-impl Command {
-    /// Whether the program doesn't hear of the click.
-    pub fn consumes(self, active: bool, focusable: bool, movable: bool) -> bool {
-        match self {
-            ActivateRaiseAndPassClick | ActivateRaiseOnReleaseAndPassClick | ActivateAndPassClick | Nothing => false,
-            ActivateAndLower | ActivateAndRaise | Activate => !active && focusable,
-            ActivateRaiseAndMove | ActivateRaiseAndUnrestrictedMove | Move | UnrestrictedMove => movable,
-            _ => true,
-        }
-    }
-}
 
 /// A click on a title bar or a border.
 #[repr(C)]
@@ -187,6 +141,14 @@ mod tests {
     use super::*;
 
     const COMMANDS: Commands = [ActivateRaiseAndPassClick, Lower, OperationsMenu];
+
+    #[test]
+    fn commands_from_settings() {
+        let name: Vec<_> = "activate, pass click and raise on release".encode_utf16().collect();
+        let command = facet_policy::commands::Command::named(&name, true);
+        assert_eq!(frame_press(1, &[command; 3]).command as u32, 28);
+        assert_eq!(frame_press(0, &COMMANDS).command as u32, 27);
+    }
 
     #[test]
     fn inside() {

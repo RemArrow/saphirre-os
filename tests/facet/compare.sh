@@ -363,6 +363,21 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
   filters)
     new="core/rect.cpp"
     git -C "$ROOT" archive "$original:facet/src" input.cpp popup_input_filter.cpp {keyboard,pointer,tablet,touch}_input.cpp window.cpp | tar -x -C "$out/original"
+    # See filters.cpp for the two differences on cancellation.
+    sed -i '/return oldGestureTaken;/i\        if (oldGestureTaken) input()->shortcuts()->processSwipeCancel(DeviceType::Touchscreen);
+      /^class DecorationEventFilter /,/^};/ {
+        /^public:$/a\    bool touchCancel() override {\
+        auto touch = input()->touch();\
+        if (touch->decorationPressId() != -1 && touch->decoration()) touch->decoration()->window()->processDecorationButtonRelease(Qt::LeftButton);\
+        touch->setDecorationPressId(-1);\
+        return false;\
+    }
+      }' "$out/original/input.cpp"
+    sed -i '/^void TouchInputRedirection::cleanupDecoration/,/^}/ {
+      /nothing to do/c\    setDecorationPressId(-1);\
+    if (old) did("disconnect");\
+    if (now) did("connect", now);
+    }' "$out/original/touch_input.cpp"
     sed -n '/^    enum MouseCommand/,/^    };/p; /^    enum WindowOperation/,/^    };/p' "$ours/options.h" > "$out/filters-options.inc"
     sed -n '/^enum Order {/,/^};/p' "$ours/input.h" > "$out/filters-order.inc"
     { sed -n '/^enum class [A-Za-z]* {/,/^};/p' "$ours"/{core/inputdevice,globalshortcuts}.h; sed -n '/^struct [A-Za-z]*Event$/,/^};/p' "$ours/input_event.h"; } > "$out/filters-events.inc"

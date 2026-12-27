@@ -67,6 +67,10 @@ public:
     }
 
 private:
+    void clearDecorationPress()
+    {
+        m_decorationId = -1;
+    }
     void cleanupDecoration(Decoration::DecoratedWindowImpl *old, Decoration::DecoratedWindowImpl *now) override;
 
     void focusUpdate(Window *focusOld, Window *focusNow) override;

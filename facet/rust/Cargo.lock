@@ -100,6 +100,7 @@ dependencies = [
  "facet-displays",
  "facet-geometry",
  "facet-placement",
+ "facet-policy",
 ]
 
 [[package]]

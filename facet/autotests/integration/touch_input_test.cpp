@@ -42,6 +42,7 @@ private Q_SLOTS:
     void testTouchPointCount();
     void testUpdateFocusOnDecorationDestroy();
     void testGestureDetection();
+    void testCancelSwipe();
 
 private:
     struct WindowHandle
@@ -437,6 +438,39 @@ void TouchInputTest::testGestureDetection()
     Test::touchUp(0, timestamp++);
     Test::touchUp(1, timestamp++);
     Test::touchUp(2, timestamp++);
+}
+
+void TouchInputTest::testCancelSwipe()
+{
+#if !KWIN_BUILD_GLOBALSHORTCUTS
+    QSKIP("Can't test shortcuts without shortcuts");
+#endif
+    QAction action;
+    QSignalSpy finishedSpy(&action, &QAction::triggered);
+    qreal progress = -1;
+    input()->forceRegisterTouchscreenSwipeShortcut(SwipeDirection::Right, 3, &action, [&](qreal value) {
+        progress = value;
+    });
+
+    quint32 timestamp = 1;
+    qreal firstProgress = -1;
+    for (int i = 0; i < 2; ++i) {
+        for (int id = 0; id < 3; ++id) {
+            Test::touchDown(id, QPointF(500, 125), timestamp++);
+        }
+        Test::touchMotion(0, QPointF(520, 125), timestamp++);
+        QVERIFY(progress >= 0);
+        if (i == 0) {
+            firstProgress = progress;
+        } else {
+            QCOMPARE(progress, firstProgress);
+        }
+        Test::touchCancel();
+        // A cancelled shortcut must finish before the next touch.
+        QVERIFY(finishedSpy.wait());
+        QCOMPARE(finishedSpy.count(), i + 1);
+        progress = -1;
+    }
 }
 
 }
