@@ -163,6 +163,9 @@ void Selection::setWlSource(AbstractDataSource *source)
     }
     if (uint32_t owner, time; Facet::facet_selection_give(m_state, source, owner, time)) {
         xcb_set_selection_owner(kwinApp()->x11Connection(), owner, m_atom, time);
+        // An X program may ask as soon as it has the focus, over a connection of its own. If this still waited for the event
+        // loop to send it, as in KWin's original, the X server could hear the program first, and refuse or ask the old owner.
+        xcb_flush(kwinApp()->x11Connection());
     }
 }
 

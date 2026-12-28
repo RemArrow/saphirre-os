@@ -5,7 +5,7 @@
 // keys that X programs may hear, what happens after a crash, and the names of types are cut out of larger ones. See
 // tests/facet/compare.sh.
 //
-// These things differ on purpose. compare.sh repairs the first five in the original too, and the side with our code shows
+// These things differ on purpose. compare.sh repairs the first six in the original too, and the side with our code shows
 // the last five (mistakes() in bridge-side.h, and the full disk here):
 // - A part that was not full yet when the X window took the last one went out with whatever was in the rest of its memory.
 // - Two seconds after a drop, the original used the visit to the Wayland window without looking whether it is still there.
@@ -13,6 +13,8 @@
 //   other. Now 4096 are read, as for the clipboard.
 // - A drag from X that was over a moment before the seat was done with it stayed until Xwayland stopped, with its window.
 // - Which keys go up first when an X window gets the keyboard was different in every process. Ours go up in order.
+// - What a Wayland program copied belonged to nobody in X, or still to the program before, until KWin's event loop sent it. An
+//   X program that asked at once could get nothing. Now it is sent at once.
 // - A window with an empty XdndAware property made the original read behind the answer. Here there are zeros.
 // - When the next drag begins while the last one from X still waits, the original used the last one's deleted source. So that
 //   never happens here.
@@ -85,6 +87,7 @@ xcb_void_cookie_t xcb_convert_selection(xcb_connection_t *, xcb_window_t window,
     return {};
 }
 xcb_void_cookie_t xcb_set_selection_owner(xcb_connection_t *, xcb_window_t window, xcb_atom_t selection, xcb_timestamp_t time) { return did("own selection", window, selection, time), xcb_void_cookie_t(); }
+int xcb_flush(xcb_connection_t *) { return did("flush"), 1; }
 xcb_void_cookie_t xcb_xfixes_select_selection_input(xcb_connection_t *, xcb_window_t window, xcb_atom_t selection, uint32_t mask) { return did("watch selection", window, selection, mask), xcb_void_cookie_t(); }
 xcb_void_cookie_t xcb_send_event(xcb_connection_t *, uint8_t propagate, xcb_window_t window, uint32_t mask, const char *event)
 {

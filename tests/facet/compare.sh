@@ -468,7 +468,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -i 's/^    void finish(Drag \*self);$/&\npublic:\n    bool m_isOver = false;/' "$out/original/xwayland/drag.h"
     sed -i 's/^    m_oldDrags << m_currentDrag;$/&\n    if (m_currentDrag->m_isOver) {\n        clearOldDrag(m_currentDrag);\n    }/' "$out/original/xwayland/dnd.cpp"
     sed -i 's/: std::as_const(m_pressedKeys))/: sorted(m_pressedKeys))/' "$out/original/xwayland/xwayland.cpp"
-    [[ $(cat "$out"/original/xwayland/{transfer,drag_x,dnd,xwayland}.cpp "$out/original/xwayland/drag.h" | grep -c 'first().second,\|(m_visit && m_visit->isE\|length = 4096;\|m_isOver\|: sorted(') == 9 ]] || die "the original is not what it was"
+    # A new owner that waits for the event loop.
+    sed -i '/^void Selection::ownSelection(/,/^}/s/^ *\(XCB_TIME_CURRENT_TIME\|m_timestamp\));$/&\nxcb_flush(xcbConn);/' "$out/original/xwayland/selection.cpp"
+    [[ $(cat "$out"/original/xwayland/{transfer,drag_x,dnd,xwayland,selection}.cpp "$out/original/xwayland/drag.h" | grep -c 'first().second,\|(m_visit && m_visit->isE\|length = 4096;\|m_isOver\|: sorted(\|^xcb_flush(xcbConn);') == 11 ]] || die "the original is not what it was"
     echo '#define KWIN_BUILD_X11 1' > "$out/config-kwin.h"
     mkdir -p "$out"/{wayland,utils,ours,original/utils}
     for file in atoms main window workspace x11window wayland_server wayland/display wayland/seat wayland/surface utils/xcbutils xwayland_logging; do

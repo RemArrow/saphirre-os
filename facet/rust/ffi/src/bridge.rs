@@ -37,8 +37,8 @@ extern "C" fn facet_types_of(names: &TypeNames, atom: u32) -> Types {
 /// # Safety
 /// `kind` must still be there.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_type_atom(names: &TypeNames, kind: Utf16, atom: &mut u32) -> bool {
-    names.atom(unsafe { kind.letters() }).inspect(|&known| *atom = known).is_some()
+unsafe extern "C" fn facet_type_atom(names: &TypeNames, kind: Utf16, atom: &mut Out<u32>) -> bool {
+    names.atom(unsafe { kind.letters() }).map(|known| atom.write(known)).is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -48,9 +48,9 @@ extern "C" fn facet_outgoing_new() -> Box<Outgoing> { Box::default() }
 extern "C" fn facet_outgoing_free(_it: Option<Box<Outgoing>>) {}
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_outgoing_space(it: &mut Outgoing, size: &mut usize) -> *mut u8 {
+extern "C" fn facet_outgoing_space(it: &mut Outgoing, size: &mut Out<usize>) -> *mut u8 {
     let space = it.space();
-    *size = space.len();
+    size.write(space.len());
     space.as_mut_ptr()
 }
 
@@ -61,9 +61,9 @@ extern "C" fn facet_outgoing_read(it: &mut Outgoing, got: isize) -> Steps<outgoi
 extern "C" fn facet_outgoing_taken(it: &mut Outgoing) -> Steps<outgoing::Step> { it.taken() }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_outgoing_oldest(it: &mut Outgoing, size: &mut u32) -> *const u8 {
+extern "C" fn facet_outgoing_oldest(it: &mut Outgoing, size: &mut Out<u32>) -> *const u8 {
     let chunk = it.oldest();
-    *size = chunk.len() as u32;
+    size.write(chunk.len() as u32);
     chunk.as_ptr()
 }
 
@@ -127,8 +127,8 @@ extern "C" fn facet_selection_owned(it: &mut Selection, owner: u32, since: u32) 
 
 /// Answers whether somebody else has to own it, and writes who, and from when on.
 #[unsafe(no_mangle)]
-extern "C" fn facet_selection_give(it: &mut Selection, any: bool, owner: &mut u32, time: &mut u32) -> bool {
-    it.give(any).inspect(|&(to, when)| (*owner, *time) = (to, when)).is_some()
+extern "C" fn facet_selection_give(it: &mut Selection, any: bool, owner: &mut Out<u32>, time: &mut Out<u32>) -> bool {
+    it.give(any).map(|(to, when)| (owner.write(to), time.write(when))).is_some()
 }
 
 #[unsafe(no_mangle)]
