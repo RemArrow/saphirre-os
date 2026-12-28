@@ -168,10 +168,11 @@ fn both<T: Send>(sides: &mut [Side; 2], work: impl Fn(usize, &mut Side) -> Resul
 }
 
 /// A folder of a user. Not in /tmp, which nobody searches.
+/// A folder for one test. All tests run at the same time, so two with the same name would take each other's files away.
 fn place(name: &str) -> Result<PathBuf> {
     let place = PathBuf::from(format!("/run/place-{name}"));
-    _ = fs::remove_dir_all(&place);
-    fs::create_dir_all(place.join("home"))?;
+    fs::create_dir(&place).with_context(|| format!("{} is for one test only", place.display()))?;
+    fs::create_dir(place.join("home"))?;
     Ok(place)
 }
 
@@ -716,7 +717,7 @@ fn same_finds() -> Result<()> {
                     all.push((shown, opened));
                     break;
                 }
-                ensure!(start.elapsed() < Duration::from_secs(10), "{which}: nothing happens after {action:?}: {}", side.world.read("log").unwrap_or_default());
+                ensure!(start.elapsed() < Duration::from_mins(1), "{which}: nothing happens after {action:?}: {}", side.world.read("log").unwrap_or_default());
                 thread::sleep(Duration::from_millis(20));
             }
         }

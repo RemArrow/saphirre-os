@@ -16,6 +16,8 @@ use crate::index::{Edit, Id, Known};
 use std::os::unix::process::CommandExt;
 use std::sync::mpsc;
 
+/// So long a round may take at the most, whoever else needs the processor.
+const PATIENCE: Duration = Duration::from_mins(20);
 const EXTRACTORS: [&str; 2] = ["/usr/lib/kf6/baloo_file_extractor", "/work/target/release/saphirre-search extractor"];
 /// Files, and an index that knows them only from outside
 pub struct Case {
@@ -45,6 +47,15 @@ pub fn family(id: u32) -> Vec<u32> {
 }
 
 /// Memory that nobody shares with it, in kB
+/// How long a process has used the processor, in hundredths of a second
+pub fn time_of(process: u32) -> u64 {
+    let text = fs::read_to_string(format!("/proc/{process}/stat")).unwrap_or_default();
+    text.rsplit_once(')').map_or(0, |(_, rest)| rest.split_ascii_whitespace().skip(11).take(2).filter_map(|n| n.parse::<u64>().ok()).sum())
+}
+
+/// The same for it and everything below it
+fn work(id: u32) -> Duration { Duration::from_millis(family(id).into_iter().map(time_of).sum::<u64>() * 10) }
+
 fn memory(id: u32) -> u64 {
     let text = fs::read_to_string(format!("/proc/{id}/smaps_rollup")).unwrap_or_default();
     text.lines().filter(|l| l.starts_with("Private")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()
@@ -97,8 +108,8 @@ impl Case {
         command
     }
 
-    /// Lets one of them read these files, in rounds of 40, as the indexer does it. Whoever needs longer than `limit` for a
-    /// round is stopped.
+    /// Lets one of them read these files, in rounds of 40, as the indexer does it. Whoever works longer than `limit` on a
+    /// round is stopped. On a busy computer it may wait much longer than that, so waiting doesn't count until `PATIENCE`.
     pub fn run(&self, which: usize, files: &[Id], is_fast: bool, limit: Duration) -> Result<Done> { self.run_with(which, files, is_fast, limit, |_| {}, |_| {}) }
 
 
@@ -152,7 +163,7 @@ impl Case {
             if orders.write_all(&all).is_err() {
                 break;
             }
-            let end = Instant::now() + limit;
+            let (start, before) = (Instant::now(), work(child.id()));
             loop {
                 while let Some((what, path)) = message(&mut bytes) {
                     if what == 'B' {
@@ -166,7 +177,7 @@ impl Case {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break 'rounds,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         most = most.max(family(child.id()).into_iter().map(memory).sum());
-                        if Instant::now() > end {
+                        if work(child.id()).saturating_sub(before) > limit || start.elapsed() > PATIENCE.max(limit) {
                             child.kill()?;
                             was_stopped = true;
                             break 'rounds;

@@ -10,9 +10,11 @@
 //! - What isn't a text, but has more than 32 MB of it, or 8 million words, ours doesn't read.
 use super::extractor::{Case, Done};
 use super::*;
+use anyhow::anyhow;
 use std::fmt::Write as _;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::sync::LazyLock;
 
 #[path = "../../src/extractor/found.rs"]
 #[allow(dead_code, reason = "only for the next two")]
@@ -544,9 +546,8 @@ impl Drop for Reader {
         _ = self.child.wait();
     }
 }
-
-/// Which encoding KDE's takes for a text. It's its own way to find out, with its library.
-fn guesses(files: &[PathBuf]) -> Result<Vec<String>> {
+/// Makes a program that asks KDE's prober the way that its reader of texts does.
+fn prober() -> Result<PathBuf> {
     const SOURCE: &str = r"
 #include <KEncodingProber>
 #include <QFile>
@@ -575,7 +576,14 @@ int main(int count, char **files) {
     let flags = String::from_utf8(Command::new("pkg-config").args(["--cflags", "Qt6Core"]).output()?.stdout)?;
     let built = Command::new("g++").args(["-O1", "-fPIC", "-I/usr/include/KF6/KCodecs", "-o"]).arg(folder.join("guess")).arg(folder.join("guess.cpp")).args(flags.split_whitespace()).args(["-l:libKF6Codecs.so.6", "-lQt6Core"]).status()?;
     ensure!(built.success(), "g++");
-    let done = Command::new(folder.join("guess")).args(files).output()?;
+    Ok(folder.join("guess"))
+}
+
+/// Which encoding KDE's takes for a text. It's its own way to find out, with its library.
+fn guesses(files: &[PathBuf]) -> Result<Vec<String>> {
+    // Several tests ask it at the same time, so it's made once for all of them.
+    static PROBER: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| prober().map_err(|e| format!("{e:#}")));
+    let done = Command::new(PROBER.as_ref().map_err(|e| anyhow!("KDE's prober: {e}"))?).args(files).output()?;
     ensure!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     Ok(String::from_utf8(done.stdout)?.lines().map(str::to_lowercase).collect())
 }
@@ -754,7 +762,7 @@ fn damaged_files() -> Result<()> {
     // KDE's stops at the first one that it can't stand, and has to begin anew without it.
     let (mut left, mut crashed, mut hung) = (case.ids(), Vec::new(), Vec::new());
     let kde = loop {
-        let done = case.run(0, &left, true, Duration::from_secs(40))?;
+        let done = case.run(0, &left, true, Duration::from_secs(20))?;
         if done.code == Some(0) {
             break done;
         }
@@ -788,8 +796,8 @@ fn reading_cost() -> Result<()> {
         (0..20).try_for_each(|i| all.iter().try_for_each(|f| Ok(fs::copy(f.path(), home.join(format!("{i} {}", f.file_name().to_string_lossy()))).map(drop)?)))
     };
     let large: &dyn Fn(&Path, &mut Random) -> Result<()> = &|home, random| (0..4).try_for_each(|i| Ok(fs::write(home.join(format!("{i}.txt")), words(random, 700_000))?));
-    for (name, fill) in [("texts", texts), ("documents", documents), ("photos, music, films and PDF", mixed), ("long texts", large)] {
-        let case = Case::new("cost", EVERYTHING, |home| fill(home, &mut Random(3)))?;
+    for (number, (name, fill)) in [("texts", texts), ("documents", documents), ("photos, music, films and PDF", mixed), ("long texts", large)].into_iter().enumerate() {
+        let case = Case::new(&format!("reading-cost-{number}"), EVERYTHING, |home| fill(home, &mut Random(3)))?;
         for which in [0, 1, 0, 1] {
             let done = case.run(which, &case.ids(), true, Duration::from_mins(5))?;
             ensure!(done.code == Some(0), "{:?}", done.code);

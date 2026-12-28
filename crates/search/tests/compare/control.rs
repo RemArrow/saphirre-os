@@ -192,7 +192,7 @@ fn same_entries() -> Result<()> {
                 if let Some(id) = fs::read_to_string(&children)?.split_whitespace().next().and_then(|id| id.parse().ok()) {
                     break id;
                 }
-                ensure!(start.elapsed() < Duration::from_secs(20), "no reader");
+                ensure!(start.elapsed() < Duration::from_mins(1), "no reader");
                 thread::sleep(Duration::from_millis(1));
             };
             thread::sleep(Duration::from_millis(70));
@@ -415,7 +415,7 @@ fn settled(bus: &Connection) -> Result<Option<i32>> {
         if since.elapsed() > Duration::from_millis(1500) && now.is_none_or(|s| s <= 1) {
             return Ok(now);
         }
-        ensure!(start.elapsed() < Duration::from_secs(60), "still busy with {now:?}");
+        ensure!(start.elapsed() < Duration::from_mins(5), "still busy with {now:?}");
         thread::sleep(Duration::from_millis(20));
     }
 }

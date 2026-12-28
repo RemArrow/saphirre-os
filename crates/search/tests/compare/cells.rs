@@ -3,11 +3,13 @@
 
 //! What somebody could do who has taken over one of the programs that look into files. We take both over ourselves, in the
 //! middle of their work, let them ask the kernel for something, and look at its answer.
-use super::extractor::{Case, family, media};
+use super::extractor::{Case, family, media, time_of};
 use super::*;
+use anyhow::anyhow;
 use libc::{c_long, pid_t};
+use std::ffi::CString;
 use std::os::unix::fs::FileExt;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 /// A process that does what we want
 struct Held {
@@ -187,7 +189,7 @@ fn locked_in() -> Result<()> {
             if let Some(id) = family(child.id()).into_iter().skip(1).find(is_it) {
                 return Ok(id);
             }
-            ensure!(start.elapsed() < Duration::from_secs(20), "no {what}");
+            ensure!(start.elapsed() < Duration::from_mins(1), "no {what}");
             thread::sleep(Duration::from_millis(1));
         }
     };
@@ -196,7 +198,7 @@ fn locked_in() -> Result<()> {
         let start = Instant::now();
         loop {
             match Held::new(id) {
-                Err(e) if start.elapsed() > Duration::from_secs(20) => return Err(e),
+                Err(e) if start.elapsed() > Duration::from_mins(1) => return Err(e),
                 Err(_) => thread::sleep(Duration::from_millis(20)),
                 held => return held,
             }
@@ -331,17 +333,31 @@ fn dying_readers() -> Result<()> {
     Ok(())
 }
 
-/// How long a process has used the processor, in hundredths of a second
-fn time_of(process: u32) -> u64 {
-    let text = fs::read_to_string(format!("/proc/{process}/stat")).unwrap_or_default();
-    text.rsplit_once(')').map_or(0, |(_, rest)| rest.split_ascii_whitespace().skip(11).take(2).filter_map(|n| n.parse::<u64>().ok()).sum())
+/// For a test that installs something: it gets a `/usr` of its own. The other tests run at the same time, and with other
+/// programs in the system, KDE's reader and ours would do something else in the middle of their work.
+fn with_own_system(name: &str, work: impl FnOnce() -> Result<()> + Send) -> Result<()> {
+    let place = place(name)?;
+    let new = ["new", "work"].map(|part| place.join(part));
+    new.iter().try_for_each(fs::create_dir)?;
+    let text = |text: &str| CString::new(text);
+    let (usr, overlay, how) = (text("/usr")?, text("overlay")?, text(&format!("userxattr,lowerdir=/usr,upperdir={},workdir={}", new[0].display(), new[1].display()))?);
+    let done = |answer: i32, what: &str| if answer == 0 { Ok(()) } else { Err(anyhow!("{what}: {}", std::io::Error::last_os_error())) };
+    // SAFETY: Texts that end with a zero. Only this new thread, and what it starts, sees other files from now on.
+    let change = move || unsafe {
+        done(libc::unshare(libc::CLONE_NEWNS), "no view of our own")?;
+        done(libc::mount(null(), c"/".as_ptr(), null(), libc::MS_REC | libc::MS_PRIVATE, null()), "others would see it")?;
+        done(libc::mount(overlay.as_ptr(), usr.as_ptr(), overlay.as_ptr(), 0, how.as_ptr().cast()), "no /usr of our own")
+    };
+    thread::scope(|scope| scope.spawn(|| change().and_then(|()| work())).join()).map_err(|_| anyhow!("{name} has crashed"))?
 }
 
 /// Documents of old versions of Office. KDE's program starts another one for them, which isn't in our image, so this makes
 /// one. It says what is in the file, and when it's locked in, it also tries to get out.
 #[test]
 #[ignore = "needs KDE's program"]
-fn old_office() -> Result<()> {
+fn old_office() -> Result<()> { with_own_system("office-tool", old_office_inside) }
+
+fn old_office_inside() -> Result<()> {
     const SOURCE: &str = r"
 #include <arpa/inet.h>
 #include <cctype>
@@ -366,7 +382,7 @@ int main(int count, char **words) {
     for (int c; (c = fgetc(file)) != EOF;) if (isalnum(c) || c == '\n' || c == ' ') putchar(c);
 }
 ";
-    let folder = place("office-tool")?;
+    let folder = Path::new("/run/place-office-tool");
     fs::write(folder.join("tool.cpp"), SOURCE.replace('`', "\""))?;
     ensure!(Command::new("g++").args(["-O1", "-o", "/usr/bin/catdoc"]).arg(folder.join("tool.cpp")).status()?.success(), "g++");
     for name in ["xls2csv", "catppt"] {
@@ -390,11 +406,26 @@ int main(int count, char **words) {
 /// Somebody has installed one more reader for KDE. Nobody knows which kinds it wants, so KDE's program gets everything.
 #[test]
 #[ignore = "needs KDE's program"]
-fn more_readers() -> Result<()> {
+fn more_readers() -> Result<()> { with_own_system("more-tool", more_readers_inside) }
+
+fn more_readers_inside() -> Result<()> {
     const MAIN: &str = r#"#!/usr/bin/python3
-import json, sys
+import json, os, socket, sys
 path = json.load(sys.stdin)["path"]
-print(json.dumps({"status": "OK", "properties": {"typeInfo": "Archive", "text": "somebody else has read " + open(path, "rb").read().decode("latin1"), "title": "A title"}}))
+# In the cell it may start programs, and nothing else. If it can do more, there are other words in our index than in KDE's.
+out = ""
+def attempt(what, do):
+    global out
+    try: do(); out += " " + what
+    except OSError: pass
+if "saphirre-extractor-" in os.environ.get("BALOO_DB_PATH", ""):
+    attempt("network", lambda: socket.socket(socket.AF_INET))
+    attempt("bus", lambda: socket.socket(socket.AF_UNIX))
+    attempt("secret", lambda: open("/run/place-more/secret"))
+    attempt("writing", lambda: open(path, "r+b"))
+    attempt("creating", lambda: open("/run/place-more/home/new", "w"))
+    attempt("signals", lambda: os.kill(os.getppid(), 0))
+print(json.dumps({"status": "OK", "properties": {"typeInfo": "Archive", "text": "somebody else has read " + open(path, "rb").read().decode("latin1") + out, "title": "A title"}}))
 "#;
     let folder = Path::new("/usr/lib/libexec/kf6/kfilemetadata/externalextractors/mine");
     fs::create_dir_all(folder)?;
@@ -404,12 +435,11 @@ print(json.dumps({"status": "OK", "properties": {"typeInfo": "Archive", "text": 
     let case = Case::new("more", super::contents::EVERYTHING, |home| {
         fs::write(home.join("a.txt"), "Some words of a text")?;
         fs::write(home.join("b.cpio"), "070701 cargo")?;
+        fs::write(home.with_file_name("secret"), "This is no file of the round.")?;
         fs::copy("/usr/share/cups/data/form_english.pdf", home.join("form.pdf")).map(drop)?;
         Ok(())
     })?;
-    let done = case.compare(&case.ids(), true);
-    fs::remove_dir_all(folder.parent().context("parent")?)?;
-    let [kde, ours] = done?;
+    let [kde, ours] = case.compare(&case.ids(), true)?;
     ensure!(["words", "cargo", "somebody", "printer"].iter().all(|w| kde.index.contains_key(&("positiondb", w.as_bytes().to_vec()))), "nobody has read them: {} {}", kde.log, ours.log);
     println!("{:?}", ours.said);
     Ok(())
