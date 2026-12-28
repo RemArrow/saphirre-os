@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `kquitapp6` asks a program to end, and `plasma_waitforname` waits until one is there.
-use crate::options::{End, Given, HELP, Option as Choice, Tool, flag, with};
+use saphirre_kde::options::{End, Given, HELP, HELP_ALL, Option as Choice, Tool, flag, usually, with};
 use saphirre_kde::say;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
@@ -17,10 +17,10 @@ pub const QUIT: Tool = Tool {
     about: "Quit a D-Bus enabled application easily",
     version: "2.0",
     options: &[
-        with(&["service"], "Full service name, overrides application name provided", "service", ""),
-        with(&["path"], "Path in the D-Bus interface to use", "path", "/MainApplication"),
-        HELP[0],
-        HELP[1],
+        with(&["service"], "Full service name, overrides application name provided", "service"),
+        usually("/MainApplication", with(&["path"], "Path in the D-Bus interface to use", "path")),
+        HELP,
+        HELP_ALL,
         VERSION,
     ],
     words: &[["[application]", "The name of the application to quit", "[application]"]],
@@ -32,10 +32,10 @@ pub const WAIT: Tool = Tool {
     about: "Waits for D-Bus registration of the Notifications service.\nPrevents notifications from being processed before the desktop is ready.",
     version: "1.0",
     options: &[
-        HELP[0],
-        HELP[1],
+        HELP,
+        HELP_ALL,
         VERSION,
-        with(&["timeout"], "Timeout in seconds. Use -1 to disable", "seconds", "60"),
+        usually("60", with(&["timeout"], "Timeout in seconds. Use -1 to disable", "seconds")),
         flag(&["unregistered"], "Wait for service unregistration, instead of registration"),
     ],
     words: &[["service", "Optionally listen for a service different than 'org.freedesktop.Notifications'", "[service]"]],

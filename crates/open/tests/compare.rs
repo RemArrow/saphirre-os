@@ -5,12 +5,13 @@
 //! started: a made-up systemd writes down what it is asked for. Only for tests/services/compare.sh.
 use anyhow::{Context, Result, ensure};
 use jiff::Timestamp;
+use rustix::fs::{AtFlags, CWD, FileType, Mode, Timespec, Timestamps, XattrFlags, lgetxattr, mknodat, setxattr, utimensat};
 use saphirre_kde::testing::{Random, World};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{PermissionsExt, chown, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -22,6 +23,11 @@ use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
 use zbus::zvariant::{ObjectPath, OwnedValue, Structure, Value};
+
+#[path = "compare/files.rs"]
+mod files;
+#[path = "compare/copy.rs"]
+mod copy;
 
 #[path = "compare/kinds.rs"]
 mod kinds;
@@ -41,7 +47,7 @@ mod trash;
 const OURS: &str = "/work/target/release/saphirre-open";
 /// KDE's programs move here. In their old place is a script that says when ours has called one of them.
 const THEIRS: &str = "/usr/lib/theirs";
-const NAMES: [&str; 9] = ["kbroadcastnotification", "kde-inhibit", "kde-open", "kde-systemd-start-condition", "kioclient", "kmimetypefinder", "kstart", "ktrash6", "plasma-open-settings"];
+const NAMES: [&str; 12] = ["kbroadcastnotification", "kde-inhibit", "kde-open", "kde-systemd-start-condition", "kdecp", "kdemv", "kinfo", "kioclient", "kmimetypefinder", "kstart", "ktrash6", "plasma-open-settings"];
 /// What ours ends with if it has called KDE's
 const HANDED: i32 = 99;
 /// Somebody who may not do everything
@@ -165,7 +171,7 @@ impl Ear {
         self.mouths.iter().try_for_each(|m| m.emit_signal(None::<&str>, "/", "test.Ear", "End", &()))?;
         let (mut all, mut ends) = (Vec::new(), 0);
         while ends < self.mouths.len() {
-            let line = self.heard.recv_timeout(Duration::from_secs(10)).context("a bus is silent")?;
+            let line = self.heard.recv_timeout(Duration::from_secs(60)).context("a bus is silent")?;
             if line.contains("test.Ear.End") { ends += 1 } else { all.push(line) }
         }
         Ok(all)
@@ -178,6 +184,7 @@ enum What {
     Folder,
     File(Vec<u8>),
     Link(String),
+    Pipe,
 }
 
 /// One call, and the files before it. Their names can have any bytes.
@@ -188,6 +195,10 @@ struct Case {
     variables: Vec<(String, OsString)>,
     input: Vec<u8>,
     is_somebody: bool,
+    /// Nothing changes, so both can look at the very same files.
+    only_looks: bool,
+    /// Owners, times and attributes count, too.
+    is_exact: bool,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -203,11 +214,12 @@ struct Seen {
 struct Stage {
     world: World,
     ear: Ear,
-    /// KDE's waits for an answer if it shows a window.
+    /// KDE's `kstart` waits forever for a program that isn't there.
     patience: Duration,
 }
 
-const FOLDERS: [&str; 5] = ["config", "system", "data", "more", "home"];
+/// The last one is a disk of its own.
+const FOLDERS: [&str; 6] = ["config", "system", "data", "more", "home", "disk"];
 
 impl Stage {
     fn new() -> Result<Self> {
@@ -217,6 +229,9 @@ impl Stage {
         fs::create_dir(world.folder.join("kinds"))?;
         symlink("/usr/share/mime", world.folder.join("kinds/mime"))?;
         symlink("/usr/share/locale", world.folder.join("kinds/locale"))?;
+        let disk = world.folder.join("disk");
+        fs::create_dir(&disk)?;
+        ensure!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=64m,mode=755", "tmpfs"]).arg(disk).status()?.success(), "no disk");
         Ok(Self { ear: Ear::new(&world)?, world, patience: Duration::from_secs(4) })
     }
 
@@ -225,8 +240,10 @@ impl Stage {
     fn set(&self, case: &Case) -> Result<()> {
         for name in FOLDERS.into_iter().chain(["cache"]) {
             let folder = self.world.folder.join(name);
-            let _ = fs::remove_dir_all(&folder);
-            fs::create_dir(&folder)?;
+            // Only what is in it, if it is the disk
+            if fs::remove_dir_all(&folder).is_ok() || !folder.exists() {
+                fs::create_dir(&folder)?;
+            }
         }
         for (name, what, _) in &case.files {
             let path = self.world.folder.join(name);
@@ -235,6 +252,7 @@ impl Stage {
                 What::Folder => fs::create_dir_all(&path)?,
                 What::File(bytes) => fs::write(&path, bytes)?,
                 What::Link(to) => symlink(to, &path)?,
+                What::Pipe => mknodat(CWD, &path, FileType::Fifo, Mode::from_raw_mode(0o644), 0)?,
             }
         }
         let owner = if case.is_somebody { SOMEBODY } else { 0 };
@@ -245,11 +263,22 @@ impl Stage {
             let path = self.world.folder.join(name);
             // A mode with this belongs to the administrator.
             if mode & 0o100_000 != 0 {
-                chown(&path, Some(0), Some(0))?;
+                lchown(&path, Some(0), Some(0))?;
             }
             if !matches!(what, What::Link(_)) && *mode != 0 {
                 fs::set_permissions(path, fs::Permissions::from_mode(*mode & 0o7777))?;
             }
+        }
+        for (path, bytes) in case.files.iter().filter(|_| case.is_exact).filter_map(|(n, what, _)| if let What::File(b) = what { Some((self.world.folder.join(n), b)) } else { None }) {
+            if bytes.len() % 3 == 1 {
+                setxattr(path, "user.xdg.comment", bytes, XattrFlags::empty())?;
+            }
+        }
+        // Looking at files that were read in the future, and after they were changed, doesn't change that time.
+        for (n, (name, ..)) in case.files.iter().enumerate().filter(|_| case.only_looks || case.is_exact) {
+            let time = |s: i64| Timespec { tv_sec: s, tv_nsec: 7 };
+            let times = Timestamps { last_access: time(4_000_000_000 + n as i64), last_modification: time(1_000_000_000 + n as i64 % 30 * 86_413_777) };
+            utimensat(CWD, self.world.folder.join(name), &times, AtFlags::SYMLINK_NOFOLLOW)?;
         }
         Ok(())
     }
@@ -267,15 +296,21 @@ impl Stage {
 
     fn run(&self, program: &str, name: &str, case: &Case) -> Result<Seen> {
         self.set(case)?;
+        self.call(program, name, case)
+    }
+
+    /// With the files that are there
+    fn call(&self, program: &str, name: &str, case: &Case) -> Result<Seen> {
         let [input, out, err] = ["input", "out", "err"].map(|f| self.world.folder.join(f));
         fs::write(&input, &case.input)?;
         let mut child = self.command(program, name, case).stdin(File::open(input)?).stdout(File::create(&out)?).stderr(File::create(&err)?).spawn()?;
-        let start = Instant::now();
+        // On a busy computer, KDE's others may need some seconds only to end.
+        let (start, patience) = (Instant::now(), if name.starts_with("kstart") { self.patience } else { Duration::from_secs(20) });
         let code = loop {
             if let Some(status) = child.try_wait()? {
                 // Below zero is a crash.
                 break status.code().or_else(|| status.signal().map(|s| -s));
-            } else if start.elapsed() > self.patience {
+            } else if start.elapsed() > patience {
                 child.kill()?;
                 child.wait()?;
                 break None;
@@ -283,7 +318,7 @@ impl Stage {
             thread::sleep(Duration::from_millis(2));
         };
         let mut files = BTreeMap::new();
-        FOLDERS.iter().try_for_each(|name| look(&self.world.folder, OsStr::new(name), &mut files))?;
+        FOLDERS.iter().try_for_each(|name| look(&self.world.folder, OsStr::new(name), case.is_exact, &mut files))?;
         // KDE's libraries write remarks for developers.
         let is_remark = |l: &&str| l.is_empty() || ["kf.", "qt.", "org.kde.", "QStandardPaths: ", "QFSFileEngine::", "Detected locale", "Qt depends on", "If this causes", "for more information"].iter().any(|s| l.starts_with(s));
         let complaints = String::from_utf8_lossy(&fs::read(err)?).lines().filter(|l| !is_remark(l)).map(str::to_owned).collect();
@@ -299,13 +334,27 @@ impl Stage {
             ensure!(before == mine.files && mine.said.iter().all(|s| s.contains("refused")), "ours has done something before it called KDE's: {}", describe(case, &[Seen { files: before, ..Seen::default() }, mine]));
             return Ok(None);
         }
-        Ok(Some([self.run(&format!("{THEIRS}/{name}"), name, case)?, mine]))
+        let program = format!("{THEIRS}/{name}");
+        // If the computer is busy, one of a hundred times KDE's ends before it has sent its last signal. Something that it
+        // never says stays a difference.
+        let lacks = |theirs: &Seen| theirs.said.iter().all(|s| mine.said.contains(s)) && theirs.said.len() < mine.said.len() && mine.said.iter().filter(|s| !theirs.said.contains(s)).all(|s| s.contains("org.kde.KDirNotify"));
+        for tries in 0.. {
+            let mut theirs = if case.only_looks { self.call(&program, name, case)? } else { self.run(&program, name, case)? };
+            if lacks(&theirs) {
+                thread::sleep(Duration::from_millis(50));
+                theirs.said.extend(self.ear.hear()?);
+            }
+            if tries == 5 || !lacks(&theirs) {
+                return Ok(Some([theirs, mine]));
+            }
+        }
+        unreachable!()
     }
 
     fn untouched(&self, case: &Case) -> Result<BTreeMap<OsString, (u32, Vec<u8>)>> {
         self.set(case)?;
         let mut files = BTreeMap::new();
-        FOLDERS.iter().try_for_each(|name| look(&self.world.folder, OsStr::new(name), &mut files))?;
+        FOLDERS.iter().try_for_each(|name| look(&self.world.folder, OsStr::new(name), case.is_exact, &mut files))?;
         Ok(files)
     }
 }
@@ -321,14 +370,21 @@ fn own(path: &Path, owner: u32) -> Result<()> {
     Ok(())
 }
 
-fn look(root: &Path, name: &OsStr, all: &mut BTreeMap<OsString, (u32, Vec<u8>)>) -> Result<()> {
+fn look(root: &Path, name: &OsStr, is_exact: bool, all: &mut BTreeMap<OsString, (u32, Vec<u8>)>) -> Result<()> {
     let path = root.join(name);
     let about = fs::symlink_metadata(&path)?;
-    let bytes = if about.is_symlink() { fs::read_link(&path)?.into_os_string().into_vec() } else if about.is_file() { fs::read(&path)? } else { Vec::new() };
+    let mut bytes = if about.is_symlink() { fs::read_link(&path)?.into_os_string().into_vec() } else if about.is_file() { fs::read(&path)? } else { Vec::new() };
+    if is_exact {
+        let mut value = [0; 100];
+        let comment = lgetxattr(&path, "user.xdg.comment", &mut value[..]).map_or_else(|_| String::new(), |n| value[..n].escape_ascii().to_string());
+        // What is new has the time of now, which is another one every time.
+        let (is_new, nanoseconds) = (about.mtime() > Timestamp::now().as_second() - 3600, if about.is_dir() { 0 } else { about.mtime_nsec() });
+        bytes.extend(format!("\n[{} {} {} {comment}]", about.uid(), about.gid(), if is_new { "now".into() } else { format!("{}.{nanoseconds:09}", about.mtime()) }).bytes());
+    }
     all.insert(name.into(), (about.permissions().mode(), bytes));
     if about.is_dir() {
         for entry in fs::read_dir(&path)? {
-            look(root, Path::new(name).join(entry?.file_name()).as_os_str(), all)?;
+            look(root, Path::new(name).join(entry?.file_name()).as_os_str(), is_exact, all)?;
         }
     }
     Ok(())
@@ -388,6 +444,7 @@ fn describe(case: &Case, [theirs, mine]: &[Seen; 2]) -> String {
             What::Folder => format!("--- {name}/ {mode:o}\n"),
             What::File(bytes) => format!("--- {name} {mode:o}\n{}\n", shown(bytes)),
             What::Link(to) => format!("--- {name} -> {to}\n"),
+            What::Pipe => format!("--- {name} pipe\n"),
         };
     }
     for (side, seen) in [("KDE", theirs), ("ours", mine)] {
@@ -410,7 +467,12 @@ fn less(case: &Case) -> Vec<Case> {
         change(&mut new);
         all.push(new);
     };
-    (0..case.files.len()).for_each(|n| without(&|c| _ = c.files.remove(n)));
+    let count = case.files.len();
+    // Many at once first
+    if count > 16 {
+        (0..8).for_each(|n| without(&|c| _ = c.files.drain(count * n / 8..count * (n + 1) / 8)));
+    }
+    (0..count).for_each(|n| without(&|c| _ = c.files.remove(n)));
     (0..case.variables.len()).for_each(|n| without(&|c| _ = c.variables.remove(n)));
     for (n, (name, what, _)) in case.files.iter().enumerate() {
         // Half a list of bookmarks is something else.
@@ -447,8 +509,12 @@ fn compare(rounds: u64, least: u32, make: impl Fn(&mut Random, &str) -> (&'stati
             if seen[0] != seen[1] && bad.fetch_add(1, Ordering::Relaxed) < 9 {
                 // The smallest case is easier to read.
                 let mut case = case;
+                let start = Instant::now();
                 'smaller: loop {
                     for new in less(&case) {
+                        if start.elapsed() > Duration::from_secs(60) {
+                            break 'smaller;
+                        }
                         if let Some(now) = look(&new)?
                             && now[0] != now[1]
                         {
@@ -458,7 +524,7 @@ fn compare(rounds: u64, least: u32, make: impl Fn(&mut Random, &str) -> (&'stati
                     }
                     break;
                 }
-                println!("{name}{}", describe(&case, &seen));
+                println!("{name}{}", describe(&case, &seen).chars().take(9000).collect::<String>());
             }
         }
         Ok(())
@@ -497,18 +563,19 @@ fn cost(name: &str, case: &Case) -> Result<()> {
     fs::write(&source, PEAK)?;
     ensure!(Command::new("gcc").args(["-shared", "-fPIC", "-o"]).args([&library, &source]).status()?.success(), "no gcc");
     for (side, program) in [("KDE's", format!("{THEIRS}/{name}")), ("ours", OURS.into())] {
-        stage.set(case)?;
-        let run = |more: &[(&str, &Path)]| -> Result<Duration> {
+        let run = |more: &[(&str, &Path)]| -> Result<(Duration, Option<i32>)> {
+            // The time before has moved or deleted something.
+            stage.set(case)?;
             let start = Instant::now();
             let status = stage.command(&program, name, case).env("XDG_DATA_DIRS", "/usr/share").envs(more.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-            ensure!(status.success(), "{program} ends with {status}");
-            Ok(start.elapsed())
+            Ok((start.elapsed(), status.code()))
         };
-        run(&[])?;
+        let (_, code) = run(&[])?;
         let mut times: Vec<_> = (0..40).map(|_| run(&[])).collect::<Result<_>>()?;
+        ensure!(code.is_some() && times.iter().all(|(_, c)| *c == code), "{program} ends differently each time");
         times.sort();
         run(&[("LD_PRELOAD", &library), ("PEAK", &peak)])?;
-        println!("{name} {:?}, {side}: {:.1} ms, {}", case.arguments, times[times.len() / 2].as_secs_f64() * 1000., fs::read_to_string(&peak)?);
+        println!("{name} {:?}, {side}: {:.1} ms, ends with {}, {}", case.arguments, times[times.len() / 2].0.as_secs_f64() * 1000., code.unwrap_or(-1), fs::read_to_string(&peak)?);
     }
     Ok(())
 }
@@ -522,7 +589,7 @@ fn words(all: &[&str]) -> Vec<OsString> { all.iter().map(|w| OsStr::new(w).to_ow
 fn same_texts() -> Result<()> {
     let stage = Stage::new()?;
     let mut bad = 0;
-    let all: [(&str, &[&str]); 29] = [
+    let all: [(&str, &[&str]); 48] = [
         ("kbroadcastnotification", &["--help"]),
         ("kbroadcastnotification", &[]),
         ("kbroadcastnotification", &["--version"]),
@@ -536,12 +603,24 @@ fn same_texts() -> Result<()> {
         ("kde-open", &["--version"]),
         ("kde-open", &[]),
         ("kde-open", &["--overwrite", "a"]),
+        ("kinfo", &[]),
+        ("kinfo", &["--help", "x"]),
         ("kioclient", &["-h"]),
         ("kioclient", &["--help-all"]),
         ("kioclient", &["-v"]),
         ("kioclient", &["exec"]),
         ("kioclient", &["exec", "a", "b", "c"]),
         ("kioclient", &["--x", "-y"]),
+        ("kioclient", &["cat"]),
+        ("kioclient", &["--interactive", "ls", "a", "b"]),
+        ("kioclient", &["stat", "a", "b"]),
+        ("kioclient", &["mkdir", "a", "b"]),
+        ("kioclient", &["rm"]),
+        ("kioclient", &["copy", "a"]),
+        ("kioclient", &["mv"]),
+        ("kioclient", &["openProperties"]),
+        ("kioclient", &["download"]),
+        ("kioclient", &["nothing", "a"]),
         ("kmimetypefinder", &["--help"]),
         ("kmimetypefinder", &[]),
         ("kmimetypefinder", &["--content=1", "a"]),
@@ -549,6 +628,13 @@ fn same_texts() -> Result<()> {
         ("kstart", &["--help-all"]),
         ("kstart", &[]),
         ("kstart", &["--application"]),
+        ("kdecp", &["--help"]),
+        ("kdecp", &["--help-all"]),
+        ("kdecp", &["a"]),
+        ("kdemv", &["-h"]),
+        ("kdemv", &["-v"]),
+        ("kdemv", &[]),
+        ("kdemv", &["--commands", "a", "b"]),
         ("ktrash6", &["--help"]),
         ("ktrash6", &["--version"]),
         ("ktrash6", &["--restore"]),
@@ -571,7 +657,7 @@ fn same_texts() -> Result<()> {
 #[ignore = "needs KDE's programs"]
 fn costs() -> Result<()> {
     let files = vec![("home/a.txt".into(), What::File(b"text\n".into()), 0), ("data/Trash/info/a.trashinfo".into(), What::File(b"[Trash Info]\nPath=/a\n".into()), 0), ("data/Trash/files/a".into(), What::File(b"x".into()), 0)];
-    for (name, arguments) in [("kde-open", &["a.txt"] as &[&str]), ("kioclient", &["exec", "https://example.org"]), ("kmimetypefinder", &["a.txt"]), ("kstart", &["true"]), ("kstart", &["--application", "org.kde.kate"]), ("ktrash6", &["--empty"]), ("kbroadcastnotification", &["a"]), ("kde-inhibit", &["true"]), ("kde-systemd-start-condition", &["--condition", "a:b:c:true"])] {
+    for (name, arguments) in [("kde-open", &["a.txt"] as &[&str]), ("kioclient", &["exec", "https://example.org"]), ("kmimetypefinder", &["a.txt"]), ("kstart", &["true"]), ("kstart", &["--application", "org.kde.kate"]), ("ktrash6", &["--empty"]), ("kbroadcastnotification", &["a"]), ("kde-inhibit", &["true"]), ("kde-systemd-start-condition", &["--condition", "a:b:c:true"]), ("kioclient", &["cat", "a.txt"]), ("kioclient", &["ls", "."]), ("kioclient", &["stat", "a.txt"]), ("kioclient", &["rm", "a.txt"]), ("kdecp", &["a.txt", "../disk"]), ("kdemv", &["a.txt", "../data"]), ("kdemv", &["a.txt", "../disk"]), ("kinfo", &[])] {
         cost(name, &Case { files: files.clone(), arguments: words(arguments), ..Case::default() })?;
     }
     Ok(())

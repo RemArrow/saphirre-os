@@ -60,7 +60,7 @@ for name in kscreen-{console,doctor}; do ln -sf /usr/lib/saphirre/screen-tools "
 # What opens files and links, starts programs and empties the trash, called by its name as well. What it can't do itself it
 # leaves to KDE's in /usr/bin.
 install -Dm755 "$programs/saphirre-open" "$dest/usr/lib/saphirre/open"
-for name in k{broadcastnotification,trash6} kde-{inhibit,systemd-start-condition} {kde-open,kioclient,kmimetypefinder,kstart}{,5} plasma-open-settings; do
+for name in k{broadcastnotification,info,trash6} kde-{inhibit,systemd-start-condition} {kde-open,kdecp,kdemv,kioclient,kmimetypefinder,kstart}{,5} plasma-open-settings; do
   ln -sf /usr/lib/saphirre/open "$dest/usr/local/bin/$name"
 done
 # In place of kiod6. KDE's module for phones needs a library in C, so it stays.
@@ -75,7 +75,8 @@ printf '[D-BUS Service]\nName=org.kde.kded6\nExec=/usr/lib/saphirre/modules\nSys
 # In place of baloo_file. The disk and the processor are for whoever is in a hurry.
 install -Dm755 "$programs/saphirre-search" "$dest/usr/lib/saphirre/search"
 mkdir -p "$dest/usr/lib/systemd/user/kde-baloo.service.d"
-printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/search\nNice=19\nCPUSchedulingPolicy=batch\nIOSchedulingClass=idle\nRestart=on-failure\n' > "$dest/usr/lib/systemd/user/kde-baloo.service.d/saphirre.conf"
+# Its unit asks with KDE's program whether files may be searched, by the full path. Ours answers the same, without Qt.
+printf '[Service]\nExecCondition=\nExecCondition=/usr/local/bin/kde-systemd-start-condition --condition "baloofilerc:Basic Settings:Indexing-Enabled:true"\nExecStart=\nExecStart=/usr/lib/saphirre/search\nNice=19\nCPUSchedulingPolicy=batch\nIOSchedulingClass=idle\nRestart=on-failure\n' > "$dest/usr/lib/systemd/user/kde-baloo.service.d/saphirre.conf"
 printf '[D-BUS Service]\nName=org.kde.baloo\nExec=/usr/lib/saphirre/search\nSystemdService=kde-baloo.service\n' > "$dest/usr/local/share/dbus-1/services/org.kde.baloo.service"
 # It is also the commands around the search. It looks at the name that it's started with.
 for name in baloosearch6 balooctl6 balooshow6; do ln -sf /usr/lib/saphirre/search "$dest/usr/local/bin/$name"; done

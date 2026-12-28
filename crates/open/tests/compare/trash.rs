@@ -11,8 +11,9 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{PoisonError, RwLock};
 
-const NAMES: [&str; 13] = ["a", "[x]{y}^|<>;=+@!*,:~", "b.txt", "sp ace", "per%20cent%", "li\nne", "\u{fc}\u{1f43e}", "q'\"`$\\", "a.trashinfo", ".hidden", "...", "h#a?s&h", "-x"];
+pub const NAMES: [&str; 13] = ["a", "[x]{y}^|<>;=+@!*,:~", "b.txt", "sp ace", "per%20cent%", "li\nne", "\u{fc}\u{1f43e}", "q'\"`$\\", "a.trashinfo", ".hidden", "...", "h#a?s&h", "-x"];
 
 fn coded(text: &str) -> String { text.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-._~/".contains(&c) { char::from(c).to_string() } else { format!("%{c:02X}") }).collect() }
 
@@ -25,6 +26,21 @@ fn make(r: &mut Random, folder: &str) -> (&'static str, Case) {
     };
     let file = |text: &str| What::File(text.into());
     add("home/keep/file".into(), file("precious"), 0);
+    if r.below(6) == 0 {
+        // Almost nothing
+        for what in ["sizes", "link", "folders", "settings"] {
+            match what {
+                _ if r.below(2) == 0 => {}
+                "sizes" => add("data/Trash/directorysizes".into(), file("7 1700000000000 other\n"), 0o600),
+                "link" => add("data/Trash/files/-x".into(), What::Link(format!("{folder}/home/keep")), 0),
+                "folders" => ["files", "info"].iter().for_each(|f| add(format!("data/Trash/{f}"), What::Folder, 0)),
+                _ => add("config/trashrc".into(), file("[Status]\nEmpty=true\n"), 0o600),
+            }
+        }
+        case.is_somebody = r.below(2) == 0;
+        case.arguments = words(&["--empty"]);
+        return ("ktrash6", case);
+    }
     let mut sizes = String::new();
     let mut names = Vec::new();
     let mut used = HashSet::new();
@@ -87,9 +103,15 @@ fn settle(_: &Case, seen: &mut [Seen; 2]) {
     }
 }
 
+/// While one test puts a disk with a trash into the system, the others would empty that as well.
+static DISKS: RwLock<()> = RwLock::new(());
+
 #[test]
 #[ignore = "needs KDE's programs"]
-fn same_trash() -> Result<()> { compare(300, 50, make, settle) }
+fn same_trash() -> Result<()> {
+    let _disks = DISKS.read().unwrap_or_else(PoisonError::into_inner);
+    compare(300, 50, make, settle)
+}
 
 fn one(name: &[u8], what: What) -> (OsString, What, u32) { (OsString::from_vec(name.into()), what, 0) }
 
@@ -97,6 +119,7 @@ fn one(name: &[u8], what: What) -> (OsString, What, u32) { (OsString::from_vec(n
 #[test]
 #[ignore = "needs a system of its own"]
 fn better_than_kde() -> Result<()> {
+    let _disks = DISKS.read().unwrap_or_else(PoisonError::into_inner);
     let stage = Stage::new()?;
     let folder = stage.folder().to_owned();
     let note = |to: &str| What::File(format!("[Trash Info]\nPath={to}\n").into());
@@ -139,6 +162,7 @@ fn better_than_kde() -> Result<()> {
 #[test]
 #[ignore = "needs KDE's programs"]
 fn not_mine() -> Result<()> {
+    let _disks = DISKS.read().unwrap_or_else(PoisonError::into_inner);
     let stage = Stage::new()?;
     let note = What::File(b"[Trash Info]\nPath=/a\n".into());
     let mut files = vec![one(b"data/Trash/info/a.trashinfo", note.clone()), one(b"data/Trash/files/a/deep/file", What::File(b"x".into())), one(b"data/Trash/info/b.trashinfo", note), one(b"data/Trash/files/b", What::File(b"x".into()))];
@@ -157,6 +181,7 @@ fn not_mine() -> Result<()> {
 #[test]
 #[ignore = "needs KDE's programs"]
 fn other_disks() -> Result<()> {
+    let _disks = DISKS.write().unwrap_or_else(PoisonError::into_inner);
     let stage = Stage::new()?;
     let disk = format!("/work/target/disk-{}", std::process::id());
     for place in ["/mnt", "/media"] {

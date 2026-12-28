@@ -422,7 +422,7 @@ Different on purpose:
 - `compositor.rs` speaks KDE's own protocols, with the Wayland library that `crates/screens-window` uses. It reads everything about the outputs and sends a change in one piece, in KDE's order: the compositor does all of it or nothing.
 - `orders.rs` reads settings such as `output.eDP-1.scale.1.5`. `screens.rs` has the numbers that say which screen comes first. `show.rs` and `json.rs` print, `numbers.rs` reads and writes numbers like Qt.
 - `console.rs` is `kscreen-console`, with what screens say about themselves (EDID).
-- The options come from `crates/tools/src/options.rs`.
+- The options come from `crates/kde/src/options.rs`.
 
 What is odd in KDE's `kscreen-doctor` stays, because scripts may count on it: the exit code is 0 also when a setting was wrong or the compositor refused, settings next to `-o` or `-j` do nothing, a brightness that isn't a number is 0, and `-o` shows the chosen lowest brightness 10000 times too small. The second number for red in `kscreen-console` lacks its two lowest bits.
 
@@ -471,7 +471,7 @@ Scripts, other programs and the window for new themes call these by their names.
 | kquitapp6 | `programs.rs` | asks a program to end |
 | plasma_waitforname | `programs.rs` | waits until a program is on the bus, or gone |
 
-`options.rs` reads options, complains and explains like Qt's QCommandLineParser. What the files mean is in `crates/kde/src/config.rs`, which all of our programs use, so that it is the same everywhere. That includes what is odd in KDE's: a wrong escape sequence spoils the rest of its value, `[$i]` alone also moves the keys after it into a group without a name, and `Name[de]` becomes `Name[de_DE]` when a German program writes the file.
+`crates/kde/src/options.rs` reads options, complains and explains like Qt's QCommandLineParser. What the files mean is in `config.rs` next to it. All of our programs use both, so that it is the same everywhere. That includes what is odd in KDE's: a wrong escape sequence spoils the rest of its value, `[$i]` alone also moves the keys after it into a group without a name, and `Name[de]` becomes `Name[de_DE]` when a German program writes the file.
 
 Different on purpose:
 - Everybody hears about a change. KDE's `kwriteconfig6 --notify` often ends before the bus has read its message.
@@ -557,14 +557,23 @@ KDE's `plasma-apply-lookandfeel` stays: nearly all of it is a library that the s
 | plasma-open-settings | `run.rs` | opens a page of the settings |
 | ktrash6 | `trash.rs` | empties the trash, or brings something back from there |
 | kmimetypefinder | `kinds.rs` | says what kind of file something is |
+| kioclient cat, ls, stat, mkdir, rm | `files.rs` | shows, lists and describes files, makes folders, and removes things |
+| kdecp, kdemv, kioclient copy, move | `copy.rs` | copies and moves files and folders |
 | kde-inhibit, kbroadcastnotification, kde-systemd-start-condition | `small.rs` | keeps the screen on while a command runs; tells all users something; asks a setting whether a service may start |
+| kinfo | `small.rs` | says that the Info Center is missing, unless somebody has installed it |
 
-What needs a window, the network or a decision is left to KDE's program of the same name in `/usr/bin`, which gets the same arguments. Each of ours finds that out before it does anything, so nothing happens twice. That is so for everything else that `kioclient` can do, a file that KDE would ask about before it runs it, a missing file, a kind of file without a program, programs in a terminal or as another user, lines in `Exec` that need a shell, files on other computers, X11, and a trash with links in the place of its folders.
+What needs a window, the network or a decision is left to KDE's program of the same name in `/usr/bin`, which gets the same arguments. Each of ours finds that out before it does anything, so nothing happens twice. That is so for what else `kioclient` can do, addresses that are no files of this computer, `--interactive`, disks that can be taken out or are far away, a file system that has no files without names, a file that KDE would ask about before it runs it, a missing file, a new name without its whole path (KDE's takes that for a web address and fails), a kind of file without a program, programs in a terminal or as another user, lines in `Exec` that need a shell, files on other computers, X11, and a trash with links in the place of its folders.
 
 - `address.rs` reads what somebody typed: a file, a link, or neither. `line.rs` makes the words to start from the line `Exec` in an entry.
 - `start.rs` asks systemd to start a program as a service of its own, called as KDE calls it. A program that can be asked over the bus to show itself is asked.
 - `recent.rs` writes the list of what was opened, which other programs share.
 - `crates/kde/src/openers.rs` knows which program opens what, with all the lists of the user, the desktop and the system. `crates/kde/src/options.rs` reads options and explains them in the user's language, like Qt does.
+
+How `copy.rs` keeps files safe:
+- It looks at everything first: what is missing, what is in the way, and whether there is room. If something is wrong, nothing happens.
+- A new file has no name until all of it is there. If the program ends before that, nobody finds half a file. Only `--overwrite` replaces anything, in one step. For a moment the new file is then called `.` and 16 digits and `.part`.
+- What goes to another disk is deleted when everything has arrived and was written out, and only if nobody has changed it meanwhile.
+- Whatever goes wrong while something moves, all of it is still in the old place or in the new one.
 
 Different on purpose:
 - `kstart --application` with a name that doesn't exist says so and ends. KDE's waits forever.
@@ -577,7 +586,14 @@ Different on purpose:
 - With `kde-inhibit`, the command can read what somebody types. KDE's lets it wait forever.
 - When something in the trash can't be deleted, the complaint names the whole path.
 - They say what went wrong on the error output, and leave out remarks for developers.
+- `kioclient mkdir` makes folders that can be used. KDE's gives them rights that let nobody in, and then says that it couldn't make them.
+- `kioclient cat` says so if the disk is full. KDE's says that all is well.
+- Two things that would get the same new name are refused, and so are several things with one new name that isn't a folder. With KDE's, only the last one is left.
+- A link never takes the place of the file that it leads to.
+- A folder with a slash after it, as the shell completes it, is the same folder. KDE's copies what is in it, and makes a folder with a strange name.
+- If something in a folder can't be read, it is said. KDE's leaves it out and says that all is well. Then nothing of what was moved is deleted.
+- Moved folders keep their rights and the exact time.
 
-Opening a file takes 22 ms instead of 46 and 9 MB of memory instead of 39, starting a command 3 ms instead of 32, emptying the trash 2 ms instead of 36, and a message to all users 2 ms instead of 508, because KDE's waits half a second at the end.
+Opening a file takes 22 ms instead of 46 and 9 MB of memory instead of 39, starting a command 3 ms instead of 32, emptying the trash 2 ms instead of 36, and a message to all users 2 ms instead of 508, because KDE's waits half a second at the end. Moving a small file to another disk takes 3 ms instead of 43 and 6 MB instead of 35, listing a folder 1 ms instead of 51.
 
 `tests/services/compare.sh open` calls both with random programs, lists, files and links in the same folder. A made-up systemd writes down what it is asked to start, and nothing is really started. The output, the exit code, every file afterwards and all that was said on both buses have to be the same. In the place of KDE's programs is a script there, so that the test also sees what ours leaves to them, and that nothing has happened before. One test does the same in a real compositor, with and without the token that lets a window come to the front.

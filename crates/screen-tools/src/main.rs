@@ -7,15 +7,11 @@ mod console;
 mod doctor;
 mod json;
 mod numbers;
-// The same words, complaints and help as KDE's other tools have.
-#[allow(dead_code)]
-#[path = "../../tools/src/options.rs"]
-mod options;
 mod orders;
 mod screens;
 mod show;
 
-use options::{End, Given, Tool};
+use saphirre_kde::options::{End, Given, Tool};
 use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;

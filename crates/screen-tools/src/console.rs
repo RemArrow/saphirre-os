@@ -10,10 +10,10 @@ use crate::compositor::Compositor;
 use crate::doctor::tablet;
 use crate::json;
 use crate::numbers::{quoted, short};
-use crate::options::{End, Given, HELP, Tool};
 use crate::screens::{Config, Output};
 use anyhow::Result;
 use md5::{Digest, Md5};
+use saphirre_kde::options::{End, Given, HELP, HELP_ALL, Tool};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -28,7 +28,7 @@ pub const TOOL: Tool = Tool {
         \x20 outputs         Show output information\n\
         \x20 monitor         Monitor for changes\n\
         \x20 json            Show current KScreen config",
-    options: &[HELP[0], HELP[1]],
+    options: &[HELP, HELP_ALL],
     words: &[["command", "Command to execute", "bug|config|outputs|monitor|json"], ["[args...]", "Arguments for the specified command", "[args...]"]],
     has_window: true,
     ..Tool::NONE

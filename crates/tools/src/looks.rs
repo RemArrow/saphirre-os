@@ -5,8 +5,8 @@
 
 //! `plasma-apply-lookandfeel`: everything about how the desktop looks at once. The work is in `saphirre_kde::look`, because
 //! `saphirre-rice` does the same.
-use crate::options::{End, Given, HELP, Tool, flag, with};
 use saphirre_kde::look::{self, Package};
+use saphirre_kde::options::{End, Given, HELP, HELP_ALL, Tool, flag, with};
 use std::env;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -20,15 +20,15 @@ pub const LOOKS: Tool = Tool {
     version: "1.0",
     options: &[
         flag(&["l", "list"], "List available global theme packages"),
-        with(&["a", "apply"], "Apply a global theme package. This can be the name of a package, or a full path to an installed package, at which point this tool will ensure it is a global theme package and then attempt to apply it", "packagename", ""),
+        with(&["a", "apply"], "Apply a global theme package. This can be the name of a package, or a full path to an installed package, at which point this tool will ensure it is a global theme package and then attempt to apply it", "packagename"),
         flag(&["k", "keep-auto"], "Prevent --apply from disabling the automatic mode"),
         flag(&["resetLayout"], "Reset the Plasma Desktop layout"),
-        HELP[0],
-        HELP[1],
+        HELP,
+        HELP_ALL,
         flag(&["v", "version"], "Displays version information."),
         flag(&["author"], "Show author information."),
         flag(&["license"], "Show license information."),
-        with(&["desktopfile"], "The base file name of the desktop entry for this application.", "file name", ""),
+        with(&["desktopfile"], "The base file name of the desktop entry for this application.", "file name"),
     ],
     has_window: true,
     ..Tool::NONE

@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `kde-open` and `kioclient exec` with made-up programs, lists, files and links.
-use super::{Case, Seen, What, compare, words};
-use anyhow::Result;
+use super::{Case, Seen, Stage, What, compare, words};
+use anyhow::{Result, ensure};
 use saphirre_kde::testing::Random;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
 
 const KINDS: [&str; 18] = [
@@ -28,6 +29,12 @@ const FILES: [(&str, &str, u32); 22] = [
 const ADDRESSES: [&str; 40] = [
     "https://example.org", "http://Example.org/A%20b?c=%C3%BC#d", "www.example.org/x", "example.org:8080", "mailto:a@b.org?subject=a%20b", "foo:bar", "foo://Bar/Baz", "foo:///a/x.txt", "foo:x~", "foo:/dir/", "bar:x", "tel:12345", "nofile.txt", "gone/file", "/gone", "plain.txt:12", "plain.txt:12:3",
     "http://h.org/a%2fb%7e%41", "http://h.org/\u{fc} x", "HTTPS://H.ORG/X", "thunderlink://messageid=A", "slack://Abc/D?e=F", "", ".", "..", "dir", "dir/", "./plain.txt", "dir/../plain.txt", "dir//x.pdf", "ftp://h.org/x", "ftp.h.org", "http://h.org/%", "http://127.1/", "http://user@h.org/", "http:h.org", "about:blank", "smb://x/y", "trash:/", "//x/y",
+];
+
+/// What somebody may say on the command line that something is, whatever it is
+const GIVEN: [&str; 14] = [
+    "text/x-python", "application/x-shellscript", "application/x-perl", "application/x-executable", "application/x-sharedlib", "application/x-pie-executable", "application/x-ms-dos-executable", "application/x-desktop", "application/x-theme", "text/plain", "inode/directory", "text/nonsense",
+    "application/octet-stream", "x-scheme-handler/https",
 ];
 
 fn some<T: Clone>(r: &mut Random, of: &[T], most: u64) -> Vec<T> { (0..=r.below(most)).map(|_| r.one(of)).collect() }
@@ -123,7 +130,15 @@ fn make(r: &mut Random, folder: &str) -> (&'static str, Case) {
         ("bad.desktop", "[Desktop Entry]\nExec=true\n".into()),
         (".directory", "[Desktop Entry]\nIcon=x\n".into()),
     ];
+    let name = r.one(&["kde-open", "kioclient"]);
+    let given = (name == "kioclient" && r.below(3) == 0).then(|| r.one(&GIVEN));
     let address = match r.below(10) {
+        // Not only files have the right to be executed.
+        _ if given.is_some() && r.below(3) == 0 => {
+            files.push(file("dir/x.pdf", "%PDF-1.4", 0));
+            files.push(("home/way".into(), What::Link("dir".into()), 0));
+            r.one(&[".", "..", "dir", "dir/", "./dir", "way", "/usr/bin", "/"]).into()
+        }
         0..4 => {
             let (name, text, mode) = r.one(&all);
             files.push(file(name, text, mode));
@@ -163,15 +178,12 @@ fn make(r: &mut Random, folder: &str) -> (&'static str, Case) {
     if r.below(5) == 0 {
         variables.push((r.one(&["ODD", "O.DD", "1X", "XDG_ACTIVATION_TOKEN"]).into(), r.one(&["", "a b", "$x", "a\nb", "\u{fc}"]).into()));
     }
-    let name = r.one(&["kde-open", "kioclient"]);
     let mut arguments = if name == "kioclient" { words(&["exec"]) } else { Vec::new() };
     if r.below(6) == 0 {
         arguments.insert(0, r.one(&["--noninteractive", "--interactive"]).into());
     }
     arguments.extend(words(&["--", &address]));
-    if name == "kioclient" && r.below(6) == 0 {
-        arguments.push(r.one(&KINDS).into());
-    }
+    arguments.extend(given.map(Into::into));
     (name, Case { files, arguments, variables, ..Case::default() })
 }
 
@@ -199,3 +211,46 @@ pub fn settle(case: &Case, seen: &mut [Seen; 2]) {
 #[test]
 #[ignore = "needs KDE's programs"]
 fn same_programs() -> Result<()> { compare(150, 30, make, settle) }
+
+/// Everything that something can be, and everything that somebody can say it is: this never makes a program of something that
+/// KDE's wouldn't start, or would ask about first.
+#[test]
+#[ignore = "needs KDE's programs"]
+fn given_kinds() -> Result<()> {
+    let stage = Stage::new()?;
+    let folder = stage.folder().to_owned();
+    let program = fs::read("/usr/bin/true")?;
+    let entry = "[Desktop Entry]\nType=Application\nName=Own\nExec=true own\n";
+    let mut files = vec![
+        ("more/applications/all.desktop".into(), What::File(format!("[Desktop Entry]\nType=Application\nName=All\nExec=true %U\nMimeType={};\n", GIVEN.join(";")).into()), 0),
+        ("home/way".into(), What::Link("dir".into()), 0),
+        ("home/pipe".into(), What::Pipe, 0o755),
+        ("home/dir".into(), What::Folder, 0),
+    ];
+    let may = [("run.txt", "text\n".into()), ("run.sh", b"#!/bin/sh\n".to_vec()), ("run.desktop", entry.into()), ("program", program.clone())];
+    let may_not = [("text.txt", "text\n".into()), ("no.sh", b"#!/bin/sh\n".to_vec()), ("no.desktop", entry.into()), ("no-program", program)];
+    files.extend(may.iter().map(|(n, t)| file(n, t.clone(), 0o755)).chain(may_not.iter().map(|(n, t)| file(n, t.clone(), 0o644))));
+    let others = [".", "..", "dir", "dir/", "way", "way/", "pipe", "/dev/null", "/usr/bin", "/", "gone.sh", "run.sh/"];
+    let (mut bad, mut done, mut started) = (0, 0, BTreeSet::new());
+    for thing in may.iter().chain(&may_not).map(|(n, _)| *n).chain(others) {
+        for kind in GIVEN {
+            for is_somebody in [false, true] {
+                let case = Case { files: files.clone(), arguments: words(&["exec", "--", thing, kind]), is_somebody, ..Case::default() };
+                // If ours leaves it to KDE's, this looks whether it has told anybody anything.
+                let Some(mut seen) = stage.both("kioclient", &case)? else { continue };
+                super::settle_lists(&mut seen);
+                settle(&case, &mut seen);
+                done += 1;
+                let itself = format!("ExecStart=[(\"{folder}/home/");
+                started.extend(seen[1].said.iter().any(|s| s.contains(&itself)).then_some(thing));
+                if seen[0] != seen[1] {
+                    bad += 1;
+                    println!("{}", super::describe(&case, &seen));
+                }
+            }
+        }
+    }
+    println!("{done} given kinds: {bad} differ, started themselves: {started:?}");
+    ensure!(bad == 0 && done > 100 && started == may.iter().map(|(n, _)| *n).collect(), "{started:?}");
+    Ok(())
+}

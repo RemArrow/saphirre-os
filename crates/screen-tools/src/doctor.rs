@@ -6,10 +6,10 @@
 //! when nothing has changed: KDE's means to say more, but forgets it on the way.
 use crate::compositor::{Answer, Compositor};
 use crate::numbers::quoted;
-use crate::options::{End, Given, HELP, Tool, flag, with};
 use crate::orders::Orders;
 use crate::{json, show};
 use anyhow::Result;
+use saphirre_kde::options::{End, Given, HELP, HELP_ALL, Tool, flag, with};
 use std::time::Duration;
 use zbus::Error;
 use zbus::blocking::{Connection, connection::Builder};
@@ -98,8 +98,8 @@ const SYNTAX: &str = "\
 pub const TOOL: Tool = Tool {
     about: ABOUT,
     options: &[
-        HELP[0], HELP[1], flag(&["j", "json"], "Show configuration in JSON format"), flag(&["o", "outputs"], "Show outputs"),
-        with(&["d", "dpms"], "Display power management (wayland only)", "off", ""),
+        HELP, HELP_ALL, flag(&["j", "json"], "Show configuration in JSON format"), flag(&["o", "outputs"], "Show outputs"),
+        with(&["d", "dpms"], "Display power management (wayland only)", "off"),
     ],
     words: &[["config", SYNTAX, "[output.<name>.<setting> output.<name>.setting [...]]"]],
     has_window: true,

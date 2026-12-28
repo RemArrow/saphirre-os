@@ -7,7 +7,8 @@
 //! `files` with what was thrown away, and a folder `info` that says where each thing was. Nothing outside of these folders
 //! is touched, whatever is written in there.
 use crate::address;
-use rustix::fs::{Access, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, access, fstat, openat, renameat_with, statat, unlinkat};
+use crate::files::{DENIED, FILE_EXISTS, NOT_DELETED, NOT_REMOVED, Problem, entries, is_inside, remove_inside};
+use rustix::fs::{Access, CWD, FileType, Mode, OFlags, RenameFlags, access, fstat, openat, renameat_with};
 use rustix::io::Errno;
 use saphirre_kde::config::{Config, replace};
 use saphirre_kde::mime::data_folders;
@@ -17,7 +18,7 @@ use saphirre_kde::text::Texts;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, ErrorKind};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -123,11 +124,6 @@ fn origin(note: &Path) -> Option<String> {
     note.is_file().then(|| Config::of(&[note.into()]).text(GROUP, "Path"))?.filter(|p| !p.is_empty())
 }
 
-/// What went wrong with what
-type Problem = (&'static str, PathBuf);
-const DENIED: &str = "Access denied to %1.";
-const NOT_DELETED: &str = "Could not delete file %1.";
-
 fn empty() -> Option<End> {
     let all = all()?;
     let bus = Connection::session().ok();
@@ -183,30 +179,12 @@ fn remove(path: &Path) -> Result<(), Problem> {
     if !about.is_dir() {
         return fs::remove_file(path).map_err(|e| problem(e, NOT_DELETED));
     }
-    remove_inside(CWD, path.as_os_str(), path)?;
-    fs::remove_dir(path).map_err(|e| problem(e, "Could not remove folder %1."))
+    remove_inside(open, CWD, path.as_os_str(), path)?;
+    fs::remove_dir(path).map_err(|e| problem(e, NOT_REMOVED))
 }
 
-/// Everything in this folder. Each one is opened from the one above it, so that nobody can put a link in its place
-/// meanwhile and lead us somewhere else.
-fn remove_inside(above: BorrowedFd, name: &OsStr, path: &Path) -> Result<(), Problem> {
-    let (folder, all) = open(above, name).map_err(|_| ("Could not enter folder %1.", path.to_owned()))?;
-    for (name, is_folder) in all {
-        let path = path.join(&name);
-        if is_folder {
-            remove_inside(folder.as_fd(), &name, &path)?;
-        }
-        let kind = if is_folder { AtFlags::REMOVEDIR } else { AtFlags::empty() };
-        match unlinkat(&folder, &name, kind) {
-            Ok(()) | Err(Errno::NOENT) => {}
-            Err(_) => return Err((NOT_DELETED, path)),
-        }
-    }
-    Ok(())
-}
-
-/// A folder, what is in it, and which of that are folders
-fn open(above: BorrowedFd, name: &OsStr) -> rustix::io::Result<(OwnedFd, Vec<(OsString, bool)>)> {
+/// A folder, and what is in it
+fn open(above: BorrowedFd, name: &OsStr) -> rustix::io::Result<(OwnedFd, Vec<(OsString, FileType)>)> {
     let only_folders = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let folder = openat(above, name, OFlags::PATH | only_folders, Mode::empty())?;
     let mode = fstat(&folder)?.st_mode;
@@ -215,19 +193,8 @@ fn open(above: BorrowedFd, name: &OsStr) -> rustix::io::Result<(OwnedFd, Vec<(Os
         let _ = fs::set_permissions(format!("/proc/self/fd/{}", folder.as_raw_fd()), Permissions::from_mode(mode & 0o7777 | 0o700));
     }
     let folder = openat(&folder, ".", OFlags::RDONLY | only_folders, Mode::empty())?;
-    let mut all = Vec::new();
-    for entry in Dir::read_from(&folder)? {
-        let entry = entry?;
-        let name = OsStr::from_bytes(entry.file_name().to_bytes()).to_owned();
-        if name != "." && name != ".." {
-            // Some file systems don't say it here.
-            let is_folder = match entry.file_type() {
-                FileType::Unknown => statat(&folder, &name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Directory),
-                kind => kind == FileType::Directory,
-            };
-            all.push((name, is_folder));
-        }
-    }
+    let mut all = entries(&folder)?;
+    all.retain(|(name, _)| is_inside(name));
     Ok((folder, all))
 }
 
@@ -247,10 +214,10 @@ fn remember(all: &[PathBuf], bus: Option<&Connection>) {
     tell(bus, "FilesChanged", &["trash:/".into()]);
 }
 
-fn link(file: &Path) -> String { format!("file://{}", address::shown(file.as_os_str().as_bytes())) }
+pub fn link(file: &Path) -> String { format!("file://{}", address::shown(file.as_os_str().as_bytes())) }
 
 /// Windows that show these files look again.
-fn tell(bus: Option<&Connection>, what: &str, links: &[String]) {
+pub fn tell(bus: Option<&Connection>, what: &str, links: &[String]) {
     if let Some(bus) = bus {
         let _ = bus.emit_signal(None::<&str>, "/", "org.kde.KDirNotify", what, &links);
     }
@@ -291,7 +258,7 @@ fn restore(typed: &str) -> Option<End> {
     match renameat_with(CWD, &file, CWD, &to, RenameFlags::NOREPLACE) {
         Ok(()) => {}
         // A link that leads nowhere. KDE's program would put the file in its place.
-        Err(Errno::EXIST) => return Some(say("A file named %1 already exists.", &to.to_string_lossy())),
+        Err(Errno::EXIST) => return Some(say(FILE_EXISTS, &to.to_string_lossy())),
         Err(_) => return None,
     }
     let bus = Connection::session().ok();

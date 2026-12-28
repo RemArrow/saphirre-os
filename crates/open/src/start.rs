@@ -7,11 +7,13 @@
 //! starts belongs to it. Or asks it over the bus to show itself, if its entry says that it can do that.
 use crate::line::{Command, is_plain};
 use anyhow::{Context, Result};
+use rustix::fs::{Access, access};
 use rustix::rand::{GetRandomFlags, getrandom};
 use saphirre_kde::openers::{Program, short};
 use saphirre_kde::options::Given;
 use saphirre_kde::text::Texts;
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 use std::{env, process, thread};
 use zbus::blocking::{Connection, MessageIterator};
@@ -76,6 +78,9 @@ impl Start {
     }
 
     pub fn run(&self) -> Outcome {
+        if !is_program(&self.command.words[0]) {
+            return Outcome::Refused;
+        }
         let Some(bus) = Connection::session().ok().filter(knows_services) else { return Outcome::Refused };
         match self.ask(&bus) {
             Ok(Some((service, job, news))) => wait(&bus, &service, &job, news).unwrap_or_else(|e| Outcome::Failed(format!("{e:#}"))),
@@ -122,6 +127,9 @@ impl Start {
         }
     }
 }
+
+/// Whatever somebody says that it is, nothing but a file is a program. The right to execute a folder means something else.
+fn is_program(file: &str) -> bool { Path::new(file).is_file() && access(file, Access::EXEC_OK).is_ok() }
 
 fn knows_services(bus: &Connection) -> bool {
     // Somebody may want one of the other ways.
@@ -213,5 +221,12 @@ mod tests {
         let start = |called: &str| Start::file("/bin/x".into(), called, &["a b".into()], String::new()).map(|s| (s.name, s.about, s.command.words));
         assert_eq!(start("/a/my prog").unwrap(), ("/a/my".into(), "/a/my prog".into(), vec!["/bin/x".into(), "a b".into()]));
         assert!(["/a/$x", "/a/b'c", "/a=b", ""].iter().all(|n| start(n).is_none()));
+    }
+
+    #[test]
+    fn only_files_are_programs() {
+        assert!(is_program("/bin/sh"));
+        // All of these may be executed, or are none of our business.
+        assert!(["/", "/bin", "/bin/", "/bin/.", "/bin/sh/", "/dev/null", "/etc/passwd", "/gone", ""].iter().all(|f| !is_program(f)));
     }
 }

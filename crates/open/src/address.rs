@@ -5,6 +5,8 @@
 //! for this. Here are those for what is usual, and everything else is left to KDE's program: a link that comes out a
 //! little different leads somewhere else.
 use std::env;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +78,33 @@ pub fn whole(typed: &str) -> Option<Address> {
     }
 }
 
+/// A file or folder that may also not be there yet, with a slash at the end if somebody has typed one. Nothing if Qt takes
+/// it for something else.
+pub fn place(typed: &str) -> Option<String> {
+    let is_there = Path::new(typed).exists();
+    let address = match typed {
+        _ if is_there => read(typed),
+        // Qt leaves out blanks at the ends.
+        _ if typed.starts_with('/') => (typed.trim() == typed).then(|| Address::File(typed.into())),
+        // A name alone is that of a computer if there is no such file.
+        _ => whole(typed),
+    };
+    let Some(Address::File(path)) = address else { return None };
+    let clean = cleaned(&path);
+    // Qt takes `..` out of the name before anybody looks. After a link that is another folder.
+    let about = |p: &str| fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    (path == clean || is_there && about(&path) == about(&clean)).then_some(clean)
+}
+
+/// Without dots and double slashes
+fn cleaned(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if part == ".." { _ = parts.pop() } else { parts.push(part) }
+    }
+    format!("/{}{}", parts.join("/"), if path.ends_with('/') && !parts.is_empty() { "/" } else { "" })
+}
+
 /// What comes before the first colon, if it can be one
 fn scheme(typed: &str) -> Option<&str> {
     let (name, _) = typed.split_once(':')?;
@@ -112,7 +141,7 @@ fn with_scheme(scheme: &str, rest: &str) -> Option<Link> {
     let (place, tail) = match rest.strip_prefix("//") {
         Some(after) => {
             let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-            let place = if end == 0 { None } else { Some(place(&after[..end])?) };
+            let place = if end == 0 { None } else { Some(computer(&after[..end])?) };
             // Without a computer there has to be something else.
             if place.is_none() && (is_web || !after.starts_with('/')) {
                 return None;
@@ -127,7 +156,7 @@ fn with_scheme(scheme: &str, rest: &str) -> Option<Link> {
 }
 
 /// The name of a computer, maybe with a number after it. Names in other alphabets have rules of their own.
-fn place(text: &str) -> Option<String> {
+fn computer(text: &str) -> Option<String> {
     let (name, port) = text.split_once(':').map_or((text, None), |(n, p)| (n, Some(p)));
     let is_port = |p: &str| !p.is_empty() && !p.starts_with('0') && p.bytes().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok();
     let is_part = |p: &str| !p.is_empty() && p.len() < 64 && !p.starts_with('-') && !p.ends_with('-') && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
@@ -252,6 +281,23 @@ mod tests {
         ] {
             assert_eq!(shown(typed), None, "{typed}");
         }
+    }
+
+    #[test]
+    fn places() {
+        for (path, wanted) in [("/", "/"), ("/..", "/"), ("/a/./b//c/", "/a/b/c/"), ("/a/../b", "/b"), ("/a/b/../", "/a/"), ("/a/..b/...", "/a/..b/...")] {
+            assert_eq!(cleaned(path), wanted, "{path}");
+        }
+        let folder = std::env::temp_dir().join(format!("saphirre-place-{}", std::process::id()));
+        let at = |name: &str| format!("{}/{name}", folder.display());
+        fs::create_dir_all(folder.join("other/deep")).unwrap();
+        std::os::unix::fs::symlink("other/deep", folder.join("link")).unwrap();
+        for (typed, wanted) in [("other/", Some("other/")), ("other/../other", Some("other")), ("new", Some("new")), ("link", Some("link")), ("new/../new", None), ("link/..", None), ("link/.", None), ("new ", None)] {
+            assert_eq!(place(&at(typed)), wanted.map(at), "{typed}");
+        }
+        assert_eq!(place(&format!("file://{}", at("new%20one"))), Some(at("new one")));
+        assert!(["", "nofile.txt", "http://h.org/a", "trash:/a", "//h/a", "file:a"].iter().all(|t| place(t).is_none()));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

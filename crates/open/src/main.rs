@@ -5,6 +5,8 @@
 //! one program for all of them, which looks at the name it is called by. What needs a window, the network or a decision is
 //! left to KDE's own program: each piece of work first finds out whether it can do everything, and only then does anything.
 mod address;
+mod copy;
+mod files;
 mod kinds;
 mod line;
 mod open;
@@ -17,7 +19,7 @@ mod trash;
 use saphirre_kde::options::{End, Given, Tool};
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -25,11 +27,14 @@ use std::process::{Command, ExitCode};
 /// Nothing if KDE's program has to do it. Nothing may have happened until then.
 type Work = fn(&Given) -> Option<End>;
 
-const TOOLS: [(&str, &Tool, Work); 9] = [
+const TOOLS: [(&str, &Tool, Work); 12] = [
     ("kbroadcastnotification", &small::TELL, small::tell),
     ("kde-inhibit", &small::INHIBIT, small::inhibit),
     ("kde-open", &open::OPEN, open::open),
     ("kde-systemd-start-condition", &small::CONDITION, small::condition),
+    ("kdecp", &open::COPY, open::copy),
+    ("kdemv", &open::COPY, open::copy),
+    ("kinfo", &small::INFO, small::info),
     ("kioclient", &open::CLIENT, open::client),
     ("kmimetypefinder", &kinds::TOOL, kinds::find),
     ("kstart", &run::TOOL, run::run),
@@ -54,8 +59,11 @@ fn main() -> ExitCode {
     let is_text = all.iter().all(|a| a.to_str().is_some());
     let end = if is_text { tool.read(all.iter().cloned()).map_or_else(Some, |given| work(&given)) } else { None };
     let Some(end) = end else { return hand_over(&name, &all) };
-    // Nobody may be there to read it.
-    let _ = io::stdout().write_all(&end.text).and_then(|()| io::stdout().flush());
+    if let Err(e) = io::stdout().write_all(&end.text).and_then(|()| io::stdout().flush())
+        && e.kind() == ErrorKind::BrokenPipe
+    {
+        return files::NOBODY_READS.into();
+    }
     let _ = io::stderr().write_all(end.complaint.as_bytes());
     end.code.into()
 }

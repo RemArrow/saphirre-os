@@ -5,13 +5,12 @@
 //! would bring its own copy of the same code for options, settings and the bus.
 mod file_url;
 mod looks;
-mod options;
 mod order;
 mod programs;
 mod settings;
 mod themes;
 
-use options::{End, Given, Tool};
+use saphirre_kde::options::{End, Given, Tool};
 use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;

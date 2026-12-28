@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later AND GPL-3.0-or-later
 
 //! `kde-open` and `kioclient exec`: opens a file or a link with the program that is meant for it. The second one also runs
-//! what is a program itself. Whatever KDE would ask or complain about in a window is left to KDE's program, and so is
-//! everything else that `kioclient` can do.
+//! what is a program itself. Whatever KDE would ask or complain about in a window is left to KDE's program. What
+//! `kioclient` does with files is in another place.
 use crate::address::{self, Address};
+use crate::files;
 use crate::line::{self, Command};
 use crate::start::{self, Outcome, Start};
 use crate::recent;
@@ -14,12 +15,12 @@ use saphirre_kde::config::Config;
 use saphirre_kde::mime::Types;
 use saphirre_kde::openers::{Openers, Program, SCHEME, is_trusted};
 use saphirre_kde::options::{AUTHOR, ENTRY, End, Given, HELP, HELP_ALL, LICENSE, Option as Choice, Tool, VERSION, flag};
-use saphirre_kde::text::Texts;
+use saphirre_kde::text::{Texts, fill};
 use std::path::Path;
 
 pub const VERSION_OF_KDE: &str = "6.8.4";
-const DOMAIN: &str = "kioclient";
-const SHELL: &str = "@info:shell";
+pub const DOMAIN: &str = "kioclient";
+pub const SHELL: &str = "@info:shell";
 const INTERACTIVE: Choice = flag(&["interactive"], "Use message boxes and other native notifications");
 const QUIET: Choice = flag(&["noninteractive"], "Non-interactive use: no message boxes. If you don't want a graphical connection, use --platform offscreen");
 
@@ -46,6 +47,12 @@ pub const CLIENT: Tool = Tool {
         flag(&["commands"], "Show available commands"),
     ],
     words: &[["command", "Command (see --commands)", "command"], ["URLs", "Arguments for command", "urls..."]],
+    ..OPEN
+};
+
+pub const COPY: Tool = Tool {
+    options: &[HELP, HELP_ALL, VERSION, AUTHOR, LICENSE, ENTRY, INTERACTIVE, QUIET, flag(&["overwrite"], "Overwrite destination if it exists (for copy and move)")],
+    words: &[["src", "Source URL or URLs", "urls..."], ["dest", "Destination URL", "url"]],
     ..OPEN
 };
 
@@ -83,17 +90,44 @@ pub fn open(given: &Given) -> Option<End> {
     }
 }
 
+/// `kdecp` and `kdemv`
+pub fn copy(given: &Given) -> Option<End> {
+    let words: Vec<&str> = given.words.iter().map(|w| &**w).collect();
+    if asks_for_authors(given) {
+        return None;
+    } else if words.len() < 2 {
+        return wrong_count(given, "%1: Syntax error, not enough arguments\n");
+    }
+    files::work(given, if given.name().starts_with("kdemv") { "move" } else { "copy" }, &words)
+}
+
 pub fn client(given: &Given) -> Option<End> {
     let words: Vec<&str> = given.words.iter().map(|w| &**w).collect();
     if asks_for_authors(given) || given.has("commands") {
         return None;
     }
-    match words[..] {
-        ["exec"] => wrong_count(given, "%1: Syntax error, not enough arguments\n"),
-        ["exec", address] => go(given, address, "", true),
-        ["exec", address, kind] => go(given, address, kind, true),
-        ["exec", ..] => wrong_count(given, "%1: Syntax error, too many arguments\n"),
-        _ => None,
+    let (command, words) = words.split_first()?;
+    let (least, most) = match *command {
+        "exec" => (1, 2),
+        "cat" | "list" | "ls" | "mkdir" | "openProperties" | "stat" => (1, 1),
+        "remove" | "rm" => (1, usize::MAX),
+        "copy" | "cp" | "move" | "mv" => (2, usize::MAX),
+        "appmenu" | "download" => (0, usize::MAX),
+        _ => {
+            let complaint = fill(&Texts::load(DOMAIN).get(SHELL, "%1: Syntax error, unknown command '%2'\n"), &[given.name(), command]);
+            return Some(End { complaint, ..End::code(1) });
+        }
+    };
+    if words.len() < least {
+        return wrong_count(given, "%1: Syntax error, not enough arguments\n");
+    } else if words.len() > most {
+        return wrong_count(given, "%1: Syntax error, too many arguments\n");
+    }
+    match (*command, words) {
+        ("exec", [address, kind @ ..]) => go(given, address, kind.first().unwrap_or(&""), true),
+        // It asks for a folder in a window, but only if there is something to download.
+        ("download", []) => Some(End::default()),
+        _ => files::work(given, command, words),
     }
 }
 
@@ -149,6 +183,10 @@ fn way<'a>(address: &mut Address, kind: &mut String, may_run: bool, types: &Type
         let is_script = is(PROGRAM) && (is(PLAIN) || kind.starts_with("text/"));
         let file = if let Address::File(file) = &*address { &**file } else { "" };
         if is(ENTRY_KIND) && !file.is_empty() {
+            // Somebody may say that of anything.
+            if !Path::new(file).is_file() {
+                return None;
+            }
             if file.ends_with("/.directory") || kind == "application/x-theme" {
                 *kind = PLAIN.into();
                 return with_program(kind, false, types, all);
@@ -193,10 +231,12 @@ fn with_program<'a>(kind: &str, is_script: bool, types: &Types, all: &'a Openers
     (!matches!(&*program.text("Exec"), "xdg-open" | "kde-open") && (program.id.is_empty() || is_trusted(&program.file))).then_some(Way::With(program))
 }
 
-fn kind_of(file: &str, types: &Types) -> Option<String> {
-    let place = statfs(file).ok()?;
+fn kind_of(file: &str, types: &Types) -> Option<String> { (!is_far(Path::new(file))?).then(|| types.of(Path::new(file))) }
+
+/// Nothing if it isn't there
+pub fn is_far(file: &Path) -> Option<bool> {
     // Each kind of computer has its own number type for this.
-    if FAR.contains(&(place.f_type as u32)) { None } else { Some(types.of(Path::new(file))) }
+    Some(FAR.contains(&(statfs(file).ok()?.f_type as u32)))
 }
 
 /// What kind of thing something is that nobody has looked at yet, by its name alone if it is a link

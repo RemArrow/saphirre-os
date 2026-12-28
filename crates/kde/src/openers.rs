@@ -135,6 +135,9 @@ pub struct Openers {
     kinds: HashMap<String, Offers>,
     /// All kinds of files that the system knows
     known: HashSet<String>,
+    /// All kinds of links that the entry of a program names. For KDE these are files in the end, too, but not those that only
+    /// a list names.
+    links: HashSet<String>,
 }
 
 impl Openers {
@@ -146,7 +149,7 @@ impl Openers {
         }
         let mut all = Vec::new();
         folders.iter().for_each(|f| collect(&f.join("applications"), "", &mut all));
-        let mut openers = Self { all, kinds: HashMap::new(), known };
+        let mut openers = Self { all, kinds: HashMap::new(), known, links: HashSet::new() };
         openers.offer(types);
         for (n, file) in lists().iter().rev().enumerate() {
             openers.read(file, 1000 + 50 * n as i32, types);
@@ -164,7 +167,10 @@ impl Openers {
             for name in &names {
                 let kind = match self.kind(name, types) {
                     Some(kind) => kind,
-                    None if name.starts_with(SCHEME) => name.clone(),
+                    None if name.starts_with(SCHEME) => {
+                        self.links.insert(name.clone());
+                        name.clone()
+                    }
                     None => continue,
                 };
                 // Something more general that it names, too, is enough.
@@ -194,10 +200,6 @@ impl Openers {
                 add(self, &format!("Added {more}Associations"), preference);
                 for (name, programs) in entries(&format!("Removed {more}Associations")) {
                     let gone: Vec<_> = programs.iter().filter_map(|p| self.find(p)).collect();
-                    // Nobody knows a kind only because of programs that aren't there.
-                    if gone.is_empty() {
-                        continue;
-                    }
                     let offers = self.kinds.entry(name).or_default();
                     offers.all.retain(|o| !gone.contains(&o.program));
                     offers.gone.extend(gone);
@@ -245,9 +247,8 @@ impl Openers {
         if !seen.insert(kind.into()) {
             return all.all;
         }
-        // For KDE, everything is a file in the end, also a link that some program knows.
         let is_link = kind.starts_with(SCHEME) && !self.known.contains(kind);
-        let parents = if !is_link { types.parents(kind) } else if self.kinds.contains_key(kind) { vec!["application/octet-stream".into()] } else { Vec::new() };
+        let parents = if !is_link { types.parents(kind) } else if self.links.contains(kind) { vec!["application/octet-stream".into()] } else { Vec::new() };
         for offer in parents.iter().flat_map(|p| self.offers(p, types, &mut seen.clone())) {
             if !own.gone.contains(&offer.program) {
                 all.add(Offer { level: offer.level + 1, ..offer });

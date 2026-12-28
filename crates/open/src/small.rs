@@ -6,13 +6,15 @@
 
 //! `kde-inhibit` keeps the screen on, or something like that, while a command runs. `kbroadcastnotification` tells
 //! something to everybody who is logged in. `kde-systemd-start-condition` says whether a setting wants a service to start.
+//! `kinfo` would tell about this computer what the Info Center knows, which isn't part of Saphirre OS.
 use crate::open::{VERSION_OF_KDE, asks_for_authors};
 use saphirre_kde::config::Config;
 use saphirre_kde::options::{AUTHOR, ENTRY, End, Given, HELP, HELP_ALL, LICENSE, Tool, VERSION, flag, with};
 use saphirre_kde::text::Texts;
 use std::collections::BTreeMap;
-use std::env;
+use std::path::Path;
 use std::process::Command;
+use std::{env, fs};
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
 
@@ -145,6 +147,18 @@ fn is_met(text: &str) -> bool {
         [file, group, key, usual, ..] if !file.is_empty() && !key.is_empty() => Config::without_globals(file).get(group, key, usual.eq_ignore_ascii_case("true")),
         _ => true,
     }
+}
+
+/// It looks at none of its arguments.
+pub const INFO: Tool = Tool::NONE;
+const PAGE: &str = "kcm_about-distro.so";
+
+/// KDE's asks another program for a page of the Info Center. If somebody has installed that, it still does.
+pub fn info(_: &Given) -> Option<End> {
+    fn has(folder: &Path, depth: u8) -> bool { fs::read_dir(folder).into_iter().flatten().flatten().any(|e| e.file_name() == PAGE || depth > 0 && e.path().is_dir() && has(&e.path(), depth - 1)) }
+    let more = env::var_os("QT_PLUGIN_PATH").unwrap_or_default();
+    let is_there = env::split_paths(&more).chain(["/usr/lib/qt6/plugins".into()]).any(|f| ["plasma/kcms", "kcms"].iter().any(|k| has(&f.join(k), 2)));
+    (!is_there).then(|| End { complaint: "kinfocenter is not installed\n".into(), ..End::code(1) })
 }
 
 #[cfg(test)]

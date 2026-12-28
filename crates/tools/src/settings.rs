@@ -5,26 +5,26 @@
 
 //! `kreadconfig6` and `kwriteconfig6`: settings for scripts.
 use crate::file_url;
-use crate::options::{End, Given, HELP, Tool, flag, with};
 use saphirre_kde::config::{Config, INSIDE, expanded, from_home, system_folders, user_folder};
+use saphirre_kde::options::{End, Given, HELP, HELP_ALL, Option as Choice, Tool, flag, usually, with};
 use saphirre_kde::qt;
 use saphirre_kde::say::{self, News};
 use std::env;
 use std::path::Path;
 
-const FILE: crate::options::Option = with(&["file"], "Use <file> instead of global config", "file", "");
-const GROUP: crate::options::Option = with(&["group"], "Group to look in. Use \"<default>\" for the root group, or use repeatedly for nested groups.", "group", "KDE");
-const KEY: crate::options::Option = with(&["key"], "Key to look for", "key", "");
+const FILE: Choice = with(&["file"], "Use <file> instead of global config", "file");
+const GROUP: Choice = usually("KDE", with(&["group"], "Group to look in. Use \"<default>\" for the root group, or use repeatedly for nested groups.", "group"));
+const KEY: Choice = with(&["key"], "Key to look for", "key");
 
 pub const READ: Tool = Tool {
     options: &[
-        HELP[0],
-        HELP[1],
+        HELP,
+        HELP_ALL,
         FILE,
         GROUP,
         KEY,
-        with(&["default"], "Default value", "value", ""),
-        with(&["type"], "Type of variable", "type", ""),
+        with(&["default"], "Default value", "value"),
+        with(&["type"], "Type of variable", "type"),
         flag(&["dump"], "Dump all entries"),
         flag(&["dump-defaults"], "Dump default values of all entries"),
         flag(&["include-globals"], "Include globals; by default, the global config files are not read if a file is specified"),
@@ -34,12 +34,12 @@ pub const READ: Tool = Tool {
 
 pub const WRITE: Tool = Tool {
     options: &[
-        HELP[0],
-        HELP[1],
+        HELP,
+        HELP_ALL,
         FILE,
         GROUP,
         KEY,
-        with(&["type"], "Type of variable. Use \"bool\" for a boolean, otherwise it is treated as a string", "type", ""),
+        with(&["type"], "Type of variable. Use \"bool\" for a boolean, otherwise it is treated as a string", "type"),
         flag(&["delete"], "Delete the designated key if enabled"),
         flag(&["notify"], "Notify applications of the change"),
     ],

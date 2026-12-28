@@ -6,12 +6,12 @@
 
 //! `plasma-apply-colorscheme`, `plasma-apply-cursortheme`, `plasma-apply-desktoptheme` and `plasma-apply-wallpaperimage`:
 //! how the desktop looks. Without a word that they know, the first three say what there is.
-use crate::options::{End, Given, HELP, Option as Choice, Tool, flag, with};
 use crate::order;
 use saphirre_kde::colors::{self, Color};
 use saphirre_kde::config::Config;
 use saphirre_kde::look;
 use saphirre_kde::mime::{data_folders, names_in};
+use saphirre_kde::options::{End, Given, HELP, HELP_ALL, Option as Choice, Tool, flag, usually, with};
 use saphirre_kde::say;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,10 +32,10 @@ pub const COLORS: Tool = Tool {
     name: "plasma-apply-colorscheme",
     about: "This tool allows you to set the color scheme for the current Plasma session, without accidentally setting it to one that is either not available, or which is already set.",
     options: &[
-        HELP[0],
-        HELP[1],
+        HELP,
+        HELP_ALL,
         flag(&["list-schemes", "l"], "Show all the color schemes available on the system (and which is the current theme)"),
-        with(&["accent-color", "a"], "The name of the accent color you want to set. SVG color names (https://www.w3.org/TR/SVG11/types.html#ColorKeywords) and hex color codes are supported. Quote the hex code if there is possibility of shell expansion", "accentColor", "0"),
+        usually("0", with(&["accent-color", "a"], "The name of the accent color you want to set. SVG color names (https://www.w3.org/TR/SVG11/types.html#ColorKeywords) and hex color codes are supported. Quote the hex code if there is possibility of shell expansion", "accentColor")),
     ],
     words: &[["colorscheme", "The name of the color scheme you wish to set for your current Plasma session (passing a full path will only use the last part of the path)", "colorscheme"]],
     has_window: true,
@@ -45,7 +45,7 @@ pub const COLORS: Tool = Tool {
 pub const POINTERS: Tool = Tool {
     name: "plasma-apply-cursortheme",
     about: "This tool allows you to set the mouse pointer theme for the current Plasma session, without accidentally setting it to one that is either not available, or which is already set.",
-    options: &[HELP[0], HELP[1], LIST, with(&["size"], "Use a specific size, rather than the theme default size", "size", "")],
+    options: &[HELP, HELP_ALL, LIST, with(&["size"], "Use a specific size, rather than the theme default size", "size")],
     words: &[["cursortheme", "The name of the pointer theme you wish to set for your current Plasma session (passing a full path will only use the last part of the path)", "cursortheme"]],
     has_window: true,
     ..Tool::NONE
@@ -54,7 +54,7 @@ pub const POINTERS: Tool = Tool {
 pub const STYLES: Tool = Tool {
     name: "plasma-apply-desktoptheme",
     about: "This tool allows you to set the theme of the current Plasma session, without accidentally setting it to one that is either not available, or which is already set.",
-    options: &[HELP[0], HELP[1], LIST],
+    options: &[HELP, HELP_ALL, LIST],
     words: &[["themename", "The name of the theme you wish to set for your current Plasma session (passing a full path will only use the last part of the path)", "themename"]],
     has_window: true,
     ..Tool::NONE
@@ -63,7 +63,7 @@ pub const STYLES: Tool = Tool {
 pub const WALLPAPER: Tool = Tool {
     name: "plasma-apply-wallpaperimage",
     about: "This tool allows you to set an image as the wallpaper for the Plasma session.",
-    options: &[HELP[0], HELP[1], with(&["f", "fill-mode"], "Specify the fill mode (e.g., stretch, preserveAspectCrop, etc.)", "fill-mode", "")],
+    options: &[HELP, HELP_ALL, with(&["f", "fill-mode"], "Specify the fill mode (e.g., stretch, preserveAspectCrop, etc.)", "fill-mode")],
     words: &[["imagefile", "An image file or an installed wallpaper kpackage that you wish to set as the wallpaper for your Plasma session", "imagefile"]],
     ..Tool::NONE
 };

@@ -23,12 +23,16 @@ pub struct Option {
     pub about: &'static str,
     /// What the value is called, if it has one
     pub value: &'static str,
+    /// Without the option
+    pub usual: &'static str,
     pub whose: Whose,
 }
 
 pub const fn flag(names: &'static [&'static str], about: &'static str) -> Option { with(names, about, "") }
 
-pub const fn with(names: &'static [&'static str], about: &'static str, value: &'static str) -> Option { Option { names, about, value, whose: Whose::Program } }
+pub const fn with(names: &'static [&'static str], about: &'static str, value: &'static str) -> Option { Option { names, about, value, usual: "", whose: Whose::Program } }
+
+pub const fn usually(usual: &'static str, option: Option) -> Option { Option { usual, ..option } }
 
 const fn of(whose: Whose, option: Option) -> Option { Option { whose, ..option } }
 
@@ -248,9 +252,14 @@ impl Given {
     pub fn has(&self, option: &str) -> bool { self.tool.find(option).is_some_and(|n| self.values.iter().any(|(o, _)| *o == n)) }
 
     /// The last one counts.
-    pub fn value(&self, option: &str) -> std::option::Option<&str> {
-        let n = self.tool.find(option)?;
-        self.values.iter().rfind(|(o, _)| *o == n).map(|(_, v)| &**v)
+    pub fn value(&self, option: &str) -> std::option::Option<&str> { self.values(option).pop() }
+
+    /// All that somebody has said, or the usual one
+    pub fn values(&self, option: &str) -> Vec<&str> {
+        let Some(n) = self.tool.find(option) else { return Vec::new() };
+        let all: Vec<_> = self.values.iter().filter(|(o, _)| *o == n).map(|(_, v)| &**v).collect();
+        let usual = self.tool.options[n].usual;
+        if all.is_empty() && !usual.is_empty() { vec![usual] } else { all }
     }
 
     /// What to do when something is missing
@@ -292,7 +301,7 @@ mod tests {
     use super::*;
 
     const TOOL: Tool = Tool {
-        options: &[HELP, flag(&["all"], "More."), with(&["f", "file"], "A file with a name that is so long that nobody can read all of it in one line", "file")],
+        options: &[HELP, usually("KDE", with(&["group"], "", "group")), flag(&["all"], "More."), with(&["f", "file"], "A file with a name that is so long that nobody can read all of it in one line", "file")],
         words: &[["value", "What to write", "value"]],
         has_window: true,
         ..Tool::NONE
@@ -303,8 +312,9 @@ mod tests {
 
     #[test]
     fn values() {
-        let given = read(&TOOL, &["--file", "--help", "a", "-platform", "offscreen", "-", "-fd", "--", "--help"]).ok().unwrap();
-        assert_eq!((given.value("file"), given.has("help"), given.platform.as_deref()), (Some("d"), false, Some("offscreen")));
+        let given = read(&TOOL, &["--file", "--help", "a", "--file=b=c", "-platform", "offscreen", "-", "-fd", "--", "--help"]).ok().unwrap();
+        assert_eq!((given.values("file"), given.has("help"), given.platform.as_deref()), (vec!["--help", "b=c", "d"], false, Some("offscreen")));
+        assert_eq!((given.value("file"), given.value("group"), given.has("group"), given.value("all")), (Some("d"), Some("KDE"), false, None));
         assert_eq!(given.words, ["a", "-", "--help"]);
         let given = read(&RUNNER, &["--all", "ls", "--all", "-x", "--"]).ok().unwrap();
         assert_eq!((given.has("all"), given.words), (true, ["ls", "--all", "-x", "--"].map(str::to_owned).to_vec()));
@@ -326,7 +336,7 @@ mod tests {
     #[test]
     fn help() {
         let text = String::from_utf8(read(&TOOL, &["-h"]).err().unwrap().text).unwrap();
-        let options = "  -h, --help         Displays help on commandline options.\n  --all              More.\n  -f, --file <file>  A file with a name that is so long that nobody can read\n                     all of it in one line\n";
+        let options = "  -h, --help         Displays help on commandline options.\n  --group <group>\n  --all              More.\n  -f, --file <file>  A file with a name that is so long that nobody can read\n                     all of it in one line\n";
         assert_eq!(text, format!("Usage: /bin/tool [options] value\n\nOptions:\n{options}\nArguments:\n  value              What to write\n"));
     }
 }
