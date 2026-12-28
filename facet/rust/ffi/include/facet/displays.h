@@ -26,9 +26,24 @@ struct WindowState
     bool fullscreen;
 };
 
+// Something that people may hold in their hands, see rust/displays/src/held.rs. It turns never, without a keyboard, or always.
+struct HeldScreen
+{
+    int turns;
+    bool internal;
+    bool enabled;
+    bool on;
+    bool followsLight;
+};
+
 extern "C" {
 // Returns the scale, and writes how far to move the picture to x and y.
 double facet_display_mirror(int sourceWidth, int sourceHeight, double sourceScale, int targetWidth, int targetHeight, int &x, int &y);
+bool facet_display_follows_turns(const HeldScreen *screens, size_t len, bool isTablet);
+bool facet_display_follows_light(const HeldScreen *screens, size_t len);
+// The side has the values of AccelerometerOrientation. Returns by how many quarters to turn the picture, -1 for the way that the
+// user has set it to, or -2 if it stays as it is.
+int facet_display_turn(bool followsTurns, int side);
 // The direction has the values of Workspace::Direction.
 size_t facet_display_neighbor(const Rect *screens, size_t len, size_t from, int direction, bool wrap);
 // placed may be null.

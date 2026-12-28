@@ -301,6 +301,11 @@ struct World
 
 static double number(double from, double to) { return roll(3) ? std::round(roll(from, to)) : roll(from, to); }
 static RectF rect(double size) { return RectF(number(-size, size), number(-size, size), number(0, size), number(0, size)); }
+// Each side has its own class for round corners.
+static void roundOff(auto *item, double topLeft, double topRight, double bottomRight, double bottomLeft)
+{
+    item->setBorderRadius(decltype(item->borderRadius())(topLeft, topRight, bottomRight, bottomLeft));
+}
 static QTransform turn()
 {
     switch (roll(6)) {
@@ -359,7 +364,7 @@ static void trees(int rounds)
                     const bool full = roll(2), round = roll(2), inside = roll(3), title = roll(3) == 0;
                     const RectF window = full ? RectF(-1000, -1000, 5000, 4000) : RectF(number(-50, 200), number(-50, 200), 800, 600);
                     const RectF film = inside ? RectF(window.width() / 4, window.height() / 4, window.width() / 2, window.height() / 2) : RectF(QPointF(), window.size());
-                    const BorderRadius radius(1 + roll(30));
+                    const double radius = 1 + roll(30);
                     const auto start = moment;
                     both([&](auto &w) {
                         moment = start;
@@ -369,7 +374,7 @@ static void trees(int rounds)
                         w.items[count]->setPosition(window.topLeft());
                         w.items[count]->setSize(window.size());
                         if (round) {
-                            w.items[count]->setBorderRadius(radius);
+                            roundOff(w.items[count], radius, radius, radius, radius);
                         }
                         w.items[count + 1]->setObjectName(u"black");
                         w.items[count + 1]->setSize(window.size());
@@ -503,12 +508,14 @@ static void trees(int rounds)
                 }
                 break;
             case 15: {
-                const BorderRadius radius = roll(3) ? BorderRadius(roll(30)) : BorderRadius(roll(9), roll(9), roll(9), roll(9));
-                both([&](auto &w) { w.items[i]->setBorderRadius(radius); });
+                const bool even = roll(3);
+                const std::array<double, 4> r{double(roll(9)), double(roll(9)), double(roll(9)), double(roll(9))};
+                const double all = roll(30);
+                both([&](auto &w) { even ? roundOff(w.items[i], all, all, all, all) : roundOff(w.items[i], r[0], r[1], r[2], r[3]); });
                 break;
             }
             case 16:
-                both([&](auto &w) { w.items[i]->setBorderRadius(BorderRadius()); });
+                both([&](auto &w) { roundOff(w.items[i], 0, 0, 0, 0); });
                 break;
             case 17:
             case 18: {
@@ -690,6 +697,35 @@ static void views(int rounds)
     }
 }
 
+static long inside = 0;
+static void corners(int rounds)
+{
+    for (int i = 0; i < rounds; ++i) {
+        std::array<double, 4> r;
+        for (double &radius : r) {
+            radius = roll(3) == 0 ? 0 : roll(20) == 0 ? 1e-13 : roll(20) == 0 ? -number(0, 5) : number(0, 40);
+        }
+        if (roll(3) == 0) {
+            r[3] = r[0]; // the left and the right side
+            r[2] = r[1];
+        }
+        const Before::BorderRadius before(r[0], r[1], r[2], r[3]);
+        const BorderRadius after(r[0], r[1], r[2], r[3]);
+        const RectF bounds = roll(30) ? RectF(number(-90, 90), number(-90, 90), number(0, 300), number(0, 300)) : RectF();
+        // Close to the edges, or somewhere.
+        const auto beside = [&](double edge, double radius) { return edge + (roll(3) ? roll(3) * radius : number(-20, 20)); };
+        const RectF part = roll(4) ? RectF(QPointF(beside(bounds.left(), r[0]), beside(bounds.top(), 0)), QPointF(beside(bounds.right(), -r[1]), beside(bounds.bottom(), 0))) : rect(200);
+        inside += !before.clips(part, bounds);
+        check(before.isNull() == after.isNull() && before.clips(part, bounds) == after.clips(part, bounds), "inside of round corners");
+        RegionF region = roll(20) ? RegionF(roll(2) ? part : bounds) : RegionF();
+        for (int n = roll(3) ? 0 : roll(9); n > 0; --n) {
+            region += rect(200);
+        }
+        const RegionF cut = before.clip(region, bounds), mine = after.clip(region, bounds);
+        check(cut == mine && cut.boundingRect() == mine.boundingRect() && std::ranges::equal(cut.rects(), mine.rects()), "cut by round corners");
+    }
+}
+
 static void windows()
 {
     for (int bits = 0; bits < 1 << 12; ++bits) {
@@ -711,7 +747,7 @@ static void windows()
 }
 
 template<typename S>
-static std::array<double, 6> time()
+static std::array<double, 7> time()
 {
     World<S> w;
     const RenderTarget target{OutputTransform::Normal};
@@ -747,11 +783,18 @@ static std::array<double, 6> time()
     const double move = nanoseconds([&] { window->setPosition(QPointF(++x % 100, 10)); forget(); });
     const double damage = nanoseconds([&] { leaf->scheduleRepaint(RectF(10, 10, 50, 20)); forget(); });
     const double map = nanoseconds([&] { keep(leaf->mapToView(RectF(0, 0, 10, 10), &w.screens[0])); });
-    const double frame = nanoseconds([&] {
+    const auto paint = [&] {
         leaf->scheduleRepaint(RectF(10, 10, 50, 20));
         keep(w.paint(0, Region(), target, 3));
         forget();
-    });
+    };
+    const double frame = nanoseconds(paint);
+    for (int i = 0; i < 20; ++i) {
+        w.items[3 + 5 * i]->setSize(QSizeF(700, 840));
+        roundOff(w.items[3 + 5 * i], 12, 12, 12, 12);
+    }
+    forget();
+    const double round = nanoseconds(paint);
     const std::conditional_t<std::is_same_v<S, WorkspaceScene>, RenderViewport, Before::RenderViewport> port(RectF(0, 0, 1920, 1080), 1.25, target, QPoint());
     Region stairs;
     for (int i = 0; i < 10; ++i) {
@@ -759,7 +802,7 @@ static std::array<double, 6> time()
     }
     const double one = nanoseconds([&] { keep(port.mapFromDeviceCoordinatesAligned(Region(10, 10, 50, 20))); });
     const double many = nanoseconds([&] { keep(port.mapFromDeviceCoordinatesAligned(stairs)); });
-    return {move, damage, map, frame, one, many};
+    return {move, damage, map, frame, one, many, round};
 }
 
 int main()
@@ -767,11 +810,12 @@ int main()
     trees(4000);
     views(200000);
     windows();
-    printf("%ld frames, %ld with something to paint, %ld with several layers (%ld in all), %ld giants, 200000 views: %d differ\n", passes, dirtied, layered, planes, giant, differences);
+    corners(1000000);
+    printf("%ld frames, %ld with something to paint, %ld with several layers (%ld in all), %ld giants, 200000 views, 1000000 round corners (%ld times nothing is cut off): %d differ\n", passes, dirtied, layered, planes, giant, inside, differences);
     printTimesHeader();
     const auto before = time<Before::WorkspaceScene>(), after = time<WorkspaceScene>();
     int i = 0;
-    for (const char *name : {"move a window", "damage of a surface", "place on the screen", "frame with 20 windows", "region of 1 on the screen", "region of 10 on the screen"}) {
+    for (const char *name : {"move a window", "damage of a surface", "place on the screen", "frame with 20 windows", "region of 1 on the screen", "region of 10 on the screen", "frame with 20 round windows"}) {
         printTimes(name, before[i], after[i]);
         ++i;
     }

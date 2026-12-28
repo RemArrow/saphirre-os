@@ -6,6 +6,7 @@
 */
 #pragma once
 #include "facet/region.h"
+#include "facet/round.h"
 #include "facet/tree.h"
 
 namespace KWin
@@ -13,33 +14,26 @@ namespace KWin
 class Region;
 namespace Facet
 {
-struct Corner
-{
-    Item *owner;
-    RectF bounds;
-};
 struct Buffer
 {
     bool dma;
     uint32_t bits;
     int64_t interval;
 };
-template<typename R>
 struct Parts
 {
-    const R *data;
+    const Rect *data;
     size_t count;
 };
 struct Source
 {
     void *context;
     bool (*draws)(void *, Item *, bool holes);
-    bool (*rounded)(Item *);
-    bool (*clips)(Item *, const Corner &);
-    Parts<RectF> (*opaque)(void *, Item *, const Corner &);
+    Round (*round)(Item *);
+    RawRegion<RectF> (*opaque)(void *, Item *);
     Buffer (*surface)(Item *);
     bool (*black)(Item *);
-    Parts<Rect> (*take)(void *, Item *);
+    Parts (*take)(void *, Item *);
     int64_t (*background)(Item *);
 };
 struct Request

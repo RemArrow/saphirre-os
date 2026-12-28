@@ -236,17 +236,14 @@ struct PaintSource
                 auto view = static_cast<PaintSource *>(context)->view;
                 return view->shouldRenderItem(item) || (holes && view->shouldRenderHole(item));
             },
-            .rounded = [](Item *item) { return !item->borderRadius().isNull(); },
-            .clips = [](Item *item, const Facet::Corner &corner) {
-                return corner.owner->borderRadius().clips(item->rect(), corner.bounds);
+            .round = [](Item *item) -> Facet::Round {
+                const BorderRadius radius = item->borderRadius();
+                return {radius.topLeft(), radius.topRight(), radius.bottomRight(), radius.bottomLeft()};
             },
-            .opaque = [](void *context, Item *item, const Facet::Corner &corner) {
+            .opaque = [](void *context, Item *item) {
                 auto &area = static_cast<PaintSource *>(context)->opaque;
                 area = item->opaque();
-                if (corner.owner) {
-                    area = corner.owner->borderRadius().clip(area, corner.bounds);
-                }
-                return Facet::Parts<RectF>{area.rects().data(), size_t(area.rects().size())};
+                return RegionBridge::view(area);
             },
             .surface = [](Item *item) -> Facet::Buffer {
                 auto surface = dynamic_cast<SurfaceItem *>(item);
@@ -263,7 +260,7 @@ struct PaintSource
                 auto self = static_cast<PaintSource *>(context);
                 self->dirty = item->takeDeviceRepaints(self->view);
                 const auto parts = self->dirty.rects();
-                return Facet::Parts<Rect>{parts.data(), size_t(parts.size())};
+                return Facet::Parts{parts.data(), size_t(parts.size())};
             },
             .background = [](Item *item) -> int64_t {
                 if (auto background = qobject_cast<BackgroundEffectItem *>(item)) {

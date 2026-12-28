@@ -125,11 +125,12 @@ fn parts_land_where_the_whole_put_them() {
 mod items {
     use crate::Size;
     use crate::atlas::Pixels;
-    use crate::paint::{Area, Corner, Paint, Request, Scene, Surface, Window, cull};
+    use crate::paint::{Area, Paint, Request, Scene, Surface, Window, cull};
+    use crate::round::Round;
     use crate::surface;
     use crate::tree::{Change, Damage, Destination, Id, Matrix, Node, Space, Step, Tree, destination, restack, update};
     use crate::view::{Display, View, primary, viewport};
-    use facet_geometry::{Point, Rect, View as Region};
+    use facet_geometry::{Point, Rect, View as Region, bounds_of};
     use std::cell::Cell;
 
     #[derive(Default)]
@@ -143,7 +144,7 @@ mod items {
         opaque: Vec<Rect<f64>>,
         dirty: Rect<i32>,
         surface: Surface,
-        rounded: bool,
+        round: Round,
         background: Option<u32>,
     }
 
@@ -189,9 +190,11 @@ mod items {
 
     impl Paint for Brush<'_> {
         fn draws(&self, _: Id, _: bool) -> bool { true }
-        fn rounded(&self, id: Id) -> bool { self.0.0[id - 1].rounded }
-        fn clips(&self, _: Id, _: Corner) -> bool { true }
-        fn opaque(&mut self, id: Id, _: Corner) -> &[Rect<f64>] { &self.0.0[id - 1].opaque }
+        fn round(&self, id: Id) -> Round { self.0.0[id - 1].round }
+        fn opaque(&mut self, id: Id) -> Region<'_, f64> {
+            let rects = &self.0.0[id - 1].opaque[..];
+            Region { bounds: bounds_of(rects), rects: if rects.len() > 1 { rects } else { &[] } }
+        }
         fn surface(&self, id: Id) -> Surface { self.0.0[id - 1].surface }
         fn black(&self, _: Id) -> bool { false }
         fn take(&mut self, id: Id) -> Region<'_, i32> { Region { bounds: self.0.0[id - 1].dirty, rects: &[] } }
@@ -301,7 +304,7 @@ mod items {
         assert_eq!(ask(&desk, 2, false), [cursor, high, root]);
         assert_eq!(ask(&desk, 1, false), [root]);
         // Below a round corner, but only because it's opaque.
-        desk.item(high).rounded = true;
+        desk.item(high).round = Round([8.; 4]);
         assert_eq!(ask(&desk, 3, false), [cursor, root, high]);
         desk.item(high).opaque.clear();
         assert_eq!(ask(&desk, 3, false), [cursor, root]);

@@ -9,6 +9,7 @@ pub mod border;
 pub mod mesh;
 pub mod paint;
 pub mod planes;
+pub mod round;
 pub mod shadow;
 pub mod surface;
 #[cfg(test)]

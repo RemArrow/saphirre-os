@@ -35,7 +35,6 @@ kwindowsystem
 kxmlgui
 lcms2
 libcanberra
-libdisplay-info
 libdrm
 libei
 libepoxy
@@ -72,3 +71,5 @@ xorg-server-xvfb
 adwaita-cursors
 mesa-utils
 pipewire
+# What KWin read EDIDs with, for tests/facet/edid.cpp
+libdisplay-info

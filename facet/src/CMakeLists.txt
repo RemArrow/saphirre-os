@@ -290,7 +290,6 @@ target_link_libraries(kwin
 
         Threads::Threads
         lcms2::lcms2
-        PkgConfig::libdisplayinfo
 )
 
 if (TARGET K::KGlobalAccelD)

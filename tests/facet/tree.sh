@@ -12,6 +12,8 @@ for side in old new; do
   if [[ $side == old ]]; then from="$out/original" namespace=KWin::Before; fi
   {
     printf '#pragma once\nnamespace %s {\n' "$namespace"
+    # The original's own round corners
+    [[ $side == new ]] || sed -n '/^class KWIN_EXPORT BorderRadius/,/^};/p' "$from/scene/borderradius.h" | grep -v KDecoration3
     sed -n '/^namespace KWin$/,/^} .. namespace/p' "$from/scene/item.h" | sed '1,2d; $d' 
     sed -n '/^class KWIN_EXPORT RenderViewport/,/^};/p' "$from/core/renderviewport.h"
     cat "$ROOT/tests/facet/tree.h"
@@ -19,6 +21,7 @@ for side in old new; do
   } > "$out/tree-$side.h"
   {
     printf 'namespace %s {\n' "$namespace"
+    [[ $side == new ]] || sed -n '/^BorderRadius::BorderRadius()/,/^BorderRadius BorderRadius::from(/{/^BorderRadius BorderRadius::from(/!p}' "$from/scene/borderradius.cpp"
     sed -n '/^namespace KWin$/,/^} .. namespace/p' "$from/scene/item.cpp" | sed '1,2d; $d'
     sed -n '/^Rect RenderView::deviceRect()/,/^void RenderView::setRenderOffset(/{/^void RenderView::setRenderOffset/!p}
       /^RectF ItemView::calculateViewport(/,/^}/p; /^SurfaceItem \*ItemTreeView::scanoutCandidate(/,/^}/p' "$from/scene/scene.cpp"

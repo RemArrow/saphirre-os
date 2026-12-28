@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2026 Xaver Hugl <xaver.hugl@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -13,6 +14,7 @@
 #include "core/hostmemoryallocator.h"
 #include "core/renderbackend.h"
 #include "core/syncobjtimeline.h"
+#include "facet/copy.h"
 #include "opengl/eglcontext.h"
 #include "opengl/egldisplay.h"
 #include "opengl/eglnativefence.h"
@@ -27,6 +29,9 @@
 #include "vulkan/vulkan_logging.h"
 #include "vulkan/vulkan_render_time_query.h"
 #include "vulkan/vulkan_texture.h"
+
+#include <ranges>
+#include <span>
 
 namespace KWin
 {
@@ -102,55 +107,47 @@ public:
     std::shared_ptr<EglSwapchainSlot> m_currentSlot;
 };
 
-struct DrmFormat
-{
-    uint32_t format;
-    ModifierList modifiers;
-};
-
-static std::optional<DrmFormat> chooseFormat(uint32_t inputFormat, const FormatModifierMap &srcFormats, const FormatModifierMap &dstFormats)
-{
-    auto modifiers = srcFormats[inputFormat].intersected(dstFormats[inputFormat]);
-    modifiers.erase(DRM_FORMAT_MOD_INVALID);
-    if (!modifiers.empty()) {
-        return DrmFormat{
-            .format = inputFormat,
-            .modifiers = modifiers,
-        };
-    }
-
-    const auto info = FormatInfo::get(inputFormat).value_or(*FormatInfo::get(DRM_FORMAT_ARGB8888));
-    std::optional<DrmFormat> ret;
-    std::optional<uint32_t> retBPP;
-    for (auto it = srcFormats.begin(); it != srcFormats.end(); it++) {
-        const auto otherInfo = FormatInfo::get(it.key());
-        // TODO sort the formats and accept suboptimal ones when needed
-        if (!otherInfo.has_value() || otherInfo->bitsPerColor < info.bitsPerColor || otherInfo->alphaBits < info.alphaBits) {
-            continue;
-        }
-        if (!retBPP || otherInfo->bitsPerPixel < retBPP) {
-            const uint32_t fmt = it.key();
-            auto mods = srcFormats[fmt].intersected(dstFormats[fmt]);
-            mods.erase(DRM_FORMAT_MOD_INVALID);
-            if (!mods.empty()) {
-                ret = DrmFormat{
-                    .format = fmt,
-                    .modifiers = mods,
-                };
-                retBPP = otherInfo->bitsPerPixel;
-            }
-        }
-    }
-    return ret;
-}
+// What is best is decided in rust/gpu/src/copy.rs. This tries it.
 
 static const auto s_forceLinear = environmentVariableBoolValue("KWIN_VULKAN_FORCE_LINEAR_DST");
 static const auto s_allowVulkanCopy = environmentVariableBoolValue("KWIN_ALLOW_VULKAN_MGPU_COPIES");
 
-enum class BufferType {
-    DeviceMemory,
-    SystemMemory,
-};
+static int setting(const std::optional<bool> &wanted)
+{
+    return wanted ? *wanted : -1;
+}
+
+static Facet::CopyCard describe(RenderDevice *device)
+{
+    const auto alignment = device->vulkanDevice() ? device->vulkanDevice()->minImportedHostPointerAlignment() : std::nullopt;
+    return Facet::CopyCard{
+        .alignment = alignment.value_or(0),
+        .hasAlignment = alignment.has_value(),
+        .internal = device->isInternal(),
+        .real = device->drmDevice() != nullptr,
+        .nvidia = device->isNvidia(),
+        .intel = device->isIntel(),
+        .amd = device->drmDevice() && device->drmDevice()->isAmdgpu(),
+        .vulkan = device->vulkanDevice() != nullptr,
+    };
+}
+
+// Writes the format and its modifiers, if there is one.
+static bool chooseFormat(uint32_t inputFormat, const FormatModifierMap &srcFormats, const FormatModifierMap &dstFormats, bool linear, GraphicsBufferOptions &options)
+{
+    const auto offers = [](const FormatModifierMap &formats) {
+        std::vector<Facet::CopyOffer> all;
+        all.reserve(formats.size());
+        for (const auto &[format, modifiers] : formats.asKeyValueRange()) {
+            all.push_back(Facet::CopyOffer{modifiers.constData(), size_t(modifiers.size()), format});
+        }
+        return all;
+    };
+    const auto source = offers(srcFormats), target = offers(dstFormats);
+    options.modifiers.resize(source.empty() ? 0 : std::ranges::max(source, {}, &Facet::CopyOffer::count).count);
+    options.modifiers.resize(Facet::facet_copy_format(inputFormat, {source.data(), source.size()}, {target.data(), target.size()}, linear, options.format, options.modifiers.data(), options.modifiers.size()));
+    return !options.modifiers.isEmpty();
+}
 
 struct CopyRet
 {
@@ -159,7 +156,7 @@ struct CopyRet
 };
 static std::optional<CopyRet> createCopy(RenderDevice *device,
                                          RenderDevice *otherDevice,
-                                         BufferType targetType,
+                                         bool toSystemMemory,
                                          uint32_t sourceFormat,
                                          const ModifierList &sourceModifiers,
                                          GraphicsBufferAllocator *allocator,
@@ -167,29 +164,18 @@ static std::optional<CopyRet> createCopy(RenderDevice *device,
                                          GraphicsBufferOptions options,
                                          const std::shared_ptr<HostMemoryGraphicsBufferAllocator> &hostAllocator = nullptr)
 {
-    // use Vulkan if possible.
-    // NOTE that using Vulkan to copy from an Nvidia GPU to a dmabuf in system memory
-    // causes glitches due to a driver bug, so that path is disabled by default for now
-    if (device->vulkanDevice() && s_allowVulkanCopy.value_or(!device->isNvidia() || !otherDevice->isIntel() || targetType != BufferType::SystemMemory || hostAllocator)) {
-        auto retModifiers = device->vulkanDevice()->transferFormats()[sourceFormat].intersected(sourceModifiers);
-        if (!retModifiers.empty()) {
-            const auto fmt = chooseFormat(sourceFormat, device->vulkanDevice()->transferFormats(), formats);
-            if (fmt) {
-                options.format = fmt->format;
-                if (s_forceLinear.value_or(device->drmDevice() && device->drmDevice()->isAmdgpu())
-                    && fmt->modifiers.contains(DRM_FORMAT_MOD_LINEAR)) {
-                    options.modifiers = {DRM_FORMAT_MOD_LINEAR};
-                } else {
-                    options.modifiers = fmt->modifiers;
-                }
-                options.render = false;
-                auto swapchain = Swapchain::create(allocator, options);
-                if (swapchain) {
-                    return CopyRet{
-                        .copy = std::make_unique<VulkanMultiGpuCopy>(device, std::move(swapchain), hostAllocator),
-                        .sourceModifiers = retModifiers,
-                    };
-                }
+    const auto card = describe(device);
+    if (Facet::facet_copy_may_use_vulkan(card, describe(otherDevice), toSystemMemory, hostAllocator != nullptr, setting(s_allowVulkanCopy))) {
+        const auto retModifiers = device->vulkanDevice()->transferFormats()[sourceFormat].intersected(sourceModifiers);
+        const bool linear = Facet::facet_copy_prefers_linear(card, setting(s_forceLinear));
+        if (!retModifiers.empty() && chooseFormat(sourceFormat, device->vulkanDevice()->transferFormats(), formats, linear, options)) {
+            options.render = false;
+            auto swapchain = Swapchain::create(allocator, options);
+            if (swapchain) {
+                return CopyRet{
+                    .copy = std::make_unique<VulkanMultiGpuCopy>(device, std::move(swapchain), hostAllocator),
+                    .sourceModifiers = retModifiers,
+                };
             }
         }
     }
@@ -199,11 +185,7 @@ static std::optional<CopyRet> createCopy(RenderDevice *device,
     }
     // fall back to EGL if not
     const auto retModifiers = device->eglDisplay()->allSupportedDrmFormats()[sourceFormat].intersected(sourceModifiers);
-    if (retModifiers.empty()) {
-        return std::nullopt;
-    }
-    const auto fmt = chooseFormat(sourceFormat, device->eglDisplay()->nonExternalOnlySupportedDrmFormats(), formats);
-    if (!fmt) {
+    if (retModifiers.empty() || !chooseFormat(sourceFormat, device->eglDisplay()->nonExternalOnlySupportedDrmFormats(), formats, false, options)) {
         return std::nullopt;
     }
     // creating the copy context will make it current
@@ -216,8 +198,6 @@ static std::optional<CopyRet> createCopy(RenderDevice *device,
     if (!context || !context->makeCurrent()) {
         return std::nullopt;
     }
-    options.format = fmt->format;
-    options.modifiers = fmt->modifiers;
     options.render = true;
     auto swapchain = EglSwapchain::create(allocator, context, options);
     if (!swapchain) {
@@ -229,14 +209,37 @@ static std::optional<CopyRet> createCopy(RenderDevice *device,
     };
 }
 
-// There's a few constraints that decide which copy path we should take:
-// - the kernel may implicitly migrate buffers to system memory when they're imported
-//   into different GPUs, which can worsen performance significantly
-// - for scanout, the destination buffer must be local, so it cannot ever be imported into the source device
-// - we can't always directly access buffers on other GPUs, because of format/modifier
-//   mismatches or simply missing hardware capabilities
-// - importing a buffer allocated on Nvidia into another GPU causes GPU resets,
-//   see https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1037
+// The first copy of the route, in the first memory that works. The host allocator is only set if that is shared memory.
+static std::optional<CopyRet> createFirstCopy(const Facet::CopyRoute &route, RenderDevice *source, RenderDevice *destination,
+                                              uint32_t format, const ModifierList &modifiers, const FormatModifierMap &importFormats,
+                                              const GraphicsBufferOptions &options, std::shared_ptr<HostMemoryGraphicsBufferAllocator> &hostAllocator)
+{
+    using enum Facet::CopyRoute::Memory;
+    for (const auto memory : std::span(route.memories, route.count)) {
+        GraphicsBufferAllocator *allocator = nullptr;
+        switch (memory) {
+        case Shared:
+            hostAllocator = std::make_shared<HostMemoryGraphicsBufferAllocator>(route.alignment);
+            allocator = hostAllocator.get();
+            break;
+        case Software:
+            allocator = GpuManager::self()->softwareDevice()->allocator();
+            break;
+        case Source:
+            allocator = source->allocator();
+            break;
+        case Target:
+            allocator = destination->allocator();
+            break;
+        }
+        auto copy = createCopy(source, destination, true, format, modifiers, allocator, route.twice ? destination->allImportableFormats() : importFormats, options, hostAllocator);
+        if (copy) {
+            return copy;
+        }
+        hostAllocator.reset();
+    }
+    return std::nullopt;
+}
 
 std::unique_ptr<MultiGpuSwapchain> MultiGpuSwapchain::createForSampling(RenderDevice *sourceDevice, RenderDevice *destination, uint32_t format, uint64_t modifier, const QSize &size, const FormatModifierMap &importFormats)
 {
@@ -250,70 +253,25 @@ std::unique_ptr<MultiGpuSwapchain> MultiGpuSwapchain::createForSampling(RenderDe
         return nullptr;
     }
 
-    GraphicsBufferOptions options{
+    const GraphicsBufferOptions options{
         .size = size,
         .software = false,
         .scanout = false,
     };
-
-    RenderDevice *sysMemDevice = GpuManager::self()->softwareDevice();
-
-    // NOTE that udmabuf has an arbitrary size limit of 64MB as of Linux 7.2,
-    // so we need to have a fallback when creating the udmabuf fails.
-    // Additionally, importing a dmabuf from Nvidia into a non-Nvidia GPU
-    // will cause a hang because of a bug in the Nvidia driver:
-    // https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1037
-    RenderDevice *fallbackDevice = !sourceDevice->drmDevice() || sourceDevice->drmDevice()->isNvidia() ? destination : sourceDevice;
-
-    std::optional<KWin::CopyRet> firstCopy;
-
-    // For implicit modifiers, we need to do a second copy, since accessing
-    // them from multiple GPUs may not work as we expect.
-    // For dedicated GPUs, the second copy improves performance.
-    //
-    // Copying from Nvidia to Intel (or udmabuf on Intel systems) also causes
-    // glitches for yet unexplained reasons, so we need to go through host memory
-    // for that.
-    if (modifier == DRM_FORMAT_MOD_INVALID || !destination->isInternal() || (sourceDevice->isNvidia() && destination->isIntel())) {
-        std::shared_ptr<HostMemoryGraphicsBufferAllocator> hostAllocator;
-        if (sourceDevice->vulkanDevice() && sourceDevice->vulkanDevice()->minImportedHostPointerAlignment()
-            && destination->vulkanDevice() && destination->vulkanDevice()->minImportedHostPointerAlignment()) {
-            const auto alignment = std::lcm(*sourceDevice->vulkanDevice()->minImportedHostPointerAlignment(),
-                                            *destination->vulkanDevice()->minImportedHostPointerAlignment());
-            hostAllocator = std::make_shared<HostMemoryGraphicsBufferAllocator>(alignment);
-            firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, {modifier}, hostAllocator.get(),
-                                   destination->allImportableFormats(), options, hostAllocator);
-            if (!firstCopy) {
-                hostAllocator.reset();
-            }
-        }
-        if (!firstCopy && sysMemDevice) {
-            firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, {modifier},
-                                   sysMemDevice->allocator(), destination->allImportableFormats(), options);
-        }
-        if (!firstCopy) {
-            firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, {modifier}, fallbackDevice->allocator(), destination->allImportableFormats(), options);
-        }
-        if (!firstCopy) {
-            return nullptr;
-        }
-        auto secondCopy = createCopy(destination, sourceDevice, BufferType::DeviceMemory, firstCopy->copy->format(), {firstCopy->copy->modifier()}, destination->allocator(), importFormats, options, hostAllocator);
-        if (!secondCopy) {
-            return nullptr;
-        }
-        return std::make_unique<MultiGpuSwapchain>(std::move(firstCopy->copy), std::move(secondCopy->copy), format);
-    } else {
-        if (sysMemDevice) {
-            firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, {modifier}, sysMemDevice->allocator(), importFormats, options);
-        }
-        if (!firstCopy) {
-            firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, {modifier}, fallbackDevice->allocator(), importFormats, options);
-        }
-        if (!firstCopy) {
-            return nullptr;
-        }
+    const auto route = Facet::facet_copy_to_drawing(describe(sourceDevice), describe(destination), GpuManager::self()->softwareDevice() != nullptr, modifier);
+    std::shared_ptr<HostMemoryGraphicsBufferAllocator> hostAllocator;
+    auto firstCopy = createFirstCopy(route, sourceDevice, destination, format, {modifier}, importFormats, options, hostAllocator);
+    if (!firstCopy) {
+        return nullptr;
+    }
+    if (!route.twice) {
         return std::make_unique<MultiGpuSwapchain>(std::move(firstCopy->copy), nullptr, format);
     }
+    auto secondCopy = createCopy(destination, sourceDevice, false, firstCopy->copy->format(), {firstCopy->copy->modifier()}, destination->allocator(), importFormats, options, hostAllocator);
+    if (!secondCopy) {
+        return nullptr;
+    }
+    return std::make_unique<MultiGpuSwapchain>(std::move(firstCopy->copy), std::move(secondCopy->copy), format);
 }
 
 std::optional<MultiGpuSwapchain::AllocationInfo> MultiGpuSwapchain::createForScanout(RenderDevice *sourceDevice, DrmDevice *targetDevice,
@@ -339,53 +297,31 @@ std::optional<MultiGpuSwapchain::AllocationInfo> MultiGpuSwapchain::createForSca
     GraphicsBufferOptions options{
         .size = size,
         .software = false,
-        .scanout = false,
+        .scanout = true,
     };
 
     // The destination buffer must not be migrated, or scanout will fail.
-    if (sourceDevice->isInternal()) {
-        auto retModifiers = destination->allImportableFormats()[format].intersected(modifiers);
-        if (!retModifiers.isEmpty()) {
-            // We can use the source buffer directly, since it's already in system memory.
-            options.scanout = true;
-            auto copy = createCopy(destination, sourceDevice, BufferType::SystemMemory, format, modifiers, targetDevice->allocator(), importFormats, options);
-            if (copy) {
-                return AllocationInfo{
-                    .swapchain = std::make_unique<MultiGpuSwapchain>(std::move(copy->copy), nullptr, format),
-                    .importModifiers = copy->sourceModifiers,
-                };
-            }
+    if (sourceDevice->isInternal() && !destination->allImportableFormats()[format].intersected(modifiers).isEmpty()) {
+        // We can use the source buffer directly, since it's already in system memory.
+        auto copy = createCopy(destination, sourceDevice, true, format, modifiers, targetDevice->allocator(), importFormats, options);
+        if (copy) {
+            return AllocationInfo{
+                .swapchain = std::make_unique<MultiGpuSwapchain>(std::move(copy->copy), nullptr, format),
+                .importModifiers = copy->sourceModifiers,
+            };
         }
         // If there's no matching formats, fall back to double copy
     }
 
-    RenderDevice *sysMemDevice = GpuManager::self()->softwareDevice();
-    RenderDevice *fallbackDevice = !sourceDevice->drmDevice() || sourceDevice->drmDevice()->isNvidia() ? destination : sourceDevice;
-
     options.scanout = false;
-    std::optional<KWin::CopyRet> firstCopy;
+    const auto route = Facet::facet_copy_to_display(describe(sourceDevice), describe(destination), GpuManager::self()->softwareDevice() != nullptr);
     std::shared_ptr<HostMemoryGraphicsBufferAllocator> hostAllocator;
-    if (sourceDevice->vulkanDevice() && sourceDevice->vulkanDevice()->minImportedHostPointerAlignment()
-        && destination->vulkanDevice() && destination->vulkanDevice()->minImportedHostPointerAlignment()) {
-        const auto alignment = std::lcm(*sourceDevice->vulkanDevice()->minImportedHostPointerAlignment(),
-                                        *destination->vulkanDevice()->minImportedHostPointerAlignment());
-        hostAllocator = std::make_shared<HostMemoryGraphicsBufferAllocator>(alignment);
-        firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, modifiers, hostAllocator.get(), destination->allImportableFormats(), options, hostAllocator);
-        if (!firstCopy) {
-            hostAllocator.reset();
-        }
-    }
-    if (!firstCopy && sysMemDevice) {
-        firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, modifiers, sysMemDevice->allocator(), destination->allImportableFormats(), options);
-    }
-    if (!firstCopy) {
-        firstCopy = createCopy(sourceDevice, destination, BufferType::SystemMemory, format, modifiers, fallbackDevice->allocator(), destination->allImportableFormats(), options);
-    }
+    auto firstCopy = createFirstCopy(route, sourceDevice, destination, format, modifiers, importFormats, options, hostAllocator);
     if (!firstCopy) {
         return std::nullopt;
     }
     options.scanout = true;
-    auto secondCopy = createCopy(destination, sourceDevice, BufferType::DeviceMemory, format, {firstCopy->copy->modifier()}, targetDevice->allocator(), importFormats, options, hostAllocator);
+    auto secondCopy = createCopy(destination, sourceDevice, false, format, {firstCopy->copy->modifier()}, targetDevice->allocator(), importFormats, options, hostAllocator);
     if (!secondCopy) {
         return std::nullopt;
     }
@@ -443,14 +379,14 @@ VulkanMultiGpuCopy::VulkanMultiGpuCopy(RenderDevice *device, std::unique_ptr<Swa
 
 static std::vector<vk::BufferImageCopy> bufferImageRegion(GraphicsBuffer *buffer, const Region &region)
 {
-    const uint32_t pitch = buffer->pitch();
-    const uint32_t bytesPerPixel = FormatInfo::get(buffer->format())->bitsPerPixel / 8;
-    return region.rects() | std::views::transform([&](const Rect &rect) {
+    const auto rects = region.rects();
+    std::vector<uint32_t> offsets(rects.size());
+    const uint32_t rowLength = Facet::facet_copy_offsets(rects.data(), rects.size(), buffer->pitch(), buffer->format(), offsets.data());
+    return std::views::zip_transform([&](const Rect &rect, uint32_t offset) {
         return vk::BufferImageCopy{
-            // offset in bytes
-            uint32_t(pitch * rect.y() + rect.x() * bytesPerPixel),
+            offset,
             // width and height in texels
-            uint32_t(pitch / bytesPerPixel),
+            rowLength,
             uint32_t(buffer->size().height()),
             // image info
             vk::ImageSubresourceLayers{
@@ -462,7 +398,7 @@ static std::vector<vk::BufferImageCopy> bufferImageRegion(GraphicsBuffer *buffer
             vk::Offset3D{rect.left(), rect.top(), 0},
             vk::Extent3D{uint32_t(rect.width()), uint32_t(rect.height()), 1},
         };
-    }) | std::ranges::to<std::vector>();
+    }, rects, offsets) | std::ranges::to<std::vector>();
 }
 
 /**
@@ -502,9 +438,10 @@ std::optional<MultiGpuSwapchain::Ret> VulkanMultiGpuCopy::copy(GraphicsBuffer *b
 
     const auto copyVk = m_device->vulkanDevice();
 
-    const uint32_t swapchainBPC = FormatInfo::get(m_swapchain->format())->bitsPerPixel;
-    const bool useTransferQueue = copyVk->transferQueue() && FormatInfo::get(buffer->format())->bitsPerPixel == swapchainBPC;
-    const auto queue = useTransferQueue ? copyVk->transferQueue() : copyVk->graphicsQueue();
+    const Facet::CopyPicture source{buffer->modifier(), buffer->format(), buffer->hostDataAttributes() != nullptr};
+    const Facet::CopyPicture target{m_swapchain->modifier(), m_swapchain->format(), false};
+    const auto way = Facet::facet_copy_way(source, target, copyVk->transferQueue() != nullptr);
+    const auto queue = way.plain ? copyVk->transferQueue() : copyVk->graphicsQueue();
 
     m_currentSlot = m_swapchain->acquire();
     if (!m_currentSlot) {
@@ -514,8 +451,7 @@ std::optional<MultiGpuSwapchain::Ret> VulkanMultiGpuCopy::copy(GraphicsBuffer *b
     }
 
     std::shared_ptr<VulkanBuffer> dstBuffer;
-    if (!buffer->hostDataAttributes() && useTransferQueue
-        && buffer->format() == m_swapchain->format() && m_swapchain->modifier() == DRM_FORMAT_MOD_LINEAR) {
+    if (way.targetAsBytes) {
         dstBuffer = copyVk->importBufferAsBuffer(m_currentSlot->buffer(), vk::BufferUsageFlagBits::eTransferDst);
     }
     std::shared_ptr<VulkanTexture> dstTexture;
@@ -531,7 +467,7 @@ std::optional<MultiGpuSwapchain::Ret> VulkanMultiGpuCopy::copy(GraphicsBuffer *b
     // NOTE we can't have both source and destination as VkBuffer, since there's
     // no fitting command for copying between two image-like buffers in Vulkan
     std::shared_ptr<VulkanBuffer> srcBuffer;
-    if (!dstBuffer && useTransferQueue && buffer->format() == m_swapchain->format() && buffer->modifier() == DRM_FORMAT_MOD_LINEAR) {
+    if (!dstBuffer && way.sourceAsBytes) {
         srcBuffer = copyVk->importBufferAsBuffer(buffer, vk::BufferUsageFlagBits::eTransferSrc);
     }
     std::shared_ptr<VulkanTexture> srcTexture;
@@ -651,7 +587,7 @@ std::optional<MultiGpuSwapchain::Ret> VulkanMultiGpuCopy::copy(GraphicsBuffer *b
         Q_ASSERT(srcTexture);
         const auto regions = bufferImageRegion(m_currentSlot->buffer(), toRender);
         commandBuffer.copyImageToBuffer(srcTexture->handle(), vk::ImageLayout::eGeneral, dstBuffer->handle(), regions);
-    } else if (useTransferQueue) {
+    } else if (way.plain) {
         const std::vector<vk::ImageCopy> regions = toRender.rects() | std::views::transform([](const Rect &rect) {
             return vk::ImageCopy{
                 // src

@@ -47,7 +47,6 @@ depends=(
   kxmlgui
   lcms2
   libcanberra
-  libdisplay-info
   libdrm
   libei
   libepoxy

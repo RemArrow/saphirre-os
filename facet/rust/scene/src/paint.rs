@@ -4,25 +4,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Walk the same tree in paint order for damage and in reverse for direct scanout.
+use crate::round::Round;
 use crate::tree::{Id, Space, Tree};
 use crate::view::View;
-use facet_geometry::{self as geometry, Answer, Margins, Rect, View as Region};
+use facet_geometry::{self as geometry, Answer, Margins, Number, Rect, View as Region};
 
 type Pixels = Rect<i32>;
 
 /// One rectangle (including the empty one) needs no allocation.
 #[derive(Default, Clone, Debug)]
-pub struct Area {
-    bounds: Pixels,
-    parts: Vec<Pixels>,
+pub struct Area<T = i32> {
+    bounds: Rect<T>,
+    parts: Vec<Rect<T>>,
 }
 
-impl Area {
-    pub fn new(r: Region<i32>) -> Self { Self { bounds: r.bounds, parts: r.rects.to_vec() } }
+impl<T: Number> Area<T> {
+    pub fn new(r: Region<T>) -> Self { Self { bounds: r.bounds, parts: r.rects.to_vec() } }
 
-    pub fn region(&self) -> Region<'_, i32> { Region { bounds: self.bounds, rects: &self.parts } }
+    pub fn region(&self) -> Region<'_, T> { Region { bounds: self.bounds, rects: &self.parts } }
 
-    fn apply(&mut self, r: Region<i32>, operation: impl FnOnce(&Region<i32>, &Region<i32>, &mut Vec<Pixels>) -> Answer<i32>) {
+    fn apply(&mut self, r: Region<T>, operation: impl FnOnce(&Region<T>, &Region<T>, &mut Vec<Rect<T>>) -> Answer<T>) {
         let mut parts = Vec::new();
         *self = match operation(&self.region(), &r, &mut parts) {
             Answer::Left => return,
@@ -33,17 +34,17 @@ impl Area {
         };
     }
 
-    fn add(&mut self, r: Region<i32>) {
+    fn add(&mut self, r: Region<T>) {
         if !r.is_empty() {
             self.apply(r, geometry::united);
         }
     }
 
-    fn include(&mut self, bounds: Pixels) { self.add(Region { bounds, rects: &[] }); }
+    fn include(&mut self, bounds: Rect<T>) { self.add(Region { bounds, rects: &[] }); }
 
-    fn clip(&mut self, bounds: Pixels) { self.apply(Region { bounds, rects: &[] }, geometry::intersected); }
+    pub(crate) fn clip(&mut self, bounds: Rect<T>) { self.apply(Region { bounds, rects: &[] }, geometry::intersected); }
 
-    fn remove(&mut self, r: Region<i32>) { self.apply(r, geometry::subtracted); }
+    pub(crate) fn remove(&mut self, r: Region<T>) { self.apply(r, geometry::subtracted); }
 }
 
 #[repr(C)]
@@ -60,19 +61,17 @@ impl Surface {
     }
 }
 
-/// Inherited rounded corners, in the child's coordinates.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct Corner {
-    pub owner: Id,
-    pub bounds: Rect<f64>,
+/// Round corners of an item or of one around it, in the item's coordinates.
+#[derive(Clone, Copy)]
+struct Shape {
+    round: Round,
+    bounds: Rect<f64>,
 }
 
 pub trait Paint {
     fn draws(&self, item: Id, holes: bool) -> bool;
-    fn rounded(&self, item: Id) -> bool;
-    fn clips(&self, item: Id, corner: Corner) -> bool;
-    fn opaque(&mut self, item: Id, corner: Corner) -> &[Rect<f64>];
+    fn round(&self, item: Id) -> Round;
+    fn opaque(&mut self, item: Id) -> Region<'_, f64>;
     fn surface(&self, item: Id) -> Surface;
     fn black(&self, item: Id) -> bool;
     fn take(&mut self, item: Id) -> Region<'_, i32>;
@@ -86,16 +85,15 @@ pub struct Scene<'a, T, P> {
 }
 
 impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
-    fn corner(&self, id: Id, parent: Corner) -> Corner {
-        if self.paint.rounded(id) {
-            Corner { owner: id, bounds: self.tree.node(id).rect() }
-        } else if parent.owner != 0 {
-            let p = self.tree.step(id).position;
-            let bounds = self.tree.map(id, Space::Local, parent.bounds.translated(-p.x, -p.y), 1.);
-            Corner { bounds, ..parent }
-        } else {
-            parent
+    fn shape(&self, id: Id, parent: Option<Shape>) -> Option<Shape> {
+        let round = self.paint.round(id);
+        if !round.is_square() {
+            return Some(Shape { round, bounds: self.tree.node(id).rect() });
         }
+        parent.map(|parent| {
+            let p = self.tree.step(id).position;
+            Shape { bounds: self.tree.map(id, Space::Local, parent.bounds.translated(-p.x, -p.y), 1.), ..parent }
+        })
     }
 
     fn on_screen(&self, id: Id) -> bool {
@@ -112,29 +110,31 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
         children.split_at(children.partition_point(|&child| self.tree.z(child) < 0))
     }
 
-    fn cover(&mut self, id: Id, parent: Corner, out: &mut Area) {
+    fn cover(&mut self, id: Id, parent: Option<Shape>, out: &mut Area) {
         let node = self.tree.node(id);
         if !node.visible || node.opacity < 1. {
             return;
         }
-        let corner = self.corner(id, parent);
+        let shape = self.shape(id, parent);
         if self.paint.draws(id, true) {
             let v = self.view;
             let mut device = None;
-            for &r in self.paint.opaque(id, corner) {
+            let whole = self.paint.opaque(id);
+            let inside = shape.map(|shape| shape.round.clip(&whole, &shape.bounds));
+            for &r in inside.as_ref().map_or(whole, Area::region).rects() {
                 let map = |r| v.device(self.tree.in_view(id, r, v.scale)).rounded();
                 out.include(map(r).intersected(device.get_or_insert_with(|| map(node.rect()))));
             }
         }
         for &child in self.tree.children(id, false) {
-            self.cover(child, corner, out);
+            self.cover(child, shape, out);
         }
     }
 
     pub fn opaque(&mut self, id: Id, opacity: f64, translucent: bool) -> Area {
         let mut area = Area::default();
         if opacity == 1. && !translucent {
-            self.cover(id, Corner::default(), &mut area);
+            self.cover(id, None, &mut area);
         }
         area
     }
@@ -208,7 +208,7 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
                 continue;
             }
             result = if item != cursor {
-                self.search(item, 1., Corner::default(), &mut layers)
+                self.search(item, 1., None, &mut layers)
             } else if software_cursor {
                 layers.composite = true;
                 layers.occupied.include(self.device(item, self.tree.node(item).bounds).intersected(&layers.screen));
@@ -221,7 +221,7 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
             }
         }
         if result == Search::More {
-            result = self.search(root, 1., Corner::default(), &mut layers);
+            result = self.search(root, 1., None, &mut layers);
         }
         if result == Search::Failed {
             return if limit > 1 && !software_cursor && self.on_screen(cursor) { vec![cursor, root] } else { vec![root] };
@@ -233,7 +233,7 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
         layers.above
     }
 
-    fn search(&mut self, id: Id, opacity: f64, parent: Corner, layers: &mut Layers) -> Search {
+    fn search(&mut self, id: Id, opacity: f64, parent: Option<Shape>, layers: &mut Layers) -> Search {
         let screen = layers.screen;
         if layers.opaque.region().contains(&screen) {
             return Search::Done;
@@ -251,10 +251,10 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
         if opacity < 1. {
             return Search::More;
         }
-        let corner = self.corner(id, parent);
+        let shape = self.shape(id, parent);
         let (below, above) = self.order(id);
         for &child in above.iter().rev() {
-            let result = self.search(child, opacity, corner, layers);
+            let result = self.search(child, opacity, shape, layers);
             if result != Search::More {
                 return result;
             }
@@ -263,12 +263,12 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
         if !rect.is_empty() && !layers.opaque.region().contains(&rect) {
             let mut area = Area::default();
             let v = self.view;
-            for &r in self.paint.opaque(id, Corner::default()) {
+            for &r in self.paint.opaque(id).rects() {
                 area.include(v.device(self.tree.in_view(id, r, v.scale)).rounded());
             }
             let opaque = area.region().contains(&rect);
             if !layers.effected.region().intersects_rect(&rect) && self.paint.surface(id).candidate(opaque, rect.contains(&screen)) {
-                let under = layers.occupied.region().intersects_rect(&rect) || (corner.owner != 0 && self.paint.clips(id, corner));
+                let under = layers.occupied.region().intersects_rect(&rect) || shape.is_some_and(|shape| shape.round.clips(&node.rect(), &shape.bounds));
                 if (under && !opaque) || layers.push(id, under) == Search::Failed {
                     return Search::Failed;
                 }
@@ -285,7 +285,7 @@ impl<'a, T: Tree, P: Paint> Scene<'a, T, P> {
             }
         }
         for &child in below.iter().rev() {
-            let result = self.search(child, opacity, corner, layers);
+            let result = self.search(child, opacity, shape, layers);
             if result != Search::More {
                 return result;
             }

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::tree::Links;
-use crate::region::{RawAnswer, RawRegion, answer};
+use crate::region::{Buffered, RawAnswer, RawRegion, answer};
 use crate::slice;
 use facet_geometry::{Answer, Rect, View as Region};
-use facet_scene::paint::{self, Area, Corner, Paint, Request, Scene, Surface, Window};
+use facet_scene::paint::{self, Area, Paint, Request, Scene, Surface, Window};
+use facet_scene::round::Round;
 use facet_scene::tree::Id;
 use facet_scene::view::View;
 use std::ffi::c_void;
@@ -14,8 +15,8 @@ type Context = *mut c_void;
 type Write = extern "C" fn(Context, *const Rect<i32>, usize);
 
 #[repr(C)]
-struct Parts<T> {
-    data: *const Rect<T>,
+struct Parts {
+    data: *const Rect<i32>,
     len: usize,
 }
 
@@ -24,22 +25,20 @@ struct Parts<T> {
 struct Source {
     context: Context,
     draws: extern "C" fn(Context, Id, bool) -> bool,
-    rounded: extern "C" fn(Id) -> bool,
-    clips: extern "C" fn(Id, &Corner) -> bool,
-    opaque: extern "C" fn(Context, Id, &Corner) -> Parts<f64>,
+    round: extern "C" fn(Id) -> Round,
+    opaque: extern "C" fn(Context, Id) -> RawRegion<f64>,
     surface: extern "C" fn(Id) -> Surface,
     black: extern "C" fn(Id) -> bool,
-    take: extern "C" fn(Context, Id) -> Parts<i32>,
+    take: extern "C" fn(Context, Id) -> Parts,
     background: extern "C" fn(Id) -> i64,
 }
 
 impl Paint for Source {
     fn draws(&self, item: Id, holes: bool) -> bool { (self.draws)(self.context, item, holes) }
-    fn rounded(&self, item: Id) -> bool { (self.rounded)(item) }
-    fn clips(&self, item: Id, corner: Corner) -> bool { (self.clips)(item, &corner) }
-    fn opaque(&mut self, item: Id, corner: Corner) -> &[Rect<f64>] {
-        let p = (self.opaque)(self.context, item, &corner);
-        unsafe { slice(p.data, p.len) }
+    fn round(&self, item: Id) -> Round { (self.round)(item) }
+    fn opaque(&mut self, item: Id) -> Region<'_, f64> {
+        let region = (self.opaque)(self.context, item);
+        unsafe { region.into_view() }
     }
     fn surface(&self, item: Id) -> Surface { (self.surface)(item) }
     fn black(&self, item: Id) -> bool { (self.black)(item) }
@@ -51,7 +50,7 @@ impl Paint for Source {
     fn background(&self, item: Id) -> Option<u32> { (self.background)(item).try_into().ok() }
 }
 
-fn result(area: Area) -> RawAnswer<i32> {
+fn result<T: Buffered>(area: Area<T>) -> RawAnswer<T> {
     let r = area.region();
     answer(|parts| {
         if r.is_empty() {
@@ -77,6 +76,16 @@ extern "C" fn facet_layers(
 ) {
     let ids = Scene { tree, paint, view: *view }.layers(*request);
     write(list, ids.as_ptr(), ids.len());
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_round_clips(round: &Round, rect: &Rect<f64>, bounds: &Rect<f64>) -> bool { round.clips(rect, bounds) }
+
+/// # Safety
+/// The region must be valid.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_round_clip(round: &Round, region: &RawRegion<f64>, bounds: &Rect<f64>) -> RawAnswer<f64> {
+    result(round.clip(&unsafe { region.view() }, bounds))
 }
 
 #[repr(C)]

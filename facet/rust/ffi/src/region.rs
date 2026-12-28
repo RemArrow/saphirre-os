@@ -35,7 +35,11 @@ pub struct RawAnswer<T> {
 impl<T: Number> RawRegion<T> {
     /// # Safety
     /// `rects` must point to `len` rectangles, unless `len` is 0.
-    pub(crate) unsafe fn view(&self) -> View<'_, T> { View { bounds: self.bounds, rects: unsafe { slice(self.rects, self.len) } } }
+    pub(crate) unsafe fn view(&self) -> View<'_, T> { unsafe { self.into_view() } }
+
+    /// # Safety
+    /// As above, and for as long as the result is used.
+    pub(crate) unsafe fn into_view<'a>(self) -> View<'a, T> { View { bounds: self.bounds, rects: unsafe { slice(self.rects, self.len) } } }
 }
 
 /// One buffer per thread, so that most operations need no allocation on this side.

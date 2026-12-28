@@ -861,6 +861,31 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       s/frame->setDimmingFactor(\(std::clamp(.*)\));/frame->setDimmingFactor(settled(\1, output->dimming()));/
       /forceRepaintForDimming = /s/currentDimming()/dimming()/' "$out/planes-old.inc"
     [[ $(grep -c '(settled(\|- output->dimming())' "$out/planes-old.inc") == 3 ]] || die "the original is not what it was" ;;
+  edid)
+    old="utils/edid.cpp core/colorspace.cpp" new=core/colorspace.cpp here=edid.cpp
+    git -C "$ROOT" archive "$original:facet/src" utils/{edid.cpp,edid.h,c_ptr.h,envvar.h} | tar -x -C "$out/original"
+    sed -i 's/"core\/colorspace.h"/"original\/core\/colorspace.h"/' "$out/original/utils/edid.h"
+    # Both sides with our colors, which are more exact than the original's. See color.cpp for those.
+    command cp -f "$ours/core/colorspace.h" "$out/original/core"
+    sed 's#"facet/color.h"#"original/color.h"#' "$ours/core/colorspace.cpp" > "$out/original/core/colorspace.cpp"
+    sed 's#"core/colorspace.h"#"original/core/colorspace.h"#' "$ROOT/facet/rust/ffi/include/facet/color.h" > "$out/original/color.h"
+    command cp -f "$ours"/utils/{edid.cpp,edid.h,envvar.h} "$out"
+    printf '#pragma once\n#include <QLoggingCategory>\nQ_DECLARE_LOGGING_CATEGORY(KWIN_CORE)\n' > "$out/common.h"
+    printf '#include <QString>\ninline QString i18n(const char *text) { return QString::fromLatin1(text); }\n' > "$out/KLocalizedString"
+    inside='libs="$(pkg-config --libs libdisplay-info)"' ;;
+  copies)
+    new="core/rect.cpp core/region.cpp core/drm_formats.cpp"
+    sed -n '/^struct GraphicsBufferOptions/,/^};/p' "$ours/core/graphicsbufferallocator.h" > "$out/copies-types.inc"
+    for file in cpp h; do git -C "$ROOT" show "$original:facet/src/multigpuswapchain.$file" > "$out/original/multigpuswapchain.$file"; done
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      # Without the class that draws with OpenGL, which decides nothing, and with settings that can change.
+      { echo 'class MultiGpuCopy;'
+        sed -n '/^class KWIN_EXPORT MultiGpuSwapchain/,/^};/p' "$from/multigpuswapchain.h"
+        sed -n '/^class MultiGpuCopy : /,$p' "$from/multigpuswapchain.cpp" | sed '/^#include "moc_/,$d; /^std::optional<MultiGpuSwapchain::Ret> EglMultiGpuCopy::copy(/,/^}/d' | tac | sed '0,/^}$/d' | tac
+        echo 'void MultiGpuCopy::gpuReset() { note("reset"); }'; } |
+        sed 's/public QObject/public Thing/; /Q_OBJECT/d; s/Q_SIGNALS:/public:/; s/^private:/public:/; s/qobject_cast</dynamic_cast</; s/^static const auto s_/static std::optional<bool> s_/; s/~MultiGpuSwapchain() override/~MultiGpuSwapchain()/; s/KWin::CopyRet/CopyRet/' > "$out/copies-$side.inc"
+    done ;;
   gpu)
     old="opengl/glplatform.cpp utils/version.cpp" new="opengl/glplatform.cpp utils/version.cpp"
     git -C "$ROOT" archive "$original:facet/src" opengl/glplatform.cpp opengl/glplatform.h utils/version.cpp utils/version.h effect/globals.h | tar -x -C "$out/original"

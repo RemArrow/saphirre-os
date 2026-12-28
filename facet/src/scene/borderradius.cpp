@@ -1,10 +1,13 @@
 /*
     SPDX-FileCopyrightText: 2024 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
 #include "scene/borderradius.h"
+#include "core/regionbridge.h"
+#include "facet/round.h"
 
 #include <KDecoration3/Decoration>
 
@@ -77,55 +80,14 @@ QVector4D BorderRadius::toVector() const
     return QVector4D(m_topLeft, m_topRight, m_bottomLeft, m_bottomRight);
 }
 
-static double pointLength(const QPointF &point)
-{
-    return std::hypot(point.x(), point.y());
-}
-
 bool BorderRadius::clips(const RectF &rect, const RectF &bounds) const
 {
-    if (rect.x() < bounds.x() || rect.y() < bounds.y()) {
-        return true;
-    }
-    if (rect.right() > bounds.right() || rect.bottom() > bounds.bottom()) {
-        return true;
-    }
-    // rect is somewhere within bounds, now check the corners
-    return pointLength(rect.topLeft() - bounds.topLeft() - QPointF(m_topLeft, m_topLeft)) > m_topLeft
-        || pointLength(rect.topRight() - bounds.topRight() - QPointF(m_topRight, m_topRight)) > m_topRight
-        || pointLength(rect.bottomRight() - bounds.bottomRight() - QPointF(m_bottomRight, m_bottomRight)) > m_bottomRight
-        || pointLength(rect.bottomLeft() - bounds.bottomLeft() - QPointF(m_bottomLeft, m_bottomLeft)) > m_bottomLeft;
+    return Facet::facet_round_clips({m_topLeft, m_topRight, m_bottomRight, m_bottomLeft}, rect, bounds);
 }
 
 RegionF BorderRadius::clip(const RegionF &region, const RectF &bounds) const
 {
-    if (region.isEmpty()) {
-        return RegionF();
-    }
-
-    RegionF clipped = region.intersected(bounds);
-
-    if (m_topLeft > 0) {
-        clipped -= RectF(QPointF(bounds.left(), bounds.top()),
-                         QPointF(bounds.left() + m_topLeft, bounds.top() + m_topLeft));
-    }
-
-    if (m_topRight > 0) {
-        clipped -= RectF(QPointF(bounds.right() - m_topRight, bounds.top()),
-                         QPointF(bounds.right(), bounds.top() + m_topRight));
-    }
-
-    if (m_bottomRight > 0) {
-        clipped -= RectF(QPointF(bounds.right() - m_bottomRight, bounds.bottom() - m_bottomRight),
-                         QPointF(bounds.right(), bounds.bottom()));
-    }
-
-    if (m_bottomLeft > 0) {
-        clipped -= RectF(QPointF(bounds.left(), bounds.bottom() - m_bottomLeft),
-                         QPointF(bounds.left() + m_bottomLeft, bounds.bottom()));
-    }
-
-    return clipped;
+    return RegionBridge::take<RegionF>(Facet::facet_round_clip({m_topLeft, m_topRight, m_bottomRight, m_bottomLeft}, RegionBridge::view(region), bounds));
 }
 
 BorderRadius BorderRadius::from(const KDecoration3::BorderRadius &radius)

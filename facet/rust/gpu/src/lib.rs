@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 pub mod choice;
 mod class;
+pub mod copy;
 pub mod format;
 pub mod names;
 pub mod render;

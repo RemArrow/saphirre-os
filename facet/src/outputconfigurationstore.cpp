@@ -36,6 +36,8 @@ static_assert(OutputTransform::Rotate90 == 1 && OutputTransform::FlipX == 4 && O
 static_assert(int(BackendOutput::RgbRange::Limited) == 2 && int(VrrPolicy::Automatic) == 2 && int(BackendOutput::AutoRotationPolicy::Always) == 2);
 static_assert(int(BackendOutput::ColorProfileSource::EDID) == 2 && int(BackendOutput::ColorPowerTradeoff::PreferAccuracy) == 1 && int(BackendOutput::EdrPolicy::Always) == 1);
 static_assert(uint(OutputModeline::Flag::Custom) == 8 && uint(OutputModeline::Flag::ReducedBlanking) == 16);
+// held.rs has the sides of a screen.
+static_assert(int(AccelerometerOrientation::TopUp) == 1 && int(AccelerometerOrientation::FaceDown) == 6 && OutputTransform::Rotate270 == 3);
 
 static Facet::Modeline toRust(const OutputModeline &mode)
 {
@@ -293,31 +295,11 @@ void OutputConfigurationStore::applyOrientationReading(OutputConfiguration &conf
     }
     // TODO move other outputs to matching positions
     const auto changeset = config.changeSet(*output);
-    if (!isAutoRotateActive(outputs, isTabletMode)) {
+    const int turn = Facet::facet_display_turn(isAutoRotateActive(outputs, isTabletMode), int(orientation));
+    if (turn >= 0) {
+        changeset->transform = OutputTransform::Kind(turn);
+    } else if (turn == -1) {
         changeset->transform = changeset->manualTransform;
-        return;
-    }
-    // NOTE that udev "corrects" orientation sensors to match the panel orientation,
-    // the sensor values we get are already relative to the display, not the device.
-    switch (orientation) {
-    case AccelerometerOrientation::TopUp:
-        changeset->transform = OutputTransform::Kind::Normal;
-        return;
-    case AccelerometerOrientation::TopDown:
-        changeset->transform = OutputTransform::Kind::Rotate180;
-        return;
-    case AccelerometerOrientation::LeftUp:
-        changeset->transform = OutputTransform::Kind::Rotate90;
-        return;
-    case AccelerometerOrientation::RightUp:
-        changeset->transform = OutputTransform::Kind::Rotate270;
-        return;
-    case AccelerometerOrientation::FaceUp:
-    case AccelerometerOrientation::FaceDown:
-        return;
-    case AccelerometerOrientation::Undefined:
-        changeset->transform = changeset->manualTransform;
-        return;
     }
 }
 
@@ -484,37 +466,23 @@ void OutputConfigurationStore::save()
     f.flush();
 }
 
+static std::vector<Facet::HeldScreen> heldScreens(const QList<BackendOutput *> &outputs)
+{
+    return outputs | std::views::transform([](BackendOutput *output) {
+        return Facet::HeldScreen{int(output->autoRotationPolicy()), output->isInternal(), output->isEnabled(), output->dpmsMode() == BackendOutput::DpmsMode::On, output->automaticBrightness()};
+    }) | std::ranges::to<std::vector>();
+}
+
 bool OutputConfigurationStore::isAutoRotateActive(const QList<BackendOutput *> &outputs, bool isTabletMode) const
 {
-    const auto internalIt = std::find_if(outputs.begin(), outputs.end(), [](BackendOutput *output) {
-        return output->isInternal() && output->isEnabled();
-    });
-    if (internalIt == outputs.end()) {
-        return false;
-    }
-    BackendOutput *internal = *internalIt;
-    // if output is not on, disable auto-rotate
-    if (internal->dpmsMode() != BackendOutput::DpmsMode::On) {
-        return false;
-    }
-    switch (internal->autoRotationPolicy()) {
-    case BackendOutput::AutoRotationPolicy::Never:
-        return false;
-    case BackendOutput::AutoRotationPolicy::InTabletMode:
-        return isTabletMode;
-    case BackendOutput::AutoRotationPolicy::Always:
-        return true;
-    }
-    Q_UNREACHABLE();
+    const auto screens = heldScreens(outputs);
+    return Facet::facet_display_follows_turns(screens.data(), screens.size(), isTabletMode);
 }
 
 bool OutputConfigurationStore::isAutoBrightnessActive(const QList<BackendOutput *> &outputs) const
 {
-    return std::ranges::any_of(outputs, [](BackendOutput *output) {
-        return output->isEnabled()
-            && output->automaticBrightness()
-            && output->dpmsMode() == BackendOutput::DpmsMode::On;
-    });
+    const auto screens = heldScreens(outputs);
+    return Facet::facet_display_follows_light(screens.data(), screens.size());
 }
 
 }

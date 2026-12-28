@@ -361,6 +361,7 @@ static void change(BackendOutput &output)
     output.m_referenceLuminance = roll(1000);
     output.m_wideColorGamut = roll(2);
     output.m_autoRotationPolicy = upTo(BackendOutput::AutoRotationPolicy::Always);
+    output.m_dpmsMode = roll(3) ? BackendOutput::DpmsMode::On : upTo(BackendOutput::DpmsMode::Off);
     output.m_iccProfilePath = somePath();
     output.m_hdrIccProfilePath = somePath();
     output.m_colorProfileSource = upTo(BackendOutput::ColorProfileSource::EDID);
