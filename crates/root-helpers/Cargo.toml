@@ -1,0 +1,28 @@
+[package]
+name = "saphirre-root-helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Does what KDE's settings and its system monitor may not do themselves: other users' processes, the login screen, fonts for everybody"
+
+# The only one with a right that files have, so it is small and does nothing else.
+[[bin]]
+name = "saphirre-gpu-counters"
+path = "src/counters.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+blocking.workspace = true
+event-listener.workspace = true
+futures-lite.workspace = true
+libc = "0.2"
+roxmltree = "0.21"
+rustix = { workspace = true, features = ["event", "fs", "process", "thread"] }
+saphirre-kde.workspace = true
+saphirre-login = { path = "../login" }
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

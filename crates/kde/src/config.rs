@@ -258,6 +258,27 @@ impl Config {
         config
     }
 
+    /// The text of a whole file, for whoever has no file
+    pub fn parse(text: &str) -> Self {
+        let mut config = Self::of(&[]);
+        config.now.parse(text.as_bytes(), false);
+        config
+    }
+
+    /// All that is in a file, by group and key. Without a value if there is more to it: a language, a lock, variables, or
+    /// that it's deleted.
+    pub fn all(&self) -> Vec<(String, String, Option<String>)> {
+        let one = |group: &String, name: &Name, entry: &Entry| {
+            let is_plain = name.language == Language::None && !entry.immutable && !entry.expand;
+            let value = entry.value.as_ref().filter(|_| is_plain).and_then(|v| String::from_utf8(v.clone()).ok());
+            (group.clone(), String::from_utf8_lossy(&name.key).into_owned(), value)
+        };
+        self.now.groups.iter().flat_map(|(group, g)| g.entries.iter().map(move |(name, entry)| one(group, name, entry))).collect()
+    }
+
+    /// What a file with all of this has in it
+    pub fn written(&self) -> Vec<u8> { self.now.write() }
+
     /// Read everything again. Forgets what has not been saved.
     pub fn reload(&mut self) {
         self.changes.clear();

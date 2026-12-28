@@ -1,0 +1,28 @@
+[Unit]
+Description=Ends and slows down processes of other users
+
+[Service]
+Type=dbus
+BusName=org.kde.ksysguard.processlisthelper
+ExecStart=/usr/lib/saphirre/root-helpers processes
+# It is root, but it only needs the bus and the processes. Some of those can get priorities before all others, so that isn't forbidden.
+CapabilityBoundingSet=CAP_KILL CAP_SYS_NICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0022

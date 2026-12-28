@@ -38,6 +38,9 @@ impl Watched {
 /// A short file, once.
 pub fn line(path: impl AsRef<Path>) -> Option<String> { Some(fs::read_to_string(path).ok()?.trim().to_owned()) }
 
+/// A program that writes faster than we read would hold us up for good, and one that never ends its line would fill the memory.
+const MOST: usize = 1 << 20;
+
 /// A program that writes lines until it's dropped.
 pub struct Helper {
     child: Child,
@@ -59,10 +62,13 @@ impl Helper {
     /// What it has written since the last time, without waiting.
     pub fn lines(&mut self) -> Vec<String> {
         let mut part = [0; 4096];
-        while let Ok(len @ 1..) = self.out.read(&mut part) {
+        while self.rest.len() < MOST && let Ok(len @ 1..) = self.out.read(&mut part) {
             self.rest.extend(&part[..len]);
         }
         let end = self.rest.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        if end == 0 && self.rest.len() >= MOST {
+            self.rest.clear();
+        }
         String::from_utf8_lossy(&self.rest.drain(..end).collect::<Vec<_>>()).lines().map(Into::into).collect()
     }
 }
@@ -89,6 +95,20 @@ mod tests {
         assert_eq!((w.read().len(), w.number()), (5000, None));
         fs::remove_file(&path).unwrap();
         assert_eq!(Watched::new(&path).read(), "");
+    }
+
+    #[test]
+    fn programs_without_an_end() {
+        for (program, argument) in [("yes", "nonsense"), ("cat", "/dev/zero"), ("true", ""), ("sleep", "60")] {
+            let mut h = Helper::start(&Path::new("/usr/bin").join(program), &[argument]).unwrap();
+            let start = Instant::now();
+            for _ in 0..8 {
+                assert!(h.lines().iter().all(|l| program == "yes" && "nonsense".ends_with(&**l)), "{program}");
+                assert!(h.rest.len() < MOST + 4096, "{program}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{program}");
+        }
     }
 
     #[test]

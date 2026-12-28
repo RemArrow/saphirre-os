@@ -1,0 +1,31 @@
+[Unit]
+Description=Fonts for all users
+
+[Service]
+Type=dbus
+BusName=org.kde.fontinst
+ExecStart=/usr/lib/saphirre/root-helpers fonts
+# A program that hangs in a file of somebody else can't be ended. Nobody may have to wait for that.
+KillMode=process
+# It is root, but it only needs the bus, the folders for fonts, and the rights of the one who has fonts. Those can be anywhere, also in /tmp.
+CapabilityBoundingSet=CAP_KILL CAP_SETGID CAP_SETUID
+NoNewPrivileges=yes
+ProtectSystem=full
+ReadWritePaths=/usr/local/share -/usr/share/fonts -/etc/fonts
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0022

@@ -17,22 +17,9 @@ use zbus::export::serde::de::DeserializeOwned;
 
 /// More faces than this don't fit next to each other. Then people type their names.
 const MOST: usize = 7;
-/// Those that systemd-homed gives to people
-const HOMED: std::ops::RangeInclusive<u32> = 60001..=60513;
 /// KDE's name for it, so that it still knows who was here last.
 const STATE: &str = "plasma-login-greeterstaterc";
 const GROUP: &str = "General";
-
-/// Which numbers are people
-fn numbers(text: &str) -> (u32, u32) {
-    let find = |key: &str| text.lines().find_map(|l| l.split('#').next()?.trim().strip_prefix(key)?.trim().parse().ok());
-    (find("UID_MIN ").or_else(|| find("UID_MIN\t")).unwrap_or(1000), find("UID_MAX ").or_else(|| find("UID_MAX\t")).unwrap_or(60000))
-}
-
-fn can_log_in(person: &Person, (first, last): (u32, u32)) -> bool {
-    let is_closed = ["nologin", "false"].iter().any(|s| person.shell.file_name().is_some_and(|f| f == *s));
-    !is_closed && ((first..=last).contains(&person.user) || HOMED.contains(&person.user))
-}
 
 /// The picture that somebody has chosen. Most folders of users are closed to us, so there is a copy.
 fn face(person: &Person) -> Option<PathBuf> {
@@ -71,8 +58,8 @@ pub fn facts() -> Value {
         let one = |method| bus.as_ref().and_then(|bus| ask::<String>(bus, method).ok()).is_some_and(|a| is_possible(&a));
         ["CanPowerOff", "CanReboot", "CanSuspend", "CanHibernate"].map(one)
     });
-    let range = numbers(&fs::read_to_string("/etc/login.defs").unwrap_or_default());
-    let users: Vec<_> = Person::all().into_iter().filter(|p| can_log_in(p, range)).collect();
+    let range = Person::numbers(&fs::read_to_string("/etc/login.defs").unwrap_or_default());
+    let users: Vec<_> = Person::all().into_iter().filter(|p| p.can_log_in(range)).collect();
     let (chosen, session, has_clock) = Settings::now().chosen();
     let state = state();
     let last = state.text(GROUP, "LastLoggedInUser").unwrap_or_default();
@@ -115,20 +102,5 @@ pub fn fulfil(wish: &str) -> Result<()> {
     match bus.call_method(Some(service), path, Some(interface), wish, &true) {
         Err(zbus::Error::MethodError(_, Some(why), _)) => bail!("{why}"),
         other => Ok(other.map(drop)?),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn people() {
-        let range = numbers("# UID_MIN 5\nUID_MIN\t\t 1000\nUID_MAX  60000 # many\nSYS_UID_MIN 500\n");
-        assert_eq!((range, numbers("")), ((1000, 60000), (1000, 60000)));
-        let person = |user, shell: &str| Person { name: "x".into(), user, group: 1, home: "/".into(), shell: shell.into(), title: String::new(), needs_password: true };
-        let can = |user, shell| can_log_in(&person(user, shell), range);
-        assert!(can(1000, "/bin/zsh") && can(60000, "") && can(60100, "/bin/sh"));
-        assert!(!can(0, "/bin/bash") && !can(1000, "/usr/bin/nologin") && !can(1001, "/bin/false") && !can(65534, "/bin/sh"));
     }
 }

@@ -1964,6 +1964,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-root-helpers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-io",
+ "blocking",
+ "event-listener",
+ "futures-lite",
+ "libc",
+ "roxmltree",
+ "rustix",
+ "saphirre-kde",
+ "saphirre-login",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-screen-tools"
 version = "0.1.0"
 dependencies = [

@@ -104,3 +104,15 @@ for helper in backlighthelper chargethresholdhelper discretegpuhelper wakeupsour
   printf '[D-BUS Service]\nName=org.kde.powerdevil.%s\nExec=/usr/lib/saphirre/power-helper %s\nUser=root\nSystemdService=saphirre-power@%s.service\n' $helper $helper $helper \
     > "$dest/usr/local/share/dbus-1/system-services/org.kde.powerdevil.$helper.service"
 done
+# Others that the system's bus starts as root, each with a unit that takes away what it doesn't need.
+install -Dm755 "$programs/saphirre-root-helpers" "$dest/usr/lib/saphirre/root-helpers"
+while read -r name unit helper; do
+  install -Dm644 "$here/$unit.service" "$dest/usr/lib/systemd/system/$unit.service"
+  printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/root-helpers %s\nUser=root\nSystemdService=%s.service\n' "$name" "$helper" "$unit" > "$dest/usr/local/share/dbus-1/system-services/$name.service"
+done <<'END'
+org.kde.ksysguard.processlisthelper saphirre-processes processes
+org.kde.kcontrol.kcmplasmalogin saphirre-login-settings login
+org.kde.fontinst saphirre-fonts fonts
+END
+# In place of ksystemstats_{intel,xe}_helper. The package gives it a right that only files can have.
+install -Dm755 "$programs/saphirre-gpu-counters" "$dest/usr/lib/saphirre/gpu-counters"

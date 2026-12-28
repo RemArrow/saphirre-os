@@ -6,10 +6,12 @@ pkgdesc="KDE's background services, ported to Rust"
 arch=(x86_64)
 url="https://github.com/RemArrow/saphirre-os"
 license=(GPL-3.0-or-later)
-depends=(baloo gcc-libs glibc kactivitymanagerd kcoreaddons kdbusaddons kirigami knighttime knotifications kpipewire ksystemstats kwallet kwallet-pam kwindowsystem lm_sensors lmdb plasma-workspace polkit-kde-agent qt6-base qt6-declarative sqlite xdg-desktop-portal-kde)
+depends=(baloo gcc-libs glibc kactivitymanagerd kcoreaddons kdbusaddons kirigami knighttime knotifications kpipewire ksystemstats kwallet kwallet-pam kwindowsystem libksysguard lm_sensors lmdb plasma-login-manager plasma-workspace polkit-kde-agent qt6-base qt6-declarative sqlite xdg-desktop-portal-kde)
 optdepends=("geoclue: day and night by where the computer is")
 options=(!debug)
 
 package() {
   bash "$startdir/install.sh" "$pkgdir"
+  # Without this, there are no numbers about Intel's graphics cards, and nothing else is missing.
+  setcap CAP_PERFMON=+ep "$pkgdir/usr/lib/saphirre/gpu-counters"
 }

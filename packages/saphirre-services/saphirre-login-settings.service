@@ -1,0 +1,33 @@
+[Unit]
+Description=Settings of the login screen
+
+[Service]
+Type=dbus
+BusName=org.kde.kcontrol.kcmplasmalogin
+ExecStart=/usr/lib/saphirre/root-helpers login
+# A program that hangs in a file of somebody else can't be ended. Nobody may have to wait for that.
+KillMode=process
+# It is root, but it only needs the bus, one file of its own, and the rights of the login screen's user.
+CapabilityBoundingSet=CAP_KILL CAP_SETGID CAP_SETUID
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc -/var/lib/plasmalogin
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0022

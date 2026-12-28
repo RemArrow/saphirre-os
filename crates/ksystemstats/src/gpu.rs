@@ -58,10 +58,12 @@ fn video(tree: &mut Tree, object: &str) -> Id {
     tree.add(object, New { id: "video", name: title("Video Usage"), prefix: true, unit: Unit::Percent, max: 100., rest: Some(Value::Int(0)), ..New::default() })
 }
 
-/// A program of KDE's that may look at the counters of an Intel card.
+/// The program of ours that may look at the counters of an Intel card
+const COUNTERS: &str = "/usr/lib/saphirre/gpu-counters";
+
 struct Counters {
     video: Id,
-    program: PathBuf,
+    driver: &'static str,
     card: String,
     /// The older driver counts nanoseconds, the newer one has percentages already.
     counts: bool,
@@ -77,7 +79,7 @@ impl Counters {
         }
         if self.helper.is_none() {
             self.before.clear();
-            self.helper = Helper::start(&self.program, &[&self.card]);
+            self.helper = Helper::start(Path::new(COUNTERS), &[self.driver, &self.card]);
         }
         for line in self.helper.as_mut().map(Helper::lines).unwrap_or_default() {
             let mut now: BTreeMap<String, u64> = BTreeMap::new();
@@ -331,8 +333,7 @@ impl Card {
             ("xe", _) => c.new_intel(tree, &object, folder),
             (_, "0x1002") => c.amd(tree, &object, folder, chips),
             (_, "0x8086") => {
-                let program = "/usr/lib/ksystemstats_intel_helper".into();
-                c.counters = Some(Counters { video: video(tree, &object), program, card: slot, counts: true, helper: None, before: BTreeMap::new() });
+                c.counters = Some(Counters { video: video(tree, &object), driver: "i915", card: slot, counts: true, helper: None, before: BTreeMap::new() });
             }
             _ => c.nvidia = true,
         }
@@ -369,8 +370,7 @@ impl Card {
     }
 
     fn new_intel(&mut self, tree: &mut Tree, object: &str, folder: &Path) {
-        let program = "/usr/lib/ksystemstats_xe_helper".into();
-        self.counters = Some(Counters { video: video(tree, object), program, card: self.slot.clone(), counts: false, helper: None, before: BTreeMap::new() });
+        self.counters = Some(Counters { video: video(tree, object), driver: "xe", card: self.slot.clone(), counts: false, helper: None, before: BTreeMap::new() });
         let first = |folder: PathBuf, start: &str| {
             let names = fs::read_dir(&folder).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
             names.filter(|n| n.strip_prefix(start).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))).min().map(|n| folder.join(n))

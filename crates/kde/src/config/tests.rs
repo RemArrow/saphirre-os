@@ -449,3 +449,16 @@ fn files_of_others() {
     assert_eq!((about.uid(), about.gid(), f.read("user/testrc")), (1, 2, "[A]\nn=1\n".into()));
     assert_ne!(about.ino(), before, "it was never half a file");
 }
+
+#[test]
+fn all_that_is_in_a_text() {
+    let text = "[A]\na=1\nb[$i]=2\nc[de]=3\nd[$e]=$HOME\ne[$d]\nf=x\\ny\n\n[A][B]\ng=\n";
+    let all = Config::parse(text).all();
+    let find = |key: &str| all.iter().find(|(_, k, _)| k == key).map(|(group, _, value)| (&**group, value.as_deref()));
+    assert_eq!((find("a"), find("f"), find("g")), (Some(("A", Some("1"))), Some(("A", Some("x\ny"))), Some((&*format!("A{INSIDE}B"), Some("")))));
+    // Another language has a key of its own.
+    assert!(["b", "c[de]", "d", "e"].iter().all(|k| find(k) == Some(("A", None))));
+    let mut plain = Config::parse("");
+    plain.set("A", "a", &"1".to_owned());
+    assert_eq!(plain.written(), b"[A]\na=1\n");
+}

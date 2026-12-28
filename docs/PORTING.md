@@ -46,7 +46,7 @@ Like the code that is there: short, plain names, comments that say why. No abbre
 
 # Porting one of KDE's background services
 
-These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. `crates/polkit-agent` asks for passwords; its window is a program of its own, `crates/polkit-window`, that only runs while it is needed. `crates/ksmserver` lets programs save at a logout and brings them back after the next login; it speaks X11's session protocol by itself, without libICE and libSM. `crates/shutdown` ends the session in order; the bus starts it for that. `crates/kaccess` passes on the beeps of old programs. `crates/power-helper` is the part of KDE's power service that needs root's rights: brightness, the limit for charging, and what Linux has to know before it sleeps. Unlike KDE's, it notices when Linux refuses a value, and gets the two charge limits right in any order. `crates/power` is the rest of that service: dimming, sleeping, the lid, the keys for brightness, warnings about the battery, and who may keep the computer awake. `crates/modules` stands in for KDE's `kded6`; more about it is at the end. What they share is in `crates/kde`: settings files, translations, file types, entries of the menu, colour schemes, notifications, watching files, the disks that UDisks2 knows, the clock, when it gets dark, and tools for tests.
+These are whole programs that others only reach over D-Bus, so they are replaced in one go. `crates/knighttimed` (day and night) is the small example, `crates/ksystemstats` (sensors) the big one. `crates/kactivitymanagerd` (activities and recently used files) keeps a database that KDE's programs read, too. `crates/xembedsniproxy` (tray icons of old programs) and `crates/gmenudbusmenuproxy` (menus of GTK programs for the global menu) talk to X11. `crates/polkit-agent` asks for passwords; its window is a program of its own, `crates/polkit-window`, that only runs while it is needed. `crates/ksmserver` lets programs save at a logout and brings them back after the next login; it speaks X11's session protocol by itself, without libICE and libSM. `crates/shutdown` ends the session in order; the bus starts it for that. `crates/kaccess` passes on the beeps of old programs. `crates/power-helper` is the part of KDE's power service that needs root's rights: brightness, the limit for charging, and what Linux has to know before it sleeps. Unlike KDE's, it notices when Linux refuses a value, and gets the two charge limits right in any order. `crates/root-helpers` stands in for the other helpers with root's rights; more about them is at the end. `crates/power` is the rest of that service: dimming, sleeping, the lid, the keys for brightness, warnings about the battery, and who may keep the computer awake. `crates/modules` stands in for KDE's `kded6`; more about it is at the end. What they share is in `crates/kde`: settings files, translations, file types, entries of the menu, colour schemes, notifications, watching files, the disks that UDisks2 knows, the clock, when it gets dark, and tools for tests.
 
 ## How
 1. Read the service's source for the version we ship, its D-Bus description, and who calls it. The same name, paths, interfaces, types and signals have to come out.
@@ -617,3 +617,54 @@ Different on purpose:
 Opening a file takes 22 ms instead of 46 and 9 MB of memory instead of 39, starting a command 3 ms instead of 32, emptying the trash 2 ms instead of 36, and a message to all users 2 ms instead of 508, because KDE's waits half a second at the end. Moving a small file to another disk takes 3 ms instead of 43 and 6 MB instead of 35, listing a folder 1 ms instead of 51.
 
 `tests/services/compare.sh open` calls both with random programs, lists, files and links in the same folder. A made-up systemd writes down what it is asked to start, and nothing is really started. The output, the exit code, every file afterwards and all that was said on both buses have to be the same. In the place of KDE's programs is a script there, so that the test also sees what ours leaves to them, and that nothing has happened before. One test does the same in a real compositor, with and without the token that lets a window come to the front.
+
+## In place of KDE's helpers with root's rights
+Some pages of the settings and the system monitor can't do everything with the rights of the one at the computer. They ask a program that the system's bus starts as root, and polkit asks for the password. Every program on the computer can call such a helper, so what it says counts as an attack until it has been checked. `crates/root-helpers` is one program for three of them, and a second, tiny one that has a single right and not root's.
+
+| KDE's | File | What it does |
+|---|---|---|
+| ksysguardprocesslist_helper | `processes.rs` | ends, stops and slows down processes of other users |
+| kcmplasmalogin_authhelper | `login.rs` | writes the settings of the login screen, and gives it wallpapers and the look of the desktop |
+| fontinst_helper | `fonts.rs` | puts fonts into the system's folders, takes them out, hides them |
+| ksystemstats_intel_helper, ksystemstats_xe_helper | `counters.rs` | reads how busy Intel's graphics cards are, for `crates/ksystemstats` |
+
+- `host.rs` is what the helpers on the bus have in common. KDE's library calls them as before. First comes the check of all that was sent, then polkit's question, then the work. One thing at a time, and never for longer than two minutes.
+- `files.rs` is for folders that somebody else can change at the same time. A folder is opened once and never through a link. Whatever happens in somebody's home happens with that person's rights only.
+- What reads or writes a file of somebody else is a further program (`Errand`). A network disk can stop answering, people can have file systems of their own, and nobody can end a program that waits for one of those. KDE's helper for the login screen hangs for everybody then, until that disk answers or the computer is restarted.
+- `packages/saphirre-services` has a unit for each of them that takes away what root could do otherwise. `counters` gets its right (`CAP_PERFMON`) from the package.
+- KDE's `fontinst`, the program without rights that finds out what is a font, is still KDE's: it needs the C library fontconfig for everything it does.
+
+Different on purpose, for all three on the bus:
+- They only have polkit ask about their own actions. KDE's have it ask about anything, with root's rights and in the words of the program that calls.
+- A process, a user or a file means the one from before the question. While somebody types a password, KDE's can end up with another one.
+- Only the program that has asked hears what became of it. KDE's tell everybody, and KDE's library takes any end for its own.
+- A failure is never number 0. KDE's library takes that for a success.
+- If a program goes away while polkit asks, nothing happens.
+
+Processes:
+- Only signals and priorities that KDE's programs offer, at most 10,000 processes, and no signals for the first process. KDE's takes the number 4294967295 for "all".
+- All of a wrong list is refused. KDE's does the first part of it.
+- KDE's says that changing a priority has worked when it hasn't, and the other way round.
+
+The login screen:
+- Only settings that the page has, with values that it can have. KDE's writes any text into `/etc/plasmalogin.conf`: who gets in without a password, which program is the wallpaper of the screen where people type theirs.
+- Files are replaced whole, and settings only change when all pictures are there.
+- The login screen keeps its picture when something else on the page changes. KDE's empties it, because the page may not look into that home.
+- Settings that the user no longer has go away there, too. KDE's deletes the wrong folder for that.
+
+Fonts:
+- Only files in `/usr/local/share/fonts` and `/usr/share/fonts`, and new ones only in the first. KDE's copies, moves, renames and deletes any file, for whoever has the password for fonts.
+- Files of people are read and written with their rights. A font that leaves somebody's home is copied, so whoever still has it open can't change it afterwards.
+- Nobody looks into fonts with root's rights. KDE's runs `fc-cache`. Without that, the first program that needs a new font reads it, with the rights of its user.
+- The list of hidden fonts (`/etc/fonts/disabledfonts.xml`) is written at once, keeps those that were hidden before, and can have any letters. One file with several fonts of a family can be hidden.
+- Hiding a font does as little as with KDE's: fontconfig 2.18 also reads files with a dot in front of their names. The page and its list still work.
+- A helper file in fontconfig's folder (`00kde.conf`) and lists for X11's own fonts (`fonts.dir`) aren't written.
+
+Counters:
+- The right is only in use while the counters are opened, and gone before the first line. KDE's keep it until the end.
+- The place of a card has to look like one. An engine that can't be read is left out. KDE's takes it for the first one.
+- `crates/ksystemstats` stops reading a line that never ends.
+
+The first answer after a start takes 4 ms instead of 23 (processes), 14 instead of 33 (login screen) and 27 instead of 56 (fonts). The memory of their own is 0.4 to 0.6 MB instead of 2.5 to 4.1. The counters take 7 ms instead of 11, and as much memory as KDE's. All end after ten seconds without work, as KDE's do.
+
+How they are compared: `tests/services/compare.sh root-helpers`. Both helpers get folders of their own, a made-up polkit that says yes, no or nothing, and people who exist only there. KDE's page for the login screen, KDE's `fontinst` and KDE's library for processes call both, too. `tests/services/counters.c` is a made-up graphics card. `OURS=FOLDER` in front of the test program takes our programs from another folder, for planted mistakes.

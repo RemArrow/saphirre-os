@@ -102,6 +102,12 @@ def main():
             vm.run(f"{session} call {name} {path} org.freedesktop.DBus.Peer Ping")
             pid = vm.run(f"{session} status {name} | sed -n 's/^PID=//p'")
             assert vm.run(f"readlink /proc/{pid}/exe") == program, f"another program answers for {name}"
+        # The system's bus starts these as root, each with a unit that leaves it little else.
+        for name in ("org.kde.ksysguard.processlisthelper", "org.kde.kcontrol.kcmplasmalogin", "org.kde.fontinst"):
+            vm.run(f"busctl --system call {name} / org.freedesktop.DBus.Peer Ping")
+            pid = vm.run(f"busctl --system status {name} | sed -n 's/^PID=//p'")
+            assert vm.run(f"readlink /proc/{pid}/exe") == "/usr/lib/saphirre/root-helpers", f"another program answers for {name}"
+        assert "cap_perfmon=ep" in vm.run("getcap /usr/lib/saphirre/gpu-counters"), "nobody can read the counters of Intel's cards"
         # The splash screen ends when everybody has said that they are ready, and otherwise only after half a minute.
         # systemd forgets a unit's times soon after its end, but the journal has them.
         lines = vm.run("LC_ALL=C journalctl -b --no-pager -o short-monotonic USER_UNIT=plasma-ksplash.service | grep -E ' (Starting|Finished) '").splitlines()
