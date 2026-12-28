@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Out, slice, slice_mut};
+use crate::{Out, room, slice};
 use facet_cast::area::{self, Best, Screen};
 use facet_cast::frame::{self, Mark};
 use facet_cast::stream::{Buffer, Choice, Need};
@@ -132,11 +132,13 @@ extern "C" fn facet_cast_mark(stream: &mut Stream, at: Point, tip: Point, size: 
 }
 
 /// # Safety
-/// `parts` must point to `len` rectangles, and `into` needs room for as many as `room` says, which only this function uses.
+/// `parts` must point to `len` rectangles, and `into` needs room for `count`, which only this function uses.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_cast_news(parts: *const Rect<i32>, len: usize, around: &Rect<i32>, most: usize, into: *mut Rect<i32>, room: usize) {
-    let (parts, into) = unsafe { (slice(parts, len), slice_mut(into, room)) };
-    frame::news(parts, around, most, into);
+unsafe extern "C" fn facet_cast_news(parts: *const Rect<i32>, len: usize, around: &Rect<i32>, most: usize, into: *mut Rect<i32>, count: usize) {
+    let (parts, places) = unsafe { (slice(parts, len), room(into, count)) };
+    for (place, part) in places.iter_mut().zip(frame::news(parts, around, most, count)) {
+        place.write(part);
+    }
 }
 
 /// # Safety

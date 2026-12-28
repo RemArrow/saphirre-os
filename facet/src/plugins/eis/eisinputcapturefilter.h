@@ -23,7 +23,8 @@ class EisInputCaptureFilter : public InputEventFilter
 public:
     EisInputCaptureFilter(EisInputCaptureManager *m_manager);
 
-    void clearTouches();
+    // The other side lets go of everything. That has to come before the capture ends.
+    void letGo();
     void setPendingModifierChange(bool pendingModifierChange);
 
     bool pointerMotion(PointerMotionEvent *event) override;
@@ -58,7 +59,12 @@ private:
     bool isActive() const { return m_manager->activeCapture(); }
     eis_device *device(Facet::RemoteDevice kind) const;
 
+    using Held = std::unique_ptr<Facet::RemoteHeld, decltype(&Facet::facet_remote_held_free)>;
+
     EisInputCaptureManager *m_manager;
+    const Held m_held{Facet::facet_remote_held_new(), Facet::facet_remote_held_free}; // by the other side
+    Held m_kept{Facet::facet_remote_held_new(), Facet::facet_remote_held_free}; // pressed during the capture, so nobody here has heard of it
+    bool m_passesFrame = false; // for something from before the capture that was let go
     QHash<qint32, eis_touch *> m_touches;
     bool m_hasPendingModifierChange = false;
 };

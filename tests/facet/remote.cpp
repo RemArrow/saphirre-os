@@ -4,11 +4,23 @@
 // same way and send the same input. libei, D-Bus and the rest of KWin are made up below and in remote-world.h. The files
 // are whole, apart from the socket for Xwayland. See tests/facet/compare.sh.
 //
-// Four things are different, and compare.sh repairs the first three in the original:
+// These things are different, and compare.sh repairs all but the last in the original:
 // - What a program has sent for a device before it heard that the device is gone went to freed memory.
 // - A device that a program closes while the original takes it away was given back twice when input is captured.
 // - Typing a character that no key has lets go of all other keys, but the original took them out of the set that it went
 //   through, and so forgot some of them, depending on Qt's random numbers.
+// - It also brought back the modifiers from before, with nobody left to let go of them: neither the program, whose keys were
+//   up already, nor another keyboard, because the new state of the keyboard had not seen its key go down.
+// - A program that gets another device, because the screens or the keymap have changed, went on holding what it held on the
+//   old one. Nothing that it sent could change that.
+// - Programs only look at a button when the events around it are complete, and that was never said for one that was let go
+//   because its device went away.
+// - At the end of a capture, the other computer lets go of what was pressed meanwhile (it held it for good), and what was
+//   pressed before the capture and let go during it is let go here as well. remote-side.h does that for the original.
+// - If the program that captures input ended while a finger was down, it used that program's memory after it was gone.
+// - If the program that captures input vanished, the next capture looked at each motion twice, and began too early.
+// - Times for libei are microseconds, not milliseconds.
+// - An event for a button that was already down was never given back.
 // - When a device goes away, its keys are let go in the order in which they were pressed. The original's order is random, so
 //   the order isn't compared.
 #include "remote.h"
@@ -104,7 +116,7 @@ void eis_device_pause(eis_device *device) { did("pause", device->id); }
 eis_device *eis_device_unref(eis_device *device) { return did("device unref", device->id), nullptr; }
 void eis_device_start_emulating(eis_device *device, uint32_t sequence) { did("start", device->id, sequence); }
 void eis_device_stop_emulating(eis_device *device) { did("stop", device->id); }
-void eis_device_frame(eis_device *device, uint64_t time) { did("send frame", device->id, isNow(std::chrono::milliseconds(time + 1)) || isNow(std::chrono::milliseconds(time)) ? -1 : double(time)); }
+void eis_device_frame(eis_device *device, uint64_t time) { did("send frame", device->id, isNow(std::chrono::microseconds(time)) ? -1 : double(time)); }
 void eis_device_pointer_motion(eis_device *device, double x, double y) { did("send motion", device->id, x, y); }
 void eis_device_button_button(eis_device *device, uint32_t button, bool down) { did("send button", device->id, button, down); }
 void eis_device_scroll_delta(eis_device *device, double x, double y) { did("send scroll", device->id, x, y); }
@@ -168,6 +180,7 @@ bool eis_event_text_get_keysym_is_press(eis_event *event) { return event->on; }
 const char *eis_event_text_get_utf8(eis_event *event) { return event->text; }
 
 xkb_mod_mask_t xkb_state_serialize_mods(xkb_state *, xkb_state_component which) { return which == XKB_STATE_MODS_DEPRESSED ? world.depressed : which == XKB_STATE_MODS_LATCHED ? world.latched : which == XKB_STATE_MODS_LOCKED ? world.locked : ~0u; }
+xkb_state_component xkb_state_update_key(xkb_state *, xkb_keycode_t key, xkb_key_direction direction) { return did("still down", key, direction), xkb_state_component(); }
 xkb_layout_index_t xkb_state_serialize_layout(xkb_state *, xkb_state_component which) { return which == XKB_STATE_LAYOUT_EFFECTIVE ? world.layout : ~0u; }
 }
 
@@ -181,6 +194,10 @@ static void makeScreens()
 static void makeModifiers()
 {
     world.depressed = roll(256), world.latched = roll(3) ? 0 : roll(256), world.locked = roll(3) ? 0 : roll(256), world.layout = roll(4);
+    world.others.clear();
+    for (int i = roll(3); i > 0; --i) {
+        world.others.push_back(roll(9));
+    }
 }
 static double amount() { return roll(4) ? roll(-300.0, 300.0) : 0; }
 

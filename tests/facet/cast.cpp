@@ -4,9 +4,14 @@
 // card, and put the same into every frame. PipeWire, the graphics card and the source are made up below and in
 // cast-world.h. The file is whole. See tests/facet/compare.sh.
 //
-// Two things are wrong with the original, and compare.sh repairs them there too. It reads the highest rate from memory that
-// nobody has written to if the other program doesn't name one. And it takes a modifier for a list even if it's a single
-// number, which gives a length below zero: then it reads until it crashes.
+// These things are wrong with the original, and compare.sh repairs them there too:
+// - If the other program doesn't name the highest rate, it reads one from memory that nobody has written to, or takes the one
+//   from the last time.
+// - It takes a modifier for a list even if it's a single number, which gives a length below zero: then it reads until it
+//   crashes.
+// - High rates don't fit into 32 bits and become low ones, and one below 0.001 per second becomes 0, by which it then divides.
+// - If there is no room for all parts of the picture that are new, it leaves some out, and the other program shows old ones.
+// - A mouse pointer in the picture stays there after it has left what is recorded, until something else is new.
 #include "cast.h"
 
 #include <spa/buffer/meta.h>

@@ -110,11 +110,11 @@ impl Stream {
     /// Whether the source has another size now.
     pub fn resize(&mut self, size: [i32; 2]) -> bool { std::mem::replace(&mut self.size, size) != size }
 
-    /// The most frames in 1000 seconds.
+    /// The most frames in 1000 seconds, and at least one: nobody can wait for a frame that never comes.
     pub fn rate(&self) -> u32 {
         match self.choice.rate {
             [0, _] | [_, 0] => FASTEST,
-            [count, seconds] => (count.wrapping_mul(1000) / seconds).min(FASTEST),
+            [count, seconds] => (u64::from(count) * 1000 / u64::from(seconds)).clamp(1, FASTEST.into()) as u32,
         }
     }
 
@@ -270,7 +270,7 @@ mod tests {
     fn rates() {
         let mut stream = stream();
         assert_eq!(stream.rate(), FASTEST);
-        for (rate, expected) in [([60, 1], 60000), ([60000, 1001], 59940), ([0, 1], FASTEST), ([1, 0], FASTEST), ([5000, 1], FASTEST), ([1, 1000], 1), ([1, 1001], 0), ([4294968, 1], 704)] {
+        for (rate, expected) in [([60, 1], 60000), ([60000, 1001], 59940), ([0, 1], FASTEST), ([1, 0], FASTEST), ([5000, 1], FASTEST), ([1, 1000], 1), ([1, 1001], 1), ([6_000_000, 100_000], 60000), ([4294968, 1], FASTEST), ([u32::MAX, 1], FASTEST)] {
             stream.agree(Choice { rate, ..Choice::default() });
             assert_eq!(stream.rate(), expected);
         }

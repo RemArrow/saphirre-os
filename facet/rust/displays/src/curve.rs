@@ -15,8 +15,11 @@ pub struct Point {
 }
 
 /// Which points have to go so that the new one fits, and whether that one is needed. Then it comes to where they were.
-/// More light never means a darker display.
+/// More light never means a darker display. Nobody learns from nonsense.
 pub fn adjust(points: &[Point], new: Point) -> (Range<usize>, bool) {
+    if !new.light.is_finite() || !(0.0..=1.0).contains(&new.brightness) {
+        return (0..0, false);
+    }
     let mut first = points.partition_point(|p| p.light < new.light);
     let mut last = points.partition_point(|p| p.light <= new.light);
     while first > 0 && points[first - 1].brightness >= new.brightness {
@@ -62,14 +65,14 @@ pub fn read(all: &[Value]) -> Option<Vec<Point>> {
     let mut points = Vec::new();
     for (i, one) in all.iter().enumerate() {
         let new = match one.list() {
-            Some([light, brightness]) => Point { light: light.number()?, brightness: brightness.number()? },
-            Some(_) => return None,
-            None => Point { light: one.number()?, brightness: i as f64 / (all.len() - 1) as f64 },
+            Some([light, brightness]) => Point { light: light.number()?, brightness: brightness.number()?.clamp(0.0, 1.0) },
+            None if all.len() > 1 => Point { light: one.number()?, brightness: i as f64 / (all.len() - 1) as f64 },
+            _ => return None,
         };
         let (old, is_needed) = adjust(&points, new);
         points.splice(old, is_needed.then_some(new));
     }
-    (!all.is_empty()).then_some(points)
+    (!points.is_empty()).then_some(points)
 }
 
 pub fn write(points: &[Point]) -> Value { points.iter().map(|p| vec![p.light.into(), p.brightness.into()].into()).collect::<Vec<_>>().into() }
@@ -99,6 +102,13 @@ mod tests {
     }
 
     #[test]
+    fn nonsense_teaches_nothing() {
+        let nonsense = [(f64::NAN, 0.5), (f64::INFINITY, 0.5), (5.0, f64::NAN), (5.0, 1.5), (5.0, -0.1)];
+        assert_eq!(learn(&nonsense), [(0.0, 1.0)]);
+        assert_eq!(learn(&[(10.0, 0.0), (20.0, 1.0)]), [(10.0, 0.0), (20.0, 1.0)]);
+    }
+
+    #[test]
     fn in_between() {
         let points = [(10.0, 0.25), (20.0, 0.75), (40.0, 0.75)].map(|(light, brightness)| Point { light, brightness });
         assert_eq!([0.0, 10.0, 15.0, 20.0, 30.0, 40.0, 99.0].map(|light| sample(&points, light)), [0.25, 0.25, 0.5, 0.75, 0.75, 0.75, 0.75]);
@@ -111,6 +121,9 @@ mod tests {
         let read = |text: &str| super::read(Value::read(text.as_bytes()).unwrap().list().unwrap());
         assert_eq!(read("[0, 10, 100]").unwrap().iter().map(|p| p.brightness).collect::<Vec<_>>(), [0.0, 0.5, 1.0]);
         assert_eq!(write(&read("[[0, 0.25], [10, 1]]").unwrap()).write(), "[\n    [\n        0,\n        0.25\n    ],\n    [\n        10,\n        1\n    ]\n]\n");
+        // Brighter than possible, and a single step, which says nothing
+        assert_eq!(read("[[0, -1], [10, 7]]").unwrap().iter().map(|p| p.brightness).collect::<Vec<_>>(), [0.0, 1.0]);
+        assert!(read("[12]").is_none());
         assert!(read("[]").is_none() && read("[[1]]").is_none() && read("[1, true]").is_none() && read("[[1, \"a\"]]").is_none());
     }
 }

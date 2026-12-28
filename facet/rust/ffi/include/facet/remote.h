@@ -87,7 +87,8 @@ bool facet_remote_press_button(RemoteHeld &held, uint32_t code, bool down);
 bool facet_remote_let_go_key(RemoteHeld &held, uint32_t &code);
 bool facet_remote_let_go_button(RemoteHeld &held, uint32_t &code);
 void facet_remote_touch(RemoteHeld &held, int32_t id);
-void facet_remote_lift(RemoteHeld &held, int32_t id);
+// Whether it was there.
+bool facet_remote_lift(RemoteHeld &held, int32_t id);
 // Whether there were any touches.
 bool facet_remote_lift_all(RemoteHeld &held);
 

@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <memory>
 
 #include <libeis.h>
@@ -72,6 +73,7 @@ struct World
     QString caller;
     QByteArray keymap;
     uint32_t depressed, latched, locked, layout;
+    std::vector<uint32_t> others; // keys that are down on all keyboards together
     bool scratchWorks;
     int escape; // the key that ends a capture, or none
     std::deque<eis> contexts;
@@ -80,6 +82,7 @@ struct World
     std::deque<eis_device> devices;
     std::deque<eis_event> events;
     int things; // counts regions, keymaps and touches
+    std::function<void()> ending; // a capture is about to end, only for the original
 };
 inline World world;
 

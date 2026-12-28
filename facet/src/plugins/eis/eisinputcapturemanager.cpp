@@ -109,6 +109,9 @@ EisInputCaptureManager::EisInputCaptureManager()
         std::erase_if(m_inputCaptures, [&service](const std::unique_ptr<EisInputCapture> &capture) {
             return capture->dbusService == service;
         });
+        if (m_inputCaptures.empty()) {
+            input()->uninstallInputEventSpy(m_barrierSpy.get()); // the next one would install it a second time
+        }
         m_serviceWatcher->removeWatchedService(service);
     });
 
@@ -175,8 +178,8 @@ void EisInputCaptureManager::barrierHit(KWin::EisInputCapture *capture, uint bar
 
 void EisInputCaptureManager::deactivate(const std::optional<QPointF> &releasePosition)
 {
+    m_inputFilter->letGo();
     m_activeCapture = nullptr;
-    m_inputFilter->clearTouches();
     m_inputFilter->setPendingModifierChange(false);
     input()->uninstallInputEventFilter(m_inputFilter.get());
     if (releasePosition) {

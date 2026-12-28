@@ -10,12 +10,17 @@ for file in screencaststream screencastsource; do
   command cp -f "$ours/plugins/screencast/$file".{h,cpp} "$out/cast/"
   for kind in h cpp; do git -C "$ROOT" show "$original:facet/src/plugins/screencast/$file.$kind" | sed 's#"\(core/drm_formats\|utils/damagejournal\)#"original/\1#' > "$out/original/cast/$file.$kind"; done
 done
-# Two mistakes, see cast.cpp.
+# For all of these, see cast.cpp.
 sed -i 's/^    spa_video_info_raw m_videoFormat;$/    spa_video_info_raw m_videoFormat = {};/' "$out/original/cast/screencaststream.h"
 grep -q 'm_videoFormat = {}' "$out/original/cast/screencaststream.h" || die "the original is not what it was"
 sed -i -e 's/^\( *const uint32_t valueCount = \)\(SPA_POD_CHOICE_N_VALUES(&modifierProperty->value)\);/        const bool isList = spa_pod_is_choice(\&modifierProperty->value);\n\1isList ? \2 : 1;/' \
   -e 's/^\( *const uint64_t \*values = (uint64_t \*)\)\(SPA_POD_CHOICE_VALUES(&modifierProperty->value)\);/\1(isList ? \2 : SPA_POD_BODY(\&modifierProperty->value));/' "$out/original/cast/screencaststream.cpp"
 [[ $(grep -c 'isList' "$out/original/cast/screencaststream.cpp") == 3 ]] || die "the original is not what it was"
+sed -i -e 's/^    spa_format_video_raw_parse(format, &m_videoFormat);$/    m_videoFormat = {}; \/\/ mended\n&/' \
+  -e 's/^        return std::min((1000 \* \(.*num\)) \/ \(.*denom\), maxFramerate);$/        return std::clamp<uint64_t>(uint64_t(1000) * \1 \/ \2, 1, maxFramerate); \/\/ mended/' \
+  -e 's/^\( *if (damagedRegion.rects().size() > \)videoDamageRegionCount - 1) {$/\1std::min<size_t>(videoDamageRegionCount - 1, vdMeta->size \/ sizeof(spa_meta_region))) { \/\/ mended/' \
+  -e 's/^\( *\)m_source->setRenderCursor(\(m_source->includesCursor(.*)\));$/\1m_cursor.visible = \2; \/\/ mended\n\1m_source->setRenderCursor(m_cursor.visible);/' "$out/original/cast/screencaststream.cpp"
+[[ $(grep -c '// mended$' "$out/original/cast/screencaststream.cpp") == 4 ]] || die "the original is not what it was"
 git -C "$ROOT" archive "$original:facet/src/plugins/screencast" regionscreencastsource.cpp screencastmanager.cpp | tar -x -C "$out/original/cast"
 functions='/^Facet::CastBest bestScreens(/,/^}/p; /^static qreal devicePixelRatioForRegion(/,/^}/p; /^uint RegionScreenCastSource::refreshRate(/,/^}/p'
 cat "$out"/original/cast/{regionscreencastsource,screencastmanager}.cpp | sed -n "$functions" > "$out/original/cast/area.inc"

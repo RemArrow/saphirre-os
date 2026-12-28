@@ -37,7 +37,7 @@ struct Age {
 
 #[derive(Debug)]
 pub struct Frames {
-    /// The last frame had it next to the picture.
+    /// The last frame had it, in the picture or next to it.
     pointer_is_there: bool,
     pointer_is_new: bool,
     /// What is new since the last frame.
@@ -64,7 +64,7 @@ impl Frames {
 
     pub fn pointer_changed(&mut self) { self.pointer_is_new = true; }
 
-    /// The pointer goes next to the picture, or not if it's somewhere else.
+    /// The pointer goes into the frame, or not if it's somewhere else.
     pub fn show_pointer(&mut self, there: bool) { self.pointer_is_there = there; }
 
     /// The pointer, for a picture with this scale. There is `room` for a picture of it.
@@ -97,13 +97,13 @@ impl Frames {
     }
 }
 
-/// Which parts of the picture are new, for a list with room for `into.len()`. It ends with an empty one if there is room for
-/// that. More than `most` become a single one around all of them. Returns how many there are now.
-pub fn news(parts: &[Rect<i32>], around: &Rect<i32>, most: usize, into: &mut [Rect<i32>]) -> usize {
-    let parts = if parts.len() > most { std::slice::from_ref(around) } else { parts };
+/// Which parts of the picture are new, for a list with so much room. It ends with an empty one if there is room for that. More
+/// than `most`, or than there is room for, become a single one around all of them.
+pub fn news<'a>(parts: &'a [Rect<i32>], around: &'a Rect<i32>, most: usize, room: usize) -> impl Iterator<Item = Rect<i32>> + 'a {
+    let parts = if parts.len() > most.min(room) { std::slice::from_ref(around) } else { parts };
     // By their size instead of the edges
     let sized = |part: &Rect<i32>| Rect { right: part.right.wrapping_sub(part.left), bottom: part.bottom.wrapping_sub(part.top), ..*part };
-    into.iter_mut().zip(parts.iter().map(sized).chain([Rect::default()])).map(|(place, part)| *place = part).count()
+    parts.iter().map(sized).chain([Rect::default()]).take(room)
 }
 
 #[cfg(test)]
@@ -163,15 +163,12 @@ mod tests {
         let part = |i: i32| Rect::new(i, 10, i + 2, 13);
         let parts: Vec<_> = (0..4).map(part).collect();
         let around = Rect::new(0, 10, 6, 13);
-        let listed = |parts: &[Rect<i32>], room| {
-            let mut into = vec![Rect::new(9, 9, 9, 9); room];
-            let count = news(parts, &around, 3, &mut into);
-            into[..count].to_vec()
-        };
+        let listed = |parts: &[Rect<i32>], room| news(parts, &around, 3, room).collect::<Vec<_>>();
         let sized = |i: i32| Rect::new(i, 10, 2, 3);
         assert_eq!(listed(&parts[..3], 16), [sized(0), sized(1), sized(2), Rect::default()]);
         assert_eq!(listed(&parts[..3], 3), [sized(0), sized(1), sized(2)]);
-        assert_eq!(listed(&parts[..3], 2), [sized(0), sized(1)]);
+        // Nothing may be missing, so without room for all of them it is one again
+        assert_eq!(listed(&parts[..3], 2), [Rect::new(0, 10, 6, 3), Rect::default()]);
         assert_eq!(listed(&parts, 16), [Rect::new(0, 10, 6, 3), Rect::default()]);
         assert_eq!(listed(&parts, 1), [Rect::new(0, 10, 6, 3)]);
         assert_eq!(listed(&[], 16), [Rect::default()]);

@@ -140,7 +140,7 @@ void facet_cast_show_pointer(Cast &cast, bool there);
 // Its picture can have as many pixels each way as there is room.
 CastMark facet_cast_mark(Cast &cast, QPointF at, QPointF tip, QSizeF size, double scale, int room);
 // Writes which parts of the picture are new into a list with so much room, with their size instead of the edges and an empty
-// one at the end if there is room for it. More than most become one, around all of them.
+// one at the end if there is room for it. More than most, or than there is room for, become one around all of them.
 void facet_cast_news(const Rect *parts, size_t len, const Rect &around, size_t most, void *into, size_t room);
 
 // The highest rate and scale of the screens below a part of the desktop.

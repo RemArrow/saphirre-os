@@ -214,6 +214,7 @@ struct KeyboardInputRedirection
     KeyboardLayout layout;
     Xkb *xkb() { return &keys; }
     KeyboardLayout *keyboardLayout() { return &layout; }
+    QList<uint32_t> pressedKeys() const { return QList<uint32_t>(world.others.begin(), world.others.end()); }
 };
 struct PointerInputRedirection
 {

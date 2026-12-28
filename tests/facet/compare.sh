@@ -609,7 +609,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       { inside "$from/outputconfigurationstore.h"; inside "$from/outputconfigurationstore.cpp"; } |
         sed '/^enum class AccelerometerOrientation;$/d; /^class OutputConfiguration;$/d' > "$out/displays-$side.inc"
     done
-    # See displays.cpp for what is wrong with this.
+    # See displays.cpp for what is wrong with these.
+    sed -i 's/= AutoBrightnessCurve::fromArray(/= curveFromFile(/' "$out/displays-old.inc"
+    grep -q 'curveFromFile' "$out/displays-old.inc" || die "the original is not what it was"
     sed -i 's/return closestSetup->globalOutputIndices.contains(output);/return closestSetup->globalOutputIndices.contains(output) \&\& std::ranges::contains(closestSetup->setup->outputs, closestSetup->globalOutputIndices.at(output), \&SetupState::outputIndex);/' "$out/displays-old.inc"
     curve() { sed -n '/^class KWIN_EXPORT AutoBrightnessCurve/,/^};/p' "$1.h"; sed -n '/^AutoBrightnessCurve::AutoBrightnessCurve()/,/^BackendOutput::BackendOutput(/{/^BackendOutput::/!p}' "$1.cpp"; }
     curve "$out/original/core/backendoutput" > "$out/displays-old-curve.inc"

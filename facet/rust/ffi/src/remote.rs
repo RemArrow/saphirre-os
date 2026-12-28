@@ -39,7 +39,7 @@ extern "C" fn facet_remote_let_go_button(held: &mut Held, code: &mut Out<u32>) -
 extern "C" fn facet_remote_touch(held: &mut Held, id: i32) { held.touch(id) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_remote_lift(held: &mut Held, id: i32) { held.lift(id) }
+extern "C" fn facet_remote_lift(held: &mut Held, id: i32) -> bool { held.lift(id) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_remote_lift_all(held: &mut Held) -> bool { held.lift_all() }

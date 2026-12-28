@@ -156,7 +156,12 @@ void ScreenCastStream::onStreamParamChanged(uint32_t id, const struct spa_pod *f
         return;
     }
 
-    spa_format_video_raw_parse(format, &m_videoFormat);
+    // A new one every time, because the parser only writes what is there
+    spa_video_info_raw videoFormat = {};
+    if (spa_format_video_raw_parse(format, &videoFormat) < 0) {
+        return;
+    }
+    m_videoFormat = videoFormat;
     const QSize negotiatedSize(m_videoFormat.size.width, m_videoFormat.size.height);
 
     qCDebug(KWIN_SCREENCAST) << objectName() << "negotiated stream size to" << negotiatedSize;
@@ -482,9 +487,12 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp)
         m_source->setRenderCursor(false);
         addCursorMetadata(spa_buffer, Cursors::self()->currentCursor());
         break;
-    case ScreencastV1Interface::Embedded:
-        m_source->setRenderCursor(m_source->includesCursor(Cursors::self()->currentCursor()));
+    case ScreencastV1Interface::Embedded: {
+        const bool visible = m_source->includesCursor(Cursors::self()->currentCursor());
+        Facet::facet_cast_show_pointer(*m_cast, visible); // once it's gone, there has to be a picture without it
+        m_source->setRenderCursor(visible);
         break;
+    }
     }
 
     const auto &context = m_source->eglContext();

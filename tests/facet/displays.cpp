@@ -9,6 +9,8 @@
 //   new one can end up on top of another. Here the original is repaired.
 // - It reads past the end of a list if all modes are interlaced and none is preferred. Left out.
 // - It divides by zero if a file has timings without a length. Ours takes the refresh rate as 0. Left out.
+// - It also divides by zero for an old file with only one step of brightness, and takes a brightness from a file that no display
+//   can have. Here the original is repaired.
 #include <QtCore>
 #include <algorithm>
 #include <deque>
@@ -193,6 +195,20 @@ using QUuid = FakeUuid<0>;
 using QStandardPaths = FakePaths<0>;
 Q_STATIC_LOGGING_CATEGORY(KWIN_OUTPUT_CONFIG, "original")
 Q_STATIC_LOGGING_CATEGORY(KWIN_CORE, "original")
+// Without a brightness that no display can have, and without a single step of an old file
+static std::optional<AutoBrightnessCurve> curveFromFile(QJsonArray points)
+{
+    if (points.size() == 1 && !points[0].isArray()) {
+        return std::nullopt;
+    }
+    for (QJsonValueRef point : points) {
+        if (QJsonArray pair = point.toArray(); pair.size() == 2 && pair[1].isDouble()) {
+            pair[1] = std::clamp(pair[1].toDouble(), 0.0, 1.0);
+            point = pair;
+        }
+    }
+    return AutoBrightnessCurve::fromArray(points);
+}
 #include "displays-old.inc"
 
 // These two classes are ours everywhere else.

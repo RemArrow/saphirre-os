@@ -24,17 +24,38 @@ EisInputCaptureFilter::EisInputCaptureFilter(EisInputCaptureManager *manager)
 {
 }
 
+static uint64_t microseconds(std::chrono::nanoseconds time = std::chrono::steady_clock::now().time_since_epoch())
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(time).count();
+}
+
 void EisInputCaptureFilter::setPendingModifierChange(bool pendingModifierChange)
 {
     m_hasPendingModifierChange = pendingModifierChange;
 }
 
-void EisInputCaptureFilter::clearTouches()
+void EisInputCaptureFilter::letGo()
 {
-    for (const auto touch : m_touches) {
-        eis_touch_unref(touch);
+    const auto pointer = device(Facet::RemotePointer), keyboard = device(Facet::RemoteKeyboard);
+    uint32_t code;
+    while (Facet::facet_remote_let_go_button(*m_held, code)) {
+        if (pointer) {
+            eis_device_button_button(pointer, code, false);
+        }
     }
-    m_touches.clear();
+    while (Facet::facet_remote_let_go_key(*m_held, code)) {
+        if (keyboard) {
+            eis_device_keyboard_key(keyboard, code, false);
+        }
+    }
+    touchCancel();
+    pointerFrame();
+    touchFrame();
+    if (keyboard) {
+        eis_device_frame(keyboard, microseconds());
+    }
+    m_kept.reset(Facet::facet_remote_held_new());
+    m_passesFrame = false;
 }
 
 // The device of the capture that is going on, if it has one
@@ -42,11 +63,6 @@ eis_device *EisInputCaptureFilter::device(Facet::RemoteDevice kind) const
 {
     const auto capture = m_manager->activeCapture();
     return capture ? capture->device(kind) : nullptr;
-}
-
-static uint64_t milliseconds(std::chrono::nanoseconds time = std::chrono::steady_clock::now().time_since_epoch())
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
 }
 
 bool EisInputCaptureFilter::pointerMotion(PointerMotionEvent *event)
@@ -57,20 +73,29 @@ bool EisInputCaptureFilter::pointerMotion(PointerMotionEvent *event)
     return isActive();
 }
 
+// Whoever has heard of a press has to hear of its end: what was pressed before the capture is let go here, too.
+
 bool EisInputCaptureFilter::pointerButton(PointerButtonEvent *event)
 {
-    if (const auto pointer = device(Facet::RemotePointer)) {
-        eis_device_button_button(pointer, event->nativeButton, event->state == PointerButtonState::Pressed);
+    if (!isActive()) {
+        return false;
     }
-    return isActive();
+    const bool press = event->state == PointerButtonState::Pressed;
+    if (const auto pointer = device(Facet::RemotePointer)) {
+        eis_device_button_button(pointer, event->nativeButton, press);
+        Facet::facet_remote_press_button(*m_held, event->nativeButton, press);
+    }
+    const bool stays = Facet::facet_remote_press_button(*m_kept, event->nativeButton, press) || press;
+    m_passesFrame |= !stays;
+    return stays;
 }
 
 bool EisInputCaptureFilter::pointerFrame()
 {
     if (const auto pointer = device(Facet::RemotePointer)) {
-        eis_device_frame(pointer, milliseconds());
+        eis_device_frame(pointer, microseconds());
     }
-    return isActive();
+    return isActive() && !std::exchange(m_passesFrame, false);
 }
 
 bool EisInputCaptureFilter::pointerAxis(PointerAxisEvent *event)
@@ -96,24 +121,37 @@ bool EisInputCaptureFilter::pointerAxis(PointerAxisEvent *event)
 
 bool EisInputCaptureFilter::keyboardKey(KeyboardKeyEvent *event)
 {
+    if (!isActive()) {
+        return false;
+    }
     if (const auto keyboard = device(Facet::RemoteKeyboard)) {
-        eis_device_keyboard_key(keyboard, event->nativeScanCode, event->state != KeyboardKeyState::Released);
-        eis_device_frame(keyboard, milliseconds(event->timestamp));
+        const bool down = event->state != KeyboardKeyState::Released;
+        eis_device_keyboard_key(keyboard, event->nativeScanCode, down);
+        Facet::facet_remote_press_key(*m_held, event->nativeScanCode, down);
+        eis_device_frame(keyboard, microseconds(event->timestamp));
         if (m_hasPendingModifierChange) {
             m_manager->activeCapture()->sendModifiers();
         }
     }
-    return isActive();
+    if (event->state == KeyboardKeyState::Repeated) {
+        return true;
+    }
+    const bool press = event->state == KeyboardKeyState::Pressed;
+    return Facet::facet_remote_press_key(*m_kept, event->nativeScanCode, press) || press;
 }
 
 bool EisInputCaptureFilter::touchDown(TouchDownEvent *event)
 {
+    if (!isActive()) {
+        return false;
+    }
+    Facet::facet_remote_touch(*m_kept, event->id);
     if (const auto absolute = device(Facet::RemoteAbsolute)) {
         auto touch = eis_device_touch_new(absolute);
         m_touches.insert(event->id, touch);
         eis_touch_down(touch, event->pos.x(), event->pos.y());
     }
-    return isActive();
+    return true;
 }
 
 // Without a capture there are no touches
@@ -128,11 +166,16 @@ bool EisInputCaptureFilter::touchMotion(TouchMotionEvent *event)
 
 bool EisInputCaptureFilter::touchUp(TouchUpEvent *event)
 {
+    if (!isActive()) {
+        return false;
+    }
     if (auto touch = m_touches.take(event->id)) {
         eis_touch_up(touch);
         eis_touch_unref(touch);
     }
-    return isActive();
+    const bool stays = Facet::facet_remote_lift(*m_kept, event->id);
+    m_passesFrame |= !stays;
+    return stays;
 }
 
 bool EisInputCaptureFilter::touchCancel()
@@ -142,15 +185,16 @@ bool EisInputCaptureFilter::touchCancel()
         eis_touch_unref(touch);
     }
     m_touches.clear();
-    return isActive();
+    Facet::facet_remote_lift_all(*m_kept);
+    return false; // here as well, for those from before the capture
 }
 
 bool EisInputCaptureFilter::touchFrame()
 {
     if (const auto absolute = device(Facet::RemoteAbsolute)) {
-        eis_device_frame(absolute, milliseconds());
+        eis_device_frame(absolute, microseconds());
     }
-    return isActive();
+    return isActive() && !std::exchange(m_passesFrame, false);
 }
 
 }

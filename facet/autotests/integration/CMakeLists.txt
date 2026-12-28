@@ -224,6 +224,9 @@ if (KWIN_BUILD_EIS)
         set(EIS_HAVE_16 0)
     endif()
     target_compile_definitions(testLibeiInput PRIVATE -DEIS_HAVE_16=${EIS_HAVE_16})
+    if (EIS_HAVE_16)
+        integrationTest(NAME testRemoteRepairs SRCS remote_repairs_test.cpp LIBS PkgConfig::PKG_libei PROPERTIES RUN_SERIAL TRUE)
+    endif()
 endif()
 
 

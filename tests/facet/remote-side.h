@@ -26,6 +26,87 @@ struct OneSide : Side
     std::vector<EisDevice *> devices;
     int number = 0;
 
+#ifdef KWin
+    // What was pressed during a capture: for the other computer, and in all
+    struct Pressed
+    {
+        QList<uint> buttons, keys, touches;
+    } sent, kept;
+    bool passesFrame = false;
+
+    // Before the original ends a capture
+    void letGo()
+    {
+        const EisInputCapture *capture = manager->activeCapture();
+        for (uint button : std::as_const(sent.buttons)) {
+            if (capture->pointer()) {
+                eis_device_button_button(capture->pointer(), button, false);
+            }
+        }
+        for (uint key : std::as_const(sent.keys)) {
+            if (capture->keyboard()) {
+                eis_device_keyboard_key(capture->keyboard(), key, false);
+            }
+        }
+        manager->m_inputFilter->touchCancel();
+        for (eis_device *device : {capture->pointer(), capture->absoluteDevice(), capture->keyboard()}) {
+            if (device) {
+                eis_device_frame(device, std::chrono::microseconds(std::chrono::steady_clock::now().time_since_epoch() / std::chrono::microseconds(1)).count());
+            }
+        }
+        sent = kept = {}, passesFrame = false;
+    }
+    // After the original's filter: whether an event stays there
+    bool mended(const InputEvent &event, bool stays)
+    {
+        const EisInputCapture *capture = manager->activeCapture();
+        if (!capture) {
+            return stays;
+        }
+        const auto change = [](QList<uint> &all, uint code, bool down) {
+            const bool was = all.removeOne(code);
+            if (down) {
+                all.append(code);
+            }
+            return down || was;
+        };
+        switch (event.what) {
+        case Input::Button:
+            if (capture->pointer() && (event.state % 2 == 0 || !sent.buttons.contains(event.code))) {
+                change(sent.buttons, event.code, event.state % 2);
+            }
+            stays = change(kept.buttons, event.code, event.state % 2);
+            passesFrame |= !stays;
+            break;
+        case Input::Key:
+            if (capture->keyboard() && (event.state == 0 || !sent.keys.contains(event.id))) {
+                change(sent.keys, event.id, event.state);
+            }
+            stays = event.state == 2 || change(kept.keys, event.id, event.state);
+            break;
+        case Input::TouchDown:
+            kept.touches.append(event.id);
+            break;
+        case Input::TouchUp:
+            stays = kept.touches.removeAll(event.id);
+            passesFrame |= !stays;
+            break;
+        case Input::TouchCancel:
+            kept.touches.clear(), stays = false;
+            break;
+        case Input::Frame:
+        case Input::TouchFrame:
+            stays = !std::exchange(passesFrame, false);
+            break;
+        default:
+            break;
+        }
+        return stays;
+    }
+#else
+    bool mended(const InputEvent &, bool stays) { return stays; }
+#endif
+
     void begin() override
     {
         redirection = std::make_unique<InputRedirection>();
@@ -42,6 +123,12 @@ struct OneSide : Side
         });
         backend->initialize();
         manager = std::make_unique<EisInputCaptureManager>();
+#ifdef KWin
+        sent = kept = {}, passesFrame = false;
+        world.ending = [this] {
+            letGo();
+        };
+#endif
     }
     void end() override { manager.reset(), backend.reset(), theInput = nullptr, redirection.reset(), devices.clear(); }
 
@@ -180,7 +267,7 @@ struct OneSide : Side
                     filter->holdGestureBegin(nullptr), filter->holdGestureEnd(nullptr), filter->holdGestureCancelled(nullptr));
                 break;
             }
-            did("kept", kept);
+            did("kept", mended(event, kept));
         }
     }
 

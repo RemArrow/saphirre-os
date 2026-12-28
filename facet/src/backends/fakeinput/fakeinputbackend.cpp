@@ -36,6 +36,7 @@ public:
     void removeDeviceByResource(Resource *resource);
     void removeDeviceByIterator(FakeInputDeviceMap::iterator it);
     static void sendKey(FakeInputDevice *device, uint32_t keyCode, KeyboardKeyState state);
+    static void releaseKeys(FakeInputDevice *device);
 
     FakeInputBackend *q;
     Display *display;
@@ -104,6 +105,9 @@ void FakeInputBackendPrivate::removeDeviceByIterator(FakeInputDeviceMap::iterato
     const auto device = std::move(it->second);
     for (const auto button : device->pressedButtons) {
         Q_EMIT device->pointerButtonChanged(button, PointerButtonState::Released, currentTime(), device.get());
+    }
+    if (!device->pressedButtons.empty()) {
+        Q_EMIT device->pointerFrame(device.get()); // other programs only look at the buttons then
     }
     for (const auto key : device->pressedKeys) {
         Q_EMIT device->keyChanged(key, KeyboardKeyState::Released, currentTime(), device.get());
@@ -299,6 +303,9 @@ void FakeInputBackendPrivate::org_kde_kwin_fake_input_keyboard_keysym(Resource *
     }
 
     std::optional<Xkb::KeyCode> keyCode = input()->keyboard()->xkb()->keycodeFromKeysym(keySym);
+    if (!keyCode && nativeState == KeyboardKeyState::Pressed) {
+        releaseKeys(device); // or modifiers of ours would come back below, and nobody would let go of them
+    }
     // grab the current modifier state, cache it, send our key with our own modifiers at a known state, then reset back
     xkb_state *state = input()->keyboard()->xkb()->state();
     xkb_mod_mask_t formerDepressed = xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED);
@@ -345,12 +352,22 @@ void FakeInputBackendPrivate::org_kde_kwin_fake_input_keyboard_keysym(Resource *
         }
         sendKey(device, Xkb::scratchKeycode, KeyboardKeyState::Pressed);
 
-        for (quint32 key : std::as_const(device->pressedKeys)) {
-            sendKey(device, key, KeyboardKeyState::Released);
-        }
+        releaseKeys(device);
         // reset keyboard back
         input()->keyboard()->xkb()->reconfigure();
         input()->keyboard()->xkb()->updateModifiers(formerDepressed, formerLatched, formerLocked, formerLayout);
+        // Somebody else can hold some, see EisDevice::sendKeySym().
+        for (const uint32_t key : input()->keyboard()->pressedKeys()) {
+            xkb_state_update_key(input()->keyboard()->xkb()->state(), key + 8, XKB_KEY_DOWN);
+        }
+        input()->keyboard()->xkb()->updateModifiers(formerDepressed, formerLatched, formerLocked, formerLayout);
+    }
+}
+
+void FakeInputBackendPrivate::releaseKeys(FakeInputDevice *device)
+{
+    for (const quint32 key : QSet<quint32>(device->pressedKeys)) { // a copy, because sendKey takes them out
+        sendKey(device, key, KeyboardKeyState::Released);
     }
 }
 

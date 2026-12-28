@@ -33,7 +33,12 @@ pub struct Held {
 impl Held {
     pub fn touch(&mut self, id: i32) { self.touches.push(id) }
 
-    pub fn lift(&mut self, id: i32) { self.touches.retain(|&other| other != id) }
+    /// Returns whether it was there.
+    pub fn lift(&mut self, id: i32) -> bool {
+        let before = self.touches.len();
+        self.touches.retain(|&other| other != id);
+        self.touches.len() < before
+    }
 
     /// Forgets all touches. Returns whether there were any.
     pub fn lift_all(&mut self) -> bool { !std::mem::take(&mut self.touches).is_empty() }
@@ -61,11 +66,10 @@ mod tests {
         held.touch(1);
         held.touch(1);
         held.touch(2);
-        held.lift(1);
-        assert!(held.lift_all() && !held.lift_all());
+        assert!(held.lift(1) && !held.lift(1));
+        assert!(held.lift_all() && !held.lift_all() && !held.lift(2));
         held.touch(1);
-        held.lift(1);
-        held.lift(5);
+        assert!(held.lift(1) && !held.lift(5));
         assert!(!held.lift_all());
     }
 }

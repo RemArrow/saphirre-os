@@ -12,11 +12,25 @@ for file in "${files[@]}"; do
   git -C "$ROOT" archive "$original:facet/src/plugins/eis" "$file".{h,cpp} | tar -x -C "$out/original/remote"
 done
 command cp -f "$ours/plugins/eis/eisseat".{h,cpp} "$out/remote/"
-# Three mistakes, see remote.cpp.
+# For all of these, see remote.cpp.
 sed -i -e '/^EisDevice::~EisDevice()/,/^}/s/^    eis_device_remove(m_device);/    eis_device_set_user_data(m_device, nullptr);\n&/' \
   -e 's/(quint32 key : std::as_const(pressedKeys))/(quint32 key : QSet<quint32>(pressedKeys))/' "$out/original/remote/eisdevice.cpp"
 sed -i '/case EIS_EVENT_DEVICE_CLOSED/,/break;/s/^            if (device == m_pointer) {/            if (device != m_pointer \&\& device != m_keyboard \&\& device != m_absoluteDevice) {\n                break;\n            } else if (device == m_pointer) {/' "$out/original/remote/eisinputcapture.cpp"
-[[ $(grep -c 'user_data(m_device, nullptr)\|QSet<quint32>(pressedKeys)' "$out/original/remote/eisdevice.cpp") == 3 ]] && grep -q 'device != m_pointer &&' "$out/original/remote/eisinputcapture.cpp" || die "the original is not what it was"
+sed -i -e '/^void EisDevice::changeDevice(/,/^}/s/^{$/{\n    releasePressedAndTouches();/' \
+  -e 's/^    pressedButtons.clear();$/    if (!pressedButtons.empty()) {\n        Q_EMIT pointerFrame(this);\n    }\n&/' \
+  -e 's/^    std::optional<Xkb::KeyCode> keyCode = .*$/&\n    if (!keyCode \&\& keyState == KeyboardKeyState::Pressed) {\n        for (quint32 key : QSet<quint32>(pressedKeys)) {\n            sendKey(key, KeyboardKeyState::Released);\n        }\n    }/' \
+  -e '/^        input()->keyboard()->xkb()->reconfigure();$/{n;s/.*/&\n        for (uint32_t key : input()->keyboard()->pressedKeys()) {\n            xkb_state_update_key(state, key + 8, XKB_KEY_DOWN);\n        }\n&/}' "$out/original/remote/eisdevice.cpp"
+sed -i '/case EIS_EVENT_BUTTON_BUTTON:/,/^        }$/s/continue;/break;/' "$out/original/remote/eiscontext.cpp"
+sed -i 's/std::chrono::milliseconds/std::chrono::microseconds/' "$out/original/remote/eisinputcapturefilter.cpp"
+sed -i -e 's/^        m_serviceWatcher->removeWatchedService(service);$/        if (m_inputCaptures.empty()) {\n            input()->uninstallInputEventSpy(m_barrierSpy.get());\n        }\n&/' \
+  -e '/^void EisInputCaptureManager::deactivate(/,/^}/s/^{$/{\n    world.ending();/' "$out/original/remote/eisinputcapturemanager.cpp"
+sed -i '/case EIS_EVENT_CLIENT_DISCONNECT:/,/return;/s/^\( *\)eis_event_unref(event);$/\1if (m_manager->activeCapture() == this) {\n\1    m_manager->deactivate();\n\1}\n&/' "$out/original/remote/eisinputcapture.cpp"
+mended() { [[ $(grep -c "$2" "$out/original/remote/$1.cpp") == "$3" ]] || die "the original is not what it was"; }
+mended eisdevice 'user_data(m_device, nullptr)\|QSet<quint32>(pressedKeys)\|pointerFrame(this)\|^    releasePressedAndTouches();\|key + 8' 8
+mended eisinputcapture 'device != m_pointer &&\|m_manager->deactivate();$' 2
+mended eiscontext '                    break;' 2
+mended eisinputcapturefilter 'milliseconds' 0
+mended eisinputcapturemanager 'world.ending\|uninstallInputEventSpy' 4
 printf '#define MAKE_SIDE makeBefore\n#include "remote-side.h"\n' > "$out/original/remote/side.cpp"
 sed 's/makeBefore/makeAfter/' "$out/original/remote/side.cpp" > "$out/remote/side.cpp"
 new='' old=''

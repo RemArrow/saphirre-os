@@ -50,11 +50,13 @@ pub fn table(tag: &[u8]) -> Option<Table> {
         b"mft1" | b"mft2" if tag.len() >= 48 => Some(Table { matrix: all.matrix(12, 3).map(|matrix| (matrix, [0.0; 3])), size: Some([tag[10]; 3]) }),
         b"mBA " if tag.len() >= 32 => {
             let (matrix, colors) = (all.number(16)?, all.number(24)?);
+            // Whatever isn't there is said to be at 0.
+            let has = |at: u32, len| at != 0 && all.has(at, len);
             let offset = |i: usize| all.fixed(matrix as usize + 36 + i * 4).unwrap_or(0.0);
             Some(Table {
-                matrix: all.has(matrix, 48).then(|| all.matrix(matrix as usize, 3)).flatten().map(|m| (m, from_fn(offset))),
+                matrix: has(matrix, 48).then(|| all.matrix(matrix as usize, 3)).flatten().map(|m| (m, from_fn(offset))),
                 // There are 16 bytes for the sizes, and then 4 about the colours
-                size: if all.has(colors, 19) { tag[colors as usize..].first_chunk().copied() } else { None },
+                size: if has(colors, 19) { tag[colors as usize..].first_chunk().copied() } else { None },
             })
         }
         _ => None,
@@ -179,6 +181,11 @@ mod tests {
         assert_eq!(table(&tag[..98]).unwrap().size, None);
         assert_eq!(table(&tag[..79]).unwrap().matrix, None);
         assert_eq!(table(&tag[..31]), None);
+        // A table without them says 0, where the tag itself begins
+        let mut without = tag.clone();
+        without[16..20].fill(0);
+        without[24..28].fill(0);
+        assert_eq!(table(&without), Some(Table { matrix: None, size: None }));
         // So far away that it doesn't fit into 32 bits
         tag[24..28].copy_from_slice(&(!0u32 - 5).to_be_bytes());
         tag[16..20].copy_from_slice(&(!0u32 - 5).to_be_bytes());

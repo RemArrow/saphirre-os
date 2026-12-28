@@ -45,8 +45,13 @@ EisDevice::~EisDevice()
 void EisDevice::releasePressedAndTouches()
 {
     quint32 button;
+    bool clicked = false;
     while (Facet::facet_remote_let_go_button(*held, button)) {
         Q_EMIT pointerButtonChanged(button, PointerButtonState::Released, currentTime(), this);
+        clicked = true;
+    }
+    if (clicked) {
+        Q_EMIT pointerFrame(this); // other programs only look at the button then
     }
     releaseKeys();
     if (Facet::facet_remote_lift_all(*held)) {
@@ -64,6 +69,8 @@ void EisDevice::releaseKeys()
 
 void EisDevice::changeDevice(eis_device *device)
 {
+    // Whatever the program still sends for the old one doesn't count, so it couldn't let go of anything
+    releasePressedAndTouches();
     eis_device_set_user_data(m_device, nullptr);
     eis_device_remove(m_device);
     eis_device_unref(m_device);
@@ -152,6 +159,9 @@ void EisDevice::sendKeySym(xkb_keysym_t keySym, KeyboardKeyState keyState)
     Xkb *const xkb = input()->keyboard()->xkb();
     const std::optional<Xkb::KeyCode> keyCode = xkb->keycodeFromKeysym(keySym);
     const auto typing = Facet::facet_remote_typing(keySym, keyState == KeyboardKeyState::Pressed, keyCode.has_value());
+    if (typing == Facet::RemoteTyping::OwnKeymap) {
+        releaseKeys(); // or modifiers of ours would come back below, and nobody would let go of them
+    }
     // The modifiers are set to a known state for our key and then back to what they are now.
     xkb_state *state = xkb->state();
     const xkb_mod_mask_t depressed = xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED);
@@ -176,6 +186,12 @@ void EisDevice::sendKeySym(xkb_keysym_t keySym, KeyboardKeyState keyState)
         sendKey(Xkb::scratchKeycode, KeyboardKeyState::Pressed);
         releaseKeys();
         xkb->reconfigure();
+        xkb->updateModifiers(depressed, latched, locked, layout);
+        // Somebody else can hold some. A new state only lets go of a modifier if it has seen its key go down. XKB's numbers
+        // for keys begin 8 later than Linux's.
+        for (const uint32_t key : input()->keyboard()->pressedKeys()) {
+            xkb_state_update_key(xkb->state(), key + 8, XKB_KEY_DOWN);
+        }
         xkb->updateModifiers(depressed, latched, locked, layout);
         break;
     }

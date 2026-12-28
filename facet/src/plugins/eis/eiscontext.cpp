@@ -246,7 +246,7 @@ void EisContext::handleEvents()
             const bool press = eis_event_button_get_is_press(event);
             qCDebug(KWIN_EIS) << device->name() << "button" << button << press;
             if (!Facet::facet_remote_press_button(*device->held, button, press)) {
-                continue;
+                break;
             }
             Q_EMIT device->pointerButtonChanged(button, press ? PointerButtonState::Pressed : PointerButtonState::Released, currentTime(), device);
             break;
