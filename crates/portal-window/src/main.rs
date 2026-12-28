@@ -3,6 +3,7 @@
 
 //! Asks a person what a program may have. Only the portal starts it, see crates/portal/src/questions.rs.
 mod talk;
+mod trigger;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 use cxx_qt_lib_extras::QApplication;

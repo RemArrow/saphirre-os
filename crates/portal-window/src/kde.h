@@ -6,7 +6,10 @@
 #pragma once
 #include <KEMailClientLauncherJob>
 #include <KApplicationTrader>
+#include <KGlobalAccel>
+#include <KGlobalShortcutInfo>
 #include <KIconLoader>
+#include <KStandardShortcut>
 #include <KSycoca>
 #include <KWaylandExtras>
 #include <KWindowSystem>
@@ -15,11 +18,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeySequence>
 #include <QMimeDatabase>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
+#include <QVariant>
 #include <QWindow>
 
 /// The window belongs to that of the program that asks, and stays above it.
@@ -147,4 +152,42 @@ inline void showLetter(const QString &letter)
         QCoreApplication::exit(failed->error() ? 1 : 0);
     });
     QTimer::singleShot(0, job, &KJob::start);
+}
+
+/// Up to four combinations of keys, one after the other, for QML. The numbers are Qt's, as JSON.
+inline QVariant keysOf(const QString &numbers)
+{
+    const auto n = QJsonDocument::fromJson(numbers.toUtf8()).array();
+    return QKeySequence(n[0].toInt(), n[1].toInt(), n[2].toInt(), n[3].toInt());
+}
+
+inline QString numbersOf(const QVariant &keys)
+{
+    const auto all = keys.value<QKeySequence>();
+    QJsonArray n;
+    for (int i = 0; i < 4; i++)
+        n += all[i].toCombined();
+    return QString::fromUtf8(QJsonDocument(n).toJson(QJsonDocument::Compact));
+}
+
+/// What these keys do already, as JSON: "action" of "program" if they work everywhere, or "usual", such as Copy. Other keys
+/// that begin like these count, too.
+inline QString takerOf(const QString &numbers)
+{
+    const auto keys = keysOf(numbers).value<QKeySequence>();
+    QJsonObject found;
+    if (keys.isEmpty()) {
+        // Everybody can have none.
+    } else if (!KGlobalAccel::isGlobalShortcutAvailable(keys)) {
+        found = {{"action", QString()}, {"program", QString()}};
+        for (const auto type : {KGlobalAccel::MatchType::Equal, KGlobalAccel::MatchType::Shadows, KGlobalAccel::MatchType::Shadowed}) {
+            if (const auto by = KGlobalAccel::globalShortcutsByKey(keys, type); !by.isEmpty()) {
+                found = {{"action", by[0].friendlyName()}, {"program", by[0].componentFriendlyName()}};
+                break;
+            }
+        }
+    } else if (const auto usual = KStandardShortcut::find(keys); usual != KStandardShortcut::AccelNone) {
+        found = {{"usual", KStandardShortcut::label(usual)}};
+    }
+    return QString::fromUtf8(QJsonDocument(found).toJson(QJsonDocument::Compact));
 }

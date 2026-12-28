@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The connection to the portal, which is standard input in both directions.
+use crate::trigger;
 use cxx_qt::{QObject, Threading};
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QString, QVariant};
 use saphirre_kde::service;
 use saphirre_portal::{Ask, Reply, What, camera};
 use std::io::{BufRead, BufReader, Write};
@@ -19,6 +20,8 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
         include!("kde.h");
         #[cxx_name = "belongTo"]
         unsafe fn belong_to(window: *mut QObject, parent: &QString);
@@ -34,6 +37,12 @@ pub mod qobject {
         unsafe fn watch_programs(talk: *mut QObject);
         #[cxx_name = "chooseProgram"]
         unsafe fn choose_program(talk: *mut QObject, window: *mut QObject, id: &QString, kind: &QString);
+        #[cxx_name = "keysOf"]
+        fn keys_of(numbers: &QString) -> QVariant;
+        #[cxx_name = "numbersOf"]
+        fn numbers_of(keys: &QVariant) -> QString;
+        #[cxx_name = "takerOf"]
+        fn taker_of(numbers: &QString) -> QString;
     }
 
     extern "RustQt" {
@@ -76,6 +85,17 @@ pub mod qobject {
         /// Without a name, it hasn't worked.
         #[qsignal]
         fn taken(self: Pin<&mut Self>, name: QString);
+        /// The keys that a program would like, as numbers in JSON
+        #[qinvokable]
+        fn proposal(&self, trigger: &QString) -> QString;
+        /// The same keys for QML, and back
+        #[qinvokable]
+        fn keys(&self, numbers: &QString) -> QVariant;
+        #[qinvokable]
+        fn numbers(&self, keys: &QVariant) -> QString;
+        /// What these do already, as JSON
+        #[qinvokable]
+        fn taker(&self, numbers: &QString) -> QString;
     }
 
     impl cxx_qt::Threading for Talk {}
@@ -164,6 +184,14 @@ impl qobject::Talk {
     unsafe fn choose(&self, talk: *mut QObject, window: *mut QObject, id: &QString, kind: &QString) { unsafe { qobject::choose_program(talk, window, id, kind) } }
 
     fn chosen(&self, id: &QString, token: &QString) { send(&Reply { yes: true, name: id.into(), token: token.into(), ..Reply::default() }) }
+
+    fn proposal(&self, trigger: &QString) -> QString { QString::from(&serde_json::to_string(&trigger::read(&trigger.to_string())).unwrap_or_default()) }
+
+    fn keys(&self, numbers: &QString) -> QVariant { qobject::keys_of(numbers) }
+
+    fn numbers(&self, keys: &QVariant) -> QString { qobject::numbers_of(keys) }
+
+    fn taker(&self, numbers: &QString) -> QString { qobject::taker_of(numbers) }
 
     fn icon(&self, name: &QString, size: i32) -> QString { qobject::icon_file(name, size) }
 

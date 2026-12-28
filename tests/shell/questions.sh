@@ -85,7 +85,7 @@ ask ours programs; until_ok is_open ours; sleep 1; input type kwri; sleep 0.7; s
 ok "a program" until_ok said ours "'choice': <'org.kde.kwrite'>"; cat /tmp/said-ours
 # A colour
 ask ours color; sleep 1.5; shot color; input click 800 450; ok "a colour" until_ok said ours "'color': <("; cat /tmp/said-ours
-ask ours color; sleep 1; input key esc; ok "no colour" until_ok said ours '^(uint32 1'
+ask ours color; for _ in $(seq 10); do sleep 1; input key esc; said ours '^(uint32 1' && break; done; ok "no colour" said ours '^(uint32 1'
 # From the front half, which asks first
 cat > /tmp/front.py <<'PY'
 from gi.repository import Gio, GLib

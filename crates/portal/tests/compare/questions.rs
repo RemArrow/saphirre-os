@@ -11,7 +11,7 @@ use zbus::Message;
 
 const LIBRARIES: &str = "/tmp/clock.so:/tmp/quick.so";
 /// The first one is in the menu.
-const PROGRAMS: [&str; 4] = ["org.example.Known", "org.example.Unknown", "", "org.example.<b>Odd</b>"];
+pub const PROGRAMS: [&str; 4] = ["org.example.Known", "org.example.Unknown", "", "org.example.<b>Odd</b>"];
 const WARNING: &str = "Only allow if you know which application made the request.";
 const NAMES: [&str; 5] = ["Stick", "A <b>bold</b> & <a href=\"file:///x\">linked</a> one", "Größe 日本", "a", "One that is so long that it needs more room than the window has in a single line, whatever the font is, and goes on"];
 
@@ -49,13 +49,13 @@ fn library() {
     });
 }
 
-struct Desk {
-    side: Side,
+pub struct Desk {
+    pub side: Side,
     _more: [Connection; 2],
 }
 
 impl Desk {
-    fn new(which: [&'static str; 2], prepare: impl Fn(&World) -> Result<()>) -> Result<Self> {
+    pub fn new(which: [&'static str; 2], prepare: impl Fn(&World) -> Result<()>) -> Result<Self> {
         library();
         let mut more = None;
         let more_of_it = Mutex::new(&mut more);
@@ -72,19 +72,19 @@ impl Desk {
 
     fn shell(&self) -> Result<Vec<String>> { Ok(std::mem::take(&mut *self._more[0].object_server().interface::<_, Shell>("/PlasmaShell")?.get().0.lock().expect("heard"))) }
 
-    fn file(&self, name: &str) -> std::path::PathBuf { self.side.world.folder.join("home").join(name) }
+    pub fn file(&self, name: &str) -> std::path::PathBuf { self.side.world.folder.join("home").join(name) }
 
     fn log(&self) -> String { self.side.world.read("log").unwrap_or_default() }
 
     /// A mistake in QML only says so, and the window goes on without what comes after it. Pictures may be missing.
-    fn no_mistakes(&self) -> Result<()> {
+    pub fn no_mistakes(&self) -> Result<()> {
         let log = self.log();
         let mistakes: Vec<_> = log.lines().filter(|l| l.contains("/Saphirre/Portal/") && !l.contains("QML QQuickImage")).collect();
         ensure!(mistakes.is_empty(), "{mistakes:#?}");
         Ok(())
     }
 
-    fn begin(&self, part: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> Result<Receiver<String>> {
+    pub fn begin(&self, part: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> Result<Receiver<String>> {
         let _ = fs::remove_file(self.file("asked"));
         let _ = fs::remove_file(self.file("say"));
         let call = Message::method_call(PATH, member)?.destination(self.side.name)?.interface(format!("{PORTAL}.{part}"))?.build(body)?;
@@ -103,7 +103,7 @@ impl Desk {
     }
 
     /// What people see, for the time number `n`
-    fn window(&self, n: usize) -> Result<Json> {
+    pub fn window(&self, n: usize) -> Result<Json> {
         let start = Instant::now();
         loop {
             let all = fs::read_to_string(self.file("asked")).unwrap_or_default();
@@ -115,13 +115,13 @@ impl Desk {
         }
     }
 
-    fn act(&self, steps: &Json) -> Result<()> {
+    pub fn act(&self, steps: &Json) -> Result<()> {
         fs::write(self.file("say.new"), steps.to_string())?;
         Ok(fs::rename(self.file("say.new"), self.file("say"))?)
     }
 
     /// What people see, and the answer when they have done this
-    fn ask(&self, part: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType), steps: &Json) -> Result<(Json, String)> {
+    pub fn ask(&self, part: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType), steps: &Json) -> Result<(Json, String)> {
         let answer = self.begin(part, member, body)?;
         let window = self.window(0)?;
         self.act(steps)?;
@@ -132,10 +132,10 @@ impl Desk {
     }
 }
 
-fn list(window: &Json, key: &str) -> Vec<String> { window[key].as_array().into_iter().flatten().map(|t| t.as_str().map_or_else(|| t.to_string(), str::to_owned)).collect() }
+pub fn list(window: &Json, key: &str) -> Vec<String> { window[key].as_array().into_iter().flatten().map(|t| t.as_str().map_or_else(|| t.to_string(), str::to_owned)).collect() }
 
 /// Both say the same. Only ours always says who asks, and never takes what a program says for formatting.
-fn compare([kde, ours]: [&Json; 2], program: &str, only_ours: &[&str]) -> Result<()> {
+pub fn compare([kde, ours]: [&Json; 2], program: &str, only_ours: &[&str]) -> Result<()> {
     // Labels next to something to tick are texts of their own in KDE's.
     let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = |t: &str| words(&unformatted(&t.replace("<nl/>", "<br>")));
@@ -167,7 +167,7 @@ fn compare([kde, ours]: [&Json; 2], program: &str, only_ours: &[&str]) -> Result
 
 fn desks(prepare: impl Fn(&World) -> Result<()> + Sync) -> Result<[Desk; 2]> { both(|p| Desk::new(p, &prepare)) }
 
-fn both_desks<T: Send>(desks: &[Desk; 2], what: impl Fn(&Desk) -> Result<T> + Sync) -> Result<[T; 2]> {
+pub fn both_desks<T: Send>(desks: &[Desk; 2], what: impl Fn(&Desk) -> Result<T> + Sync) -> Result<[T; 2]> {
     thread::scope(|s| {
         let [a, b] = desks.each_ref().map(|desk| s.spawn({ let what = &what; move || what(desk) }));
         let both = [a.join().expect("KDE's").context("KDE's")?, b.join().expect("ours").context("ours")?];
@@ -177,9 +177,9 @@ fn both_desks<T: Send>(desks: &[Desk; 2], what: impl Fn(&Desk) -> Result<T> + Sy
 }
 
 /// How somebody closes a window. The word is what the button for no says.
-fn no(random: &mut Random, word: &str) -> Json { random.one(&[json!([["click", word, "Cancel"]]), json!([["key", "escape"]]), json!([["close"]])]) }
+pub fn no(random: &mut Random, word: &str) -> Json { random.one(&[json!([["click", word, "Cancel"]]), json!([["key", "escape"]]), json!([["close"]])]) }
 
-fn handle(n: u64) -> OwnedObjectPath { OwnedObjectPath::try_from(request(n)).expect("path") }
+pub fn handle(n: u64) -> OwnedObjectPath { OwnedObjectPath::try_from(request(n)).expect("path") }
 
 fn value<'a>(what: impl Into<Value<'a>>) -> OwnedValue { what.into().try_to_owned().expect("value") }
 

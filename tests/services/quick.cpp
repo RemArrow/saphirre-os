@@ -82,6 +82,14 @@ static bool isOfItem(const QQuickItem *item)
     return false;
 }
 
+// The field for keys has questions in windows of another kind.
+static QWindow *question()
+{
+    const auto all = QGuiApplication::topLevelWindows();
+    const auto found = std::ranges::find_if(all, [](const QWindow *w) { return w->isVisible() && !qobject_cast<const QQuickWindow *>(w) && w->type() == Qt::Dialog; });
+    return found == all.end() ? nullptr : *found;
+}
+
 static QJsonObject look(const QQuickWindow *window)
 {
     QJsonArray texts, formatted, buttons, ticks, picks, fields, items;
@@ -117,8 +125,16 @@ static QJsonObject look(const QQuickWindow *window)
         if (!isInside(i, "QQuickComboBox"))
             fields += i->property("text").toString();
     }
+    // Buttons that can't be pressed, and small pictures that say that something is wrong
+    QJsonArray off;
+    for (const auto i : find(window, "QQuickAbstractButton")) {
+        if (!i->isEnabled() && !i->property("text").toString().isEmpty())
+            off += plain(i->property("text").toString());
+    }
+    const auto pictures = find(window, "QQuickItem");
+    const auto warnings = std::ranges::count_if(pictures, [](const QQuickItem *i) { return i->property("source").toString() == QLatin1String("data-warning"); });
     const auto focus = window->activeFocusItem();
-    return {{"title", window->title()}, {"focus", focus ? QString::fromLatin1(focus->metaObject()->className()) + u' ' + focus->property("text").toString() : QString()}, {"texts", texts}, {"formatted", formatted}, {"buttons", buttons}, {"ticks", ticks}, {"picks", picks}, {"fields", fields}, {"items", items},
+    return {{"title", window->title()}, {"question", question() ? question()->title() : QString()}, {"focus", focus ? QString::fromLatin1(focus->metaObject()->className()) + u' ' + focus->property("text").toString() : QString()}, {"texts", texts}, {"formatted", formatted}, {"buttons", buttons}, {"ticks", ticks}, {"picks", picks}, {"fields", fields}, {"items", items}, {"off", off}, {"warnings", warnings},
             {"size", QJsonArray{window->width(), window->height()}}, {"modal", window->modality() != Qt::NonModal}};
 }
 
@@ -159,6 +175,50 @@ static bool act(QQuickWindow *window, const QJsonArray &step)
         auto all = find(window, "QQuickAbstractButton");
         all.removeIf([&](QQuickItem *b) { return picture(b) != step[1].toString(); });
         return click(nth(all, step[2]));
+    }
+    // Says yes (enter) or no (escape) to a question, if there is one.
+    if (what == QLatin1String("question")) {
+        if (const auto dialog = question())
+            QTest::keyClick(dialog, step[1].toString() == QLatin1String("enter") ? Qt::Key_Return : Qt::Key_Escape);
+        return true;
+    }
+    // The pointer goes, and so does what it shows about something, which can be above something else.
+    if (what == QLatin1String("leave")) {
+        QTest::mouseMove(window, {2, 2});
+        return true;
+    }
+    // The keys of one line of the list, if it has any. Lines further down have to come into view. Buttons and short messages
+    // are in lists as well.
+    if (what == QLatin1String("clear")) {
+        for (const auto list : find(window, "QQuickListView")) {
+            const auto show = [&](int line, int how) { QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, line), Q_ARG(int, how)); };
+            constexpr int beginning = 0, contain = 4;
+            show(step[1].toInt(), contain);
+            QQuickItem *line = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, line), Q_ARG(int, step[1].toInt()));
+            for (const auto b : find(window, "QQuickAbstractButton")) {
+                if (line && line->isAncestorOf(b) && picture(b).startsWith(QLatin1String("edit-clear-locationbar"))) {
+                    click(b);
+                    show(0, beginning);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // Only if the button works. Otherwise it's no.
+    if (what == QLatin1String("agree")) {
+        const auto all = find(window, "QQuickAbstractButton");
+        const auto found = std::ranges::find_if(all, [&](QQuickItem *b) { return plain(b->property("text").toString()) == step[1].toString(); });
+        if (found == all.end() || !click(*found))
+            window->close();
+        return true;
+    }
+    if (what == QLatin1String("keys")) {
+        const auto keys = QKeySequence(step[1].toString());
+        for (int i = 0; i < keys.count(); i++)
+            QTest::keyClick(window, keys[i].key(), keys[i].keyboardModifiers());
+        return true;
     }
     // A program, for example
     if (what == QLatin1String("choose"))

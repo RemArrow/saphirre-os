@@ -11,7 +11,7 @@ Kirigami.AbstractApplicationWindow {
     id: root
 
     readonly property var ask: JSON.parse(Talk.ask)
-    readonly property var pages: ({picture: "Picture", launcher: "Launcher", choices: "Choices", person: "Person", devices: "Devices", programs: "Programs", shot: "Screenshot"})
+    readonly property var pages: ({picture: "Picture", launcher: "Launcher", choices: "Choices", person: "Person", devices: "Devices", programs: "Programs", shot: "Screenshot", shortcuts: "Shortcuts"})
     readonly property int fitting: Math.min(Math.ceil(column.implicitHeight) + 2 * column.anchors.margins, Screen.desktopAvailableHeight * 0.85 || Infinity)
 
     // One more thing to do after a yes. Then it's said.
@@ -43,7 +43,10 @@ Kirigami.AbstractApplicationWindow {
     maximumWidth: width
     minimumHeight: fitting
     maximumHeight: fitting
-    onFittingChanged: height = fitting
+    onFittingChanged: {
+        height = fitting
+        fitLater.restart()
+    }
 
     Component.onCompleted: {
         const name = pages[ask.what.kind]
@@ -58,6 +61,13 @@ Kirigami.AbstractApplicationWindow {
     onClosing: say(false)
     onActiveChanged: isSettled = false
 
+    // If the focus comes back at the same moment, the compositor still answers with the old height.
+    Timer {
+        id: fitLater
+
+        interval: 300
+        onTriggered: root.height = root.fitting
+    }
     Timer {
         interval: 500
         running: root.visible && !root.isSeen
@@ -69,8 +79,12 @@ Kirigami.AbstractApplicationWindow {
         onTriggered: root.isSettled = true
     }
 
+    // While KDE's field for keys asks something in a window of its own, this one still counts as active, and would get the key
+    // first. Then no focus is here.
     Shortcut {
         sequences: [StandardKey.Cancel]
+        enabled: root.activeFocusItem !== null
+        autoRepeat: false
         onActivated: root.say(false)
     }
 

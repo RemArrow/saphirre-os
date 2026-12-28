@@ -36,7 +36,7 @@ pub const PARTS: [(&str, &[(&str, u32)]); 8] = [
     ("org.freedesktop.impl.portal.Wallpaper", &[]),
 ];
 /// KDE's program, whose translations we use
-const KDE: &str = "xdg-desktop-portal-kde";
+pub const KDE: &str = "xdg-desktop-portal-kde";
 /// So many windows of one program can be open. More questions wait, so that nobody drowns in them.
 const AT_ONCE: usize = 3;
 
@@ -49,7 +49,7 @@ pub type Answer = (u32, HashMap<&'static str, Value<'static>>);
 
 /// How to say it
 #[derive(Clone, Copy, PartialEq)]
-enum Shape {
+pub enum Shape {
     Number,
     Results,
     /// The front half keeps this for good, and never asks again after a no. So a no has to come from a person.
@@ -92,7 +92,7 @@ impl Drop for Window {
 
 /// The program that asks, and the words for it
 pub struct Who {
-    id: String,
+    pub id: String,
     /// The same as the ID if it has no entry in the menu, and empty if nobody knows who it is.
     pub name: String,
     pub words: Texts,
@@ -215,7 +215,7 @@ impl Questions {
     }
 
     /// The answer comes later. From now on, the question can be closed. Says no if the call has other things in it.
-    fn begin<W, F>(&self, call: &Message, shape: Shape, ask: fn(Self, W) -> F) -> bool
+    pub fn begin<W, F>(&self, call: &Message, shape: Shape, ask: impl FnOnce(Self, W) -> F) -> bool
     where
         W: for<'a> DynamicDeserialize<'a>,
         F: Future<Output = Result<Answer>> + Send + 'static,

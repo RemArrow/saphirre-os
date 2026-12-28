@@ -23,6 +23,8 @@ use zbus::{MatchRule, interface};
 
 #[path = "compare/questions.rs"]
 mod questions;
+#[path = "compare/shortcuts.rs"]
+mod shortcuts;
 
 const KDE: [&str; 2] = ["/usr/lib/xdg-desktop-portal-kde", "org.freedesktop.impl.portal.desktop.kde"];
 const OURS: [&str; 2] = ["/run/ours/portal 2", "org.freedesktop.impl.portal.desktop.saphirre"];
@@ -136,6 +138,12 @@ fn sorted(value: &Value) -> String {
             format!("{{{}}}", all.join(" "))
         }
         Value::Value(v) => sorted(v),
+        // Shortcuts have no order either.
+        Value::Array(all) if all.element_signature() == "(sa{sv})" => {
+            let mut all: Vec<_> = all.iter().filter_map(|one| if let Value::Structure(s) = one { Some(format!("({})", s.fields().iter().map(sorted).collect::<Vec<_>>().join(" "))) } else { None }).collect();
+            all.sort();
+            format!("[{}]", all.join(", "))
+        }
         other => plain(other),
     }
 }
@@ -514,7 +522,7 @@ impl Systemd {
 fn calls_go_through() -> Result<()> {
     let s = Side::new(OURS, |_| Ok(()))?;
     let heard = Heard::default();
-    let kde = connection::Builder::address(&*s.world.session.address)?.serve_at(PATH, Pretend(heard.clone()))?.serve_at(PATH, Remote(heard.clone()))?.name(KDE[1])?.build()?;
+    let kde = connection::Builder::address(&*s.world.session.address)?.serve_at(PATH, Pretend(heard.clone()))?.serve_at(PATH, Remote(heard.clone()))?.serve_at(monitor(1), Remote(heard.clone()))?.name(KDE[1])?.build()?;
     let _systemd = connection::Builder::address(&*s.world.session.address)?.serve_at("/org/freedesktop/systemd1", Systemd(kde.clone(), heard.clone()))?.name("org.freedesktop.systemd1")?.build()?;
     let (files, remote) = (format!("{PORTAL}.FileChooser"), format!("{PORTAL}.RemoteDesktop"));
     let options = HashMap::from([("filters", Value::from(vec![("Images", vec![(0u32, "*.png"), (1, "image/png")])])), ("current_folder", Value::from(b"/home\0".to_vec()))]);
@@ -539,6 +547,8 @@ fn calls_go_through() -> Result<()> {
     let moved = std::mem::take(&mut *heard.lock().expect("heard"));
     let wrong = moved.iter().enumerate().find(|(i, x)| i.to_string() != **x);
     ensure!(moved.len() == 2000 && wrong.is_none(), "{} movements, {wrong:?}", moved.len());
+    // What is said to the session itself gets there as well.
+    ensure!(s.call(&monitor(1), &remote, "NotifyPointerMotion", &(&session, &empty, 7f64, 0f64)).is_empty() && std::mem::take(&mut *heard.lock().expect("heard")) == ["7"]);
     // Open files, too
     let reply = s.bus.call_method(Some(s.name), PATH, Some(&*remote), "ConnectToEIS", &(&session, "org.a.B", &empty))?;
     let (mut text, body) = (String::new(), reply.body());
@@ -548,10 +558,11 @@ fn calls_go_through() -> Result<()> {
     // It stays as long as the session, and its signals are ours.
     let signal = |path: &str, interface: &str, member: &str| kde.emit_signal(None::<&str>, path, interface, member, &());
     s.said();
+    signal(PATH, &format!("{PORTAL}.ScreenCast"), "Something")?;
     signal(PATH, &format!("{PORTAL}.GlobalShortcuts"), "ShortcutsChanged")?;
     signal(PATH, &format!("{PORTAL}.Settings"), "SettingChanged")?;
     thread::sleep(Duration::from_secs(3));
-    ensure!(s.said() == [" ShortcutsChanged "] && heard.lock().expect("heard").is_empty(), "it's gone although somebody needs it");
+    ensure!(s.said() == [" Something "] && heard.lock().expect("heard").is_empty(), "it's gone although somebody needs it");
     signal(&monitor(1), &format!("{PORTAL}.Session"), "Closed")?;
     let start = Instant::now();
     ensure!(s.said() == ["/session/1_5/s1 Closed "]);
@@ -563,11 +574,14 @@ fn calls_go_through() -> Result<()> {
     let service = "[D-BUS Service]\nName=org.freedesktop.impl.portal.desktop.kde\nExec=/usr/bin/env QT_QPA_PLATFORM=offscreen XDG_CURRENT_DESKTOP=KDE /usr/lib/xdg-desktop-portal-kde\n";
     s.world.write("services/org.freedesktop.impl.portal.desktop.kde.service", service)?;
     s.bus.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ReloadConfig", &())?;
-    let shortcuts = format!("{PORTAL}.GlobalShortcuts");
-    let answer = s.call(PATH, &shortcuts, "CreateSession", &(ObjectPath::try_from(request(3))?, ObjectPath::try_from(monitor(3))?, "org.a.B", &empty));
-    println!("the real one starts in {:?}: {answer}", start.elapsed());
-    ensure!(answer.starts_with("uint32 0, "), "{answer}");
-    ensure!(s.call(&monitor(3), "org.freedesktop.DBus.Peer", "Ping", &()).is_empty());
+    let capture = format!("{PORTAL}.InputCapture");
+    let create = || -> Result<()> {
+        let answer = s.call(PATH, &capture, "CreateSession2", &(ObjectPath::try_from(monitor(3))?, "org.a.B", &empty));
+        ensure!(!answer.contains("Error") && s.call(&monitor(3), "org.freedesktop.DBus.Peer", "Ping", &()).is_empty(), "{answer}");
+        Ok(())
+    };
+    create()?;
+    println!("the real one starts in {:?}", start.elapsed());
     // Somebody closes a question at once, and again while the program starts.
     for is_there in [true, false] {
         if !is_there {
@@ -591,9 +605,11 @@ fn calls_go_through() -> Result<()> {
         println!("a question that is closed at once is over after {:?}: {:?}", start.elapsed(), reply.body().deserialize::<zbus::zvariant::Structure>().map(|s| s.to_string()));
         ensure!(start.elapsed() < Duration::from_secs(5));
     }
-    let answer = s.call(PATH, &shortcuts, "CreateSession", &(ObjectPath::try_from(request(3))?, ObjectPath::try_from(monitor(3))?, "org.a.B", &empty));
-    ensure!(answer.starts_with("uint32 0, "), "{answer}");
-    // It dies, and whoever has a session hears about it.
+    create()?;
+    // Without a compositor, nobody can control anything from afar.
+    let answer = s.call(PATH, &remote, "CreateSession", &(ObjectPath::try_from(request(3))?, ObjectPath::try_from(monitor(4))?, "org.a.B", &empty));
+    ensure!(answer == "uint32 2, {}", "{answer}");
+    // It dies, and whoever has a session hears about it. Nobody else does.
     s.said();
     let names = DBusProxy::new(&s.bus)?;
     let process = names.get_connection_unix_process_id(KDE[1].try_into()?)?;

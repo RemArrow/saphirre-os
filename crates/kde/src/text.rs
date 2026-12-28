@@ -189,11 +189,15 @@ impl QtTexts {
 
     /// `comment` is what the program says to translators. It belongs to the key, but most files leave it out.
     pub fn get(&self, comment: &str, text: &str) -> String {
-        self.0.iter().find_map(|f| find_qt(f, comment, text).or_else(|| find_qt(f, "", text))).unwrap_or_else(|| text.into())
+        self.0.iter().find_map(|f| find_qt(f, None, comment, text).or_else(|| find_qt(f, None, "", text))).unwrap_or_else(|| text.into())
     }
+
+    /// The same word can mean something else in another part of the library. The files only say which part it is if they have
+    /// to.
+    pub fn get_in(&self, class: &str, text: &str) -> String { self.0.iter().find_map(|f| find_qt(f, Some(class), "", text)).unwrap_or_else(|| text.into()) }
 }
 
-fn find_qt(file: &[u8], comment: &str, text: &str) -> Option<String> {
+fn find_qt(file: &[u8], class: Option<&str>, comment: &str, text: &str) -> Option<String> {
     let number = |b: &[u8], at| part(b, at, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let section = |wanted: u8| {
         let mut at = 16;
@@ -221,6 +225,7 @@ fn find_qt(file: &[u8], comment: &str, text: &str) -> Option<String> {
             match tag {
                 3 => found = found.or(Some(String::from_utf16_lossy(&data.as_chunks().0.iter().map(|&c| u16::from_be_bytes(c)).collect::<Vec<_>>()))),
                 6 => same &= data == text.as_bytes(),
+                7 => same &= class.is_none_or(|c| data == c.as_bytes()),
                 8 => same &= data == comment.as_bytes(),
                 _ => {}
             }
@@ -282,5 +287,10 @@ mod tests {
         let texts = QtTexts(vec![[vec![0; 16], part(0x42, &hashes), part(0x69, &[first, second].concat())].concat()]);
         assert_eq!([texts.get("c", "a"), texts.get("", "a"), texts.get("other", "a"), texts.get("", "b")], ["ä", "b", "b", "b"]);
         assert_eq!(QtTexts(vec![vec![0; 40]]).get("", "a"), "a");
+        // The same word in two parts
+        let [first, second] = [("Print", b"\0x"), ("Shortcut", b"\0y")].map(|(class, text)| [part(3, text), part(6, b"a"), part(7, class.as_bytes()), vec![1]].concat());
+        let hashes: Vec<u8> = [0x61, 0, 0x61, first.len()].iter().flat_map(|&n| (n as u32).to_be_bytes()).collect();
+        let texts = QtTexts(vec![[vec![0; 16], part(0x42, &hashes), part(0x69, &[first, second].concat())].concat()]);
+        assert_eq!([texts.get_in("Shortcut", "a"), texts.get_in("Print", "a"), texts.get_in("Other", "a"), texts.get("", "a")], ["y", "x", "a", "x"]);
     }
 }

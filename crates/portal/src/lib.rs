@@ -5,6 +5,7 @@
 //! its own, so that nothing of Qt has to stay in memory while nobody asks for anything.
 pub mod camera;
 
+use saphirre_kde::key_names::Steps;
 use serde::{Deserialize, Serialize};
 
 /// Where the window is, next to the portal
@@ -46,6 +47,7 @@ pub enum What {
     Devices { devices: Vec<(String, String)> },
     Programs(Programs),
     Shot(Shot),
+    Shortcuts(Shortcuts),
     /// No window at all: it starts the program for mail.
     Mail(Mail),
 }
@@ -109,6 +111,21 @@ pub struct Shot {
     pub folder: String,
 }
 
+/// Keys that a program would like to have everywhere. People can choose other ones.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Shortcuts {
+    /// What each does, and the keys in the words of the program
+    pub all: Vec<(String, String)>,
+    /// What the settings call the program, if it has other keys already
+    pub program: String,
+    pub others: String,
+    pub others_hint: String,
+    /// When keys mean something already: an action of a program, a usual one, or several of these
+    pub taken: String,
+    pub usual: String,
+    pub several: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Mail {
     pub to: Vec<String>,
@@ -138,4 +155,7 @@ pub struct Reply {
     pub picture: String,
     /// With this, a program that starts can put its window in front of the others.
     pub token: String,
+    /// For each shortcut, the keys that somebody has chosen, and those that the program wanted
+    pub keys: Vec<Steps>,
+    pub usual: Vec<Steps>,
 }

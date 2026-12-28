@@ -14,6 +14,7 @@ pub mod disks;
 pub mod gate;
 #[cfg(feature = "idle")]
 pub mod idle;
+pub mod key_names;
 pub mod keys;
 pub mod menu;
 pub mod login;

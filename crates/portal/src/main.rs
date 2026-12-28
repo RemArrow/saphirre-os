@@ -17,6 +17,7 @@ mod mail;
 mod questions;
 mod screenshot;
 mod settings;
+mod shortcuts;
 mod theirs;
 mod usb;
 mod values;
@@ -32,6 +33,7 @@ use inhibit::{End, Inhibit, News};
 use questions::Questions;
 use saphirre_kde::{gate, service};
 use settings::Settings;
+use shortcuts::Shortcuts;
 use std::collections::HashMap;
 use std::env;
 use std::time::Duration;
@@ -68,6 +70,9 @@ fn part(call: &Message) -> Option<String> {
 fn numbers(part: &str) -> Option<&'static [(&'static str, u32)]> {
     if part == inhibit::NAME {
         return Some(&[("version", inhibit::VERSION)]);
+    }
+    if part == shortcuts::NAME {
+        return Some(&[("version", shortcuts::VERSION)]);
     }
     questions::PARTS.iter().chain(&theirs::PARTS).find(|(name, _)| *name == part).map(|(_, all)| *all)
 }
@@ -110,7 +115,7 @@ async fn properties(bus: &Connection, call: &Message, interface: &str, all: &[(&
     }
 }
 
-async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut inhibit: Inhibit, news: Receiver<News>) -> Result<()> {
+async fn serve(bus: &Connection, theirs: &Theirs, shortcuts: Shortcuts, calls: Receiver<Message>, mut inhibit: Inhibit, news: Receiver<News>) -> Result<()> {
     let mut front = service::owners(bus, &[(0, FRONT), (2, "")]).await?;
     let questions = Questions::new(bus);
     enum Next {
@@ -132,6 +137,7 @@ async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut 
             Next::FrontGone => {
                 inhibit.forget();
                 questions.forget();
+                shortcuts.forget();
                 continue;
             }
         };
@@ -140,6 +146,8 @@ async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut 
         let result = if kind(path).is_some() {
             if inhibit.has(path) {
                 inhibit.call_object(&call, path).await
+            } else if shortcuts.has(path) {
+                shortcuts.call_object(&call, path).await
             } else if header.member().is_some_and(|m| m == "Close") && (questions.close(path) || theirs.close(path)) {
                 answer(bus, &call, &()).await
             } else if theirs.is_there() {
@@ -153,6 +161,8 @@ async fn serve(bus: &Connection, theirs: &Theirs, calls: Receiver<Message>, mut 
             properties(bus, &call, &part, numbers(&part).unwrap_or_default()).await
         } else if header.interface().is_some_and(|i| i == inhibit::NAME) {
             inhibit.call(&call).await
+        } else if header.interface().is_some_and(|i| i == shortcuts::NAME) {
+            shortcuts.call(&questions, &call).await
         } else if header.interface().is_some_and(|i| questions::PARTS.iter().any(|(name, _)| i == name)) {
             questions.call(&call).await
         } else {
@@ -179,6 +189,7 @@ async fn lock(bus: &Connection, news: async_channel::Sender<News>) -> Result<()>
 
 async fn work(bus: &Connection, calls: Receiver<Message>, patience: Duration) -> Result<()> {
     let (theirs, began) = Theirs::new(bus, patience);
+    let (shortcuts, jobs) = Shortcuts::new(bus);
     let (own, news) = async_channel::unbounded();
     let all = bus.object_server();
     let gnome = Gnome::default();
@@ -201,7 +212,8 @@ async fn work(bus: &Connection, calls: Receiver<Message>, patience: Duration) ->
         future::pending().await
     };
     let each = [
-        serve(bus, &theirs, calls, inhibit, news).boxed_local(),
+        serve(bus, &theirs, shortcuts, calls, inhibit, news).boxed_local(),
+        jobs.run().boxed_local(),
         theirs.echo().boxed_local(),
         theirs.look_after(began).boxed_local(),
         settings::watch(bus).boxed_local(),

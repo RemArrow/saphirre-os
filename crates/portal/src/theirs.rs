@@ -29,10 +29,9 @@ const AGAIN: Duration = Duration::from_millis(100);
 const END: Duration = Duration::from_secs(10);
 
 /// What we don't do ourselves, with all properties. The front half wants to know them when it starts.
-pub const PARTS: [(&str, &[(&str, u32)]); 7] = [
+pub const PARTS: [(&str, &[(&str, u32)]); 6] = [
     ("org.freedesktop.impl.portal.Clipboard", &[("version", 1)]),
     ("org.freedesktop.impl.portal.FileChooser", &[]),
-    ("org.freedesktop.impl.portal.GlobalShortcuts", &[("version", 2)]),
     ("org.freedesktop.impl.portal.InputCapture", &[("version", 2), ("SupportedCapabilities", 7)]),
     ("org.freedesktop.impl.portal.Print", &[]),
     ("org.freedesktop.impl.portal.RemoteDesktop", &[("version", 2), ("AvailableDeviceTypes", 7)]),
