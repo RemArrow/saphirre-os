@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -75,24 +76,11 @@ void XdgToplevelDecorationV1InterfacePrivate::zxdg_toplevel_decoration_v1_destro
 
 void XdgToplevelDecorationV1InterfacePrivate::zxdg_toplevel_decoration_v1_set_mode(Resource *resource, uint32_t mode)
 {
-    auto newMode = XdgToplevelDecorationV1Interface::Mode::Undefined;
-    switch (mode) {
-    case mode_client_side:
-        newMode = XdgToplevelDecorationV1Interface::Mode::Client;
-        break;
-    case mode_server_side:
-        newMode = XdgToplevelDecorationV1Interface::Mode::Server;
-        break;
-    default:
-        newMode = XdgToplevelDecorationV1Interface::Mode::Undefined;
-        break;
+    using Mode = XdgToplevelDecorationV1Interface::Mode;
+    const Mode wanted = mode == mode_client_side ? Mode::Client : mode == mode_server_side ? Mode::Server : Mode::Undefined;
+    if (std::exchange(preferredMode, wanted) != wanted) {
+        Q_EMIT q->preferredModeChanged(preferredMode);
     }
-    if (newMode == preferredMode) {
-        return;
-    }
-    preferredMode = newMode;
-
-    Q_EMIT q->preferredModeChanged(preferredMode);
 }
 
 void XdgToplevelDecorationV1InterfacePrivate::zxdg_toplevel_decoration_v1_unset_mode(Resource *resource)
@@ -124,16 +112,9 @@ XdgToplevelDecorationV1Interface::Mode XdgToplevelDecorationV1Interface::preferr
 
 void XdgToplevelDecorationV1Interface::sendConfigure(Mode mode)
 {
-    switch (mode) {
-    case Mode::Client:
-        d->send_configure(QtWaylandServer::zxdg_toplevel_decoration_v1::mode_client_side);
-        break;
-    case Mode::None: // Faked as server_side mode.
-    case Mode::Server:
-        d->send_configure(QtWaylandServer::zxdg_toplevel_decoration_v1::mode_server_side);
-        break;
-    case Mode::Undefined:
-        break;
+    // The protocol has no word for a window that shall have none at all.
+    if (mode != Mode::Undefined) {
+        d->send_configure(mode == Mode::Client ? QtWaylandServer::zxdg_toplevel_decoration_v1::mode_client_side : QtWaylandServer::zxdg_toplevel_decoration_v1::mode_server_side);
     }
 }
 

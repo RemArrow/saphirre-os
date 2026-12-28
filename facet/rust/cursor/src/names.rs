@@ -12,6 +12,14 @@ const NAMES: [&str; 22] = [
 /// The same for `KWin::ExtendedCursor::Shape`, which starts at 0x100.
 const EDGES: [&str; 8] = ["nw-resize", "n-resize", "ne-resize", "e-resize", "w-resize", "se-resize", "s-resize", "sw-resize"];
 
+/// The names for programs that ask for a shape instead of bringing a picture, in the order of the protocol, from 1 on.
+const SHAPES: [&str; 36] = [
+    "default", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move",
+    "no-drop", "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize", "sw-resize",
+    "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out",
+    "dnd-ask", "all-resize",
+];
+
 /// Other names for a pointer, the best first. Long numbers are what Qt and GTK called pointers that X11 has no name for.
 const ALTERNATIVES: &[(&str, &[&str])] = &[
     ("crosshair", &["cross", "diamond-cross", "cross-reverse"]),
@@ -62,6 +70,9 @@ const ALTERNATIVES: &[(&str, &[&str])] = &[
     ("all-resize", &["move"]),
 ];
 
+/// The name for the number that a program asks for, or nothing.
+pub fn shape(number: u32) -> &'static str { SHAPES.get((number as usize).wrapping_sub(1)).copied().unwrap_or("") }
+
 pub fn name(shape: i32) -> &'static str {
     let (names, first) = if shape >= 0x100 { (&EDGES[..], 0x100) } else { (&NAMES[..], 0) };
     usize::try_from(shape - first).ok().and_then(|index| names.get(index)).copied().unwrap_or_default()
@@ -109,5 +120,10 @@ mod tests {
             assert!(ALTERNATIVES[..index].iter().all(|(other, _)| other != name));
             assert!(alternatives(name).len() <= 32);
         }
+    }
+
+    #[test]
+    fn shapes_from_programs() {
+        assert_eq!([0, 1, 16, 32, 36, 37, u32::MAX].map(shape), ["", "default", "grab", "all-scroll", "all-resize", "", ""]);
     }
 }

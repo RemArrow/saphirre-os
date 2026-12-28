@@ -2,6 +2,7 @@
     SPDX-FileCopyrightText: 2017 Marco Martin <notmart@gmail.com>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
     SPDX-FileCopyrightText: 2023 Kai Uwe Broulik <kde@broulik.de>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -128,11 +129,8 @@ XdgImporterV2Interface::XdgImporterV2Interface(Display *display, XdgForeignV2Int
 
 SurfaceInterface *XdgImporterV2Interface::transientFor(SurfaceInterface *surface)
 {
-    auto it = m_parents.constFind(surface);
-    if (it == m_parents.constEnd()) {
-        return nullptr;
-    }
-    return (*it)->surface();
+    const XdgImportedV2Interface *parent = m_parents.value(surface);
+    return parent ? parent->surface() : nullptr;
 }
 
 void XdgImporterV2Interface::zxdg_importer_v2_destroy(Resource *resource)
@@ -161,56 +159,44 @@ void XdgImporterV2Interface::zxdg_importer_v2_import_toplevel(Resource *resource
 
     connect(imported, &XdgImportedV2Interface::childChanged, this, [this, imported](SurfaceInterface *child) {
         link(imported, child);
-
-        // child surface destroyed
-        connect(child, &QObject::destroyed, this, [this, child]() {
-            unlink(nullptr, child);
-        });
+        connect(child, &QObject::destroyed, this, &XdgImporterV2Interface::childDestroyed, Qt::UniqueConnection);
     });
 
     // surface no longer imported
     connect(imported, &XdgImportedV2Interface::destroyed, this, [this, imported]() {
-        unlink(imported, nullptr);
+        unlink(imported);
     });
 }
 
 void XdgImporterV2Interface::link(XdgImportedV2Interface *parent, SurfaceInterface *child)
 {
-    // remove any previous association
-    auto it = m_children.find(parent);
-    if (it != m_children.end()) {
-        m_parents.remove(*it);
-        m_children.erase(it);
+    if (const auto before = m_children.constFind(parent); before != m_children.constEnd()) {
+        m_parents.remove(*before);
     }
-
     m_parents[child] = parent;
     m_children[parent] = child;
 
     Q_EMIT m_foreign->transientChanged(child, parent->surface());
 }
 
-void XdgImporterV2Interface::unlink(XdgImportedV2Interface *parent, SurfaceInterface *child)
+void XdgImporterV2Interface::unlink(XdgImportedV2Interface *parent)
 {
+    if (SurfaceInterface *child = m_children.take(parent)) {
+        m_parents.remove(child);
+        Q_EMIT m_foreign->transientChanged(child, nullptr);
+    }
+}
+
+void XdgImporterV2Interface::childDestroyed(QObject *object)
+{
+    const auto child = static_cast<SurfaceInterface *>(object);
+    XdgImportedV2Interface *parent = m_parents.take(child);
+    // Others that had it before still know it, and another surface may come to lie at the same address.
+    m_children.removeIf([child](const auto &it) {
+        return it.value() == child;
+    });
     if (parent) {
-        // If the parent endpoint is unlinked, the transientChanged() signal will indicate
-        // the orphaned child.
-        auto it = m_children.find(parent);
-        if (it != m_children.end()) {
-            SurfaceInterface *child = *it;
-            m_parents.remove(*it);
-            m_children.erase(it);
-            Q_EMIT m_foreign->transientChanged(child, nullptr);
-        }
-    } else if (child) {
-        // If the child endpoint is unlinked, the transientChanged() signal will indicate
-        // what parent has lost a child.
-        auto it = m_parents.find(child);
-        if (it != m_parents.end()) {
-            XdgImportedV2Interface *parent = *it;
-            m_children.remove(*it);
-            m_parents.erase(it);
-            Q_EMIT m_foreign->transientChanged(nullptr, parent->surface());
-        }
+        Q_EMIT m_foreign->transientChanged(nullptr, parent->surface());
     }
 }
 
@@ -252,11 +238,6 @@ XdgImportedV2Interface::XdgImportedV2Interface(XdgExportedSurface *exported, wl_
     connect(exported, &XdgExportedSurface::destroyed, this, &XdgImportedV2Interface::handleExportedDestroyed);
 }
 
-SurfaceInterface *XdgImportedV2Interface::child() const
-{
-    return m_child;
-}
-
 SurfaceInterface *XdgImportedV2Interface::surface() const
 {
     return m_exported->surface();
@@ -264,14 +245,9 @@ SurfaceInterface *XdgImportedV2Interface::surface() const
 
 void XdgImportedV2Interface::zxdg_imported_v2_set_parent_of(Resource *resource, wl_resource *surface)
 {
-    SurfaceInterface *surf = SurfaceInterface::get(surface);
-
-    if (!surf) {
-        return;
+    if (SurfaceInterface *child = SurfaceInterface::get(surface)) {
+        Q_EMIT childChanged(child);
     }
-
-    m_child = surf;
-    Q_EMIT childChanged(surf);
 }
 
 void XdgImportedV2Interface::zxdg_imported_v2_destroy(Resource *resource)

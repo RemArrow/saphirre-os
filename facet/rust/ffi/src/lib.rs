@@ -93,6 +93,7 @@ mod seat;
 mod session;
 mod shader;
 mod shell;
+mod shm;
 mod shortcut;
 mod stack;
 mod start;

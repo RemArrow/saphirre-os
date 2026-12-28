@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Benjamin Port <benjamin.port@enioka.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -21,22 +22,44 @@ namespace KWin
 class KeyboardShortcutsInhibitorV1InterfacePrivate : public QtWaylandServer::zwp_keyboard_shortcuts_inhibitor_v1
 {
 public:
-    KeyboardShortcutsInhibitorV1InterfacePrivate(SurfaceInterface *surface,
-                                                 SeatInterface *seat,
-                                                 KeyboardShortcutsInhibitManagerV1Interface *manager,
-                                                 KeyboardShortcutsInhibitorV1Interface *q,
-                                                 wl_resource *resource);
+    KeyboardShortcutsInhibitorV1InterfacePrivate(SurfaceInterface *surface, SeatInterface *seat, KeyboardShortcutsInhibitManagerV1Interface *manager, KeyboardShortcutsInhibitorV1Interface *q, wl_resource *resource)
+        : zwp_keyboard_shortcuts_inhibitor_v1(resource)
+        , q(q)
+        , m_manager(manager)
+        , m_surface(surface)
+        , m_seat(seat)
+    {
+        // Another program's surface may come to lie at the same address, and it didn't ask for this.
+        QObject::connect(surface, &QObject::destroyed, q, [this] {
+            forget();
+        });
+    }
+
+    void forget()
+    {
+        if (m_manager && m_surface) {
+            m_manager->removeInhibitor(m_surface, m_seat);
+        }
+        m_surface = nullptr;
+    }
 
     KeyboardShortcutsInhibitorV1Interface *q;
     QPointer<KeyboardShortcutsInhibitManagerV1Interface> m_manager;
-    SurfaceInterface *const m_surface;
+    SurfaceInterface *m_surface;
     SeatInterface *const m_seat;
-    bool m_active;
+    bool m_active = false;
 
 protected:
-    void zwp_keyboard_shortcuts_inhibitor_v1_destroy_resource(Resource *resource) override;
+    void zwp_keyboard_shortcuts_inhibitor_v1_destroy_resource(Resource *resource) override
+    {
+        forget();
+        delete q;
+    }
 
-    void zwp_keyboard_shortcuts_inhibitor_v1_destroy(Resource *resource) override;
+    void zwp_keyboard_shortcuts_inhibitor_v1_destroy(Resource *resource) override
+    {
+        wl_resource_destroy(resource->handle);
+    }
 };
 
 class KeyboardShortcutsInhibitManagerV1InterfacePrivate : public QtWaylandServer::zwp_keyboard_shortcuts_inhibit_manager_v1
@@ -49,10 +72,6 @@ public:
                                                                      struct ::wl_resource *surface_resource,
                                                                      struct ::wl_resource *seat_resource) override;
 
-    KeyboardShortcutsInhibitorV1Interface *findInhibitor(SurfaceInterface *surface, SeatInterface *seat) const;
-
-    void removeInhibitor(SurfaceInterface *const surface, SeatInterface *const seat);
-
     KeyboardShortcutsInhibitManagerV1Interface *q;
     Display *const m_display;
     QHash<QPair<SurfaceInterface *, SeatInterface *>, KeyboardShortcutsInhibitorV1Interface *> m_inhibitors;
@@ -60,34 +79,6 @@ public:
 protected:
     void zwp_keyboard_shortcuts_inhibit_manager_v1_destroy(Resource *resource) override;
 };
-
-KeyboardShortcutsInhibitorV1InterfacePrivate::KeyboardShortcutsInhibitorV1InterfacePrivate(SurfaceInterface *surface,
-                                                                                           SeatInterface *seat,
-                                                                                           KeyboardShortcutsInhibitManagerV1Interface *manager,
-                                                                                           KeyboardShortcutsInhibitorV1Interface *q,
-                                                                                           wl_resource *resource)
-    : zwp_keyboard_shortcuts_inhibitor_v1(resource)
-    , q(q)
-    , m_manager(manager)
-    , m_surface(surface)
-    , m_seat(seat)
-    , m_active(false)
-{
-}
-
-void KeyboardShortcutsInhibitorV1InterfacePrivate::zwp_keyboard_shortcuts_inhibitor_v1_destroy(Resource *resource)
-{
-    wl_resource_destroy(resource->handle);
-}
-
-void KeyboardShortcutsInhibitorV1InterfacePrivate::zwp_keyboard_shortcuts_inhibitor_v1_destroy_resource(Resource *resource)
-{
-    // Ensure manager don't track anymore this inhibitor
-    if (m_manager) {
-        m_manager->removeInhibitor(m_surface, m_seat);
-    }
-    delete q;
-}
 
 KeyboardShortcutsInhibitorV1Interface::KeyboardShortcutsInhibitorV1Interface(SurfaceInterface *surface,
                                                                              SeatInterface *seat,
@@ -155,19 +146,9 @@ void KeyboardShortcutsInhibitManagerV1InterfacePrivate::zwp_keyboard_shortcuts_i
     inhibitor->setActive(true);
 }
 
-KeyboardShortcutsInhibitorV1Interface *KeyboardShortcutsInhibitManagerV1InterfacePrivate::findInhibitor(SurfaceInterface *surface, SeatInterface *seat) const
-{
-    return m_inhibitors.value({surface, seat}, nullptr);
-}
-
 void KeyboardShortcutsInhibitManagerV1InterfacePrivate::zwp_keyboard_shortcuts_inhibit_manager_v1_destroy(Resource *resource)
 {
     wl_resource_destroy(resource->handle);
-}
-
-void KeyboardShortcutsInhibitManagerV1InterfacePrivate::removeInhibitor(SurfaceInterface *const surface, SeatInterface *const seat)
-{
-    m_inhibitors.remove({surface, seat});
 }
 
 KeyboardShortcutsInhibitManagerV1Interface::KeyboardShortcutsInhibitManagerV1Interface(Display *display, QObject *parent)
@@ -180,12 +161,12 @@ KeyboardShortcutsInhibitManagerV1Interface::~KeyboardShortcutsInhibitManagerV1In
 
 KeyboardShortcutsInhibitorV1Interface *KeyboardShortcutsInhibitManagerV1Interface::findInhibitor(SurfaceInterface *surface, SeatInterface *seat) const
 {
-    return d->findInhibitor(surface, seat);
+    return d->m_inhibitors.value({surface, seat});
 }
 
 void KeyboardShortcutsInhibitManagerV1Interface::removeInhibitor(SurfaceInterface *surface, SeatInterface *seat)
 {
-    d->removeInhibitor(surface, seat);
+    d->m_inhibitors.remove({surface, seat});
 }
 
 }

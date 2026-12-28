@@ -1,5 +1,7 @@
 // What the compositor draws to, which protocols a program gets to see, which Linux has timelines that work, and which backlight belongs to
 // which display: KWin's original pieces of main_wayland.cpp, wayland_server.cpp and workspace.cpp, and ours. See tests/facet/compare.sh.
+// What this doesn't ask for: ours also hides kde_output_management_v2 and org_kde_kwin_dpms_manager from programs in a sandbox. Any of them
+// could turn off the screens or change them for good. The original shows them, see facet/rust/policy/src/start.rs.
 #include <QtCore>
 
 #include "compare.h"

@@ -9,6 +9,7 @@
 #include "core/backendoutput.h"
 #include "display.h"
 #include "facet/outputs.h"
+#include "tellall.h"
 #include "utils/resource.h"
 
 #include <QDebug>
@@ -16,6 +17,7 @@
 #include <QString>
 #include <QTimer>
 
+#include <functional>
 #include <tuple>
 #include <type_traits>
 
@@ -92,136 +94,41 @@ void OutputDeviceRegistryV2::withdraw(BackendOutput *output)
     d->outputDevices.erase(output);
 }
 
-static QtWaylandServer::kde_output_device_v2::transform kwinTransformToOutputDeviceTransform(OutputTransform transform)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::transform>(transform.kind());
-}
-
-static QtWaylandServer::kde_output_device_v2::subpixel kwinSubPixelToOutputDeviceSubPixel(BackendOutput::SubPixel subPixel)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::subpixel>(subPixel);
-}
-
-static QtWaylandServer::kde_output_device_v2::vrr_policy kwinVrrPolicyToOutputDeviceVrrPolicy(VrrPolicy policy)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::vrr_policy>(policy);
-}
-
-static QtWaylandServer::kde_output_device_v2::rgb_range kwinRgbRangeToOutputDeviceRgbRange(BackendOutput::RgbRange range)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::rgb_range>(range);
-}
-
-static QtWaylandServer::kde_output_device_v2::auto_rotate_policy kwinAutoRotationToOutputDeviceAutoRotation(BackendOutput::AutoRotationPolicy policy)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::auto_rotate_policy>(policy);
-}
-
-static QtWaylandServer::kde_output_device_v2::edr_policy kwinEdrPolicyToOutputDevice(BackendOutput::EdrPolicy policy)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::edr_policy>(policy);
-}
-
 class OutputDeviceV2InterfacePrivate : public QtWaylandServer::kde_output_device_v2
 {
 public:
     OutputDeviceV2InterfacePrivate(OutputDeviceV2Interface *q, BackendOutput *handle);
     ~OutputDeviceV2InterfacePrivate() override;
 
-    void sendGeometry(Resource *resource);
-    wl_resource *sendNewMode(Resource *resource, OutputDeviceModeV2Interface *mode);
-    void sendCurrentMode(Resource *resource);
-    void sendDone(Resource *resource);
-    void sendUuid(Resource *resource);
-    void sendEdid(Resource *resource);
-    void sendEnabled(Resource *resource);
-    void sendScale(Resource *resource);
-    void sendEisaId(Resource *resource);
-    void sendName(Resource *resource);
-    void sendSerialNumber(Resource *resource);
-    void sendCapabilities(Resource *resource);
-    void sendOverscan(Resource *resource);
-    void sendVrrPolicy(Resource *resource);
-    void sendRgbRange(Resource *resource);
-    void sendHighDynamicRange(Resource *resource);
-    void sendSdrBrightness(Resource *resource);
-    void sendWideColorGamut(Resource *resource);
-    void sendAutoRotationPolicy(Resource *resource);
-    void sendIccProfilePath(Resource *resource);
-    void sendBrightnessMetadata(Resource *resource);
-    void sendBrightnessOverrides(Resource *resource);
-    void sendSdrGamutWideness(Resource *resource);
-    void sendColorProfileSource(Resource *resource);
-    void sendBrightness(Resource *resource);
-    void sendColorPowerTradeoff(Resource *resource);
-    void sendDimming(Resource *resource);
-    void sendReplicationSource(Resource *resource);
-    void sendDdcCiAllowed(Resource *resource);
-    void sendMaxBpc(Resource *resource);
-    void sendEdrPolicy(Resource *resource);
-    void sendSharpness(Resource *resource);
-    void sendPriority(Resource *resource);
-    void sendAutoBrightness(Resource *resource);
-    void sendHdrIccProfilePath(Resource *resource);
-    void sendHdrColorProfileSource(Resource *resource);
-    void sendAbmLevel(Resource *resource);
+    // What programs are told when they get to know the screen, and again whenever it changes. The device itself is only offered to those who
+    // know version 21, so what came before that needs no version.
+    template<typename Read>
+    void tell(auto changed, Read read, auto send, int since = 1);
+    // Tells every program, and that this was all once nothing else changes any more.
+    void toAll(auto &&send);
 
-    // Tells every program what it is now, and that this was all once nothing else changes any more.
-    void tellAll(void (OutputDeviceV2InterfacePrivate::*send)(Resource *));
-    // The same, but only if it's something else than before.
-    template<typename T>
-    void renew(T &known, const std::type_identity_t<T> &now, void (OutputDeviceV2InterfacePrivate::*send)(Resource *));
+    void sendGeometry(wl_resource *to);
+    void sendNewMode(Resource *resource, OutputDeviceModeV2Interface *mode);
+    void sendCurrentMode(Resource *resource);
 
     OutputDeviceV2Interface *q;
-    BackendOutput *m_handle;
-    QSize m_physicalSize;
-    QPoint m_globalPosition;
-    QString m_manufacturer = QStringLiteral("org.kde.kwin");
-    QString m_model = QStringLiteral("none");
-    qreal m_scale = 1.0;
-    QString m_serialNumber;
-    QString m_eisaId;
-    QString m_name;
-    subpixel m_subPixel = subpixel_unknown;
-    transform m_transform = transform_normal;
+    BackendOutput *const m_handle;
+    const QSize m_physicalSize = m_handle->physicalSize();
+    const QString m_manufacturer = m_handle->manufacturer();
+    const QString m_model = m_handle->model();
+    const QString m_serialNumber = m_handle->serialNumber();
+    const QString m_eisaId = m_handle->eisaId();
+    const QString m_name = m_handle->name();
+    const QString m_edid = QString::fromLatin1(m_handle->edid().raw().toBase64());
+    const uint32_t m_subPixel = uint32_t(m_handle->subPixel());
+    QPoint m_globalPosition = m_handle->position();
+    OutputTransform::Kind m_transform = m_handle->transform().kind();
+    qreal m_scale = m_handle->scaleSetting();
+    QString m_uuid = m_handle->uuid();
     std::vector<std::unique_ptr<OutputDeviceModeV2Interface>> m_modes;
     OutputDeviceModeV2Interface *m_currentMode = nullptr;
-    QByteArray m_edid;
-    bool m_enabled = true;
-    QString m_uuid;
-    uint32_t m_capabilities = 0;
-    uint32_t m_overscan = 0;
-    vrr_policy m_vrrPolicy = vrr_policy_automatic;
-    rgb_range m_rgbRange = rgb_range_automatic;
-    bool m_highDynamicRange = false;
-    uint32_t m_referenceLuminance = 200;
-    bool m_wideColorGamut = false;
-    auto_rotate_policy m_autoRotation = auto_rotate_policy::auto_rotate_policy_in_tablet_mode;
-    QString m_iccProfilePath;
-    std::optional<double> m_maxPeakBrightness;
-    std::optional<double> m_maxAverageBrightness;
-    double m_minBrightness = 0;
-    double m_sdrGamutWideness = 0;
-    std::optional<double> m_maxPeakBrightnessOverride;
-    std::optional<double> m_maxAverageBrightnessOverride;
-    std::optional<double> m_minBrightnessOverride;
-    color_profile_source m_colorProfile = color_profile_source::color_profile_source_sRGB;
-    uint32_t m_brightness = 1;
-    color_power_tradeoff m_powerColorTradeoff = color_power_tradeoff_efficiency;
+    std::vector<std::function<void(Resource *)>> m_facts;
     QTimer m_doneTimer;
-    uint32_t m_dimming = 10'000;
-    QString m_replicationSource;
-    bool m_ddcCiAllowed = true;
-    uint32_t m_maxBpc = 0;
-    BackendOutput::BpcRange m_maxBpcRange;
-    std::optional<uint32_t> m_automaticMaxBitsPerColorLimit;
-    BackendOutput::EdrPolicy m_edrPolicy = BackendOutput::EdrPolicy::Always;
-    uint32_t m_sharpness = 0;
-    uint32_t m_priority = 0;
-    bool m_autoBrightness = false;
-    QString m_hdrIccProfilePath;
-    color_profile_source m_hdrColorProfile = color_profile_source::color_profile_source_EDID;
-    uint32_t m_abmLevel = 0;
 
 protected:
     void kde_output_device_v2_bind_resource(Resource *resource) override;
@@ -259,10 +166,84 @@ protected:
     void kde_output_device_mode_v2_release(Resource *resource) override;
 };
 
+template<typename Read>
+void OutputDeviceV2InterfacePrivate::tell(auto changed, Read read, auto send, int since)
+{
+    const auto known = std::make_shared<std::invoke_result_t<Read>>(read());
+    m_facts.push_back([=](Resource *to) {
+        if (to->version() >= since) {
+            send(to->handle, *known);
+        }
+    });
+    QObject::connect(m_handle, changed, q, [this, known, read, fact = m_facts.size() - 1] {
+        if (isNews(*known, read())) {
+            toAll(m_facts[fact]);
+        }
+    });
+}
+
+void OutputDeviceV2InterfacePrivate::toAll(auto &&send)
+{
+    const auto resources = resourceMap();
+    for (const auto resource : resources) {
+        send(resource);
+    }
+    q->scheduleDone();
+}
+
 OutputDeviceV2InterfacePrivate::OutputDeviceV2InterfacePrivate(OutputDeviceV2Interface *q, BackendOutput *handle)
     : q(q)
     , m_handle(handle)
 {
+    using Out = BackendOutput;
+    const auto parts = [](double value) {
+        return uint32_t(std::round(value * 10'000));
+    };
+    // In the order in which programs hear of them
+    tell(&Out::enabledChanged, [=] { return handle->isEnabled(); }, [this](wl_resource *to, bool it) { send_enabled(to, it); });
+    tell(&Out::capabilitiesChanged, [=] { return Facet::facet_outputs_abilities(handle->capabilities().toInt()); }, [this](wl_resource *to, uint32_t it) { send_capabilities(to, it); });
+    tell(&Out::overscanChanged, [=] { return handle->overscan(); }, [this](wl_resource *to, uint32_t it) { send_overscan(to, it); });
+    tell(&Out::vrrPolicyChanged, [=] { return uint32_t(handle->vrrPolicy()); }, [this](wl_resource *to, uint32_t it) { send_vrr_policy(to, it); });
+    tell(&Out::rgbRangeChanged, [=] { return uint32_t(handle->rgbRange()); }, [this](wl_resource *to, uint32_t it) { send_rgb_range(to, it); });
+    tell(&Out::highDynamicRangeChanged, [=] { return handle->highDynamicRange(); }, [this](wl_resource *to, bool it) { send_high_dynamic_range(to, it); });
+    tell(&Out::referenceLuminanceChanged, [=] { return uint32_t(handle->referenceLuminance()); }, [this](wl_resource *to, uint32_t it) { send_sdr_brightness(to, it); });
+    tell(&Out::wideColorGamutChanged, [=] { return handle->wideColorGamut(); }, [this](wl_resource *to, bool it) { send_wide_color_gamut(to, it); });
+    tell(&Out::autoRotationPolicyChanged, [=] { return uint32_t(handle->autoRotationPolicy()); }, [this](wl_resource *to, uint32_t it) { send_auto_rotate_policy(to, it); });
+    tell(&Out::iccProfileChanged, [=] { return handle->iccProfilePath(); }, [this](wl_resource *to, const QString &it) { send_icc_profile_path(to, it); });
+    tell(&Out::brightnessMetadataChanged, [=] {
+        return std::tuple(handle->advertisedMaxPeakBrightness(), handle->advertisedMaxAverageBrightness(), handle->advertisedMinBrightness());
+    }, [this](wl_resource *to, const auto &it) {
+        send_brightness_metadata(to, std::round(std::get<0>(it).value_or(0)), std::round(std::get<1>(it).value_or(0)), std::round(std::get<2>(it) * 10'000));
+    });
+    tell(&Out::brightnessMetadataChanged, [=] {
+        return std::tuple(handle->maxPeakBrightnessOverride(), handle->maxAverageBrightnessOverride(), handle->minBrightnessOverride());
+    }, [this](wl_resource *to, const auto &it) {
+        send_brightness_overrides(to, std::round(std::get<0>(it).value_or(-1)), std::round(std::get<1>(it).value_or(-1)), std::round(std::get<2>(it).value_or(-0.000'1) * 10'000));
+    });
+    tell(&Out::sdrGamutWidenessChanged, [=] { return handle->sdrGamutWideness(); }, [this](wl_resource *to, double it) { send_sdr_gamut_wideness(to, std::clamp<uint32_t>(it * 10'000, 0, 10'000)); });
+    tell(&Out::colorProfileSourceChanged, [=] { return uint32_t(handle->colorProfileSource()); }, [this](wl_resource *to, uint32_t it) { send_color_profile_source(to, it); });
+    tell(&Out::brightnessChanged, [=] { return parts(handle->brightnessSetting()); }, [this](wl_resource *to, uint32_t it) { send_brightness(to, it); });
+    tell(&Out::colorPowerTradeoffChanged, [=] { return uint32_t(handle->colorPowerTradeoff()); }, [this](wl_resource *to, uint32_t it) { send_color_power_tradeoff(to, it); });
+    tell(&Out::dimmingChanged, [=] { return parts(handle->dimming()); }, [this](wl_resource *to, uint32_t it) { send_dimming(to, it); });
+    tell(&Out::replicationSourceChanged, [=] { return handle->replicationSource(); }, [this](wl_resource *to, const QString &it) { send_replication_source(to, it); });
+    tell(&Out::allowDdcCiChanged, [=] { return handle->allowDdcCi(); }, [this](wl_resource *to, bool it) { send_ddc_ci_allowed(to, it); });
+    tell(&Out::maxBitsPerColorChanged, [=] {
+        return std::tuple(handle->maxBitsPerColor(), handle->bitsPerColorRange(), handle->automaticMaxBitsPerColorLimit());
+    }, [this](wl_resource *to, const auto &it) {
+        const auto &[most, range, automatic] = it;
+        send_max_bits_per_color(to, most);
+        send_automatic_max_bits_per_color_limit(to, automatic.value_or(0));
+        send_max_bits_per_color_range(to, range.min, range.max);
+    });
+    tell(&Out::edrPolicyChanged, [=] { return uint32_t(handle->edrPolicy()); }, [this](wl_resource *to, uint32_t it) { send_edr_policy(to, it); });
+    tell(&Out::sharpnessChanged, [=] { return parts(handle->sharpnessSetting()); }, [this](wl_resource *to, uint32_t it) { send_sharpness(to, it); });
+    tell(&Out::priorityChanged, [=] { return handle->priority(); }, [this](wl_resource *to, uint32_t it) { send_priority(to, it); });
+    tell(&Out::automaticBrightnessChanged, [=] { return handle->automaticBrightness(); }, [this](wl_resource *to, bool it) { send_auto_brightness(to, it); });
+    tell(&Out::hdrIccProfilePathChanged, [=] { return handle->hdrIccProfilePath(); }, [this](wl_resource *to, const QString &it) { send_hdr_icc_profile_path(to, it); },
+         KDE_OUTPUT_DEVICE_V2_HDR_ICC_PROFILE_PATH_SINCE_VERSION);
+    tell(&Out::hdrColorProfileSourceChanged, [=] { return uint32_t(handle->hdrColorProfileSource()); }, [this](wl_resource *to, uint32_t it) { send_hdr_color_profile_source(to, it); },
+         KDE_OUTPUT_DEVICE_V2_HDR_COLOR_PROFILE_SOURCE_SINCE_VERSION);
+    tell(&Out::abmLevelChanged, [=] { return handle->abmLevel(); }, [this](wl_resource *to, uint32_t it) { send_abm_level(to, it); }, KDE_OUTPUT_DEVICE_V2_ABM_LEVEL_SINCE_VERSION);
 }
 
 OutputDeviceV2InterfacePrivate::~OutputDeviceV2InterfacePrivate()
@@ -272,100 +253,46 @@ OutputDeviceV2InterfacePrivate::~OutputDeviceV2InterfacePrivate()
 OutputDeviceV2Interface::OutputDeviceV2Interface(BackendOutput *handle)
     : d(new OutputDeviceV2InterfacePrivate(this, handle))
 {
-    updateEnabled();
-    updateManufacturer();
-    updateEdid();
-    updateUuid();
-    updateModel();
-    updatePhysicalSize();
-    updateGlobalPosition();
-    updateScale();
-    updateTransform();
-    updateEisaId();
-    updateSerialNumber();
-    updateSubPixel();
-    updateOverscan();
-    updateCapabilities();
-    updateVrrPolicy();
-    updateRgbRange();
-    updateName();
-    updateModes();
-    updateHighDynamicRange();
-    updateSdrBrightness();
-    updateWideColorGamut();
-    updateAutoRotate();
-    updateIccProfilePath();
-    updateBrightnessMetadata();
-    updateBrightnessOverrides();
-    updateSdrGamutWideness();
-    updateColorProfileSource();
-    updateBrightness();
-    updateColorPowerTradeoff();
-    updateDimming();
-    updateReplicationSource();
-    updateDdcCiAllowed();
-    updateMaxBpc();
-    updateEdrPolicy();
-    updateSharpness();
-    updatePriority();
-    updateAutoBrightness();
-    updateHdrIccProfilePath();
-    updateHdrColorProfileSource();
-    updateAbmLevel();
-
-    connect(handle, &BackendOutput::positionChanged,
-            this, &OutputDeviceV2Interface::updateGlobalPosition);
-    connect(handle, &BackendOutput::scaleSettingChanged,
-            this, &OutputDeviceV2Interface::updateScale);
-    connect(handle, &BackendOutput::enabledChanged,
-            this, &OutputDeviceV2Interface::updateEnabled);
-    connect(handle, &BackendOutput::transformChanged,
-            this, &OutputDeviceV2Interface::updateTransform);
-    connect(handle, &BackendOutput::currentModeChanged,
-            this, &OutputDeviceV2Interface::updateCurrentMode);
-    connect(handle, &BackendOutput::capabilitiesChanged,
-            this, &OutputDeviceV2Interface::updateCapabilities);
-    connect(handle, &BackendOutput::overscanChanged,
-            this, &OutputDeviceV2Interface::updateOverscan);
-    connect(handle, &BackendOutput::vrrPolicyChanged,
-            this, &OutputDeviceV2Interface::updateVrrPolicy);
-    connect(handle, &BackendOutput::modesChanged,
-            this, &OutputDeviceV2Interface::updateModes);
-    connect(handle, &BackendOutput::rgbRangeChanged,
-            this, &OutputDeviceV2Interface::updateRgbRange);
-    connect(handle, &BackendOutput::highDynamicRangeChanged, this, &OutputDeviceV2Interface::updateHighDynamicRange);
-    connect(handle, &BackendOutput::referenceLuminanceChanged, this, &OutputDeviceV2Interface::updateSdrBrightness);
-    connect(handle, &BackendOutput::wideColorGamutChanged, this, &OutputDeviceV2Interface::updateWideColorGamut);
-    connect(handle, &BackendOutput::autoRotationPolicyChanged, this, &OutputDeviceV2Interface::updateAutoRotate);
-    connect(handle, &BackendOutput::iccProfileChanged, this, &OutputDeviceV2Interface::updateIccProfilePath);
-    connect(handle, &BackendOutput::brightnessMetadataChanged, this, &OutputDeviceV2Interface::updateBrightnessMetadata);
-    connect(handle, &BackendOutput::brightnessMetadataChanged, this, &OutputDeviceV2Interface::updateBrightnessOverrides);
-    connect(handle, &BackendOutput::sdrGamutWidenessChanged, this, &OutputDeviceV2Interface::updateSdrGamutWideness);
-    connect(handle, &BackendOutput::colorProfileSourceChanged, this, &OutputDeviceV2Interface::updateColorProfileSource);
-    connect(handle, &BackendOutput::brightnessChanged, this, &OutputDeviceV2Interface::updateBrightness);
-    connect(handle, &BackendOutput::colorPowerTradeoffChanged, this, &OutputDeviceV2Interface::updateColorPowerTradeoff);
-    connect(handle, &BackendOutput::dimmingChanged, this, &OutputDeviceV2Interface::updateDimming);
-    connect(handle, &BackendOutput::uuidChanged, this, &OutputDeviceV2Interface::updateUuid);
-    connect(handle, &BackendOutput::replicationSourceChanged, this, &OutputDeviceV2Interface::updateReplicationSource);
-    connect(handle, &BackendOutput::allowDdcCiChanged, this, &OutputDeviceV2Interface::updateDdcCiAllowed);
-    connect(handle, &BackendOutput::maxBitsPerColorChanged, this, &OutputDeviceV2Interface::updateMaxBpc);
-    connect(handle, &BackendOutput::edrPolicyChanged, this, &OutputDeviceV2Interface::updateEdrPolicy);
-    connect(handle, &BackendOutput::sharpnessChanged, this, &OutputDeviceV2Interface::updateSharpness);
-    connect(handle, &BackendOutput::priorityChanged, this, &OutputDeviceV2Interface::updatePriority);
-    connect(handle, &BackendOutput::automaticBrightnessChanged, this, &OutputDeviceV2Interface::updateAutoBrightness);
-    connect(handle, &BackendOutput::hdrIccProfilePathChanged, this, &OutputDeviceV2Interface::updateHdrIccProfilePath);
-    connect(handle, &BackendOutput::hdrColorProfileSourceChanged, this, &OutputDeviceV2Interface::updateHdrColorProfileSource);
-    connect(handle, &BackendOutput::abmLevelChanged, this, &OutputDeviceV2Interface::updateAbmLevel);
-
     // Delay the done event to batch property updates.
     d->m_doneTimer.setSingleShot(true);
     d->m_doneTimer.setInterval(0);
     connect(&d->m_doneTimer, &QTimer::timeout, this, [this]() {
-        const auto resources = d->resourceMap();
-        for (auto resource : resources) {
-            d->sendDone(resource);
+        tellAll(*d, 1, [&](wl_resource *to) {
+            d->send_done(to);
+        });
+    });
+    updateModes();
+
+    const auto geometry = [this](auto &known, const auto &now) {
+        if (isNews(known, now)) {
+            d->toAll([&](auto to) {
+                d->sendGeometry(to->handle);
+            });
+        }
+    };
+    connect(handle, &BackendOutput::positionChanged, this, [this, geometry] {
+        geometry(d->m_globalPosition, d->m_handle->position());
+    });
+    connect(handle, &BackendOutput::transformChanged, this, [this, geometry] {
+        geometry(d->m_transform, d->m_handle->transform().kind());
+    });
+    connect(handle, &BackendOutput::scaleSettingChanged, this, [this] {
+        if (const qreal scale = d->m_handle->scaleSetting(); !qFuzzyCompare(d->m_scale, scale)) {
+            d->m_scale = scale;
+            d->toAll([&](auto to) {
+                d->send_scale(to->handle, wl_fixed_from_double(scale));
+            });
         }
     });
+    connect(handle, &BackendOutput::uuidChanged, this, [this] {
+        if (isNews(d->m_uuid, d->m_handle->uuid())) {
+            d->toAll([&](auto to) {
+                d->send_uuid(to->handle, d->m_uuid);
+            });
+        }
+    });
+    connect(handle, &BackendOutput::modesChanged, this, &OutputDeviceV2Interface::updateModes);
+    connect(handle, &BackendOutput::currentModeChanged, this, &OutputDeviceV2Interface::updateCurrentMode);
 }
 
 OutputDeviceV2Interface::~OutputDeviceV2Interface()
@@ -427,61 +354,32 @@ void OutputDeviceV2InterfacePrivate::kde_output_device_v2_release(Resource *reso
 
 void OutputDeviceV2InterfacePrivate::kde_output_device_v2_bind_resource(Resource *resource)
 {
-    sendGeometry(resource);
-    sendScale(resource);
-    sendEisaId(resource);
-    sendName(resource);
-    sendSerialNumber(resource);
-
+    const auto to = resource->handle;
+    sendGeometry(to);
+    send_scale(to, wl_fixed_from_double(m_scale));
+    send_eisa_id(to, m_eisaId);
+    send_name(to, m_name);
+    send_serial_number(to, m_serialNumber);
     for (const auto &mode : m_modes) {
         sendNewMode(resource, mode.get());
     }
     sendCurrentMode(resource);
-    sendUuid(resource);
-    sendEdid(resource);
-    sendEnabled(resource);
-    sendCapabilities(resource);
-    sendOverscan(resource);
-    sendVrrPolicy(resource);
-    sendRgbRange(resource);
-    sendHighDynamicRange(resource);
-    sendSdrBrightness(resource);
-    sendWideColorGamut(resource);
-    sendAutoRotationPolicy(resource);
-    sendIccProfilePath(resource);
-    sendBrightnessMetadata(resource);
-    sendBrightnessOverrides(resource);
-    sendSdrGamutWideness(resource);
-    sendColorProfileSource(resource);
-    sendBrightness(resource);
-    sendColorPowerTradeoff(resource);
-    sendDimming(resource);
-    sendReplicationSource(resource);
-    sendDdcCiAllowed(resource);
-    sendMaxBpc(resource);
-    sendEdrPolicy(resource);
-    sendSharpness(resource);
-    sendPriority(resource);
-    sendAutoBrightness(resource);
-    sendHdrIccProfilePath(resource);
-    sendHdrColorProfileSource(resource);
-    sendAbmLevel(resource);
+    send_uuid(to, m_uuid);
+    send_edid(to, m_edid);
+    for (const auto &fact : m_facts) {
+        fact(resource);
+    }
     if (!m_uuid.isEmpty()) {
-        sendDone(resource);
+        send_done(to);
     }
 }
 
-wl_resource *OutputDeviceV2InterfacePrivate::sendNewMode(Resource *resource, OutputDeviceModeV2Interface *mode)
+void OutputDeviceV2InterfacePrivate::sendNewMode(Resource *resource, OutputDeviceModeV2Interface *mode)
 {
-    auto privateMode = OutputDeviceModeV2InterfacePrivate::get(mode);
-    // bind mode to client
+    const auto privateMode = OutputDeviceModeV2InterfacePrivate::get(mode);
     const auto modeResource = privateMode->createResource(resource);
-
     send_mode(resource->handle, modeResource->handle);
-
     privateMode->bindResource(modeResource);
-
-    return modeResource->handle;
 }
 
 void OutputDeviceV2InterfacePrivate::sendCurrentMode(Resource *outputResource)
@@ -492,312 +390,9 @@ void OutputDeviceV2InterfacePrivate::sendCurrentMode(Resource *outputResource)
     }
 }
 
-void OutputDeviceV2InterfacePrivate::sendGeometry(Resource *resource)
+void OutputDeviceV2InterfacePrivate::sendGeometry(wl_resource *to)
 {
-    send_geometry(resource->handle,
-                  m_globalPosition.x(),
-                  m_globalPosition.y(),
-                  m_physicalSize.width(),
-                  m_physicalSize.height(),
-                  m_subPixel,
-                  m_manufacturer,
-                  m_model,
-                  m_transform);
-}
-
-void OutputDeviceV2InterfacePrivate::sendScale(Resource *resource)
-{
-    send_scale(resource->handle, wl_fixed_from_double(m_scale));
-}
-
-void OutputDeviceV2InterfacePrivate::sendSerialNumber(Resource *resource)
-{
-    send_serial_number(resource->handle, m_serialNumber);
-}
-
-void OutputDeviceV2InterfacePrivate::sendEisaId(Resource *resource)
-{
-    send_eisa_id(resource->handle, m_eisaId);
-}
-
-void OutputDeviceV2InterfacePrivate::sendName(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_NAME_SINCE_VERSION) {
-        send_name(resource->handle, m_name);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendDone(Resource *resource)
-{
-    send_done(resource->handle);
-}
-
-void OutputDeviceV2InterfacePrivate::sendEdid(Resource *resource)
-{
-    send_edid(resource->handle, QString::fromStdString(m_edid.toBase64().toStdString()));
-}
-
-void OutputDeviceV2InterfacePrivate::sendEnabled(Resource *resource)
-{
-    send_enabled(resource->handle, m_enabled);
-}
-
-void OutputDeviceV2InterfacePrivate::sendUuid(Resource *resource)
-{
-    send_uuid(resource->handle, m_uuid);
-}
-
-void OutputDeviceV2InterfacePrivate::sendCapabilities(Resource *resource)
-{
-    send_capabilities(resource->handle, m_capabilities);
-}
-
-void OutputDeviceV2InterfacePrivate::sendOverscan(Resource *resource)
-{
-    send_overscan(resource->handle, m_overscan);
-}
-
-void OutputDeviceV2InterfacePrivate::sendVrrPolicy(Resource *resource)
-{
-    send_vrr_policy(resource->handle, m_vrrPolicy);
-}
-
-void OutputDeviceV2InterfacePrivate::sendRgbRange(Resource *resource)
-{
-    send_rgb_range(resource->handle, m_rgbRange);
-}
-
-void OutputDeviceV2InterfacePrivate::sendHighDynamicRange(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_HIGH_DYNAMIC_RANGE_SINCE_VERSION) {
-        send_high_dynamic_range(resource->handle, m_highDynamicRange ? 1 : 0);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendSdrBrightness(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_SDR_BRIGHTNESS_SINCE_VERSION) {
-        send_sdr_brightness(resource->handle, m_referenceLuminance);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendWideColorGamut(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_WIDE_COLOR_GAMUT_SINCE_VERSION) {
-        send_wide_color_gamut(resource->handle, m_wideColorGamut ? 1 : 0);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendAutoRotationPolicy(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_AUTO_ROTATE_POLICY_SINCE_VERSION) {
-        send_auto_rotate_policy(resource->handle, m_autoRotation);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendIccProfilePath(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_ICC_PROFILE_PATH_SINCE_VERSION) {
-        send_icc_profile_path(resource->handle, m_iccProfilePath);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendBrightnessMetadata(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_BRIGHTNESS_METADATA_SINCE_VERSION) {
-        send_brightness_metadata(resource->handle, std::round(m_maxPeakBrightness.value_or(0)), std::round(m_maxAverageBrightness.value_or(0)), std::round(m_minBrightness * 10'000));
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendBrightnessOverrides(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_BRIGHTNESS_OVERRIDES_SINCE_VERSION) {
-        send_brightness_overrides(resource->handle, std::round(m_maxPeakBrightnessOverride.value_or(-1)), std::round(m_maxAverageBrightnessOverride.value_or(-1)), std::round(m_minBrightnessOverride.value_or(-0.000'1) * 10'000));
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendSdrGamutWideness(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_SDR_GAMUT_WIDENESS_SINCE_VERSION) {
-        send_sdr_gamut_wideness(resource->handle, std::clamp<uint32_t>(m_sdrGamutWideness * 10'000, 0, 10'000));
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendColorProfileSource(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_COLOR_PROFILE_SOURCE_SINCE_VERSION) {
-        send_color_profile_source(resource->handle, m_colorProfile);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendBrightness(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_BRIGHTNESS_SINCE_VERSION) {
-        send_brightness(resource->handle, m_brightness);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendColorPowerTradeoff(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_COLOR_POWER_TRADEOFF_SINCE_VERSION) {
-        send_color_power_tradeoff(resource->handle, m_powerColorTradeoff);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendDimming(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_DIMMING_SINCE_VERSION) {
-        send_dimming(resource->handle, m_dimming);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendReplicationSource(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_REPLICATION_SOURCE_SINCE_VERSION) {
-        send_replication_source(resource->handle, m_replicationSource);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendDdcCiAllowed(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_DDC_CI_ALLOWED_SINCE_VERSION) {
-        send_ddc_ci_allowed(resource->handle, m_ddcCiAllowed);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendMaxBpc(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_MAX_BITS_PER_COLOR_SINCE_VERSION) {
-        send_max_bits_per_color(resource->handle, m_maxBpc);
-        send_automatic_max_bits_per_color_limit(resource->handle, m_automaticMaxBitsPerColorLimit.value_or(0));
-        send_max_bits_per_color_range(resource->handle, m_maxBpcRange.min, m_maxBpcRange.max);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendEdrPolicy(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_EDR_POLICY_SINCE_VERSION) {
-        send_edr_policy(resource->handle, kwinEdrPolicyToOutputDevice(m_edrPolicy));
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendSharpness(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_SHARPNESS_SINCE_VERSION) {
-        send_sharpness(resource->handle, m_sharpness);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendPriority(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_PRIORITY_SINCE_VERSION) {
-        send_priority(resource->handle, m_priority);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendAutoBrightness(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_AUTO_BRIGHTNESS_SINCE_VERSION) {
-        send_auto_brightness(resource->handle, m_autoBrightness);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendHdrIccProfilePath(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_HDR_ICC_PROFILE_PATH_SINCE_VERSION) {
-        send_hdr_icc_profile_path(resource->handle, m_hdrIccProfilePath);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendHdrColorProfileSource(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_HDR_COLOR_PROFILE_SOURCE_SINCE_VERSION) {
-        send_hdr_color_profile_source(resource->handle, m_hdrColorProfile);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::sendAbmLevel(Resource *resource)
-{
-    if (resource->version() >= KDE_OUTPUT_DEVICE_V2_ABM_LEVEL_SINCE_VERSION) {
-        send_abm_level(resource->handle, m_abmLevel);
-    }
-}
-
-void OutputDeviceV2InterfacePrivate::tellAll(void (OutputDeviceV2InterfacePrivate::*send)(Resource *))
-{
-    const auto clientResources = resourceMap();
-    for (auto resource : clientResources) {
-        (this->*send)(resource);
-    }
-    q->scheduleDone();
-}
-
-template<typename T>
-void OutputDeviceV2InterfacePrivate::renew(T &known, const std::type_identity_t<T> &now, void (OutputDeviceV2InterfacePrivate::*send)(Resource *))
-{
-    if (known != now) {
-        known = now;
-        tellAll(send);
-    }
-}
-
-void OutputDeviceV2Interface::updateGeometry()
-{
-    d->tellAll(&OutputDeviceV2InterfacePrivate::sendGeometry);
-}
-
-void OutputDeviceV2Interface::updatePhysicalSize()
-{
-    d->m_physicalSize = d->m_handle->physicalSize();
-}
-
-void OutputDeviceV2Interface::updateGlobalPosition()
-{
-    d->renew(d->m_globalPosition, d->m_handle->position(), &OutputDeviceV2InterfacePrivate::sendGeometry);
-}
-
-void OutputDeviceV2Interface::updateManufacturer()
-{
-    d->m_manufacturer = d->m_handle->manufacturer();
-}
-
-void OutputDeviceV2Interface::updateModel()
-{
-    d->m_model = d->m_handle->model();
-}
-
-void OutputDeviceV2Interface::updateSerialNumber()
-{
-    d->m_serialNumber = d->m_handle->serialNumber();
-}
-
-void OutputDeviceV2Interface::updateEisaId()
-{
-    d->m_eisaId = d->m_handle->eisaId();
-}
-
-void OutputDeviceV2Interface::updateName()
-{
-    d->m_name = d->m_handle->name();
-}
-
-void OutputDeviceV2Interface::updateSubPixel()
-{
-    d->renew(d->m_subPixel, kwinSubPixelToOutputDeviceSubPixel(d->m_handle->subPixel()), &OutputDeviceV2InterfacePrivate::sendGeometry);
-}
-
-void OutputDeviceV2Interface::updateTransform()
-{
-    d->renew(d->m_transform, kwinTransformToOutputDeviceTransform(d->m_handle->transform()), &OutputDeviceV2InterfacePrivate::sendGeometry);
-}
-
-void OutputDeviceV2Interface::updateScale()
-{
-    const qreal scale = d->m_handle->scaleSetting();
-    if (!qFuzzyCompare(d->m_scale, scale)) {
-        d->m_scale = scale;
-        d->tellAll(&OutputDeviceV2InterfacePrivate::sendScale);
-    }
+    send_geometry(to, m_globalPosition.x(), m_globalPosition.y(), m_physicalSize.width(), m_physicalSize.height(), m_subPixel, m_manufacturer, m_model, int32_t(m_transform));
 }
 
 void OutputDeviceV2Interface::updateModes()
@@ -836,181 +431,16 @@ void OutputDeviceV2Interface::updateCurrentMode()
         if (mode->handle().lock() == d->m_handle->currentMode()) {
             if (d->m_currentMode != mode.get()) {
                 d->m_currentMode = mode.get();
-                const auto clientResources = d->resourceMap();
-                for (auto resource : clientResources) {
-                    d->sendCurrentMode(resource);
-                }
-                updateGeometry();
+                d->toAll([&](auto to) {
+                    d->sendCurrentMode(to);
+                });
+                d->toAll([&](auto to) {
+                    d->sendGeometry(to->handle);
+                });
             }
             return;
         }
     }
-}
-
-void OutputDeviceV2Interface::updateEdid()
-{
-    d->m_edid = d->m_handle->edid().raw();
-    d->tellAll(&OutputDeviceV2InterfacePrivate::sendEdid);
-}
-
-void OutputDeviceV2Interface::updateEnabled()
-{
-    d->renew(d->m_enabled, d->m_handle->isEnabled(), &OutputDeviceV2InterfacePrivate::sendEnabled);
-}
-
-void OutputDeviceV2Interface::updateUuid()
-{
-    d->renew(d->m_uuid, d->m_handle->uuid(), &OutputDeviceV2InterfacePrivate::sendUuid);
-}
-
-void OutputDeviceV2Interface::updateCapabilities()
-{
-    d->renew(d->m_capabilities, Facet::facet_outputs_abilities(d->m_handle->capabilities().toInt()), &OutputDeviceV2InterfacePrivate::sendCapabilities);
-}
-
-void OutputDeviceV2Interface::updateOverscan()
-{
-    d->renew(d->m_overscan, d->m_handle->overscan(), &OutputDeviceV2InterfacePrivate::sendOverscan);
-}
-
-void OutputDeviceV2Interface::updateVrrPolicy()
-{
-    d->renew(d->m_vrrPolicy, kwinVrrPolicyToOutputDeviceVrrPolicy(d->m_handle->vrrPolicy()), &OutputDeviceV2InterfacePrivate::sendVrrPolicy);
-}
-
-void OutputDeviceV2Interface::updateRgbRange()
-{
-    d->renew(d->m_rgbRange, kwinRgbRangeToOutputDeviceRgbRange(d->m_handle->rgbRange()), &OutputDeviceV2InterfacePrivate::sendRgbRange);
-}
-
-void OutputDeviceV2Interface::updateHighDynamicRange()
-{
-    d->renew(d->m_highDynamicRange, d->m_handle->highDynamicRange(), &OutputDeviceV2InterfacePrivate::sendHighDynamicRange);
-}
-
-void OutputDeviceV2Interface::updateSdrBrightness()
-{
-    d->renew(d->m_referenceLuminance, d->m_handle->referenceLuminance(), &OutputDeviceV2InterfacePrivate::sendSdrBrightness);
-}
-
-void OutputDeviceV2Interface::updateWideColorGamut()
-{
-    d->renew(d->m_wideColorGamut, d->m_handle->wideColorGamut(), &OutputDeviceV2InterfacePrivate::sendWideColorGamut);
-}
-
-void OutputDeviceV2Interface::updateAutoRotate()
-{
-    d->renew(d->m_autoRotation, kwinAutoRotationToOutputDeviceAutoRotation(d->m_handle->autoRotationPolicy()), &OutputDeviceV2InterfacePrivate::sendAutoRotationPolicy);
-}
-
-void OutputDeviceV2Interface::updateIccProfilePath()
-{
-    d->renew(d->m_iccProfilePath, d->m_handle->iccProfilePath(), &OutputDeviceV2InterfacePrivate::sendIccProfilePath);
-}
-
-void OutputDeviceV2Interface::updateBrightnessMetadata()
-{
-    auto known = std::tie(d->m_maxPeakBrightness, d->m_maxAverageBrightness, d->m_minBrightness);
-    const auto now = std::tuple(d->m_handle->advertisedMaxPeakBrightness(), d->m_handle->advertisedMaxAverageBrightness(), d->m_handle->advertisedMinBrightness());
-    if (known != now) {
-        known = now;
-        d->tellAll(&OutputDeviceV2InterfacePrivate::sendBrightnessMetadata);
-    }
-}
-
-void OutputDeviceV2Interface::updateBrightnessOverrides()
-{
-    auto known = std::tie(d->m_maxPeakBrightnessOverride, d->m_maxAverageBrightnessOverride, d->m_minBrightnessOverride);
-    const auto now = std::tuple(d->m_handle->maxPeakBrightnessOverride(), d->m_handle->maxAverageBrightnessOverride(), d->m_handle->minBrightnessOverride());
-    if (known != now) {
-        known = now;
-        d->tellAll(&OutputDeviceV2InterfacePrivate::sendBrightnessOverrides);
-    }
-}
-
-void OutputDeviceV2Interface::updateSdrGamutWideness()
-{
-    d->renew(d->m_sdrGamutWideness, d->m_handle->sdrGamutWideness(), &OutputDeviceV2InterfacePrivate::sendSdrGamutWideness);
-}
-
-static QtWaylandServer::kde_output_device_v2::color_profile_source kwinToWaylandColorProfileSource(BackendOutput::ColorProfileSource source)
-{
-    return static_cast<QtWaylandServer::kde_output_device_v2::color_profile_source>(source);
-}
-
-void OutputDeviceV2Interface::updateColorProfileSource()
-{
-    d->renew(d->m_colorProfile, kwinToWaylandColorProfileSource(d->m_handle->colorProfileSource()), &OutputDeviceV2InterfacePrivate::sendColorProfileSource);
-}
-
-void OutputDeviceV2Interface::updateBrightness()
-{
-    d->renew(d->m_brightness, uint32_t(std::round(d->m_handle->brightnessSetting() * 10'000)), &OutputDeviceV2InterfacePrivate::sendBrightness);
-}
-
-void OutputDeviceV2Interface::updateColorPowerTradeoff()
-{
-    d->renew(d->m_powerColorTradeoff, static_cast<QtWaylandServer::kde_output_device_v2::color_power_tradeoff>(d->m_handle->colorPowerTradeoff()), &OutputDeviceV2InterfacePrivate::sendColorPowerTradeoff);
-}
-
-void OutputDeviceV2Interface::updateDimming()
-{
-    d->renew(d->m_dimming, uint32_t(std::round(d->m_handle->dimming() * 10'000)), &OutputDeviceV2InterfacePrivate::sendDimming);
-}
-
-void OutputDeviceV2Interface::updateReplicationSource()
-{
-    d->renew(d->m_replicationSource, d->m_handle->replicationSource(), &OutputDeviceV2InterfacePrivate::sendReplicationSource);
-}
-
-void OutputDeviceV2Interface::updateMaxBpc()
-{
-    auto known = std::tie(d->m_maxBpc, d->m_maxBpcRange, d->m_automaticMaxBitsPerColorLimit);
-    const auto now = std::tuple(d->m_handle->maxBitsPerColor(), d->m_handle->bitsPerColorRange(), d->m_handle->automaticMaxBitsPerColorLimit());
-    if (known != now) {
-        known = now;
-        d->tellAll(&OutputDeviceV2InterfacePrivate::sendMaxBpc);
-    }
-}
-
-void OutputDeviceV2Interface::updateDdcCiAllowed()
-{
-    d->renew(d->m_ddcCiAllowed, d->m_handle->allowDdcCi(), &OutputDeviceV2InterfacePrivate::sendDdcCiAllowed);
-}
-
-void OutputDeviceV2Interface::updateEdrPolicy()
-{
-    d->renew(d->m_edrPolicy, d->m_handle->edrPolicy(), &OutputDeviceV2InterfacePrivate::sendEdrPolicy);
-}
-
-void OutputDeviceV2Interface::updateSharpness()
-{
-    d->renew(d->m_sharpness, uint32_t(std::round(d->m_handle->sharpnessSetting() * 10'000)), &OutputDeviceV2InterfacePrivate::sendSharpness);
-}
-
-void OutputDeviceV2Interface::updatePriority()
-{
-    d->renew(d->m_priority, d->m_handle->priority(), &OutputDeviceV2InterfacePrivate::sendPriority);
-}
-
-void OutputDeviceV2Interface::updateAutoBrightness()
-{
-    d->renew(d->m_autoBrightness, d->m_handle->automaticBrightness(), &OutputDeviceV2InterfacePrivate::sendAutoBrightness);
-}
-
-void OutputDeviceV2Interface::updateHdrIccProfilePath()
-{
-    d->renew(d->m_hdrIccProfilePath, d->m_handle->hdrIccProfilePath(), &OutputDeviceV2InterfacePrivate::sendHdrIccProfilePath);
-}
-
-void OutputDeviceV2Interface::updateHdrColorProfileSource()
-{
-    d->renew(d->m_hdrColorProfile, kwinToWaylandColorProfileSource(d->m_handle->hdrColorProfileSource()), &OutputDeviceV2InterfacePrivate::sendHdrColorProfileSource);
-}
-
-void OutputDeviceV2Interface::updateAbmLevel()
-{
-    d->renew(d->m_abmLevel, d->m_handle->abmLevel(), &OutputDeviceV2InterfacePrivate::sendAbmLevel);
 }
 
 OutputDeviceV2Interface *OutputDeviceV2Interface::get(wl_resource *native)

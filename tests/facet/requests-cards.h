@@ -2,7 +2,6 @@
 #pragma once
 
 #include "moc_renderbackend.cpp"
-#include "moc_presentationtime.cpp" // KWin compiles it by itself
 
 namespace KWin
 {

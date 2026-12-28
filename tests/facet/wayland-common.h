@@ -17,11 +17,9 @@ struct TestBuffer : GraphicsBuffer
     uint32_t pitch() const override { return 0; }
 };
 static const struct wl_buffer_interface bufferRequests = {.destroy = [](wl_client *, wl_resource *resource) { wl_resource_destroy(resource); }};
-// They only have to come out as what they are in the end. Where the real ones from the graphics card are asked first, they
-// pass for the ones from shared memory.
-#ifdef REAL_CARD_PICTURES
-ShmClientBuffer *ShmClientBuffer::get(wl_resource *resource) { return static_cast<ShmClientBuffer *>(wl_resource_get_user_data(resource)); }
-#else
+// They only have to come out as what they are in the end. Where there are real ones too, they pass for the ones from shared
+// memory, see World::newBuffer.
+#ifndef REAL_PICTURES
 LinuxDmaBufV1ClientBuffer *LinuxDmaBufV1ClientBuffer::get(wl_resource *resource) { return static_cast<LinuxDmaBufV1ClientBuffer *>(wl_resource_get_user_data(resource)); }
 #endif
 

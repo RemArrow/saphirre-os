@@ -31,6 +31,34 @@ struct Description
     double minLuminance;
 };
 
+// What a program says about the colors of its pictures, one request after the other.
+struct Recipe;
+
+enum class RecipeLight : uint32_t {
+    Fine,
+    AlreadySet,
+    None, // the brightest is no brighter than the darkest
+    NoWhite, // the white of normal windows is no brighter than the darkest
+};
+
+struct RecipeColors
+{
+    Primaries colors;
+    Primaries screen;
+    TransferFunction curve{TransferFunction::gamma22};
+    double reference;
+    double min;
+    double max;
+    double average; // only if hasAverage
+    bool hasAverage;
+};
+
+enum class RecipeOutcome : uint32_t {
+    Ready,
+    Incomplete,
+    Useless, // nothing can be shown with these colors
+};
+
 static_assert(sizeof(TransferFunction::Type) == sizeof(int));
 static_assert(sizeof(TransferFunction) == 3 * sizeof(double) && std::is_trivially_copyable_v<TransferFunction> && std::is_standard_layout_v<TransferFunction>);
 static_assert(sizeof(Description) == 29 * sizeof(double) && std::is_standard_layout_v<Description>);
@@ -73,6 +101,27 @@ void facet_color_conversion(const Description &from, const Description &to, Rend
 void facet_yuv_to_rgb(YUVMatrixCoefficients coefficients, EncodingRange range, float *matrix);
 
 void facet_night_light(int temperature, float *factors);
+
+Recipe *facet_recipe_new();
+void facet_recipe_free(Recipe *recipe);
+// Those that return a bool can only be said once: false is for the second time.
+bool facet_recipe_curve(Recipe *recipe, TransferFunction::Type curve);
+bool facet_recipe_colors(Recipe *recipe, const Primaries &colors);
+// Red, green, blue and white as programs count them, each with x and y
+bool facet_recipe_corners(Recipe *recipe, const int32_t (&places)[8]);
+RecipeLight facet_recipe_light(Recipe *recipe, uint32_t min, uint32_t max, uint32_t reference);
+// The screen that the pictures were made with
+bool facet_recipe_screen_corners(Recipe *recipe, const int32_t (&places)[8]);
+RecipeLight facet_recipe_screen_light(Recipe *recipe, uint32_t min, uint32_t max);
+bool facet_recipe_brightest(Recipe *recipe, uint32_t nits);
+bool facet_recipe_average(Recipe *recipe, uint32_t nits);
+// The colors are only written if they're ready.
+RecipeOutcome facet_recipe_finish(const Recipe *recipe, RecipeColors &colors);
 }
+
+struct FreeRecipe
+{
+    void operator()(Recipe *recipe) const { facet_recipe_free(recipe); }
+};
 
 }

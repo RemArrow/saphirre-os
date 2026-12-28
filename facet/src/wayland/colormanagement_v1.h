@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2024 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -70,12 +71,22 @@ private:
     QPointer<SurfaceInterface> m_surface;
 };
 
+namespace Facet
+{
+struct Recipe;
+}
+
 class ColorParametricCreatorV1 : private QtWaylandServer::wp_image_description_creator_params_v1
 {
 public:
     explicit ColorParametricCreatorV1(wl_client *client, uint32_t id, uint32_t version);
 
 private:
+    struct FreeRecipe
+    {
+        void operator()(Facet::Recipe *recipe) const;
+    };
+
     void wp_image_description_creator_params_v1_destroy_resource(Resource *resource) override;
     void wp_image_description_creator_params_v1_create(Resource *resource, uint32_t image_description) override;
     void wp_image_description_creator_params_v1_set_tf_named(Resource *resource, uint32_t tf) override;
@@ -88,22 +99,7 @@ private:
     void wp_image_description_creator_params_v1_set_max_fall(Resource *resource, uint32_t max_fall) override;
     void wp_image_description_creator_params_v1_set_luminances(Resource *resource, uint32_t min_lum, uint32_t max_lum, uint32_t reference_lum) override;
 
-    std::optional<Colorimetry> m_colorimetry;
-    std::optional<TransferFunction::Type> m_transferFunctionType;
-    struct Luminances
-    {
-        double min;
-        double max;
-        double reference;
-    };
-    std::optional<Luminances> m_transferFunctionLuminances;
-
-    // mastering display information
-    std::optional<Colorimetry> m_masteringColorimetry;
-    std::optional<double> m_minMasteringLuminance;
-    std::optional<double> m_maxMasteringLuminance;
-    std::optional<double> m_maxCll;
-    std::optional<double> m_maxFall;
+    const std::unique_ptr<Facet::Recipe, FreeRecipe> m_recipe;
 };
 
 class ImageDescriptionV1 : private QtWaylandServer::wp_image_description_v1

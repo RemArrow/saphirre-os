@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2021-2022 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -304,7 +305,9 @@ DrmLeaseRequestV1Interface::DrmLeaseRequestV1Interface(DrmLeaseDeviceV1Interface
 
 DrmLeaseRequestV1Interface::~DrmLeaseRequestV1Interface()
 {
-    m_device->removeLeaseRequest(this);
+    if (m_device) {
+        m_device->removeLeaseRequest(this);
+    }
 }
 
 QList<DrmLeaseConnectorV1Interface *> DrmLeaseRequestV1Interface::connectors() const
@@ -345,8 +348,10 @@ void DrmLeaseRequestV1Interface::wp_drm_lease_request_v1_submit(Resource *resour
         return;
     }
     DrmLeaseV1Interface *lease = new DrmLeaseV1Interface(m_device, m_connectors, leaseResource);
-    m_device->addLease(lease);
-    if (m_invalid) {
+    if (m_device) {
+        m_device->addLease(lease);
+    }
+    if (m_invalid || !m_device) {
         qCWarning(KWIN_CORE) << "DrmLease: rejecting lease request with a withdrawn connector";
         lease->deny();
     } else if (m_connectors.isEmpty()) {
@@ -385,7 +390,9 @@ DrmLeaseV1Interface::~DrmLeaseV1Interface()
     } else {
         deny();
     }
-    m_device->removeLease(this);
+    if (m_device) {
+        m_device->removeLease(this);
+    }
 }
 
 void DrmLeaseV1Interface::grant(std::unique_ptr<DrmLease> &&lease)
@@ -397,7 +404,9 @@ void DrmLeaseV1Interface::grant(std::unique_ptr<DrmLease> &&lease)
     for (DrmLeaseConnectorV1Interface *connector : std::as_const(m_connectors)) {
         connector->withdraw();
     }
-    m_device->done();
+    if (m_device) {
+        m_device->done();
+    }
 }
 
 void DrmLeaseV1Interface::deny()

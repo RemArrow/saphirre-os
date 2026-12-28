@@ -16,6 +16,9 @@ impl From<&'static str> for Name {
 #[unsafe(no_mangle)]
 extern "C" fn facet_cursor_name(shape: i32) -> Name { names::name(shape).into() }
 
+#[unsafe(no_mangle)]
+extern "C" fn facet_cursor_shape(number: u32) -> Name { names::shape(number).into() }
+
 /// Returns how many names there are now at `out`.
 ///
 /// # Safety

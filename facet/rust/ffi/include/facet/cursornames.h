@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace KWin::Facet
 {
@@ -21,6 +22,8 @@ struct CursorName
 extern "C" {
 // Empty for a shape without a name.
 CursorName facet_cursor_name(int shape);
+// The same for a shape as programs number them.
+CursorName facet_cursor_shape(uint32_t number);
 // Returns how many names there are now at out. No pointer has more than 32.
 size_t facet_cursor_alternatives(const char *name, size_t len, CursorName *out, size_t most);
 }

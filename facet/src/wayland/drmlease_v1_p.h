@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2021-2022 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -101,7 +102,8 @@ protected:
     void wp_drm_lease_request_v1_submit(Resource *resource, uint32_t id) override;
     void wp_drm_lease_request_v1_destroy_resource(Resource *resource) override;
 
-    DrmLeaseDeviceV1Interface *const m_device;
+    // Gone when the graphics card is, while programs keep what they have asked for.
+    const QPointer<DrmLeaseDeviceV1Interface> m_device;
     QList<DrmLeaseConnectorV1Interface *> m_connectors;
     bool m_invalid = false;
 };
@@ -122,7 +124,7 @@ public:
     bool hasConnector(DrmLeaseConnectorV1Interface *connector) const;
 
 private:
-    DrmLeaseDeviceV1Interface *m_device;
+    const QPointer<DrmLeaseDeviceV1Interface> m_device;
     QList<DrmLeaseConnectorV1Interface *> m_connectors;
     std::unique_ptr<DrmLease> m_lease;
     bool m_finished = false;

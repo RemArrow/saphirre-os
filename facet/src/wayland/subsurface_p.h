@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -33,6 +34,7 @@ class SubSurfaceInterfacePrivate : public QtWaylandServer::wl_subsurface
 {
 public:
     static SubSurfaceInterfacePrivate *get(SubSurfaceInterface *subsurface);
+    void place(Resource *resource, wl_resource *sibling, bool above);
 
     SubSurfaceInterfacePrivate(SubSurfaceInterface *q, SurfaceInterface *surface, SurfaceInterface *parent, ::wl_resource *resource);
 

@@ -1,66 +1,32 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
-#include "config-kwin.h"
-
 #include "core/drm_formats.h"
 #include "core/gpumanager.h"
+#include "facet/shm.h"
 #include "wayland/display.h"
 #include "wayland/shmclientbuffer.h"
 #include "wayland/shmclientbuffer_p.h"
 
 #include <drm_fourcc.h>
-#include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <mutex>
 #include <signal.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-
-#if defined(Q_OS_LINUX)
-#include <linux/dma-buf.h>
+#include <span>
 #include <sys/ioctl.h>
-#endif
+#include <sys/mman.h>
 
 namespace KWin
 {
 
 static constexpr int s_version = 2;
 
-static constexpr uint32_t s_formats[] = {
-    WL_SHM_FORMAT_ARGB8888,
-    WL_SHM_FORMAT_XRGB8888,
-    WL_SHM_FORMAT_XYUV8888,
-#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
-    WL_SHM_FORMAT_ARGB2101010,
-    WL_SHM_FORMAT_XRGB2101010,
-    WL_SHM_FORMAT_ABGR2101010,
-    WL_SHM_FORMAT_XBGR2101010,
-    WL_SHM_FORMAT_ABGR16161616,
-    WL_SHM_FORMAT_XBGR16161616,
-    WL_SHM_FORMAT_ABGR16161616F,
-    WL_SHM_FORMAT_XBGR16161616F,
-#endif
-    WL_SHM_FORMAT_BGR888,
-    WL_SHM_FORMAT_RGB888,
-};
-
 static std::atomic<ShmAccess *> s_accessedBuffers = nullptr;
 static struct sigaction prevSigbusAction;
-
-static uint32_t shmFormatToDrmFormat(uint32_t shmFormat)
-{
-    switch (shmFormat) {
-    case WL_SHM_FORMAT_ARGB8888:
-        return DRM_FORMAT_ARGB8888;
-    case WL_SHM_FORMAT_XRGB8888:
-        return DRM_FORMAT_XRGB8888;
-    default:
-        return shmFormat; // other wl_shm formats match the drm formats
-    }
-}
 
 ShmPool::ShmPool(ShmClientBufferIntegration *integration, wl_client *client, int id, uint32_t version, FileDescriptor &&fd, std::shared_ptr<MemoryMap> mapping)
     : QtWaylandServer::wl_shm_pool(client, id, version)
@@ -68,15 +34,6 @@ ShmPool::ShmPool(ShmClientBufferIntegration *integration, wl_client *client, int
     , mapping(std::move(mapping))
     , fd(std::move(fd))
 {
-#if HAVE_MEMFD
-    const int seals = fcntl(this->fd.get(), F_GET_SEALS);
-    if (seals != -1) {
-        struct stat statbuf;
-        if ((seals & F_SEAL_SHRINK) && fstat(this->fd.get(), &statbuf) >= 0) {
-            sigbusImpossible = statbuf.st_size >= this->mapping->size();
-        }
-    }
-#endif
 }
 
 ShmPool::~ShmPool()
@@ -119,35 +76,19 @@ void ShmPool::shm_pool_destroy(Resource *resource)
 
 void ShmPool::shm_pool_create_buffer(Resource *resource, uint32_t id, int32_t offset, int32_t width, int32_t height, int32_t stride, uint32_t format)
 {
-    if (std::find(std::begin(s_formats), std::end(s_formats), format) == std::end(s_formats)) {
-        wl_resource_post_error(resource->handle,
-                               WL_SHM_ERROR_INVALID_FORMAT,
-                               "invalid format 0x%x",
-                               format);
+    const Facet::ShmAnswer answer = Facet::facet_shm_check({offset, width, height, stride, format}, mapping->size());
+    switch (answer.fault) {
+    case Facet::ShmFault::None:
+        break;
+    case Facet::ShmFault::Format:
+        wl_resource_post_error(resource->handle, WL_SHM_ERROR_INVALID_FORMAT, "invalid format 0x%x", format);
         return;
-    }
-
-    if (offset < 0 || width <= 0 || height <= 0 || stride < width
-        || INT32_MAX / stride < height || offset > mapping->size() - stride * height) {
-        wl_resource_post_error(resource->handle,
-                               WL_SHM_ERROR_INVALID_STRIDE,
-                               "invalid width, height or stride (%dx%d, %u)",
-                               width, height, stride);
+    case Facet::ShmFault::Size:
+        wl_resource_post_error(resource->handle, WL_SHM_ERROR_INVALID_STRIDE, "invalid width, height or stride (%dx%d, %u)", width, height, stride);
         return;
-    }
-
-    const uint32_t drmFormat = shmFormatToDrmFormat(format);
-
-    if (auto formatInfo = FormatInfo::get(drmFormat)) {
-        const uint32_t bytesPerPixel = formatInfo->bitsPerPixel / 8;
-        if ((stride % bytesPerPixel) != 0) {
-            wl_resource_post_error(resource->handle,
-                                   WL_SHM_ERROR_INVALID_STRIDE,
-                                   "invalid stride, %d is not a multiple of %d",
-                                   stride,
-                                   bytesPerPixel);
-            return;
-        }
+    case Facet::ShmFault::Stride:
+        wl_resource_post_error(resource->handle, WL_SHM_ERROR_INVALID_STRIDE, "invalid stride, %d is not a multiple of %d", stride, answer.pixel);
+        return;
     }
 
     ShmAttributes attributes{
@@ -155,7 +96,7 @@ void ShmPool::shm_pool_create_buffer(Resource *resource, uint32_t id, int32_t of
         .stride = stride,
         .offset = offset,
         .size = QSize(width, height),
-        .format = drmFormat,
+        .format = answer.card,
     };
 
     new ShmClientBuffer(this, std::move(attributes), resource->client(), id);
@@ -199,18 +140,9 @@ ShmClientBuffer::ShmClientBuffer(ShmPool *pool, ShmAttributes attributes, wl_cli
     , m_udmabufAttributes(GpuManager::self()->createUdmabuf(&m_shmAttributes))
 {
     m_shmPool->ref();
-    if (m_udmabufAttributes) {
-#if defined(Q_OS_LINUX)
-        // This START is for the corresponding END to work
-        // when the buffer is first referenced.
-        // It's needed to tell the kernel to take CPU-side
-        // writes into account for our future GPU-side reads.
-        struct dma_buf_sync sync = {
-            .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE,
-        };
-        ioctl(m_udmabufAttributes->fd[0].get(), DMA_BUF_IOCTL_SYNC, &sync);
-#endif
-    }
+    // So that the END works when somebody looks at the buffer for the first time: it tells the kernel that the graphics
+    // card has to see what the processor wrote.
+    sync(DMA_BUF_SYNC_START);
 
     connect(this, &GraphicsBuffer::released, this, &ShmClientBuffer::onReleased);
     connect(this, &GraphicsBuffer::referenced, this, &ShmClientBuffer::onReferenced);
@@ -229,28 +161,22 @@ ShmClientBuffer::~ShmClientBuffer()
     m_shmPool->unref();
 }
 
-void ShmClientBuffer::onReferenced()
+void ShmClientBuffer::sync(uint64_t which)
 {
-#if defined(Q_OS_LINUX)
     if (m_udmabufAttributes) {
-        struct dma_buf_sync sync = {
-            .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE,
-        };
+        const struct dma_buf_sync sync = {.flags = which | DMA_BUF_SYNC_WRITE};
         ioctl(m_udmabufAttributes->fd[0].get(), DMA_BUF_IOCTL_SYNC, &sync);
     }
-#endif
+}
+
+void ShmClientBuffer::onReferenced()
+{
+    sync(DMA_BUF_SYNC_END);
 }
 
 void ShmClientBuffer::onReleased()
 {
-#if defined(Q_OS_LINUX)
-    if (m_udmabufAttributes) {
-        struct dma_buf_sync sync = {
-            .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE,
-        };
-        ioctl(m_udmabufAttributes->fd[0].get(), DMA_BUF_IOCTL_SYNC, &sync);
-    }
-#endif
+    sync(DMA_BUF_SYNC_START);
     wl_buffer_send_release(m_resource);
 }
 
@@ -330,20 +256,16 @@ static void sigbusHandler(int signum, siginfo_t *info, void *context)
 
 GraphicsBuffer::Map ShmClientBuffer::map(MapFlags flags)
 {
-    if (!m_shmPool->sigbusImpossible) {
-        // A SIGBUS signal may be emitted if the backing file is shrunk and we access now
-        // removed pages. Install a signal handler to handle this case. Note that if the
-        // backing file has F_SEAL_SHRINK seal, then we don't need to do anything.
-
-        static std::once_flag sigbusOnce;
-        std::call_once(sigbusOnce, []() {
-            struct sigaction action{};
-            sigemptyset(&action.sa_mask);
-            action.sa_sigaction = sigbusHandler;
-            action.sa_flags = SA_SIGINFO | SA_NODEFER;
-            sigaction(SIGBUS, &action, &prevSigbusAction);
-        });
-    }
+    // The program may make its file shorter, and reading what was there ends in a SIGBUS. Also when the file can't get
+    // shorter: a pool may have grown beyond its end.
+    static std::once_flag sigbusOnce;
+    std::call_once(sigbusOnce, []() {
+        struct sigaction action{};
+        sigemptyset(&action.sa_mask);
+        action.sa_sigaction = sigbusHandler;
+        action.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigaction(SIGBUS, &action, &prevSigbusAction);
+    });
 
     if (!m_shmAccess.has_value()) {
         ShmAccess &access = m_shmAccess.emplace(m_shmPool->mapping, 0, s_accessedBuffers.load());
@@ -390,7 +312,9 @@ ShmClientBufferIntegrationPrivate::ShmClientBufferIntegrationPrivate(Display *di
 
 void ShmClientBufferIntegrationPrivate::shm_bind_resource(Resource *resource)
 {
-    for (const uint32_t &format : s_formats) {
+    size_t count;
+    const uint32_t *formats = Facet::facet_shm_formats(count);
+    for (const uint32_t format : std::span(formats, count)) {
         send_format(resource->handle, format);
     }
 }

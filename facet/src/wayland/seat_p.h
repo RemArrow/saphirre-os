@@ -42,7 +42,8 @@ public:
     KWIN_EXPORT static SeatInterfacePrivate *get(SeatInterface *seat);
     SeatInterfacePrivate(SeatInterface *q, Display *display, const QString &name);
 
-    void sendCapabilities();
+    // Whether there is this kind of input. False if that was known.
+    bool has(uint32_t kind, bool has);
     QList<DataDeviceInterface *> dataDevicesForSurface(SurfaceInterface *surface) const;
     QList<PrimarySelectionDeviceV1Interface *> primarySelectionDevicesForSurface(SurfaceInterface *surface) const;
     void registerPrimarySelectionDevice(PrimarySelectionDeviceV1Interface *primarySelectionDevice);

@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2023 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -42,7 +43,6 @@ public:
     std::shared_ptr<MemoryMap> mapping;
     FileDescriptor fd;
     int refCount = 1;
-    bool sigbusImpossible = false;
 
 protected:
     void shm_pool_destroy_resource(Resource *resource) override;
@@ -83,6 +83,7 @@ private:
     static void buffer_destroy_resource(wl_resource *resource);
     static void buffer_destroy(wl_client *client, wl_resource *resource);
     static const struct wl_buffer_interface implementation;
+    void sync(uint64_t which);
     void onReferenced();
     void onReleased();
 

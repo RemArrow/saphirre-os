@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Aleix Pol Gonzalez <aleixpol@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -40,7 +41,7 @@ protected:
     const XdgActivationV1Interface::CreatorFunction m_creator;
     QPointer<SurfaceInterface> m_surface;
     uint m_serial = 0;
-    struct ::wl_resource *m_seat = nullptr;
+    QPointer<SeatInterface> m_seat; // the program may let go of its own object before the commit
     QString m_appId;
     bool m_committed = false;
     ClientConnection *const m_client;
@@ -49,7 +50,7 @@ protected:
 void XdgActivationTokenV1Interface::xdg_activation_token_v1_set_serial(Resource *resource, uint32_t serial, struct ::wl_resource *seat)
 {
     m_serial = serial;
-    m_seat = seat;
+    m_seat = SeatInterface::get(seat);
 }
 
 void XdgActivationTokenV1Interface::xdg_activation_token_v1_set_app_id(Resource *resource, const QString &app_id)
@@ -64,13 +65,8 @@ void XdgActivationTokenV1Interface::xdg_activation_token_v1_set_surface(Resource
 
 void XdgActivationTokenV1Interface::xdg_activation_token_v1_commit(Resource *resource)
 {
-    QString token;
-    if (m_creator) {
-        token = m_creator(m_client, m_surface, m_serial, SeatInterface::get(m_seat), m_appId);
-    }
-
     m_committed = true;
-    send_done(resource->handle, token);
+    send_done(resource->handle, m_creator ? m_creator(m_client, m_surface, m_serial, m_seat, m_appId) : QString());
 }
 
 void XdgActivationTokenV1Interface::xdg_activation_token_v1_destroy(Resource *resource)

@@ -99,9 +99,7 @@ void XdgShellInterfacePrivate::xdg_wm_base_get_xdg_surface(Resource *resource, u
 
 void XdgShellInterfacePrivate::xdg_wm_base_pong(Resource *resource, uint32_t serial)
 {
-    if (QTimer *timer = pings.take(serial)) {
-        delete timer;
-    }
+    delete pings.take(serial);
     Q_EMIT q->pongReceived(serial);
 }
 
@@ -195,6 +193,19 @@ XdgSurfaceInterfacePrivate *XdgSurfaceInterfacePrivate::get(XdgSurfaceInterface 
     return surface->d.get();
 }
 
+wl_resource *XdgSurfaceInterfacePrivate::shellResource() const
+{
+    return XdgShellInterfacePrivate::get(shell)->resourceForXdgSurface(q)->handle;
+}
+
+quint32 XdgSurfaceInterfacePrivate::configure()
+{
+    const quint32 serial = shell->display()->nextSerial();
+    send_configure(serial);
+    isConfigured = true;
+    return serial;
+}
+
 void XdgSurfaceInterfacePrivate::xdg_surface_destroy_resource(Resource *resource)
 {
     delete q;
@@ -208,20 +219,32 @@ void XdgSurfaceInterfacePrivate::xdg_surface_destroy(Resource *resource)
     wl_resource_destroy(resource->handle);
 }
 
+bool XdgSurfaceInterfacePrivate::become(Resource *resource, SurfaceRole *role)
+{
+    if (!surface) {
+        wl_resource_post_error(resource->handle, error_defunct_role_object, "the wl_surface has been destroyed");
+        return false;
+    }
+    if (const SurfaceRole *before = surface->role(); before && before != role) {
+        wl_resource_post_error(resource->handle, error_already_constructed, "the surface already has a role assigned %s", before->name().constData());
+        return false;
+    }
+    surface->setRole(role);
+    return true;
+}
+
+bool XdgSurfaceInterfacePrivate::hasPending(Resource *resource)
+{
+    if (surface && !pending) {
+        wl_resource_post_error(resource->handle, error_not_constructed, "xdg_surface must have a role");
+    }
+    return surface && pending;
+}
+
 void XdgSurfaceInterfacePrivate::xdg_surface_get_toplevel(Resource *resource, uint32_t id)
 {
-    if (Q_UNLIKELY(!surface)) {
-        wl_resource_post_error(resource->handle, error_defunct_role_object, "the wl_surface has been destroyed");
+    if (!become(resource, XdgToplevelInterface::role())) {
         return;
-    }
-
-    if (const SurfaceRole *role = surface->role()) {
-        if (role != XdgToplevelInterface::role()) {
-            wl_resource_post_error(resource->handle, error_already_constructed, "the surface already has a role assigned %s", role->name().constData());
-            return;
-        }
-    } else {
-        surface->setRole(XdgToplevelInterface::role());
     }
 
     wl_resource *toplevelResource = wl_resource_create(resource->client(), &xdg_toplevel_interface, resource->version(), id);
@@ -232,26 +255,13 @@ void XdgSurfaceInterfacePrivate::xdg_surface_get_toplevel(Resource *resource, ui
 
 void XdgSurfaceInterfacePrivate::xdg_surface_get_popup(Resource *resource, uint32_t id, ::wl_resource *parentResource, ::wl_resource *positionerResource)
 {
-    if (Q_UNLIKELY(!surface)) {
-        wl_resource_post_error(resource->handle, error_defunct_role_object, "the wl_surface has been destroyed");
+    if (!become(resource, XdgPopupInterface::role())) {
         return;
-    }
-
-    if (const SurfaceRole *role = surface->role()) {
-        if (role != XdgPopupInterface::role()) {
-            wl_resource_post_error(resource->handle, error_already_constructed, "the surface already has a role assigned %s", role->name().constData());
-            return;
-        }
-    } else {
-        surface->setRole(XdgPopupInterface::role());
     }
 
     XdgPositioner positioner = XdgPositioner::get(positionerResource);
     if (!positioner.isComplete()) {
-        auto shellPrivate = XdgShellInterfacePrivate::get(shell);
-        wl_resource_post_error(shellPrivate->resourceForXdgSurface(q)->handle,
-                               QtWaylandServer::xdg_wm_base::error_invalid_positioner,
-                               "xdg_positioner is incomplete");
+        wl_resource_post_error(shellResource(), QtWaylandServer::xdg_wm_base::error_invalid_positioner, "xdg_positioner is incomplete");
         return;
     }
 
@@ -259,10 +269,7 @@ void XdgSurfaceInterfacePrivate::xdg_surface_get_popup(Resource *resource, uint3
     SurfaceInterface *parentSurface = nullptr;
     if (parentXdgSurface) {
         if (!parentXdgSurface->surface() || !parentXdgSurface->surface()->role()) {
-            auto shellPrivate = XdgShellInterfacePrivate::get(shell);
-            wl_resource_post_error(shellPrivate->resourceForXdgSurface(q)->handle,
-                                   QtWaylandServer::xdg_wm_base::error_invalid_popup_parent,
-                                   "parent surface has no surface role");
+            wl_resource_post_error(shellResource(), QtWaylandServer::xdg_wm_base::error_invalid_popup_parent, "parent surface has no surface role");
             return;
         }
         parentSurface = parentXdgSurface->surface();
@@ -276,15 +283,9 @@ void XdgSurfaceInterfacePrivate::xdg_surface_get_popup(Resource *resource, uint3
 
 void XdgSurfaceInterfacePrivate::xdg_surface_set_window_geometry(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height)
 {
-    if (Q_UNLIKELY(!surface)) {
+    if (!hasPending(resource)) {
         return;
     }
-
-    if (Q_UNLIKELY(!pending)) {
-        wl_resource_post_error(resource->handle, error_not_constructed, "xdg_surface must have a role");
-        return;
-    }
-
     if (width < 1 || height < 1) {
         wl_resource_post_error(resource->handle, error_invalid_size, "invalid window geometry size (%dx%d)", width, height);
         return;
@@ -295,16 +296,9 @@ void XdgSurfaceInterfacePrivate::xdg_surface_set_window_geometry(Resource *resou
 
 void XdgSurfaceInterfacePrivate::xdg_surface_ack_configure(Resource *resource, uint32_t serial)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
+    if (hasPending(resource)) {
+        pending->acknowledgedConfigure = serial;
     }
-
-    if (Q_UNLIKELY(!pending)) {
-        wl_resource_post_error(resource->handle, error_not_constructed, "xdg_surface must have a role");
-        return;
-    }
-
-    pending->acknowledgedConfigure = serial;
 }
 
 XdgSurfaceInterface::XdgSurfaceInterface(XdgShellInterface *shell, SurfaceInterface *surface, ::wl_resource *resource)
@@ -319,7 +313,6 @@ XdgSurfaceInterface::~XdgSurfaceInterface()
 {
     delete d->toplevel;
     delete d->popup;
-    delete d->pip;
     // Programs may have made several of them, and those would look for this surface later.
     const auto others = children();
     qDeleteAll(others);
@@ -458,41 +451,31 @@ void XdgToplevelInterfacePrivate::xdg_toplevel_set_app_id(Resource *resource, co
     Q_EMIT q->appIdChanged(app_id);
 }
 
+bool XdgToplevelInterfacePrivate::wasConfigured(Resource *resource) const
+{
+    if (!xdgSurface->isConfigured()) {
+        wl_resource_post_error(resource->handle, QtWaylandServer::xdg_surface::error_not_constructed, "surface has not been configured yet");
+    }
+    return xdgSurface->isConfigured();
+}
+
 void XdgToplevelInterfacePrivate::xdg_toplevel_show_window_menu(Resource *resource, ::wl_resource *seatResource, uint32_t serial, int32_t x, int32_t y)
 {
-    auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
-    if (Q_UNLIKELY(!xdgSurfacePrivate->surface)) {
-        return;
+    if (xdgSurface->surface() && wasConfigured(resource)) {
+        Q_EMIT q->windowMenuRequested(SeatInterface::get(seatResource), QPointF(x, y) / xdgSurface->surface()->clientToCompositorScale(), serial);
     }
-
-    if (!xdgSurfacePrivate->isConfigured) {
-        wl_resource_post_error(resource->handle, QtWaylandServer::xdg_surface::error_not_constructed, "surface has not been configured yet");
-        return;
-    }
-
-    SeatInterface *seat = SeatInterface::get(seatResource);
-    Q_EMIT q->windowMenuRequested(seat, QPointF(x, y) / xdgSurfacePrivate->surface->clientToCompositorScale(), serial);
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_move(Resource *resource, ::wl_resource *seatResource, uint32_t serial)
 {
-    auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
-
-    if (!xdgSurfacePrivate->isConfigured) {
-        wl_resource_post_error(resource->handle, QtWaylandServer::xdg_surface::error_not_constructed, "surface has not been configured yet");
-        return;
+    if (wasConfigured(resource)) {
+        Q_EMIT q->moveRequested(SeatInterface::get(seatResource), serial);
     }
-
-    SeatInterface *seat = SeatInterface::get(seatResource);
-    Q_EMIT q->moveRequested(seat, serial);
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_resize(Resource *resource, ::wl_resource *seatResource, uint32_t serial, uint32_t xdgEdges)
 {
-    auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
-
-    if (!xdgSurfacePrivate->isConfigured) {
-        wl_resource_post_error(resource->handle, QtWaylandServer::xdg_surface::error_not_constructed, "surface has not been configured yet");
+    if (!wasConfigured(resource)) {
         return;
     }
 
@@ -502,38 +485,29 @@ void XdgToplevelInterfacePrivate::xdg_toplevel_resize(Resource *resource, ::wl_r
         return;
     }
 
-    SeatInterface *seat = SeatInterface::get(seatResource);
-    Q_EMIT q->resizeRequested(seat, Gravity::Kind(gravity), serial);
+    Q_EMIT q->resizeRequested(SeatInterface::get(seatResource), Gravity::Kind(gravity), serial);
+}
+
+void XdgToplevelInterfacePrivate::limit(Resource *resource, std::optional<QSizeF> XdgToplevelCommit::*size, int32_t width, int32_t height)
+{
+    if (!surface) {
+        return;
+    }
+    if (width < 0 || height < 0) {
+        wl_resource_post_error(resource->handle, error_invalid_size, "width and height must be positive or zero");
+        return;
+    }
+    pending->*size = QSizeF(width, height) / surface->clientToCompositorScale();
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_set_max_size(Resource *resource, int32_t width, int32_t height)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
-    }
-
-    if (width < 0 || height < 0) {
-        wl_resource_post_error(resource->handle, error_invalid_size, "width and height must be positive or zero");
-        return;
-    }
-
-    pending->maximumSize = QSizeF(width / surface->clientToCompositorScale(),
-                                  height / surface->clientToCompositorScale());
+    limit(resource, &XdgToplevelCommit::maximumSize, width, height);
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_set_min_size(Resource *resource, int32_t width, int32_t height)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
-    }
-
-    if (width < 0 || height < 0) {
-        wl_resource_post_error(resource->handle, error_invalid_size, "width and height must be positive or zero");
-        return;
-    }
-
-    pending->minimumSize = QSizeF(width / surface->clientToCompositorScale(),
-                                  height / surface->clientToCompositorScale());
+    limit(resource, &XdgToplevelCommit::minimumSize, width, height);
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_set_maximized(Resource *resource)
@@ -548,8 +522,7 @@ void XdgToplevelInterfacePrivate::xdg_toplevel_unset_maximized(Resource *resourc
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_set_fullscreen(Resource *resource, ::wl_resource *outputResource)
 {
-    OutputInterface *output = OutputInterface::get(outputResource);
-    Q_EMIT q->fullscreenRequested(output);
+    Q_EMIT q->fullscreenRequested(OutputInterface::get(outputResource));
 }
 
 void XdgToplevelInterfacePrivate::xdg_toplevel_unset_fullscreen(Resource *resource)
@@ -666,16 +639,9 @@ XdgToplevelSessionV1Interface *XdgToplevelInterface::session() const
 quint32 XdgToplevelInterface::sendConfigure(const QSizeF &size, const States &states)
 {
     const Facet::Numbers numbers = Facet::facet_xdg_states(states.toInt(), d->resource()->version());
-    const quint32 serial = xdgSurface()->shell()->display()->nextSerial();
-
     const QSize nativeSize = (size * d->xdgSurface->surface()->compositorToClientScale()).toSize();
     d->send_configure(nativeSize.width(), nativeSize.height(), numbers.view());
-
-    auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface());
-    xdgSurfacePrivate->send_configure(serial);
-    xdgSurfacePrivate->isConfigured = true;
-
-    return serial;
+    return XdgSurfaceInterfacePrivate::get(xdgSurface())->configure();
 }
 
 void XdgToplevelInterface::sendClose()
@@ -733,10 +699,7 @@ void XdgPopupInterfacePrivate::attachTo(SurfaceInterface *parent)
 void XdgPopupInterfacePrivate::apply(XdgPopupCommit *commit)
 {
     if (!parentSurface) {
-        auto shellPrivate = XdgShellInterfacePrivate::get(xdgSurface->shell());
-        wl_resource_post_error(shellPrivate->resourceForXdgSurface(xdgSurface)->handle,
-                               QtWaylandServer::xdg_wm_base::error_invalid_popup_parent,
-                               "no xdg_popup parent surface has been specified");
+        wl_resource_post_error(XdgSurfaceInterfacePrivate::get(xdgSurface)->shellResource(), QtWaylandServer::xdg_wm_base::error_invalid_popup_parent, "no xdg_popup parent surface has been specified");
         return;
     }
 
@@ -757,8 +720,7 @@ void XdgPopupInterfacePrivate::apply(XdgPopupCommit *commit)
 
 void XdgPopupInterfacePrivate::reset()
 {
-    auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface);
-    xdgSurfacePrivate->reset();
+    XdgSurfaceInterfacePrivate::get(xdgSurface)->reset();
 }
 
 void XdgPopupInterfacePrivate::xdg_popup_destroy_resource(Resource *resource)
@@ -784,8 +746,7 @@ void XdgPopupInterfacePrivate::xdg_popup_grab(Resource *resource, ::wl_resource 
         wl_resource_post_error(resource->handle, error_invalid_grab, "xdg_surface is already mapped");
         return;
     }
-    SeatInterface *seat = SeatInterface::get(seatHandle);
-    Q_EMIT q->grabRequested(seat, serial);
+    Q_EMIT q->grabRequested(SeatInterface::get(seatHandle), serial);
 }
 
 void XdgPopupInterfacePrivate::xdg_popup_reposition(Resource *resource, ::wl_resource *positionerResource, uint32_t token)
@@ -861,16 +822,9 @@ XdgPositioner XdgPopupInterface::positioner() const
 
 quint32 XdgPopupInterface::sendConfigure(const RectF &rect)
 {
-    const quint32 serial = xdgSurface()->shell()->display()->nextSerial();
-
     const Rect nativeRect = rect.scaled(d->xdgSurface->surface()->compositorToClientScale()).rounded();
     d->send_configure(nativeRect.x(), nativeRect.y(), nativeRect.width(), nativeRect.height());
-
-    auto xdgSurfacePrivate = XdgSurfaceInterfacePrivate::get(xdgSurface());
-    xdgSurfacePrivate->send_configure(serial);
-    xdgSurfacePrivate->isConfigured = true;
-
-    return serial;
+    return XdgSurfaceInterfacePrivate::get(xdgSurface())->configure();
 }
 
 void XdgPopupInterface::sendPopupDone()
@@ -913,22 +867,27 @@ void XdgPositionerPrivate::xdg_positioner_destroy(Resource *resource)
     wl_resource_destroy(resource->handle);
 }
 
-void XdgPositionerPrivate::xdg_positioner_set_size(Resource *resource, int32_t width, int32_t height)
+bool XdgPositionerPrivate::hasArea(Resource *resource, int32_t width, int32_t height)
 {
     if (width < 1 || height < 1) {
         wl_resource_post_error(resource->handle, error_invalid_input, "width and height must be positive and non-zero");
-        return;
+        return false;
     }
-    data->size = QSize(width, height);
+    return true;
+}
+
+void XdgPositionerPrivate::xdg_positioner_set_size(Resource *resource, int32_t width, int32_t height)
+{
+    if (hasArea(resource, width, height)) {
+        data->size = QSize(width, height);
+    }
 }
 
 void XdgPositionerPrivate::xdg_positioner_set_anchor_rect(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height)
 {
-    if (width < 1 || height < 1) {
-        wl_resource_post_error(resource->handle, error_invalid_input, "width and height must be positive and non-zero");
-        return;
+    if (hasArea(resource, width, height)) {
+        data->anchorRect = Rect(x, y, width, height);
     }
-    data->anchorRect = Rect(x, y, width, height);
 }
 
 void XdgPositionerPrivate::xdg_positioner_set_anchor(Resource *resource, uint32_t anchor)
@@ -984,24 +943,9 @@ XdgPositioner::XdgPositioner()
 {
 }
 
-XdgPositioner::XdgPositioner(const XdgPositioner &other)
-    : d(other.d)
-    , m_popupScale(other.m_popupScale)
-    , m_parentScale(other.m_parentScale)
-{
-}
-
-XdgPositioner::~XdgPositioner()
-{
-}
-
-XdgPositioner &XdgPositioner::operator=(const XdgPositioner &other)
-{
-    d = other.d;
-    m_parentScale = other.m_parentScale;
-    m_popupScale = other.m_popupScale;
-    return *this;
-}
+XdgPositioner::XdgPositioner(const XdgPositioner &other) = default;
+XdgPositioner::~XdgPositioner() = default;
+XdgPositioner &XdgPositioner::operator=(const XdgPositioner &other) = default;
 
 bool XdgPositioner::isComplete() const
 {

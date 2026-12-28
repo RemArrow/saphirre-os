@@ -51,6 +51,8 @@ public:
     void sendModifiersMap();
 
     QList<Resource *> textInputsForClient(ClientConnection *client) const;
+    // Whether somebody else is writing now. What a program says about its text then is none of the keyboard's business.
+    bool isOthers(Resource *resource) const;
     // Calls this for each text input of the program that somebody writes in.
     void forEach(auto &&send) const;
     static TextInputV2InterfacePrivate *get(TextInputV2Interface *inputInterface)

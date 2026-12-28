@@ -2,11 +2,12 @@
     SPDX-FileCopyrightText: 2026 The Saphirre OS authors
     SPDX-License-Identifier: GPL-3.0-or-later
 
-    The buttons of the mouse and what programs hear about scrolling, as rust/ffi/src/seat.rs offers it. Both files must
-    say the same.
+    The buttons of the mouse, the keys and what programs hear about scrolling, as rust/ffi/src/seat.rs offers it. Both
+    files must say the same.
 */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -14,6 +15,7 @@ namespace KWin::Facet
 {
 
 struct Buttons;
+struct Keys;
 
 // What happens after a button changed.
 enum class ButtonStep : uint32_t {
@@ -60,11 +62,26 @@ bool facet_buttons_holds(const Buttons *buttons, uint32_t serial);
 uint32_t facet_button_code(uint32_t button);
 
 AxisEvents facet_axis_events(const AxisTurn &turn, uint32_t version);
+
+Keys *facet_keys_new();
+void facet_keys_free(Keys *keys);
+// Another program gets the keyboard while these are down.
+void facet_keys_begin(Keys *keys, const uint32_t *down, size_t count);
+// Whether the program hears about it. The state is a KeyboardKeyState.
+bool facet_keys_change(Keys *keys, uint32_t key, uint32_t state);
+// Until the next change.
+const uint32_t *facet_keys_down(const Keys *keys, size_t &count);
+// How often a program of this version should repeat a key in a second.
+int32_t facet_key_rate(int32_t rate, uint32_t version);
 }
 
 struct FreeButtons
 {
     void operator()(Buttons *buttons) const { facet_buttons_free(buttons); }
+};
+struct FreeKeys
+{
+    void operator()(Keys *keys) const { facet_keys_free(keys); }
 };
 
 }

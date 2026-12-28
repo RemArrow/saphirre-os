@@ -1,5 +1,6 @@
 //! Pointers from C++ have to be valid, that is all there is to be careful about here.
 use crate::Out;
+use facet_color::recipe::{Colors, Light, Outcome, Recipe};
 use facet_color::{self as color, Colorimetry, Description, Intent, Kind, Matrix, Range, TransferFunction, Xy, XyY, Xyz, YuvCoefficients};
 
 type Columns = [f32; 16];
@@ -110,3 +111,44 @@ fn write(matrix: Matrix, out: &mut Out<Columns>) { out.write(color::Affine::from
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_night_light(temperature: i32, factors: &mut [f32; 3]) { *factors = color::night_light(temperature).map(|c| c as f32); }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_new() -> Box<Recipe> { Box::default() }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_free(_: Option<Box<Recipe>>) {}
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_curve(recipe: &mut Recipe, curve: Kind) -> bool { recipe.set_curve(curve) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_colors(recipe: &mut Recipe, colors: &Colorimetry) -> bool { recipe.set_colors(*colors) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_corners(recipe: &mut Recipe, places: &[i32; 8]) -> bool { recipe.set_corners(places) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_light(recipe: &mut Recipe, min: u32, max: u32, reference: u32) -> Light { recipe.set_light(min, max, reference) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_screen_corners(recipe: &mut Recipe, places: &[i32; 8]) -> bool { recipe.set_screen_corners(places) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_screen_light(recipe: &mut Recipe, min: u32, max: u32) -> Light { recipe.set_screen_light(min, max) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_brightest(recipe: &mut Recipe, nits: u32) -> bool { recipe.set_brightest(nits) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_average(recipe: &mut Recipe, nits: u32) -> bool { recipe.set_average(nits) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_recipe_finish(recipe: &Recipe, colors: &mut Out<Colors>) -> Outcome {
+    match recipe.finish() {
+        Ok(found) => {
+            colors.write(found);
+            Outcome::Ready
+        }
+        Err(why) => why,
+    }
+}

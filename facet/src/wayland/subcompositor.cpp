@@ -121,40 +121,23 @@ void SubSurfaceInterfacePrivate::subsurface_set_position(Resource *resource, int
     parentPrivate->pending->committed |= SurfaceState::Field::SubsurfacePosition;
 }
 
-void SubSurfaceInterfacePrivate::subsurface_place_above(Resource *resource, struct ::wl_resource *sibling_resource)
+void SubSurfaceInterfacePrivate::place(Resource *resource, wl_resource *sibling, bool above)
 {
-    SurfaceInterface *sibling = SurfaceInterface::get(sibling_resource);
-    if (!sibling) {
-        wl_resource_post_error(resource->handle, error_bad_surface, "no sibling");
-        return;
-    }
     if (!parent) {
         wl_resource_post_error(resource->handle, error_bad_surface, "no parent");
-        return;
-    }
-
-    SurfaceInterfacePrivate *parentPrivate = SurfaceInterfacePrivate::get(parent);
-    if (!parentPrivate->moveChild(q, sibling, true)) {
+    } else if (!SurfaceInterfacePrivate::get(parent)->moveChild(q, SurfaceInterface::get(sibling), above)) {
         wl_resource_post_error(resource->handle, error_bad_surface, "incorrect sibling");
     }
 }
 
+void SubSurfaceInterfacePrivate::subsurface_place_above(Resource *resource, struct ::wl_resource *sibling_resource)
+{
+    place(resource, sibling_resource, true);
+}
+
 void SubSurfaceInterfacePrivate::subsurface_place_below(Resource *resource, struct ::wl_resource *sibling_resource)
 {
-    SurfaceInterface *sibling = SurfaceInterface::get(sibling_resource);
-    if (!sibling) {
-        wl_resource_post_error(resource->handle, error_bad_surface, "no sibling");
-        return;
-    }
-    if (!parent) {
-        wl_resource_post_error(resource->handle, error_bad_surface, "no parent");
-        return;
-    }
-
-    SurfaceInterfacePrivate *parentPrivate = SurfaceInterfacePrivate::get(parent);
-    if (!parentPrivate->moveChild(q, sibling, false)) {
-        wl_resource_post_error(resource->handle, error_bad_surface, "incorrect sibling");
-    }
+    place(resource, sibling_resource, false);
 }
 
 void SubSurfaceInterfacePrivate::subsurface_set_sync(Resource *)

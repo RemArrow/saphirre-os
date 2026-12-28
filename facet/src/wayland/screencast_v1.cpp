@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Aleix Pol Gonzalez <aleixpol@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -73,7 +74,7 @@ void ScreencastStreamV1Interface::sendClosed()
 
 void ScreencastStreamV1Interface::sendObjectSerial(quint64 objectSerial)
 {
-    if (d->resource()->version() >= ZKDE_SCREENCAST_STREAM_UNSTABLE_V1_SERIAL_SINCE_VERSION) {
+    if (d->resource() && d->resource()->version() >= ZKDE_SCREENCAST_STREAM_UNSTABLE_V1_SERIAL_SINCE_VERSION) {
         d->send_serial(objectSerial >> 32, objectSerial);
     }
 }
@@ -116,22 +117,18 @@ public:
                                                            wl_fixed_t scale,
                                                            uint32_t pointer) override
     {
-        Q_EMIT q->virtualOutputScreencastRequested(createStream(resource, streamid),
-                                                   name,
-                                                   QString(),
-                                                   {width, height},
-                                                   wl_fixed_to_double(scale),
-                                                   ScreencastV1Interface::CursorMode(pointer));
+        zkde_screencast_unstable_v1_stream_virtual_output_with_description(resource, streamid, name, QString(), width, height, scale, pointer);
     }
 
     void zkde_screencast_unstable_v1_stream_virtual_output_with_description(Resource *resource, uint32_t streamid, const QString &name, const QString &description, int32_t width, int32_t height, wl_fixed_t scale, uint32_t pointer) override
     {
-        Q_EMIT q->virtualOutputScreencastRequested(createStream(resource, streamid),
-                                                   name,
-                                                   description,
-                                                   {width, height},
-                                                   wl_fixed_to_double(scale),
-                                                   ScreencastV1Interface::CursorMode(pointer));
+        const auto stream = createStream(resource, streamid);
+        // Nobody can make a screen of such a size, and what tries it divides by the scale.
+        if (width <= 0 || height <= 0 || scale <= 0) {
+            stream->sendFailed(QStringLiteral("Invalid size"));
+            return;
+        }
+        Q_EMIT q->virtualOutputScreencastRequested(stream, name, description, {width, height}, wl_fixed_to_double(scale), ScreencastV1Interface::CursorMode(pointer));
     }
 
     void zkde_screencast_unstable_v1_stream_region(QtWaylandServer::zkde_screencast_unstable_v1::Resource *resource,

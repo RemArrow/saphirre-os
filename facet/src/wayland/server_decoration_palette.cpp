@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2017 David Edmundson <kde@davidedmundson.co.uk>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -8,6 +9,7 @@
 #include "surface.h"
 #include "utils/common.h"
 
+#include <QPointer>
 #include <QtGlobal>
 
 #include <qwayland-server-server-decoration-palette.h>
@@ -84,7 +86,7 @@ class ServerSideDecorationPaletteInterfacePrivate : public QtWaylandServer::org_
 public:
     ServerSideDecorationPaletteInterfacePrivate(ServerSideDecorationPaletteInterface *_q, SurfaceInterface *surface, wl_resource *resource);
 
-    SurfaceInterface *surface;
+    QPointer<SurfaceInterface> surface; // the next one may come to lie where this one was
     QString palette;
     ServerSideDecorationPaletteInterface *q;
 

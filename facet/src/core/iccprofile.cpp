@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -12,6 +13,7 @@
 
 #include <KLocalizedString>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <lcms2.h>
 
 namespace KWin
@@ -242,6 +244,10 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
             return std::unexpected(i18n("ICC profile \"%1\" doesn't exist", path));
         }
     }
+    // It keeps the file open, also if it turns out to be useless.
+    auto closing = qScopeGuard([handle] {
+        cmsCloseProfile(handle);
+    });
     if (cmsGetDeviceClass(handle) != cmsSigDisplayClass) {
         return std::unexpected(i18n("ICC profile \"%1\" is not usable for displays", path));
     }
@@ -422,6 +428,7 @@ std::expected<std::unique_ptr<IccProfile>, QString> IccProfile::load(const QStri
         qCWarning(KWIN_CORE, "Parsing MHC2 tag failed");
     }
 
+    closing.dismiss();
     return std::make_unique<IccProfile>(handle, colorimetry, std::move(bToA0), std::move(bToA1), inverseEOTF, xyzMatrix, vcgt, relativeBlackPoint, maxFALL, maxCLL);
 }
 

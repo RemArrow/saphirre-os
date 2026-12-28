@@ -8,6 +8,7 @@ mod matrix;
 pub mod hardware;
 pub mod pipeline;
 pub mod profile;
+pub mod recipe;
 mod temperature;
 #[cfg(test)]
 mod tests;

@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2023 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
 #include "wayland/cursorshape_v1.h"
+#include "facet/cursornames.h"
 #include "wayland/clientconnection.h"
 #include "wayland/display.h"
 #include "wayland/pointer.h"
@@ -108,106 +110,23 @@ void CursorShapeDeviceV1Interface::wp_cursor_shape_device_v1_destroy(Resource *r
     wl_resource_destroy(resource->handle);
 }
 
-static QByteArray shapeName(uint32_t shape)
-{
-    switch (shape) {
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_default:
-        return QByteArrayLiteral("default");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_context_menu:
-        return QByteArrayLiteral("context-menu");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_help:
-        return QByteArrayLiteral("help");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_pointer:
-        return QByteArrayLiteral("pointer");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_progress:
-        return QByteArrayLiteral("progress");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_wait:
-        return QByteArrayLiteral("wait");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_cell:
-        return QByteArrayLiteral("cell");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_crosshair:
-        return QByteArrayLiteral("crosshair");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_text:
-        return QByteArrayLiteral("text");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_vertical_text:
-        return QByteArrayLiteral("vertical-text");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_alias:
-        return QByteArrayLiteral("alias");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_copy:
-        return QByteArrayLiteral("copy");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_move:
-        return QByteArrayLiteral("move");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_no_drop:
-        return QByteArrayLiteral("no-drop");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_not_allowed:
-        return QByteArrayLiteral("not-allowed");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_grab:
-        return QByteArrayLiteral("grab");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_grabbing:
-        return QByteArrayLiteral("grabbing");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_e_resize:
-        return QByteArrayLiteral("e-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_n_resize:
-        return QByteArrayLiteral("n-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_ne_resize:
-        return QByteArrayLiteral("ne-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_nw_resize:
-        return QByteArrayLiteral("nw-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_s_resize:
-        return QByteArrayLiteral("s-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_se_resize:
-        return QByteArrayLiteral("se-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_sw_resize:
-        return QByteArrayLiteral("sw-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_w_resize:
-        return QByteArrayLiteral("w-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_ew_resize:
-        return QByteArrayLiteral("ew-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_ns_resize:
-        return QByteArrayLiteral("ns-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_nesw_resize:
-        return QByteArrayLiteral("nesw-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_nwse_resize:
-        return QByteArrayLiteral("nwse-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_col_resize:
-        return QByteArrayLiteral("col-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_row_resize:
-        return QByteArrayLiteral("row-resize");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_all_scroll:
-        return QByteArrayLiteral("all-scroll");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_zoom_in:
-        return QByteArrayLiteral("zoom-in");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_zoom_out:
-        return QByteArrayLiteral("zoom-out");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_dnd_ask:
-        return QByteArrayLiteral("dnd-ask");
-    case QtWaylandServer::wp_cursor_shape_device_v1::shape_all_resize:
-        return QByteArrayLiteral("all-resize");
-    default:
-        return QByteArrayLiteral("default");
-    }
-}
-
 void CursorShapeDeviceV1Interface::wp_cursor_shape_device_v1_set_shape(Resource *resource, uint32_t serial, uint32_t shape)
 {
-    if (shape < shape_default || shape > shape_all_resize) {
+    const auto [name, size] = Facet::facet_cursor_shape(shape);
+    if (!size) {
         wl_resource_post_error(resource->handle, error_invalid_shape, "unknown cursor shape");
         return;
     }
+    // Only for who has the pointer or the pen, and in answer to its coming
+    const auto choose = [&](auto *from, const SurfaceInterface *surface, quint32 came) {
+        if (surface && surface->client()->client() == resource->client() && came == serial) {
+            Q_EMIT from->cursorChanged(QByteArray(name, size));
+        }
+    };
     if (pointer) {
-        if (!pointer->focusedSurface() || pointer->focusedSurface()->client()->client() != resource->client()) {
-            return;
-        }
-        if (pointer->focusedSerial() == serial) {
-            Q_EMIT pointer->cursorChanged(shapeName(shape));
-        }
+        choose(pointer.data(), pointer->focusedSurface(), pointer->focusedSerial());
     } else if (tabletTool) {
-        if (!tabletTool->currentSurface() || tabletTool->currentSurface()->client()->client() != resource->client()) {
-            return;
-        }
-        if (tabletTool->proximitySerial() == serial) {
-            Q_EMIT tabletTool->cursorChanged(shapeName(shape));
-        }
+        choose(tabletTool.data(), tabletTool->currentSurface(), tabletTool->proximitySerial());
     }
 }
 

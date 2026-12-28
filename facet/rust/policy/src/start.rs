@@ -60,10 +60,12 @@ pub struct Client {
     pub sandboxed: bool,
 }
 
-/// With these a program can watch or control others, or get out of its sandbox.
-const RESTRICTED: [&str; 7] = [
+/// With these a program can watch or control others, or get out of its sandbox. The last two are open to everybody in KWin's
+/// original, and with either of them a program can turn the screens off as often as it likes.
+const RESTRICTED: [&str; 9] = [
     "org_kde_plasma_window_management", "org_kde_kwin_fake_input", "zkde_screencast_unstable_v1", "org_kde_plasma_activation_feedback",
-    "kde_lockscreen_overlay_v1", "wp_security_context_manager_v1", "ext_data_control_manager_v1",
+    "kde_lockscreen_overlay_v1", "wp_security_context_manager_v1", "ext_data_control_manager_v1", "kde_output_management_v2",
+    "org_kde_kwin_dpms_manager",
 ];
 const INPUT_METHOD: [&str; 2] = ["zwp_input_panel_v1", "zwp_input_method_v1"];
 const XWAYLAND: [&str; 2] = ["zwp_xwayland_keyboard_grab_manager_v1", "xwayland_shell_v1"];
@@ -101,7 +103,9 @@ mod tests {
         let any = Client::default();
         let (sandboxed, keyboard) = (Client { sandboxed: true, ..any }, Client { input_method: true, ..any });
         assert!(any.sees("wl_compositor") && sandboxed.sees("wl_compositor"));
-        assert!(any.sees("org_kde_kwin_fake_input") && !sandboxed.sees("org_kde_kwin_fake_input"));
+        for name in RESTRICTED {
+            assert!(any.sees(name) && !sandboxed.sees(name));
+        }
         assert!(!any.sees("zwp_input_method_v1") && keyboard.sees("zwp_input_method_v1"));
         assert!(!keyboard.sees("xwayland_shell_v1") && Client { xwayland: true, ..any }.sees("xwayland_shell_v1"));
         assert!(Client { sandboxed: true, ..keyboard }.sees("org_kde_kwin_fake_input"));

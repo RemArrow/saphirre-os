@@ -9,6 +9,10 @@
 /// copied something later. The numbers start again after the highest one, so half of them count as later.
 pub fn in_time(serial: u32, last: u32) -> bool { serial == last || serial.wrapping_sub(last) < u32::MAX / 2 }
 
+/// The number that counts for what a program copies, if `newest` is the last one that anybody was given. With one from the
+/// future nobody else could copy anything until that is reached.
+pub fn given(serial: u32, newest: u32) -> u32 { if in_time(serial, newest) { newest } else { serial } }
+
 /// Whether a clipboard manager may put something in. What it only keeps in reserve (`reserve`) comes in when the program
 /// that somebody has copied from is gone, and not when that has emptied the clipboard on purpose.
 pub fn fills(reserve: bool, taken: bool, owner: bool) -> bool { !reserve || (!taken && !owner) }
@@ -51,6 +55,12 @@ mod tests {
     fn nobody_waits_for_good() {
         assert_eq!([(0, 0), (4096, 2000), (9, 2999), (9, 3000), (9, i64::MAX)].map(|(bytes, spent)| patience(bytes, spent)), [1000, 1000, 1, 0, 0]);
         assert_eq!([patience(MOST_BYTES, 5), patience(MOST_BYTES + 1, 5), patience(i64::MAX, 0)], [1000, 0, 0]);
+    }
+
+    #[test]
+    fn nothing_from_the_future() {
+        assert_eq!([given(4, 5), given(5, 5), given(6, 5), given(1 << 30, 5)], [4, 5, 5, 5]);
+        assert_eq!([given(u32::MAX, 3), given(3, u32::MAX)], [u32::MAX, u32::MAX]);
     }
 
     #[test]

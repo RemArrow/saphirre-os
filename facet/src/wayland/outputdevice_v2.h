@@ -67,49 +67,8 @@ public:
     static OutputDeviceV2Interface *get(wl_resource *native);
 
 private:
-    void updatePhysicalSize();
-    void updateGlobalPosition();
-    void updateManufacturer();
-    void updateModel();
-    void updateSerialNumber();
-    void updateEisaId();
-    void updateName();
-    void updateScale();
-    void updateSubPixel();
-    void updateTransform();
     void updateModes();
     void updateCurrentMode();
-    void updateEdid();
-    void updateEnabled();
-    void updateUuid();
-    void updateCapabilities();
-    void updateOverscan();
-    void updateVrrPolicy();
-    void updateRgbRange();
-    void updateGeometry();
-    void updateHighDynamicRange();
-    void updateSdrBrightness();
-    void updateWideColorGamut();
-    void updateAutoRotate();
-    void updateIccProfilePath();
-    void updateBrightnessMetadata();
-    void updateBrightnessOverrides();
-    void updateSdrGamutWideness();
-    void updateColorProfileSource();
-    void updateBrightness();
-    void updateColorPowerTradeoff();
-    void updateDimming();
-    void updateReplicationSource();
-    void updateDdcCiAllowed();
-    void updateMaxBpc();
-    void updateEdrPolicy();
-    void updateSharpness();
-    void updatePriority();
-    void updateAutoBrightness();
-    void updateHdrIccProfilePath();
-    void updateHdrColorProfileSource();
-    void updateAbmLevel();
-
     void scheduleDone();
 
     friend class OutputDeviceV2InterfacePrivate;

@@ -73,20 +73,17 @@ void SeatInterfacePrivate::seat_bind_resource(Resource *resource)
 
 void SeatInterfacePrivate::seat_get_pointer(Resource *resource, uint32_t id)
 {
-    PointerInterfacePrivate *pointerPrivate = PointerInterfacePrivate::get(pointer.get());
-    pointerPrivate->add(resource->client(), id, resource->version());
+    PointerInterfacePrivate::get(pointer.get())->add(resource->client(), id, resource->version());
 }
 
 void SeatInterfacePrivate::seat_get_keyboard(Resource *resource, uint32_t id)
 {
-    KeyboardInterfacePrivate *keyboardPrivate = KeyboardInterfacePrivate::get(keyboard.get());
-    keyboardPrivate->add(resource->client(), id, resource->version());
+    KeyboardInterfacePrivate::get(keyboard.get())->add(resource->client(), id, resource->version());
 }
 
 void SeatInterfacePrivate::seat_get_touch(Resource *resource, uint32_t id)
 {
-    TouchInterfacePrivate *touchPrivate = TouchInterfacePrivate::get(touch.get());
-    touchPrivate->add(resource->client(), id, resource->version());
+    TouchInterfacePrivate::get(touch.get())->add(resource->client(), id, resource->version());
 }
 
 void SeatInterfacePrivate::seat_release(Resource *resource)
@@ -273,6 +270,7 @@ bool SeatInterfacePrivate::dragInhibitsPointer(SurfaceInterface *surface) const
 
 void SeatInterfacePrivate::ask(const Selection &selection, AbstractDataSource *source, UInt32Serial serial)
 {
+    serial = Facet::facet_clipboard_given(serial.value, display->serial());
     if (Facet::facet_clipboard_in_time(serial.value, selection.serial.value)) {
         (q->*selection.set)(source, serial);
     } else if (source) {
@@ -316,57 +314,38 @@ bool SeatInterfacePrivate::replace(Selection &selection, QList<Offer *> &offers,
     return true;
 }
 
-void SeatInterfacePrivate::sendCapabilities()
+bool SeatInterfacePrivate::has(uint32_t kind, bool has)
 {
+    const quint32 before = std::exchange(capabilities, has ? capabilities | kind : capabilities & ~kind);
+    if (capabilities == before) {
+        return false;
+    }
     const auto seatResources = resourceMap();
     for (SeatInterfacePrivate::Resource *resource : seatResources) {
         send_capabilities(resource->handle, capabilities);
     }
+    return true;
 }
 
 void SeatInterface::setHasKeyboard(bool has)
 {
-    if (hasKeyboard() == has) {
-        return;
+    if (d->has(SeatInterfacePrivate::capability_keyboard, has)) {
+        Q_EMIT hasKeyboardChanged(has);
     }
-    if (has) {
-        d->capabilities |= SeatInterfacePrivate::capability_keyboard;
-    } else {
-        d->capabilities &= ~SeatInterfacePrivate::capability_keyboard;
-    }
-
-    d->sendCapabilities();
-    Q_EMIT hasKeyboardChanged(has);
 }
 
 void SeatInterface::setHasPointer(bool has)
 {
-    if (hasPointer() == has) {
-        return;
+    if (d->has(SeatInterfacePrivate::capability_pointer, has)) {
+        Q_EMIT hasPointerChanged(has);
     }
-    if (has) {
-        d->capabilities |= SeatInterfacePrivate::capability_pointer;
-    } else {
-        d->capabilities &= ~SeatInterfacePrivate::capability_pointer;
-    }
-
-    d->sendCapabilities();
-    Q_EMIT hasPointerChanged(has);
 }
 
 void SeatInterface::setHasTouch(bool has)
 {
-    if (hasTouch() == has) {
-        return;
+    if (d->has(SeatInterfacePrivate::capability_touch, has)) {
+        Q_EMIT hasTouchChanged(has);
     }
-    if (has) {
-        d->capabilities |= SeatInterfacePrivate::capability_touch;
-    } else {
-        d->capabilities &= ~SeatInterfacePrivate::capability_touch;
-    }
-
-    d->sendCapabilities();
-    Q_EMIT hasTouchChanged(has);
 }
 
 QString SeatInterface::name() const
@@ -409,9 +388,6 @@ QPointF SeatInterface::pointerPos() const
 
 std::optional<QPointF> SeatInterfacePrivate::updatePointerPosition(const QPointF &pos)
 {
-    if (!pointer) {
-        return std::nullopt;
-    }
     if (globalPointer.pos == pos) {
         return std::nullopt;
     }
@@ -451,9 +427,7 @@ void SeatInterfacePrivate::updatePointerFocus()
     if (pointer->focusedSurface() != effectiveFocusedSurface) {
         globalPointer.focus.effectiveSurface = effectiveFocusedSurface;
         pointer->sendEnter(effectiveFocusedSurface, localPosition, q->display()->nextSerial());
-        if (keyboard) {
-            keyboard->setModifierFocusSurface(effectiveFocusedSurface);
-        }
+        keyboard->setModifierFocusSurface(effectiveFocusedSurface);
     }
 }
 
@@ -551,9 +525,6 @@ void SeatInterface::notifyPointerEnter(SurfaceInterface *surface, const QPointF 
 
 void SeatInterface::notifyPointerEnter(SurfaceInterface *surface, const QPointF &position, const QMatrix4x4 &transformation)
 {
-    if (!d->pointer) {
-        return;
-    }
     if (d->dragInhibitsPointer(surface)) {
         // ignore
         return;
@@ -577,17 +548,11 @@ void SeatInterface::notifyPointerEnter(SurfaceInterface *surface, const QPointF 
     const auto [effectiveFocusedSurface, localPosition] = surface->mapToInputSurface(focusedPointerSurfaceTransformation().map(position));
     d->globalPointer.focus.effectiveSurface = effectiveFocusedSurface;
     d->pointer->sendEnter(effectiveFocusedSurface, localPosition, serial);
-    if (d->keyboard) {
-        d->keyboard->setModifierFocusSurface(effectiveFocusedSurface);
-    }
+    d->keyboard->setModifierFocusSurface(effectiveFocusedSurface);
 }
 
 void SeatInterface::notifyPointerLeave()
 {
-    if (!d->pointer) {
-        return;
-    }
-
     if (d->globalPointer.focus.surface) {
         disconnect(d->globalPointer.focus.destroyConnection);
     }
@@ -595,9 +560,7 @@ void SeatInterface::notifyPointerLeave()
 
     const quint32 serial = d->display->nextSerial();
     d->pointer->sendLeave(serial);
-    if (d->keyboard) {
-        d->keyboard->setModifierFocusSurface(nullptr);
-    }
+    d->keyboard->setModifierFocusSurface(nullptr);
 }
 
 void SeatInterface::setFocusedPointerSurfacePosition(const QPointF &surfacePosition)
@@ -643,9 +606,6 @@ bool SeatInterface::isPointerButtonPressed(quint32 button) const
 
 void SeatInterface::notifyPointerAxis(Qt::Orientation orientation, qreal delta, qint32 deltaV120, PointerAxisSource source, bool inverted)
 {
-    if (!d->pointer) {
-        return;
-    }
     if (d->drag.mode == SeatInterfacePrivate::Drag::Mode::Pointer) {
         // ignore
         return;
@@ -664,9 +624,6 @@ void SeatInterface::notifyPointerButton(Qt::MouseButton button, PointerButtonSta
 
 void SeatInterface::notifyPointerButton(quint32 button, PointerButtonState state)
 {
-    if (!d->pointer) {
-        return;
-    }
     const quint32 serial = d->display->nextSerial();
 
     const bool dragging = d->drag.mode == SeatInterfacePrivate::Drag::Mode::Pointer;
@@ -691,9 +648,6 @@ void SeatInterface::notifyPointerButton(quint32 button, PointerButtonState state
 
 void SeatInterface::notifyPointerFrame()
 {
-    if (!d->pointer) {
-        return;
-    }
     SurfaceInterface *focusedSurface = focusedPointerSurface();
     if (focusedSurface && d->dragInhibitsPointer(focusedSurface)) {
         return;
@@ -713,146 +667,62 @@ quint32 SeatInterface::pointerButtonSerial(quint32 button) const
 
 void SeatInterface::relativePointerMotion(const QPointF &delta, const QPointF &deltaNonAccelerated, std::chrono::microseconds time)
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto relativePointer = RelativePointerV1Interface::get(pointer());
-    if (relativePointer) {
-        relativePointer->sendRelativeMotion(delta, deltaNonAccelerated, time);
-    }
+    PointerInterfacePrivate::get(pointer())->relativePointersV1->sendRelativeMotion(delta, deltaNonAccelerated, time);
 }
 
 void SeatInterface::startPointerSwipeGesture(quint32 fingerCount)
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto swipeGesture = PointerSwipeGestureV1Interface::get(pointer());
-    if (swipeGesture) {
-        swipeGesture->sendBegin(d->display->nextSerial(), fingerCount);
-    }
+    PointerInterfacePrivate::get(pointer())->swipeGesturesV1->sendBegin(d->display->nextSerial(), fingerCount);
 }
 
 void SeatInterface::updatePointerSwipeGesture(const QPointF &delta)
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto swipeGesture = PointerSwipeGestureV1Interface::get(pointer());
-    if (swipeGesture) {
-        swipeGesture->sendUpdate(delta);
-    }
+    PointerInterfacePrivate::get(pointer())->swipeGesturesV1->sendUpdate(delta.x(), delta.y());
 }
 
 void SeatInterface::endPointerSwipeGesture()
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto swipeGesture = PointerSwipeGestureV1Interface::get(pointer());
-    if (swipeGesture) {
-        swipeGesture->sendEnd(d->display->nextSerial());
-    }
+    PointerInterfacePrivate::get(pointer())->swipeGesturesV1->sendEnd(d->display->nextSerial(), false);
 }
 
 void SeatInterface::cancelPointerSwipeGesture()
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto swipeGesture = PointerSwipeGestureV1Interface::get(pointer());
-    if (swipeGesture) {
-        swipeGesture->sendCancel(d->display->nextSerial());
-    }
+    PointerInterfacePrivate::get(pointer())->swipeGesturesV1->sendEnd(d->display->nextSerial(), true);
 }
 
 void SeatInterface::startPointerPinchGesture(quint32 fingerCount)
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto pinchGesture = PointerPinchGestureV1Interface::get(pointer());
-    if (pinchGesture) {
-        pinchGesture->sendBegin(d->display->nextSerial(), fingerCount);
-    }
+    PointerInterfacePrivate::get(pointer())->pinchGesturesV1->sendBegin(d->display->nextSerial(), fingerCount);
 }
 
 void SeatInterface::updatePointerPinchGesture(const QPointF &delta, qreal scale, qreal rotation)
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto pinchGesture = PointerPinchGestureV1Interface::get(pointer());
-    if (pinchGesture) {
-        pinchGesture->sendUpdate(delta, scale, rotation);
-    }
+    PointerInterfacePrivate::get(pointer())->pinchGesturesV1->sendUpdate(delta.x(), delta.y(), scale, rotation);
 }
 
 void SeatInterface::endPointerPinchGesture()
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto pinchGesture = PointerPinchGestureV1Interface::get(pointer());
-    if (pinchGesture) {
-        pinchGesture->sendEnd(d->display->nextSerial());
-    }
+    PointerInterfacePrivate::get(pointer())->pinchGesturesV1->sendEnd(d->display->nextSerial(), false);
 }
 
 void SeatInterface::cancelPointerPinchGesture()
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto pinchGesture = PointerPinchGestureV1Interface::get(pointer());
-    if (pinchGesture) {
-        pinchGesture->sendCancel(d->display->nextSerial());
-    }
+    PointerInterfacePrivate::get(pointer())->pinchGesturesV1->sendEnd(d->display->nextSerial(), true);
 }
 
 void SeatInterface::startPointerHoldGesture(quint32 fingerCount)
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto holdGesture = PointerHoldGestureV1Interface::get(pointer());
-    if (holdGesture) {
-        holdGesture->sendBegin(d->display->nextSerial(), fingerCount);
-    }
+    PointerInterfacePrivate::get(pointer())->holdGesturesV1->sendBegin(d->display->nextSerial(), fingerCount);
 }
 
 void SeatInterface::endPointerHoldGesture()
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto holdGesture = PointerHoldGestureV1Interface::get(pointer());
-    if (holdGesture) {
-        holdGesture->sendEnd(d->display->nextSerial());
-    }
+    PointerInterfacePrivate::get(pointer())->holdGesturesV1->sendEnd(d->display->nextSerial(), false);
 }
 
 void SeatInterface::cancelPointerHoldGesture()
 {
-    if (!d->pointer) {
-        return;
-    }
-
-    auto holdGesture = PointerHoldGestureV1Interface::get(pointer());
-    if (holdGesture) {
-        holdGesture->sendCancel(d->display->nextSerial());
-    }
+    PointerInterfacePrivate::get(pointer())->holdGesturesV1->sendEnd(d->display->nextSerial(), true);
 }
 
 SurfaceInterface *SeatInterface::focusedKeyboardSurface() const
@@ -862,10 +732,6 @@ SurfaceInterface *SeatInterface::focusedKeyboardSurface() const
 
 void SeatInterface::setFocusedKeyboardSurface(SurfaceInterface *surface, const QList<quint32> &keys)
 {
-    if (!d->keyboard) {
-        return;
-    }
-
     Q_EMIT focusedKeyboardSurfaceAboutToChange(surface);
 
     d->globalKeyboard.focus.surface = surface;
@@ -882,26 +748,16 @@ KeyboardInterface *SeatInterface::keyboard() const
 
 void SeatInterface::notifyKeyboardKey(quint32 keyCode, KeyboardKeyState state, uint32_t serial)
 {
-    if (!d->keyboard) {
-        return;
-    }
     d->keyboard->sendKey(keyCode, state, serial);
 }
 
 void SeatInterface::notifyKeyboardModifiers(quint32 depressed, quint32 latched, quint32 locked, quint32 group)
 {
-    if (!d->keyboard) {
-        return;
-    }
     d->keyboard->sendModifiers(depressed, latched, locked, group);
 }
 
 void SeatInterface::notifyTouchCancel()
 {
-    if (!d->touch) {
-        return;
-    }
-
     // TODO: Avoid sending multiple cancel events to the same client.
     for (const auto &[id, touchPoint] : d->touchPoints) {
         d->touch->sendCancel(touchPoint->surface);
@@ -949,7 +805,7 @@ void TouchPoint::setSurfacePosition(const QPointF &surfacePosition)
 TouchPoint *SeatInterface::notifyTouchDown(SurfaceInterface *surface, const QPointF &surfacePosition, qint32 id, const QPointF &globalPosition)
 {
     Q_ASSERT(!d->touchPoints.contains(id));
-    if (!d->touch || !surface) {
+    if (!surface) {
         return {};
     }
 
@@ -970,9 +826,6 @@ TouchPoint *SeatInterface::notifyTouchDown(SurfaceInterface *surface, const QPoi
 
 void SeatInterface::notifyTouchMotion(qint32 id, const QPointF &globalPosition)
 {
-    if (!d->touch) {
-        return;
-    }
     auto it = d->touchPoints.find(id);
     if (it == d->touchPoints.cend()) {
         // This can happen in cases where the interaction started while the device was asleep
@@ -993,10 +846,6 @@ void SeatInterface::notifyTouchMotion(qint32 id, const QPointF &globalPosition)
 
 void SeatInterface::notifyTouchUp(qint32 id)
 {
-    if (!d->touch) {
-        return;
-    }
-
     auto it = d->touchPoints.find(id);
     if (it == d->touchPoints.end()) {
         // This can happen in cases where the interaction started while the device was asleep
@@ -1014,17 +863,12 @@ void SeatInterface::notifyTouchUp(qint32 id)
 
 void SeatInterface::notifyTouchFrame()
 {
-    if (!d->touch) {
-        return;
-    }
     d->touch->sendFrame();
 }
 
 bool SeatInterface::hasImplicitTouchGrab(quint32 serial) const
 {
-    return std::ranges::any_of(std::as_const(d->touchPoints), [serial](const auto &x) {
-        return x.second->serial == serial;
-    });
+    return touchPointByImplicitGrabSerial(serial);
 }
 
 bool SeatInterface::isDrag() const

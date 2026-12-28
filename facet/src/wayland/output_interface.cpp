@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -8,6 +9,7 @@
 #include "clientconnection.h"
 #include "display.h"
 #include "display_p.h"
+#include "tellall.h"
 #include "utils/resource.h"
 
 #include "core/backendoutput.h"
@@ -35,20 +37,23 @@ public:
     void sendMode(Resource *resource);
     void sendDescription(Resource *resource);
     void sendDone(Resource *resource);
+    // What is known of the screen, which programs are told again whenever it changes.
+    template<typename Value>
+    void watch(void (LogicalOutput::*changed)(), Value &known, auto read, void (OutputInterfacePrivate::*send)(Resource *));
 
     OutputInterface *q;
     QPointer<Display> display;
     QPointer<LogicalOutput> handle;
-    QSize physicalSize;
+    const QSize physicalSize = handle->physicalSize();
+    const QString manufacturer = handle->manufacturer();
+    const QString model = handle->model();
+    const QString name = handle->name();
+    // The protocol has the same numbers for these and for the ways to turn a screen.
+    const int32_t subPixel = int32_t(handle->backendOutput()->subPixel());
     QPoint globalPosition;
-    QString manufacturer;
-    QString model;
-    int scale = 1;
-    BackendOutput::SubPixel subPixel = BackendOutput::SubPixel::Unknown;
-    OutputTransform transform = OutputTransform::Normal;
-    QSize modeSize;
-    int refreshRate = 0;
-    QString name;
+    int scale;
+    OutputTransform::Kind transform;
+    std::pair<QSize, int> mode; // with its refresh rate
     QString description;
     QTimer doneTimer;
 
@@ -68,7 +73,7 @@ OutputInterfacePrivate::OutputInterfacePrivate(Display *display, OutputInterface
 
 void OutputInterfacePrivate::sendMode(Resource *resource)
 {
-    send_mode(resource->handle, mode_current, modeSize.width(), modeSize.height(), refreshRate);
+    send_mode(resource->handle, mode_current, mode.first.width(), mode.first.height(), mode.second);
 }
 
 void OutputInterfacePrivate::sendDescription(Resource *resource)
@@ -85,61 +90,9 @@ void OutputInterfacePrivate::sendScale(Resource *resource)
     }
 }
 
-static quint32 kwaylandServerTransformToWaylandTransform(OutputTransform transform)
-{
-    switch (transform.kind()) {
-    case OutputTransform::Normal:
-        return OutputInterfacePrivate::transform_normal;
-    case OutputTransform::Rotate90:
-        return OutputInterfacePrivate::transform_90;
-    case OutputTransform::Rotate180:
-        return OutputInterfacePrivate::transform_180;
-    case OutputTransform::Rotate270:
-        return OutputInterfacePrivate::transform_270;
-    case OutputTransform::FlipX:
-        return OutputInterfacePrivate::transform_flipped;
-    case OutputTransform::FlipX90:
-        return OutputInterfacePrivate::transform_flipped_90;
-    case OutputTransform::FlipX180:
-        return OutputInterfacePrivate::transform_flipped_180;
-    case OutputTransform::FlipX270:
-        return OutputInterfacePrivate::transform_flipped_270;
-    default:
-        Q_UNREACHABLE();
-    }
-}
-
-static quint32 kwaylandServerSubPixelToWaylandSubPixel(BackendOutput::SubPixel subPixel)
-{
-    switch (subPixel) {
-    case BackendOutput::SubPixel::Unknown:
-        return OutputInterfacePrivate::subpixel_unknown;
-    case BackendOutput::SubPixel::None:
-        return OutputInterfacePrivate::subpixel_none;
-    case BackendOutput::SubPixel::Horizontal_RGB:
-        return OutputInterfacePrivate::subpixel_horizontal_rgb;
-    case BackendOutput::SubPixel::Horizontal_BGR:
-        return OutputInterfacePrivate::subpixel_horizontal_bgr;
-    case BackendOutput::SubPixel::Vertical_RGB:
-        return OutputInterfacePrivate::subpixel_vertical_rgb;
-    case BackendOutput::SubPixel::Vertical_BGR:
-        return OutputInterfacePrivate::subpixel_vertical_bgr;
-    default:
-        Q_UNREACHABLE();
-    }
-}
-
 void OutputInterfacePrivate::sendGeometry(Resource *resource)
 {
-    send_geometry(resource->handle,
-                  globalPosition.x(),
-                  globalPosition.y(),
-                  physicalSize.width(),
-                  physicalSize.height(),
-                  kwaylandServerSubPixelToWaylandSubPixel(subPixel),
-                  manufacturer,
-                  model,
-                  kwaylandServerTransformToWaylandTransform(transform));
+    send_geometry(resource->handle, globalPosition.x(), globalPosition.y(), physicalSize.width(), physicalSize.height(), subPixel, manufacturer, model, int32_t(transform));
 }
 
 void OutputInterfacePrivate::sendDone(Resource *resource)
@@ -177,6 +130,21 @@ void OutputInterfacePrivate::output_bind_resource(Resource *resource)
     Q_EMIT q->bound(ClientConnection::get(resource->client()), resource->handle);
 }
 
+template<typename Value>
+void OutputInterfacePrivate::watch(void (LogicalOutput::*changed)(), Value &known, auto read, void (OutputInterfacePrivate::*send)(Resource *))
+{
+    known = read();
+    QObject::connect(handle, changed, q, [this, &known, read, send] {
+        if (isNews(known, read())) {
+            const auto resources = resourceMap();
+            for (auto resource : resources) {
+                (this->*send)(resource);
+            }
+            q->scheduleDone();
+        }
+    });
+}
+
 OutputInterface::OutputInterface(Display *display, LogicalOutput *handle, QObject *parent)
     : QObject(parent)
     , d(new OutputInterfacePrivate(display, this, handle))
@@ -194,76 +162,22 @@ OutputInterface::OutputInterface(Display *display, LogicalOutput *handle, QObjec
         }
     });
 
-    d->name = handle->name();
-    d->description = handle->description();
-    d->transform = handle->transform();
-    d->manufacturer = handle->manufacturer();
-    d->model = handle->model();
-    d->physicalSize = handle->physicalSize();
-    d->globalPosition = handle->geometry().topLeft();
-    d->scale = std::ceil(handle->scale());
-    d->modeSize = handle->modeSize();
-    d->refreshRate = handle->refreshRate();
-    d->subPixel = handle->backendOutput()->subPixel();
-
-    connect(handle, &LogicalOutput::geometryChanged, this, [this]() {
-        const QPoint position = d->handle->geometry().topLeft();
-        if (d->globalPosition != position) {
-            d->globalPosition = position;
-            const auto resources = d->resourceMap();
-            for (auto resource : resources) {
-                d->sendGeometry(resource);
-            }
-            scheduleDone();
-        }
-    });
-
-    connect(handle, &LogicalOutput::descriptionChanged, this, [this]() {
-        d->description = d->handle->description();
-        const auto resources = d->resourceMap();
-        for (auto resource : resources) {
-            d->sendDescription(resource);
-        }
-        scheduleDone();
-    });
-
-    connect(handle, &LogicalOutput::scaleChanged, this, [this]() {
-        const int scale = std::ceil(d->handle->scale());
-        if (d->scale != scale) {
-            d->scale = scale;
-            const auto resources = d->resourceMap();
-            for (auto resource : resources) {
-                d->sendScale(resource);
-            }
-            scheduleDone();
-        }
-    });
-
-    connect(handle, &LogicalOutput::transformChanged, this, [this]() {
-        const OutputTransform transform = d->handle->transform();
-        if (d->transform != transform) {
-            d->transform = transform;
-            const auto resources = d->resourceMap();
-            for (auto resource : resources) {
-                d->sendGeometry(resource);
-            }
-            scheduleDone();
-        }
-    });
-
-    connect(handle, &LogicalOutput::currentModeChanged, this, [this]() {
-        const QSize size = d->handle->modeSize();
-        const int refreshRate = d->handle->refreshRate();
-        if (d->modeSize != size || d->refreshRate != refreshRate) {
-            d->modeSize = size;
-            d->refreshRate = refreshRate;
-            const auto resources = d->resourceMap();
-            for (auto resource : resources) {
-                d->sendMode(resource);
-            }
-            scheduleDone();
-        }
-    });
+    using Private = OutputInterfacePrivate;
+    d->watch(&LogicalOutput::geometryChanged, d->globalPosition, [handle] {
+        return handle->geometry().topLeft();
+    }, &Private::sendGeometry);
+    d->watch(&LogicalOutput::descriptionChanged, d->description, [handle] {
+        return handle->description();
+    }, &Private::sendDescription);
+    d->watch(&LogicalOutput::scaleChanged, d->scale, [handle] {
+        return int(std::ceil(handle->scale()));
+    }, &Private::sendScale);
+    d->watch(&LogicalOutput::transformChanged, d->transform, [handle] {
+        return handle->transform().kind();
+    }, &Private::sendGeometry);
+    d->watch(&LogicalOutput::currentModeChanged, d->mode, [handle] {
+        return std::pair(handle->modeSize(), int(handle->refreshRate()));
+    }, &Private::sendMode);
 }
 
 OutputInterface::~OutputInterface()
@@ -328,8 +242,9 @@ void OutputInterface::scheduleDone()
 
 void OutputInterface::done(wl_client *client)
 {
-    if (!d->isGlobalRemoved()) {
-        d->sendDone(d->resourceMap().value(client));
+    // The program may have let go of the screen and kept its xdg_output.
+    if (auto resource = d->resourceMap().value(client); resource && !d->isGlobalRemoved()) {
+        d->sendDone(resource);
     }
 }
 

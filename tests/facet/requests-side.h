@@ -1,12 +1,14 @@
 // One side of the comparison of requests, behind KWin's own files. See requests.sh.
-#define REAL_CARD_PICTURES // see requests-cards.h
+#define REAL_PICTURES // see requests-cards.h and World::send
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include "wayland-common.h"
 #ifdef KWin
 #define SIDE original
+#define NAME "requests-original"
 #else
 #define SIDE ours
+#define NAME "requests-ours"
 #include "core/regionbridge.h"
 #include "facet/transform.h"
 #endif
@@ -22,8 +24,9 @@ namespace KWin
 #include "requests-cards.h"
 namespace KWin
 {
-bool ColorRepresentationSurfaceV1::maybeEmitProtocolErrors() { return false; }
-OutputInterface *OutputInterface::get(wl_resource *) { return nullptr; } // no request here names one
+struct Tablet;
+struct TestPen;
+struct Shown;
 
 class World : public Side
 {
@@ -50,6 +53,21 @@ public:
     std::string lookAtSurfaces();
     LayerSurfaceV1Interface *panel(double number);
     SurfaceInterface *surface(double program, double id);
+    // See requests-input.h and requests-windows.h
+    void makeInput();
+    bool input(Act what, const double (&numbers)[6]);
+    std::string lookAtInput();
+    void makeWindows();
+    bool window(Act what, const double (&numbers)[6]);
+    std::string lookAtWindows();
+    void makeOutputs();
+    bool output(Act what, const double (&numbers)[6]);
+    void makeDesktop();
+    bool desktop(Act what, const double (&numbers)[6]);
+    std::string lookAtDesktop();
+    void makeColors();
+    bool color(Act what, const double (&numbers)[6]);
+    std::string lookAtColors();
 
     struct Program
     {
@@ -65,6 +83,28 @@ public:
     TestScreens backend;
     OutputDeviceRegistryV2 *registry;
     std::vector<QPointer<LayerSurfaceV1Interface>> panels;
+    TabletSeatV2Interface *tablets;
+    std::unique_ptr<Tablet> tablet, pad;
+    std::vector<std::unique_ptr<TestPen>> pens;
+    XdgOutputManagerV1Interface *places;
+    OutputOrderV1Interface *order;
+    std::unique_ptr<Shown> shown[2];
+    bool moved = false;
+    int64_t moment = 0;
+    std::vector<QPointer<XdgToplevelInterface>> windows;
+    std::vector<QPointer<XdgPopupInterface>> popups;
+    std::vector<QPointer<XXPipV1Interface>> pips;
+    KeyboardShortcutsInhibitManagerV1Interface *inhibitors;
+    XdgForeignV2Interface *foreigners;
+    XdgDialogWmV1Interface *dialogs;
+    PlasmaWindowManagementInterface *tasks;
+    PlasmaWindowActivationFeedbackInterface *starting;
+    std::vector<std::unique_ptr<PlasmaWindowActivationInterface>> startings;
+    PlasmaVirtualDesktopManagementInterface *desktops;
+    ServerSideDecorationManagerInterface *decorations;
+    ServerSideDecorationPaletteManagerInterface *palettes;
+    AppMenuManagerInterface *menus;
+    ScreencastV1Interface *recorder;
 };
 static World *world() { return static_cast<World *>(current); }
 
@@ -96,8 +136,18 @@ static std::string nameOf(QObject *object)
         return "marked source " + placeOf(source->d->resource()->handle);
     } else if (const auto panel = dynamic_cast<LayerSurfaceV1Interface *>(object)) {
         return "panel " + placeOf(panel->d->resource()->handle);
+    } else if (const auto window = dynamic_cast<XdgToplevelInterface *>(object)) {
+        return "Xdg window " + (window->d->resource() ? placeOf(window->resource()) : "");
+    } else if (const auto popup = dynamic_cast<XdgPopupInterface *>(object)) {
+        return "Xdg popup " + (popup->d->resource() ? placeOf(popup->d->resource()->handle) : "");
+    } else if (const auto pip = dynamic_cast<XXPipV1Interface *>(object)) {
+        return "Xdg pip " + (pip->d->resource() ? placeOf(pip->d->resource()->handle) : "");
+    } else if (const auto surface = dynamic_cast<XdgSurfaceInterface *>(object)) {
+        return "Xdg surface " + (surface->d->resource() ? placeOf(surface->d->resource()->handle) : "");
     } else if (const auto client = dynamic_cast<ClientConnection *>(object)) {
         return "program " + std::to_string(world()->programOf(client->client()));
+    } else if (const auto output = dynamic_cast<OutputInterface *>(object)) {
+        return output->handle() ? "output " + output->handle()->name().toStdString() : "an output that is gone";
     } else if (const auto buffer = dynamic_cast<TestBuffer *>(object)) {
         return "buffer " + std::to_string(buffer->it.width) + "x" + std::to_string(buffer->it.height);
     }
@@ -110,10 +160,35 @@ int World::programOf(wl_client *client)
     return found == std::end(running) ? -1 : found - running;
 }
 
+static QString wordsFor(int number) { return QStringList{QString(), QStringLiteral("a"), QStringLiteral("ä€😀"), QStringLiteral("de_DE"), QStringLiteral("two words")}.value(number % 5); }
+// Mostly one with a size. Another one can't tell its size, and one is small and can't get smaller.
+static int pictureFile(int number)
+{
+    static const auto all = [] {
+        const std::array files{memfd_create("picture", MFD_CLOEXEC), eventfd(1, EFD_CLOEXEC), memfd_create("sealed", MFD_CLOEXEC | MFD_ALLOW_SEALING)};
+        std::vector<uint32_t> colors(25000);
+        std::ranges::generate(colors, [color = 1u]() mutable { return color *= 0x9e3779b1; });
+        if (write(files[0], colors.data(), 100000) != 100000 || write(files[2], colors.data(), 4096) != 4096 || fcntl(files[2], F_ADD_SEALS, F_SEAL_SHRINK)) {
+            abort();
+        }
+        return files;
+    }();
+    return all[number];
+}
+
+}
+#include "requests-input.h"
+#include "requests-windows.h"
+#include "requests-desktop.h"
+#include "requests-outputs.h"
+#include "requests-colors.h"
+namespace KWin
+{
+
 void World::sent(const wl_protocol_logger_message *message)
 {
     if (!strcmp(wl_resource_get_class(message->resource), "wl_registry")) {
-        if (!strcmp(message->message->name, "global") && programOf(wl_resource_get_client(message->resource)) <= 0) {
+        if (!strcmp(message->message->name, "global")) {
             globals.push_back({message->arguments[0].u, message->arguments[1].s, int(message->arguments[2].u)});
         }
     } else if (!quiet) {
@@ -165,6 +240,7 @@ World::World()
     cardPictures = new LinuxDmaBufV1ClientBufferIntegration(display.get());
     cardPictures->setRenderBackend(&card);
     cardPictures->setSupportedFormatsWithModifiers(tranches(4, false));
+    makeInput(), makeWindows(), makeDesktop(), makeColors(), makeOutputs();
     // Whoever hears that something has changed may look at everything right then.
     const auto third = seat->textInputV3();
     const auto look = [this] { told += quiet ? "" : lookAtField(); };
@@ -185,6 +261,7 @@ World::~World()
 {
     active();
     quiet = true;
+    startings.clear();
     for (auto &source : foreign) {
         source.reset();
     }
@@ -193,6 +270,9 @@ World::~World()
             it.client->destroy();
         }
         close(it.socket);
+    }
+    for (auto &it : shown) {
+        it.reset();
     }
     display.reset();
     current = nullptr;
@@ -219,7 +299,7 @@ void World::start(int program)
 
 void World::drain()
 {
-    if (backend.numbers) {
+    if (backend.numbers || moved) {
         QCoreApplication::processEvents(); // they say that this was all only after everything else
     }
     display->flush();
@@ -235,12 +315,7 @@ void World::send(int program, const std::vector<uint32_t> &requests, int files)
     iovec data{const_cast<uint32_t *>(requests.data()), requests.size() * 4};
     msghdr message{.msg_iov = &data, .msg_iovlen = 1};
     alignas(cmsghdr) char space[CMSG_SPACE(28 * sizeof(int))] = {};
-    // Mostly one with a size, sometimes one that can't tell its size
-    static const auto two = [] {
-        std::pair<int, int> files{memfd_create("picture", MFD_CLOEXEC), eventfd(1, EFD_CLOEXEC)};
-        return ftruncate(files.first, 100000) ? abort(), files : files;
-    }();
-    const int file = requests.size() % 16 == 3 ? two.second : two.first;
+    const int file = pictureFile(requests.size() % 16 == 3 ? 1 : requests.size() % 16 == 11 ? 2 : 0);
     if (files) {
         message.msg_control = space, message.msg_controllen = CMSG_SPACE(files * sizeof(int));
         cmsghdr *header = CMSG_FIRSTHDR(&message);
@@ -282,7 +357,7 @@ void World::newBuffer(int program, uint32_t id, const Buffer &it)
     buffer->attributes.width = it.width, buffer->attributes.height = it.height;
     buffer->resource = wl_resource_create(running[program].client->client(), &wl_buffer_interface, 1, id);
     // As a GraphicsBuffer, which is what comes out of get() in the end.
-    wl_resource_set_implementation(buffer->resource, &bufferRequests, static_cast<GraphicsBuffer *>(buffer), [](wl_resource *resource) {
+    wl_resource_set_implementation(buffer->resource, &ShmClientBuffer::implementation, static_cast<GraphicsBuffer *>(buffer), [](wl_resource *resource) {
         const auto buffer = static_cast<TestBuffer *>(static_cast<GraphicsBuffer *>(wl_resource_get_user_data(resource)));
         buffer->resource = nullptr;
         buffer->drop();
@@ -304,7 +379,7 @@ void World::act(Act what, const double (&n)[6])
 {
     active();
     switch (what) {
-    case Focus: seat->setFocusedKeyboardSurface(surface(n[0], n[1]), {}); break;
+    case Focus: seat->setFocusedKeyboardSurface(surface(n[0], n[1]), QList<quint32>{30, 31, 32}.mid(0, int(n[2]))); break;
     case Point: {
         const auto target = surface(n[0], n[1]);
         target ? seat->notifyPointerEnter(target, QPointF(n[2], n[3]), QPointF()) : seat->notifyPointerLeave();
@@ -412,6 +487,7 @@ void World::act(Act what, const double (&n)[6])
             it->sendClosed();
         }
         break;
+    default: input(what, n) || window(what, n) || desktop(what, n) || color(what, n) || output(what, n);
     }
     drain();
 }
@@ -461,12 +537,10 @@ std::string World::lookAtSurfaces()
         const QMarginsF margins = it->margins();
         text += "panel of " + nameOf(it->surface()) + " " + it->scope().toStdString() + ": " + numberOf(it->isCommitted()) + " anchor " + numberOf(it->anchor().toInt()) + " size " + numberOf(it->desiredSize().width()) + " "
             + numberOf(it->desiredSize().height()) + " layer " + numberOf(it->layer()) + " focus " + numberOf(it->acceptsFocus()) + " margins " + numberOf(margins.left()) + " " + numberOf(margins.top()) + " "
-            + numberOf(margins.right()) + " " + numberOf(margins.bottom()) + " zone " + numberOf(it->exclusiveZone()) + " at " + numberOf(int(it->exclusiveEdge())) + "\n";
+            + numberOf(margins.right()) + " " + numberOf(margins.bottom()) + " zone " + numberOf(it->exclusiveZone()) + " at " + numberOf(int(it->exclusiveEdge())) + " on " + nameOf(it->output()) + "\n";
     }
     return text;
 }
-
-static QString wordsFor(int number) { return QStringList{QString(), QStringLiteral("a"), QStringLiteral("ä€😀"), QStringLiteral("de_DE"), QStringLiteral("two words")}.value(number % 5); }
 
 void World::write(const double (&n)[6])
 {
@@ -563,7 +637,7 @@ std::string World::look()
     if (const auto source = seat->dragSource()) {
         note("accepted", numberOf(source->isAccepted()) + " to do " + numberOf(int(source->selectedDndAction())) + " of " + numberOf(source->supportedDragAndDropActions().toInt()));
     }
-    return text + lookAtField() + lookAtSurfaces();
+    return text + lookAtField() + lookAtSurfaces() + lookAtInput() + lookAtWindows() + lookAtDesktop() + lookAtColors();
 }
 
 }

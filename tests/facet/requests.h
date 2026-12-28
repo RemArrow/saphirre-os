@@ -57,6 +57,28 @@ enum Act {
     Now, // it has waited long enough
     Configure, // one of the panels: which, and how big
     Close,
+    Key, // a key, what happens to it, and how many are down already with Focus
+    Modify, // the four numbers for shift and the like
+    Repeat, // how often and after how long, or another layout if there is a third number
+    Move, // the pointer to a place, and whether nobody moved the mouse for it
+    Scroll, // whether it's to the side, how far, in which units, with what, and whether it's turned around
+    Frame, // everything about the pointer, or about the fingers, is said
+    Slip, // how far the mouse moved, with and without acceleration
+    Gesture, // which one, what happens, fingers, distance and scale
+    Finger, // what happens, which one, a place, a program and its surface
+    Have, // which kind of input there is now, or no longer
+    Pen, // which one, what happens, a place, a program and its surface
+    Pad, // the same for the buttons beside a tablet
+    Plug, // a tablet and its buttons, in or out
+    Window, // what a window or popup is told: which one, what, and numbers for it
+    Inhibit, // whether this surface's shortcuts may stay off
+    Shrink, // the file with shared pictures
+    Picture, // that a surface shows is read
+    Task, // a window in the panel's list: what happens, which one, and numbers for it
+    Desk, // the same for virtual desktops and what else the panel knows
+    Decorate, // a surface: a program, the surface, and two numbers
+    Show, // a screen: which one, what happens to it, and numbers for it
+    Prefer, // what a surface is told about its screen: a program, the surface, what about it and a number
 };
 
 struct Side
@@ -78,6 +100,7 @@ struct Side
 
     // What went to the programs and which signals there were, in order.
     std::string told;
+    uint32_t uuids = 0; // how many were made: they count up here
     std::vector<Global> globals;
     bool quiet = false;
 };

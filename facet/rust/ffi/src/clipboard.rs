@@ -6,6 +6,9 @@ use facet_wayland::clipboard::{self, Purpose};
 extern "C" fn facet_clipboard_in_time(serial: u32, last: u32) -> bool { clipboard::in_time(serial, last) }
 
 #[unsafe(no_mangle)]
+extern "C" fn facet_clipboard_given(serial: u32, newest: u32) -> u32 { clipboard::given(serial, newest) }
+
+#[unsafe(no_mangle)]
 extern "C" fn facet_clipboard_fills(reserve: bool, taken: bool, owner: bool) -> bool { clipboard::fills(reserve, taken, owner) }
 
 #[unsafe(no_mangle)]

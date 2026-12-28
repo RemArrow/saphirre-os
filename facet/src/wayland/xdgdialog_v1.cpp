@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2024 David Redondo <kde@david-redondo.de>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -12,6 +13,7 @@
 #include "qwayland-server-xdg-dialog-v1.h"
 
 #include <QHash>
+#include <QPointer>
 
 namespace KWin
 {
@@ -37,8 +39,9 @@ public:
     XdgDialogV1InterfacePrivate(wl_resource *resource, XdgDialogV1Interface *q);
 
     XdgDialogV1Interface *const q;
-    XdgToplevelInterface *m_toplevel;
+    QPointer<XdgToplevelInterface> m_toplevel;
     bool modal = false;
+    void setModal(bool to);
 
 protected:
     void xdg_dialog_v1_destroy(Resource *resource) override;
@@ -73,10 +76,11 @@ void XdgDialogWmV1InterfacePrivate::xdg_wm_dialog_v1_get_xdg_dialog(Resource *re
     auto dialog = new XdgDialogV1Interface(dialogResource, toplevel);
     m_dialogs.insert(toplevel, dialog);
 
+    // Another dialog may be there for the same window by then.
     auto removeDialog = [this, toplevel, dialog] {
-        m_dialogs.removeIf([toplevel, dialog](const std::pair<XdgToplevelInterface *, XdgDialogV1Interface *> &entry) {
-            return entry.first == toplevel && entry.second == dialog;
-        });
+        if (m_dialogs.value(toplevel) == dialog) {
+            m_dialogs.remove(toplevel);
+        }
     };
     QObject::connect(dialog, &XdgDialogV1Interface::destroyed, q, removeDialog);
     QObject::connect(toplevel, &XdgDialogV1Interface::destroyed, q, removeDialog);
@@ -113,22 +117,21 @@ void XdgDialogV1InterfacePrivate::xdg_dialog_v1_destroy(Resource *resource)
     wl_resource_destroy(resource->handle);
 }
 
+void XdgDialogV1InterfacePrivate::setModal(bool to)
+{
+    if (std::exchange(modal, to) != to) {
+        Q_EMIT q->modalChanged(to);
+    }
+}
+
 void XdgDialogV1InterfacePrivate::xdg_dialog_v1_set_modal(Resource *resource)
 {
-    if (modal) {
-        return;
-    }
-    modal = true;
-    Q_EMIT q->modalChanged(true);
+    setModal(true);
 }
 
 void XdgDialogV1InterfacePrivate::xdg_dialog_v1_unset_modal(Resource *resource)
 {
-    if (!modal) {
-        return;
-    }
-    modal = false;
-    Q_EMIT q->modalChanged(false);
+    setModal(false);
 }
 
 XdgDialogV1Interface::XdgDialogV1Interface(wl_resource *resource, XdgToplevelInterface *toplevel)

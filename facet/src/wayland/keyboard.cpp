@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "clientconnection.h"
 #include "display.h"
+#include "facet/seat.h"
 #include "keyboard_p.h"
 #include "seat.h"
 #include "seat_p.h"
@@ -14,7 +16,7 @@
 #include <QList>
 
 #include <algorithm>
-#include <unistd.h>
+#include <utility>
 
 namespace KWin
 {
@@ -39,10 +41,8 @@ void KeyboardInterfacePrivate::keyboard_bind_resource(Resource *resource)
     }
 
     if (focusedClient && focusedClient->client() == resource->client()) {
-        const QByteArray keysData = QByteArray::fromRawData(reinterpret_cast<const char *>(pressedKeys.data()), sizeof(quint32) * pressedKeys.count());
         const quint32 serial = seat->display()->nextSerial();
-
-        send_enter(resource->handle, serial, focusedSurface->resource(), keysData);
+        send_enter(resource->handle, serial, focusedSurface->resource(), keysDown());
         send_modifiers(resource->handle, serial, modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group);
     }
 }
@@ -50,6 +50,13 @@ void KeyboardInterfacePrivate::keyboard_bind_resource(Resource *resource)
 QList<KeyboardInterfacePrivate::Resource *> KeyboardInterfacePrivate::keyboardsForClient(ClientConnection *client) const
 {
     return resourceMap().values(client->client());
+}
+
+QByteArray KeyboardInterfacePrivate::keysDown() const
+{
+    size_t count;
+    const uint32_t *all = Facet::facet_keys_down(keys.get(), count);
+    return QByteArray::fromRawData(reinterpret_cast<const char *>(all), sizeof(uint32_t) * count);
 }
 
 void KeyboardInterfacePrivate::sendLeave(SurfaceInterface *surface, quint32 serial)
@@ -62,8 +69,7 @@ void KeyboardInterfacePrivate::sendLeave(SurfaceInterface *surface, quint32 seri
 
 void KeyboardInterfacePrivate::sendEnter(SurfaceInterface *surface, quint32 serial)
 {
-    QByteArray data = QByteArray::fromRawData(reinterpret_cast<const char *>(pressedKeys.constData()), sizeof(quint32) * pressedKeys.size());
-
+    const QByteArray data = keysDown();
     const QList<Resource *> keyboards = keyboardsForClient(surface->client());
     for (Resource *keyboardResource : keyboards) {
         send_enter(keyboardResource->handle, serial, surface->resource(), data);
@@ -72,16 +78,9 @@ void KeyboardInterfacePrivate::sendEnter(SurfaceInterface *surface, quint32 seri
 
 void KeyboardInterfacePrivate::sendRepeatInfo(Resource *resource)
 {
-    if (resource->version() < WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) {
-        return;
+    if (resource->version() >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) {
+        send_repeat_info(resource->handle, Facet::facet_key_rate(keyRepeat.charactersPerSecond, resource->version()), keyRepeat.delay);
     }
-
-    qint32 effectiveRate = keyRepeat.charactersPerSecond;
-    if (resource->version() >= WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION) {
-        effectiveRate = 0;
-    }
-
-    send_repeat_info(resource->handle, effectiveRate, keyRepeat.delay);
 }
 
 void KeyboardInterfacePrivate::sendKeymap(Resource *resource)
@@ -113,37 +112,6 @@ void KeyboardInterface::setKeymap(const QByteArray &content)
     }
 }
 
-void KeyboardInterfacePrivate::sendModifiers(SurfaceInterface *surface, quint32 depressed, quint32 latched, quint32 locked, quint32 group, quint32 serial)
-{
-    const QList<Resource *> keyboards = keyboardsForClient(surface->client());
-    for (Resource *keyboardResource : keyboards) {
-        send_modifiers(keyboardResource->handle, serial, depressed, latched, locked, group);
-    }
-}
-
-bool KeyboardInterfacePrivate::updateKey(quint32 key, KeyboardKeyState state)
-{
-    switch (state) {
-    case KeyboardKeyState::Pressed:
-        if (pressedKeys.contains(key)) {
-            return false;
-        }
-        pressedKeys.append(key);
-        return true;
-    case KeyboardKeyState::Released:
-        return pressedKeys.removeOne(key);
-    case KeyboardKeyState::Repeated:
-        // Treat repeated similarily as pressed, but always forward it.
-        // Things like input method may filter away initial press.
-        if (!pressedKeys.contains(key)) {
-            pressedKeys.append(key);
-        }
-        return true;
-    }
-
-    Q_UNREACHABLE();
-}
-
 KeyboardInterface::KeyboardInterface(SeatInterface *seat)
     : d(new KeyboardInterfacePrivate(seat))
 {
@@ -153,7 +121,18 @@ KeyboardInterface::~KeyboardInterface() = default;
 
 void KeyboardInterfacePrivate::sendModifiers(SurfaceInterface *surface)
 {
-    sendModifiers(surface, modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group, modifiers.serial);
+    const QList<Resource *> keyboards = keyboardsForClient(surface->client());
+    for (Resource *keyboardResource : keyboards) {
+        send_modifiers(keyboardResource->handle, modifiers.serial, modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group);
+    }
+}
+
+void KeyboardInterfacePrivate::sendModifiersToOther()
+{
+    if (modifierFocusSurface && focusedSurface != modifierFocusSurface) {
+        modifiers.serial = seat->display()->nextSerial();
+        sendModifiers(modifierFocusSurface);
+    }
 }
 
 void KeyboardInterface::setFocusedSurface(SurfaceInterface *surface, const QList<quint32> &keys, quint32 serial)
@@ -168,7 +147,7 @@ void KeyboardInterface::setFocusedSurface(SurfaceInterface *surface, const QList
     }
 
     d->focusedSurface = surface;
-    d->pressedKeys = keys;
+    Facet::facet_keys_begin(d->keys.get(), keys.constData(), keys.size());
 
     if (!d->focusedSurface) {
         return;
@@ -188,80 +167,38 @@ void KeyboardInterface::setModifierFocusSurface(SurfaceInterface *surface)
         return;
     }
     d->modifierFocusSurface = surface;
-    if (d->modifierFocusSurface && d->focusedSurface != d->modifierFocusSurface) {
-        d->modifiers.serial = d->seat->display()->nextSerial();
-        d->sendModifiers(d->modifierFocusSurface);
-    }
+    d->sendModifiersToOther();
 }
 
 void KeyboardInterface::sendKey(quint32 key, KeyboardKeyState state, ClientConnection *client, uint32_t serial)
 {
-    quint32 waylandState = WL_KEYBOARD_KEY_STATE_PRESSED;
-    switch (state) {
-    case KeyboardKeyState::Pressed:
-        waylandState = WL_KEYBOARD_KEY_STATE_PRESSED;
-        break;
-    case KeyboardKeyState::Released:
-        waylandState = WL_KEYBOARD_KEY_STATE_RELEASED;
-        break;
-    case KeyboardKeyState::Repeated:
-        waylandState = WL_KEYBOARD_KEY_STATE_REPEATED;
-        break;
-    }
-
     const QList<KeyboardInterfacePrivate::Resource *> keyboards = d->keyboardsForClient(client);
     for (KeyboardInterfacePrivate::Resource *keyboardResource : keyboards) {
-        if (keyboardResource->version() < WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION && state == KeyboardKeyState::Repeated) {
-            continue;
+        // The protocol numbers the states as we do.
+        if (state != KeyboardKeyState::Repeated || keyboardResource->version() >= WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION) {
+            d->send_key(keyboardResource->handle, serial, d->seat->timestamp().count(), key, uint32_t(state));
         }
-        d->send_key(keyboardResource->handle, serial, d->seat->timestamp().count(), key, waylandState);
     }
 }
 
 void KeyboardInterface::sendKey(quint32 key, KeyboardKeyState state, uint32_t serial)
 {
-    if (!d->focusedSurface) {
-        return;
+    if (d->focusedSurface && Facet::facet_keys_change(d->keys.get(), key, uint32_t(state))) {
+        sendKey(key, state, d->focusedSurface->client(), serial);
     }
-
-    if (!d->updateKey(key, state)) {
-        return;
-    }
-
-    sendKey(key, state, d->focusedSurface->client(), serial);
 }
 
 void KeyboardInterface::sendModifiers(quint32 depressed, quint32 latched, quint32 locked, quint32 group)
 {
-    bool changed = false;
-    if (d->modifiers.depressed != depressed) {
-        d->modifiers.depressed = depressed;
-        changed = true;
-    }
-    if (d->modifiers.latched != latched) {
-        d->modifiers.latched = latched;
-        changed = true;
-    }
-    if (d->modifiers.locked != locked) {
-        d->modifiers.locked = locked;
-        changed = true;
-    }
-    if (d->modifiers.group != group) {
-        d->modifiers.group = group;
-        changed = true;
-    }
-    if (!changed) {
+    const KeyboardInterfacePrivate::Modifiers next{depressed, latched, locked, group, d->modifiers.serial};
+    if (std::exchange(d->modifiers, next) == next) {
         return;
     }
-
     if (d->focusedSurface) {
         d->modifiers.serial = d->seat->display()->nextSerial();
-        d->sendModifiers(d->focusedSurface, depressed, latched, locked, group, d->modifiers.serial);
+        d->sendModifiers(d->focusedSurface);
     }
-    if (d->modifierFocusSurface && d->focusedSurface != d->modifierFocusSurface) {
-        d->modifiers.serial = d->seat->display()->nextSerial();
-        d->sendModifiers(d->modifierFocusSurface, depressed, latched, locked, group, d->modifiers.serial);
-    }
+    d->sendModifiersToOther();
 }
 
 void KeyboardInterface::sendModifiers(quint32 depressed, quint32 latched, quint32 locked, quint32 group, ClientConnection *client)

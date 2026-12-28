@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2025 Xaver Hugl <xaver.hugl@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -25,16 +26,18 @@ void XdgToplevelTagManagerV1::xdg_toplevel_tag_manager_v1_destroy(Resource *reso
 
 void XdgToplevelTagManagerV1::xdg_toplevel_tag_manager_v1_set_toplevel_tag(Resource *resource, ::wl_resource *toplevel, const QString &tag)
 {
-    auto interface = XdgToplevelInterfacePrivate::get(toplevel);
-    interface->tag = tag;
-    Q_EMIT interface->q->tagChanged();
+    if (auto window = XdgToplevelInterfacePrivate::get(toplevel)) {
+        window->tag = tag;
+        Q_EMIT window->q->tagChanged();
+    }
 }
 
 void XdgToplevelTagManagerV1::xdg_toplevel_tag_manager_v1_set_toplevel_description(Resource *resource, ::wl_resource *toplevel, const QString &description)
 {
-    auto interface = XdgToplevelInterfacePrivate::get(toplevel);
-    interface->description = description;
-    Q_EMIT interface->q->descriptionChanged();
+    if (auto window = XdgToplevelInterfacePrivate::get(toplevel)) {
+        window->description = description;
+        Q_EMIT window->q->descriptionChanged();
+    }
 }
 
 }

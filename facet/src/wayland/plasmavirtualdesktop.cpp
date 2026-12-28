@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2018 Marco Martin <notmart@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "plasmavirtualdesktop.h"
 #include "display.h"
+#include "tellall.h"
 #include "wayland/quirks.h"
 
 #include <QDebug>
@@ -49,9 +51,6 @@ public:
     quint32 columns = 0;
     PlasmaVirtualDesktopManagementInterface *q;
 
-    inline QList<PlasmaVirtualDesktopInterface *>::const_iterator constFindDesktop(const QString &id);
-    inline QList<PlasmaVirtualDesktopInterface *>::iterator findDesktop(const QString &id);
-
 protected:
     void org_kde_plasma_virtual_desktop_management_get_virtual_desktop(Resource *resource, uint32_t id, const QString &desktop_id) override;
     void org_kde_plasma_virtual_desktop_management_request_create_virtual_desktop(Resource *resource, const QString &name, uint32_t position) override;
@@ -59,30 +58,13 @@ protected:
     void org_kde_plasma_virtual_desktop_management_bind_resource(Resource *resource) override;
 };
 
-inline QList<PlasmaVirtualDesktopInterface *>::const_iterator PlasmaVirtualDesktopManagementInterfacePrivate::constFindDesktop(const QString &id)
-{
-    return std::find_if(desktops.constBegin(), desktops.constEnd(), [id](const PlasmaVirtualDesktopInterface *desk) {
-        return desk->id() == id;
-    });
-}
-
-inline QList<PlasmaVirtualDesktopInterface *>::iterator PlasmaVirtualDesktopManagementInterfacePrivate::findDesktop(const QString &id)
-{
-    return std::find_if(desktops.begin(), desktops.end(), [id](const PlasmaVirtualDesktopInterface *desk) {
-        return desk->id() == id;
-    });
-}
-
 void PlasmaVirtualDesktopManagementInterfacePrivate::org_kde_plasma_virtual_desktop_management_get_virtual_desktop(Resource *resource,
                                                                                                                    uint32_t id,
                                                                                                                    const QString &desktop_id)
 {
-    auto i = constFindDesktop(desktop_id);
-    if (i == desktops.constEnd()) {
-        return;
+    if (const auto desktop = q->desktop(desktop_id)) {
+        desktop->d->add(resource->client(), id, resource->version());
     }
-
-    (*i)->d->add(resource->client(), id, resource->version());
 }
 
 void PlasmaVirtualDesktopManagementInterfacePrivate::org_kde_plasma_virtual_desktop_management_request_create_virtual_desktop(Resource *resource,
@@ -107,8 +89,8 @@ PlasmaVirtualDesktopManagementInterfacePrivate::PlasmaVirtualDesktopManagementIn
 void PlasmaVirtualDesktopManagementInterfacePrivate::org_kde_plasma_virtual_desktop_management_bind_resource(Resource *resource)
 {
     quint32 i = 0;
-    for (auto it = desktops.constBegin(); it != desktops.constEnd(); ++it) {
-        send_desktop_created(resource->handle, (*it)->id(), i++);
+    for (const auto desktop : std::as_const(desktops)) {
+        send_desktop_created(resource->handle, desktop->id(), i++);
     }
 
     if (resource->version() >= ORG_KDE_PLASMA_VIRTUAL_DESKTOP_MANAGEMENT_ROWS_SINCE_VERSION) {
@@ -125,106 +107,76 @@ PlasmaVirtualDesktopManagementInterface::PlasmaVirtualDesktopManagementInterface
     d->doneTimer.setSingleShot(true);
     d->doneTimer.setInterval(0);
     connect(&d->doneTimer, &QTimer::timeout, this, [this]() {
-        const auto clientResources = d->resourceMap();
-        for (auto resource : clientResources) {
-            d->send_done(resource->handle);
-        }
+        tellAll(*d, 1, [&](wl_resource *to) {
+            d->send_done(to);
+        });
     });
 }
 
 PlasmaVirtualDesktopManagementInterface::~PlasmaVirtualDesktopManagementInterface()
 {
     while (!d->desktops.isEmpty()) {
-        const QString id = d->desktops[0]->id();
-        removeDesktop(id);
+        removeDesktop(d->desktops[0]->id());
     }
 }
 
 void PlasmaVirtualDesktopManagementInterface::setRows(quint32 rows)
 {
-    if (rows == 0 || d->rows == rows) {
-        return;
-    }
-
-    d->rows = rows;
-
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        if (resource->version() < ORG_KDE_PLASMA_VIRTUAL_DESKTOP_MANAGEMENT_ROWS_SINCE_VERSION) {
-            continue;
-        }
-        d->send_rows(resource->handle, rows);
+    if (rows != 0 && isNews(d->rows, rows)) {
+        tellAll(*d, ORG_KDE_PLASMA_VIRTUAL_DESKTOP_MANAGEMENT_ROWS_SINCE_VERSION, [&](wl_resource *to) {
+            d->send_rows(to, rows);
+        });
     }
 }
 
 PlasmaVirtualDesktopInterface *PlasmaVirtualDesktopManagementInterface::desktop(const QString &id)
 {
-    auto i = d->constFindDesktop(id);
-    if (i != d->desktops.constEnd()) {
-        return *i;
-    }
-    return nullptr;
+    const auto it = std::ranges::find_if(d->desktops, [&](const auto desktop) {
+        return desktop->id() == id;
+    });
+    return it != d->desktops.end() ? *it : nullptr;
 }
 
 PlasmaVirtualDesktopInterface *PlasmaVirtualDesktopManagementInterface::createDesktop(const QString &id, quint32 position)
 {
-    auto i = d->constFindDesktop(id);
-    if (i != d->desktops.constEnd()) {
-        return *i;
+    if (const auto known = desktop(id)) {
+        return known;
     }
 
-    const quint32 actualPosition = std::min(position, (quint32)d->desktops.count());
+    position = std::min<quint32>(position, d->desktops.count());
 
     auto desktop = new PlasmaVirtualDesktopInterface();
     desktop->d->id = id;
-
-    const auto desktopClientResources = desktop->d->resourceMap();
-    for (auto resource : desktopClientResources) {
-        desktop->d->send_desktop_id(resource->handle, id);
-    }
-
     // activate the first desktop TODO: to be done here?
-    if (d->desktops.isEmpty()) {
-        desktop->d->active = true;
-    }
+    desktop->d->active = d->desktops.isEmpty();
+    d->desktops.insert(position, desktop);
 
-    d->desktops.insert(actualPosition, desktop);
-
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        d->send_desktop_created(resource->handle, id, actualPosition);
-    }
-
+    tellAll(*d, 1, [&](wl_resource *to) {
+        d->send_desktop_created(to, id, position);
+    });
     return desktop;
 }
 
 void PlasmaVirtualDesktopManagementInterface::removeDesktop(const QString &id)
 {
-    auto deskIt = d->findDesktop(id);
-    if (deskIt == d->desktops.end()) {
+    const auto gone = desktop(id);
+    if (!gone) {
         return;
     }
-
-    PlasmaVirtualDesktopInterface *desktop = *deskIt;
-    d->desktops.erase(deskIt);
-    delete desktop;
-
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        d->send_desktop_removed(resource->handle, id);
-    }
+    d->desktops.removeOne(gone);
+    delete gone;
+    tellAll(*d, 1, [&](wl_resource *to) {
+        d->send_desktop_removed(to, id);
+    });
 }
 
 void PlasmaVirtualDesktopManagementInterface::setActiveDesktopForOutput(const QString &previousDesktopId, const QString &activeDesktopId, const QString &outputName)
 {
-    PlasmaVirtualDesktopInterface *activeDesktop = desktop(activeDesktopId);
-    if (activeDesktop) {
-        activeDesktop->enterOutput(outputName);
+    if (const auto active = desktop(activeDesktopId)) {
+        active->enterOutput(outputName);
     }
-
-    PlasmaVirtualDesktopInterface *previousDesktop = desktop(previousDesktopId);
-    if (previousDesktop) {
-        previousDesktop->leaveOutput(outputName);
+    if (const auto previous = desktop(previousDesktopId)) {
+        previous->leaveOutput(outputName);
     }
 }
 
@@ -258,11 +210,10 @@ PlasmaVirtualDesktopInterfacePrivate::PlasmaVirtualDesktopInterfacePrivate(Plasm
 
 PlasmaVirtualDesktopInterfacePrivate::~PlasmaVirtualDesktopInterfacePrivate()
 {
-    const auto clientResources = resourceMap();
-    for (Resource *resource : clientResources) {
-        send_removed(resource->handle);
-        wl_resource_destroy(resource->handle);
-    }
+    tellAll(*this, 1, [&](wl_resource *to) {
+        send_removed(to);
+        wl_resource_destroy(to);
+    });
 }
 
 void PlasmaVirtualDesktopInterfacePrivate::org_kde_plasma_virtual_desktop_bind_resource(Resource *resource)
@@ -306,15 +257,10 @@ QString PlasmaVirtualDesktopInterface::id() const
 
 void PlasmaVirtualDesktopInterface::setName(const QString &name)
 {
-    if (d->name == name) {
-        return;
-    }
-
-    d->name = name;
-
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        d->send_name(resource->handle, truncate(name));
+    if (isNews(d->name, name)) {
+        tellAll(*d, 1, [&](wl_resource *to) {
+            d->send_name(to, truncate(name));
+        });
     }
 }
 
@@ -325,21 +271,10 @@ QString PlasmaVirtualDesktopInterface::name() const
 
 void PlasmaVirtualDesktopInterface::setActive(bool active)
 {
-    if (d->active == active) {
-        return;
-    }
-
-    d->active = active;
-    const auto clientResources = d->resourceMap();
-
-    if (active) {
-        for (auto resource : clientResources) {
-            d->send_activated(resource->handle);
-        }
-    } else {
-        for (auto resource : clientResources) {
-            d->send_deactivated(resource->handle);
-        }
+    if (isNews(d->active, active)) {
+        tellAll(*d, 1, [&](wl_resource *to) {
+            active ? d->send_activated(to) : d->send_deactivated(to);
+        });
     }
 }
 
@@ -350,17 +285,10 @@ bool PlasmaVirtualDesktopInterface::isActive() const
 
 void PlasmaVirtualDesktopInterface::setPosition(uint position)
 {
-    if (d->position == position) {
-        return;
-    }
-
-    d->position = position;
-
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        if (resource->version() >= ORG_KDE_PLASMA_VIRTUAL_DESKTOP_POSITION_SINCE_VERSION) {
-            d->send_position(resource->handle, position);
-        }
+    if (isNews(d->position, position)) {
+        tellAll(*d, ORG_KDE_PLASMA_VIRTUAL_DESKTOP_POSITION_SINCE_VERSION, [&](wl_resource *to) {
+            d->send_position(to, position);
+        });
     }
 }
 
@@ -372,12 +300,9 @@ uint PlasmaVirtualDesktopInterface::position() const
 void PlasmaVirtualDesktopInterface::enterOutput(const QString &outputName)
 {
     d->activeOnOutputs.insert(outputName);
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        if (resource->version() >= ORG_KDE_PLASMA_VIRTUAL_DESKTOP_OUTPUT_ENTERED_SINCE_VERSION) {
-            d->send_output_entered(resource->handle, outputName);
-        }
-    }
+    tellAll(*d, ORG_KDE_PLASMA_VIRTUAL_DESKTOP_OUTPUT_ENTERED_SINCE_VERSION, [&](wl_resource *to) {
+        d->send_output_entered(to, outputName);
+    });
 }
 
 void PlasmaVirtualDesktopInterface::leaveOutput(const QString &outputName)
@@ -387,10 +312,9 @@ void PlasmaVirtualDesktopInterface::leaveOutput(const QString &outputName)
 
 void PlasmaVirtualDesktopInterface::sendDone()
 {
-    const auto clientResources = d->resourceMap();
-    for (auto resource : clientResources) {
-        d->send_done(resource->handle);
-    }
+    tellAll(*d, 1, [&](wl_resource *to) {
+        d->send_done(to);
+    });
 }
 
 }

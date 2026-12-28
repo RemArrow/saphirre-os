@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2022 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -90,6 +91,7 @@ public:
     XdgApplicationSessionV1InterfacePrivate(std::unique_ptr<XdgSessionDataV1> &&storage, const QString &sessionId, wl_client *client, int id, int version, XdgApplicationSessionV1Interface *q);
 
     XdgToplevelSessionV1Interface *findToplevelSessionById(const QString &id) const;
+    void addSession(Resource *resource, uint32_t id, XdgToplevelInterface *toplevel, const QString &name);
 
     XdgApplicationSessionV1Interface *q;
     std::unique_ptr<XdgSessionDataV1> storage;
@@ -150,9 +152,21 @@ void XdgApplicationSessionV1InterfacePrivate::xdg_session_v1_remove(Resource *re
     wl_resource_destroy(resource->handle);
 }
 
+void XdgApplicationSessionV1InterfacePrivate::addSession(Resource *resource, uint32_t id, XdgToplevelInterface *toplevel, const QString &name)
+{
+    auto session = new XdgToplevelSessionV1Interface(q, toplevel, name, resource->client(), id, resource->version());
+    sessions.append(session);
+    QObject::connect(session, &QObject::destroyed, q, [this, session]() {
+        sessions.removeOne(session);
+    });
+}
+
 void XdgApplicationSessionV1InterfacePrivate::xdg_session_v1_add_toplevel(Resource *resource, uint32_t id, struct ::wl_resource *toplevel_resource, const QString &toplevel_id)
 {
     XdgToplevelInterface *toplevel = XdgToplevelInterface::get(toplevel_resource);
+    if (!toplevel) {
+        return;
+    }
     if (toplevel->session()) {
         wl_resource_post_error(resource->handle, error_already_added, "xdg_toplevel already has a session");
         return;
@@ -168,16 +182,15 @@ void XdgApplicationSessionV1InterfacePrivate::xdg_session_v1_add_toplevel(Resour
         storage->remove(toplevel_id);
     }
 
-    auto session = new XdgToplevelSessionV1Interface(q, toplevel, toplevel_id, resource->client(), id, resource->version());
-    sessions.append(session);
-    QObject::connect(session, &QObject::destroyed, q, [this, session]() {
-        sessions.removeOne(session);
-    });
+    addSession(resource, id, toplevel, toplevel_id);
 }
 
 void XdgApplicationSessionV1InterfacePrivate::xdg_session_v1_restore_toplevel(Resource *resource, uint32_t id, wl_resource *toplevel_resource, const QString &toplevel_id)
 {
     XdgToplevelInterface *toplevel = XdgToplevelInterface::get(toplevel_resource);
+    if (!toplevel) {
+        return;
+    }
     if (toplevel->session()) {
         wl_resource_post_error(resource->handle, error_already_added, "xdg_toplevel already has a session");
         return;
@@ -193,11 +206,7 @@ void XdgApplicationSessionV1InterfacePrivate::xdg_session_v1_restore_toplevel(Re
         return;
     }
 
-    auto session = new XdgToplevelSessionV1Interface(q, toplevel, toplevel_id, resource->client(), id, resource->version());
-    sessions.append(session);
-    QObject::connect(session, &QObject::destroyed, q, [this, session]() {
-        sessions.removeOne(session);
-    });
+    addSession(resource, id, toplevel, toplevel_id);
 }
 
 void XdgApplicationSessionV1InterfacePrivate::xdg_session_v1_remove_toplevel(Resource *resource, const QString &name)
@@ -303,19 +312,14 @@ void XdgToplevelSessionV1InterfacePrivate::xdg_toplevel_session_v1_destroy(Resou
 
 void XdgToplevelSessionV1InterfacePrivate::xdg_toplevel_session_v1_rename(Resource *resource, const QString &name)
 {
-    if (session->storage()->contains(name)) {
+    // Without the program's session, or when another program took it over, there is nothing to look at.
+    if (!isInert() && session->storage()->contains(name)) {
         wl_resource_post_error(resource->handle, XDG_SESSION_V1_ERROR_NAME_IN_USE, "name already in use");
         return;
     }
 
-    if (toplevelId == name) {
-        return;
-    }
-
-    const QString oldName = toplevelId;
-    toplevelId = name;
-
-    if (!isInert()) {
+    const QString oldName = std::exchange(toplevelId, name);
+    if (oldName != name && !isInert()) {
         session->storage()->rename(oldName, name);
     }
 }
@@ -339,11 +343,7 @@ XdgToplevelSessionV1Interface::~XdgToplevelSessionV1Interface()
 
 bool XdgToplevelSessionV1Interface::exists() const
 {
-    if (d->isInert()) {
-        return false;
-    } else {
-        return d->session->storage()->contains(d->toplevelId);
-    }
+    return !d->isInert() && d->session->storage()->contains(d->toplevelId);
 }
 
 XdgToplevelInterface *XdgToplevelSessionV1Interface::toplevel() const
@@ -358,32 +358,21 @@ QString XdgToplevelSessionV1Interface::toplevelId() const
 
 void XdgToplevelSessionV1Interface::sendRestored()
 {
-    if (d->isInert()) {
-        return;
+    if (!d->isInert() && d->toplevel) {
+        d->send_restored();
     }
-
-    if (!d->toplevel) {
-        return;
-    }
-    d->send_restored();
 }
 
 QVariant XdgToplevelSessionV1Interface::read() const
 {
-    if (d->isInert()) {
-        return QVariant();
-    }
-
-    return d->session->storage()->read(d->toplevelId);
+    return d->isInert() ? QVariant() : d->session->storage()->read(d->toplevelId);
 }
 
 void XdgToplevelSessionV1Interface::write(const QVariant &value)
 {
-    if (d->isInert()) {
-        return;
+    if (!d->isInert()) {
+        d->session->storage()->write(d->toplevelId, value);
     }
-
-    d->session->storage()->write(d->toplevelId, value);
 }
 
 XdgSessionStorageV1::XdgSessionStorageV1(const QString &cacheName, unsigned defaultCacheSize, unsigned expectedItemSize)

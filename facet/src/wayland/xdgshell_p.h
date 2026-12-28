@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -74,6 +75,7 @@ public:
     QSharedDataPointer<XdgPositionerData> data;
 
     static XdgPositionerPrivate *get(::wl_resource *resource);
+    bool hasArea(Resource *resource, int32_t width, int32_t height);
 
 protected:
     void xdg_positioner_destroy_resource(Resource *resource) override;
@@ -116,6 +118,11 @@ public:
     Facet::XdgStep tryApply(XdgSurfaceCommit *commit);
     void apply(XdgSurfaceCommit *commit);
     void reset();
+    quint32 configure();
+    // Whether the surface may have this role, and whether there is something to change before the next commit.
+    bool become(Resource *resource, SurfaceRole *role);
+    bool hasPending(Resource *resource);
+    wl_resource *shellResource() const;
 
     // These two point into XdgSurfaceRole's state and are valid as long as a role is assigned.
     XdgSurfaceCommit *pending = nullptr;
@@ -150,6 +157,8 @@ public:
 
     void apply(XdgToplevelCommit *commit);
     void reset();
+    bool wasConfigured(Resource *resource) const;
+    void limit(Resource *resource, std::optional<QSizeF> XdgToplevelCommit::*size, int32_t width, int32_t height);
 
     static XdgToplevelInterfacePrivate *get(XdgToplevelInterface *toplevel);
     static XdgToplevelInterfacePrivate *get(::wl_resource *resource);

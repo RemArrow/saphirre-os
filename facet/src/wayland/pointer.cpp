@@ -57,15 +57,8 @@ void PointerInterfacePrivate::pointer_set_cursor(Resource *resource, uint32_t se
 {
     SurfaceInterface *surface = nullptr;
 
-    if (!focusedSurface) {
-        return;
-    }
-    if (focusedSurface->client()->client() != resource->client()) {
-        qCDebug(KWIN_CORE, "Denied set_cursor request from unfocused client");
-        return;
-    }
-    if (focusedSerial != serial) {
-        return;
+    if (!focusedSurface || focusedSurface->client()->client() != resource->client() || focusedSerial != serial) {
+        return; // somebody else has the pointer by now
     }
 
     if (surface_resource) {
@@ -203,18 +196,6 @@ void PointerInterface::sendLeave(quint32 serial)
     Q_EMIT focusedSurfaceChanged();
 }
 
-static quint32 pointerButtonStateToWaylandState(PointerButtonState state)
-{
-    switch (state) {
-    case PointerButtonState::Pressed:
-        return WL_POINTER_BUTTON_STATE_PRESSED;
-    case PointerButtonState::Released:
-        return WL_POINTER_BUTTON_STATE_RELEASED;
-    }
-
-    Q_UNREACHABLE();
-}
-
 void PointerInterface::sendButton(quint32 button, PointerButtonState state, quint32 serial)
 {
     if (!d->focusedSurface) {
@@ -222,19 +203,17 @@ void PointerInterface::sendButton(quint32 button, PointerButtonState state, quin
     }
 
     const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
-    const quint32 waylandState = pointerButtonStateToWaylandState(state);
     for (PointerInterfacePrivate::Resource *resource : pointerResources) {
-        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, waylandState);
+        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, uint32_t(state)); // the protocol numbers them as we do
     }
 }
 
 void PointerInterface::sendButton(quint32 button, PointerButtonState state, ClientConnection *client)
 {
     const auto pointerResources = d->pointersForClient(client);
-    const quint32 waylandState = pointerButtonStateToWaylandState(state);
     const quint32 serial = d->seat->display()->nextSerial();
     for (PointerInterfacePrivate::Resource *resource : pointerResources) {
-        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, waylandState);
+        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, uint32_t(state)); // the protocol numbers them as we do
     }
 }
 

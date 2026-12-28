@@ -1,17 +1,20 @@
 /*
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "server_decoration.h"
 #include "display.h"
 #include "surface.h"
+#include "tellall.h"
 #include "utils/common.h"
 
 #include <QList>
 
 #include <optional>
 
+#include <QPointer>
 #include <qwayland-server-server-decoration.h>
 
 namespace KWin
@@ -23,7 +26,6 @@ class ServerSideDecorationManagerInterfacePrivate : public QtWaylandServer::org_
 {
 public:
     ServerSideDecorationManagerInterfacePrivate(ServerSideDecorationManagerInterface *_q, Display *display);
-    void setDefaultMode(ServerSideDecorationManagerInterface::Mode mode);
 
     ServerSideDecorationManagerInterface::Mode defaultMode = ServerSideDecorationManagerInterface::Mode::None;
     ServerSideDecorationManagerInterface *q;
@@ -32,20 +34,6 @@ protected:
     void org_kde_kwin_server_decoration_manager_bind_resource(Resource *resource) override;
     void org_kde_kwin_server_decoration_manager_create(Resource *resource, uint32_t id, wl_resource *surface) override;
 };
-
-static uint32_t modeWayland(ServerSideDecorationManagerInterface::Mode mode)
-{
-    switch (mode) {
-    case ServerSideDecorationManagerInterface::Mode::None:
-        return ServerSideDecorationManagerInterfacePrivate::mode_None;
-    case ServerSideDecorationManagerInterface::Mode::Client:
-        return ServerSideDecorationManagerInterfacePrivate::mode_Client;
-    case ServerSideDecorationManagerInterface::Mode::Server:
-        return ServerSideDecorationManagerInterfacePrivate::mode_Server;
-    default:
-        Q_UNREACHABLE();
-    }
-}
 
 void ServerSideDecorationManagerInterfacePrivate::org_kde_kwin_server_decoration_manager_create(Resource *resource, uint32_t id, wl_resource *surface)
 {
@@ -65,17 +53,6 @@ void ServerSideDecorationManagerInterfacePrivate::org_kde_kwin_server_decoration
     Q_EMIT q->decorationCreated(decoration);
 }
 
-void ServerSideDecorationManagerInterfacePrivate::setDefaultMode(ServerSideDecorationManagerInterface::Mode mode)
-{
-    defaultMode = mode;
-    const uint32_t wlMode = modeWayland(mode);
-
-    const auto clientResources = resourceMap();
-    for (Resource *resource : clientResources) {
-        send_default_mode(resource->handle, wlMode);
-    }
-}
-
 ServerSideDecorationManagerInterfacePrivate::ServerSideDecorationManagerInterfacePrivate(ServerSideDecorationManagerInterface *_q, Display *display)
     : QtWaylandServer::org_kde_kwin_server_decoration_manager(*display, s_version)
     , q(_q)
@@ -84,7 +61,7 @@ ServerSideDecorationManagerInterfacePrivate::ServerSideDecorationManagerInterfac
 
 void ServerSideDecorationManagerInterfacePrivate::org_kde_kwin_server_decoration_manager_bind_resource(Resource *resource)
 {
-    send_default_mode(resource->handle, modeWayland(defaultMode));
+    send_default_mode(resource->handle, uint32_t(defaultMode)); // both count the same way
 }
 
 ServerSideDecorationManagerInterface::ServerSideDecorationManagerInterface(Display *display, QObject *parent)
@@ -97,7 +74,10 @@ ServerSideDecorationManagerInterface::~ServerSideDecorationManagerInterface() = 
 
 void ServerSideDecorationManagerInterface::setDefaultMode(Mode mode)
 {
-    d->setDefaultMode(mode);
+    d->defaultMode = mode;
+    tellAll(*d, 1, [&](wl_resource *to) {
+        d->send_default_mode(to, uint32_t(mode));
+    });
 }
 
 ServerSideDecorationManagerInterface::Mode ServerSideDecorationManagerInterface::defaultMode() const
@@ -114,17 +94,12 @@ public:
                                          wl_resource *resource);
     ~ServerSideDecorationInterfacePrivate();
 
-    static ServerSideDecorationInterface *get(SurfaceInterface *surface);
-    void setMode(ServerSideDecorationManagerInterface::Mode mode);
-
     ServerSideDecorationManagerInterface *manager;
     ServerSideDecorationManagerInterface::Mode mode = ServerSideDecorationManagerInterface::Mode::None;
     std::optional<ServerSideDecorationManagerInterface::Mode> preferredMode;
-    SurfaceInterface *surface;
-
-private:
+    QPointer<SurfaceInterface> surface; // another one may come to lie where this one was
     ServerSideDecorationInterface *q;
-    static QList<ServerSideDecorationInterfacePrivate *> s_all;
+    static inline QList<ServerSideDecorationInterfacePrivate *> s_all;
 
 protected:
     void org_kde_kwin_server_decoration_destroy_resource(Resource *resource) override;
@@ -132,31 +107,13 @@ protected:
     void org_kde_kwin_server_decoration_request_mode(Resource *resource, uint32_t mode) override;
 };
 
-QList<ServerSideDecorationInterfacePrivate *> ServerSideDecorationInterfacePrivate::s_all;
-
 void ServerSideDecorationInterfacePrivate::org_kde_kwin_server_decoration_request_mode(Resource *resource, uint32_t mode)
 {
-    ServerSideDecorationManagerInterface::Mode m = ServerSideDecorationManagerInterface::Mode::None;
-    switch (mode) {
-    case ServerSideDecorationManagerInterfacePrivate::mode_None:
-        m = ServerSideDecorationManagerInterface::Mode::None;
-        break;
-    case ServerSideDecorationManagerInterfacePrivate::mode_Client:
-        m = ServerSideDecorationManagerInterface::Mode::Client;
-        break;
-    case ServerSideDecorationManagerInterfacePrivate::mode_Server:
-        m = ServerSideDecorationManagerInterface::Mode::Server;
-        break;
-    default:
-        // invalid mode
+    if (mode > ServerSideDecorationManagerInterfacePrivate::mode_Server) {
         qCWarning(KWIN_CORE) << "Invalid mode:" << mode;
-        return;
+    } else if (isNews(preferredMode, std::optional(ServerSideDecorationManagerInterface::Mode(mode)))) {
+        Q_EMIT q->preferredModeChanged();
     }
-    if (preferredMode == m) {
-        return;
-    }
-    preferredMode = m;
-    Q_EMIT q->preferredModeChanged();
 }
 
 void ServerSideDecorationInterfacePrivate::org_kde_kwin_server_decoration_release(Resource *resource)
@@ -167,16 +124,6 @@ void ServerSideDecorationInterfacePrivate::org_kde_kwin_server_decoration_releas
 void ServerSideDecorationInterfacePrivate::org_kde_kwin_server_decoration_destroy_resource(Resource *resource)
 {
     delete q;
-}
-
-ServerSideDecorationInterface *ServerSideDecorationInterfacePrivate::get(SurfaceInterface *surface)
-{
-    for (ServerSideDecorationInterfacePrivate *decoration : std::as_const(s_all)) {
-        if (decoration->surface == surface) {
-            return decoration->q;
-        }
-    }
-    return nullptr;
 }
 
 ServerSideDecorationInterfacePrivate::ServerSideDecorationInterfacePrivate(ServerSideDecorationManagerInterface *manager,
@@ -196,12 +143,6 @@ ServerSideDecorationInterfacePrivate::~ServerSideDecorationInterfacePrivate()
     s_all.removeAll(this);
 }
 
-void ServerSideDecorationInterfacePrivate::setMode(ServerSideDecorationManagerInterface::Mode mode)
-{
-    this->mode = mode;
-    send_mode(modeWayland(mode));
-}
-
 ServerSideDecorationInterface::ServerSideDecorationInterface(ServerSideDecorationManagerInterface *manager, SurfaceInterface *surface, wl_resource *resource)
     : QObject()
     , d(new ServerSideDecorationInterfacePrivate(manager, this, surface, resource))
@@ -212,7 +153,8 @@ ServerSideDecorationInterface::~ServerSideDecorationInterface() = default;
 
 void ServerSideDecorationInterface::setMode(ServerSideDecorationManagerInterface::Mode mode)
 {
-    d->setMode(mode);
+    d->mode = mode;
+    d->send_mode(uint32_t(mode));
 }
 
 ServerSideDecorationManagerInterface::Mode ServerSideDecorationInterface::mode() const
@@ -232,7 +174,12 @@ SurfaceInterface *ServerSideDecorationInterface::surface() const
 
 ServerSideDecorationInterface *ServerSideDecorationInterface::get(SurfaceInterface *surface)
 {
-    return ServerSideDecorationInterfacePrivate::get(surface);
+    for (const auto decoration : std::as_const(ServerSideDecorationInterfacePrivate::s_all)) {
+        if (decoration->surface == surface) {
+            return decoration->q;
+        }
+    }
+    return nullptr;
 }
 
 }

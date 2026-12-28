@@ -489,16 +489,22 @@ void OutputModeListV2::kde_mode_list_v2_destroy(Resource *resource)
     wl_resource_destroy(resource->handle);
 }
 
+// Modes count with 16 bits. With more than that it would become another one, which nobody has asked for.
+static bool fits(std::initializer_list<uint32_t> numbers)
+{
+    return std::ranges::max(numbers) <= std::numeric_limits<uint16_t>::max();
+}
+
 void OutputModeListV2::kde_mode_list_v2_add_mode(Resource *resource)
 {
     if (!m_resolution.has_value() || !m_refreshRate.has_value()) {
         wl_resource_post_error(resource->handle, error_missing_parameters, "Resolution or refresh rate were not set");
         return;
     }
-    modes.push_back(OutputModeline {
-        CvtModeline::generate(*m_resolution, *m_refreshRate, m_reducedBlanking),
-        OutputModeline::Flag::Custom | OutputModeline::Flag::Generated,
-    });
+    const auto mode = CvtModeline::generate(*m_resolution, *m_refreshRate, m_reducedBlanking);
+    if (fits({uint32_t(m_resolution->width()), uint32_t(m_resolution->height())}) && mode.htotal >= mode.hdisplay && mode.vtotal >= mode.vdisplay) {
+        modes.push_back(OutputModeline{mode, OutputModeline::Flag::Custom | OutputModeline::Flag::Generated});
+    }
 }
 
 void OutputModeListV2::kde_mode_list_v2_set_resolution(Resource *resource, uint32_t width, uint32_t height)
@@ -518,6 +524,9 @@ void OutputModeListV2::kde_mode_list_v2_set_reduced_blanking(Resource *resource,
 
 void OutputModeListV2::kde_mode_list_v2_add_cvt(Resource *resource, uint32_t dot_clock, uint32_t hdisplay, uint32_t hsync_start, uint32_t hsync_end, uint32_t htotal, uint32_t hskew, uint32_t vdisplay, uint32_t vsync_start, uint32_t vsync_end, uint32_t vtotal, uint32_t vscan, uint32_t flags)
 {
+    if (!fits({hdisplay, hsync_start, hsync_end, htotal, hskew, vdisplay, vsync_start, vsync_end, vtotal, vscan})) {
+        return;
+    }
     modes.push_back(OutputModeline {
         CvtModeline {
             .clock = dot_clock,

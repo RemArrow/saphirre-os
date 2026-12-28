@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2024 David Edmundson <davidedmundson@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -72,21 +73,19 @@ protected:
 
         GraphicsBufferView view(buffer);
         if (view.isNull()) {
-            wl_resource_post_error(resource->handle, XdgToplevelIconV1Interface::error_invalid_buffer, "Icon buffer invalid");
+            wl_resource_post_error(resource->handle, error_invalid_buffer, "Icon buffer invalid");
             return;
         }
-
         if (view.image()->width() != view.image()->height()) {
-            wl_resource_post_error(resource->handle, XdgToplevelIconV1Interface::error_invalid_buffer, "Icon buffer is not a square");
+            wl_resource_post_error(resource->handle, error_invalid_buffer, "Icon buffer is not a square");
             return;
         }
-
         QImage image = view.image()->copy();
         if (image.isNull()) {
-            wl_resource_post_error(resource->handle, XdgToplevelIconV1Interface::error_invalid_buffer, "TopLevel icon invalid");
+            wl_resource_post_error(resource->handle, error_invalid_buffer, "TopLevel icon invalid");
             return;
         }
-        image.setDevicePixelRatio(scale);
+        image.setDevicePixelRatio(std::max(scale, 1)); // whoever asks for the size divides by it
         m_icon.addPixmap(QPixmap::fromImage(image));
     }
 
@@ -132,19 +131,10 @@ protected:
 
     virtual void xdg_toplevel_icon_manager_v1_set_icon(Resource *resource, struct ::wl_resource *toplevel, struct ::wl_resource *icon) override
     {
-        XdgToplevelInterfacePrivate *toplevelPrivate = XdgToplevelInterfacePrivate::get(toplevel);
-        Q_ASSERT(toplevelPrivate);
-        if (!icon) {
-            toplevelPrivate->customIcon = QIcon();
-            Q_EMIT toplevelPrivate->q->customIconChanged();
-            return;
+        if (auto window = XdgToplevelInterfacePrivate::get(toplevel)) {
+            window->customIcon = icon ? XdgToplevelIconV1Interface::get(icon)->m_icon : QIcon();
+            Q_EMIT window->q->customIconChanged();
         }
-
-        XdgToplevelIconV1Interface *iconIface = XdgToplevelIconV1Interface::get(icon);
-        Q_ASSERT(iconIface);
-
-        toplevelPrivate->customIcon = iconIface->m_icon;
-        Q_EMIT toplevelPrivate->q->customIconChanged();
     }
 
 private:

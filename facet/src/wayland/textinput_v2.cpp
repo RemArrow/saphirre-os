@@ -206,6 +206,11 @@ TextInputV2InterfacePrivate::TextInputV2InterfacePrivate(SeatInterface *seat, Te
 {
 }
 
+bool TextInputV2InterfacePrivate::isOthers(Resource *resource) const
+{
+    return focusedSurface && focusedSurface->client()->client() != resource->client();
+}
+
 void TextInputV2InterfacePrivate::zwp_text_input_v2_enable(Resource *resource, wl_resource *s)
 {
     EnabledEmitter emitter(q);
@@ -233,16 +238,25 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_disable(Resource *resource, 
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_update_state(Resource *resource, uint32_t serial, uint32_t reason)
 {
+    if (isOthers(resource)) {
+        return;
+    }
     Q_EMIT q->stateUpdated(serial, TextInputV2Interface::UpdateReason(reason));
 }
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_hide_input_panel(Resource *resource)
 {
+    if (isOthers(resource)) {
+        return;
+    }
     Q_EMIT q->requestHideInputPanel();
 }
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_set_surrounding_text(Resource *resource, const QString &text, int32_t cursor, int32_t anchor)
 {
+    if (isOthers(resource)) {
+        return;
+    }
     surroundingText = text;
     surroundingTextCursorPosition = Facet::facet_field_within(text, cursor);
     surroundingTextSelectionAnchor = Facet::facet_field_within(text, anchor);
@@ -251,6 +265,9 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_set_surrounding_text(Resourc
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_set_content_type(Resource *resource, uint32_t hint, uint32_t purpose)
 {
+    if (isOthers(resource)) {
+        return;
+    }
     const auto contentHints = TextInputContentHints::fromInt(Facet::facet_field_hints(hint, false));
     const auto contentPurpose = TextInputContentPurpose(Facet::facet_field_purpose(purpose, false));
     if (this->contentHints != contentHints || this->contentPurpose != contentPurpose) {
@@ -262,7 +279,7 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_set_content_type(Resource *r
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_set_cursor_rectangle(Resource *resource, int32_t x, int32_t y, int32_t width, int32_t height)
 {
-    if (!focusedSurface) {
+    if (!focusedSurface || isOthers(resource)) {
         return;
     }
     const RectF rect = Facet::facet_field_cursor(x, y, width, height, 1.0 / focusedSurface->clientToCompositorScale());
@@ -274,6 +291,9 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_set_cursor_rectangle(Resourc
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_set_preferred_language(Resource *resource, const QString &language)
 {
+    if (isOthers(resource)) {
+        return;
+    }
     if (preferredLanguage != language) {
         preferredLanguage = language;
         Q_EMIT q->preferredLanguageChanged(preferredLanguage);
@@ -282,6 +302,9 @@ void TextInputV2InterfacePrivate::zwp_text_input_v2_set_preferred_language(Resou
 
 void TextInputV2InterfacePrivate::zwp_text_input_v2_show_input_panel(Resource *resource)
 {
+    if (isOthers(resource)) {
+        return;
+    }
     Q_EMIT q->requestShowInputPanel();
 }
 

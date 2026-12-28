@@ -15,6 +15,7 @@ pub mod layer;
 pub mod outputs;
 pub mod picture;
 pub mod seat;
+pub mod shm;
 pub mod xdg;
 
 /// A rectangle from a program. Right and bottom wrap around, as they always did here.

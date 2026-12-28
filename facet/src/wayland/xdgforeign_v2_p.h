@@ -2,6 +2,7 @@
     SPDX-FileCopyrightText: 2017 Marco Martin <notmart@gmail.com>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
     SPDX-FileCopyrightText: 2023 Kai Uwe Broulik <kde@broulik.de>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -60,7 +61,8 @@ public:
     XdgImporterV2Interface(Display *display, XdgForeignV2Interface *foreign);
 
     void link(XdgImportedV2Interface *parent, SurfaceInterface *child);
-    void unlink(XdgImportedV2Interface *parent, SurfaceInterface *child);
+    void unlink(XdgImportedV2Interface *parent);
+    void childDestroyed(QObject *object);
 
     SurfaceInterface *transientFor(SurfaceInterface *surface);
 
@@ -103,7 +105,6 @@ class XdgImportedV2Interface : public QObject, QtWaylandServer::zxdg_imported_v2
 public:
     explicit XdgImportedV2Interface(XdgExportedSurface *exported, wl_resource *resource);
 
-    SurfaceInterface *child() const;
     SurfaceInterface *surface() const;
 
 Q_SIGNALS:
@@ -114,7 +115,6 @@ private Q_SLOTS:
 
 private:
     XdgExportedSurface *m_exported;
-    QPointer<SurfaceInterface> m_child;
 
 protected:
     void zxdg_imported_v2_set_parent_of(Resource *resource, wl_resource *surface) override;

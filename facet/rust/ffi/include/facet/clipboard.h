@@ -21,6 +21,8 @@ enum class SourcePurpose : uint32_t {
 extern "C" {
 // Whether what a program copies comes in time, or somebody else has copied something later. The numbers are serials.
 bool facet_clipboard_in_time(uint32_t serial, uint32_t last);
+// The serial that counts for it. One that nobody has been given yet is no better than the newest.
+uint32_t facet_clipboard_given(uint32_t serial, uint32_t newest);
 // Whether a clipboard manager may put something in. A reserve only fills an empty clipboard whose last owner is gone.
 bool facet_clipboard_fills(bool reserve, bool taken, bool owner);
 // The version is that of the source.

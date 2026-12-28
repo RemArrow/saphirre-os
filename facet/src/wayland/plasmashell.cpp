@@ -1,12 +1,14 @@
 /*
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 David Edmundson <davidedmundson@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #include "plasmashell.h"
 #include "display.h"
 #include "surface.h"
+#include "tellall.h"
 #include "utils/resource.h"
 
 #include <qwayland-server-plasma-shell.h>
@@ -156,7 +158,9 @@ void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_set_output(Resou
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_set_position(Resource *resource, int32_t x, int32_t y)
 {
-    pending->globalPosition = QPoint(x, y);
+    if (surface) { // what is pending goes away with it
+        pending->globalPosition = QPoint(x, y);
+    }
 }
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_open_under_cursor(Resource *resource)
@@ -170,83 +174,34 @@ void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_open_under_curso
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_set_role(Resource *resource, uint32_t role)
 {
-    PlasmaShellSurfaceInterface::Role r = PlasmaShellSurfaceInterface::Role::Normal;
-    switch (role) {
-    case role_desktop:
-        r = PlasmaShellSurfaceInterface::Role::Desktop;
-        break;
-    case role_panel:
-        r = PlasmaShellSurfaceInterface::Role::Panel;
-        break;
-    case role_onscreendisplay:
-        r = PlasmaShellSurfaceInterface::Role::OnScreenDisplay;
-        break;
-    case role_notification:
-        r = PlasmaShellSurfaceInterface::Role::Notification;
-        break;
-    case role_tooltip:
-        r = PlasmaShellSurfaceInterface::Role::ToolTip;
-        break;
-    case role_criticalnotification:
-        r = PlasmaShellSurfaceInterface::Role::CriticalNotification;
-        break;
-    case role_appletpopup:
-        r = PlasmaShellSurfaceInterface::Role::AppletPopup;
-        break;
-    case role_normal:
-    default:
-        r = PlasmaShellSurfaceInterface::Role::Normal;
-        break;
+    // Both count the same way.
+    using Role = PlasmaShellSurfaceInterface::Role;
+    if (isNews(m_role, role <= role_appletpopup ? Role(role) : Role::Normal)) {
+        Q_EMIT q->roleChanged();
     }
-    if (r == m_role) {
-        return;
-    }
-    m_role = r;
-    Q_EMIT q->roleChanged();
 }
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_set_panel_behavior(Resource *resource, uint32_t flag)
 {
-    PlasmaShellSurfaceInterface::PanelBehavior newBehavior = PlasmaShellSurfaceInterface::PanelBehavior::AlwaysVisible;
-    switch (flag) {
-    case panel_behavior_auto_hide:
-        newBehavior = PlasmaShellSurfaceInterface::PanelBehavior::AutoHide;
-        break;
-    case panel_behavior_windows_can_cover:
-        newBehavior = PlasmaShellSurfaceInterface::PanelBehavior::WindowsCanCover;
-        break;
-    case panel_behavior_windows_go_below:
-        newBehavior = PlasmaShellSurfaceInterface::PanelBehavior::WindowsGoBelow;
-        break;
-    case panel_behavior_always_visible:
-    default:
-        break;
+    // The protocol starts with 1.
+    using Behavior = PlasmaShellSurfaceInterface::PanelBehavior;
+    if (isNews(m_panelBehavior, flag >= panel_behavior_always_visible && flag <= panel_behavior_windows_go_below ? Behavior(flag - 1) : Behavior::AlwaysVisible)) {
+        Q_EMIT q->panelBehaviorChanged();
     }
-    if (m_panelBehavior == newBehavior) {
-        return;
-    }
-    m_panelBehavior = newBehavior;
-    Q_EMIT q->panelBehaviorChanged();
 }
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_set_skip_taskbar(Resource *resource, uint32_t skip)
 {
-    const bool newSkipTaskbar = bool(skip);
-    if (m_skipTaskbar == newSkipTaskbar) {
-        return;
+    if (isNews(m_skipTaskbar, bool(skip))) {
+        Q_EMIT q->skipTaskbarChanged();
     }
-    m_skipTaskbar = newSkipTaskbar;
-    Q_EMIT q->skipTaskbarChanged();
 }
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_set_skip_switcher(Resource *resource, uint32_t skip)
 {
-    const bool newSkipSwitcher = bool(skip);
-    if (m_skipSwitcher == newSkipSwitcher) {
-        return;
+    if (isNews(m_skipSwitcher, bool(skip))) {
+        Q_EMIT q->skipSwitcherChanged();
     }
-    m_skipSwitcher = newSkipSwitcher;
-    Q_EMIT q->skipSwitcherChanged();
 }
 
 void PlasmaShellSurfaceInterfacePrivate::org_kde_plasma_surface_panel_auto_hide_hide(Resource *resource)

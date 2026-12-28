@@ -217,6 +217,9 @@ void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_keyboard_interact
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_get_popup(Resource *resource, struct ::wl_resource *popup_resource)
 {
     XdgPopupInterface *popup = XdgPopupInterface::get(popup_resource);
+    if (!popup) {
+        return;
+    }
     XdgPopupInterfacePrivate *popupPrivate = XdgPopupInterfacePrivate::get(popup);
 
     if (popup->isConfigured()) {

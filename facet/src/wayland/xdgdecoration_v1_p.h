@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -9,6 +10,8 @@
 #include "xdgdecoration_v1.h"
 
 #include "qwayland-server-xdg-decoration-unstable-v1.h"
+
+#include <QPointer>
 
 namespace KWin
 {
@@ -31,7 +34,7 @@ public:
     XdgToplevelDecorationV1InterfacePrivate(XdgToplevelDecorationV1Interface *decoration);
 
     XdgToplevelDecorationV1Interface *q;
-    XdgToplevelInterface *toplevel;
+    QPointer<XdgToplevelInterface> toplevel;
     XdgToplevelDecorationV1Interface::Mode preferredMode = XdgToplevelDecorationV1Interface::Mode::Undefined;
 
 protected:

@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
@@ -9,6 +10,9 @@
 #include "surface_p.h"
 
 #include <qwayland-server-shadow.h>
+
+#include <array>
+#include <optional>
 
 namespace KWin
 {
@@ -83,47 +87,30 @@ class ShadowInterfacePrivate : public QtWaylandServer::org_kde_kwin_shadow
 public:
     ShadowInterfacePrivate(ShadowInterface *_q, wl_resource *resource);
 
-    struct Commit
-    {
-        enum Flags {
-            None = 0,
-            LeftBuffer = 1 << 0,
-            TopLeftBuffer = 1 << 1,
-            TopBuffer = 1 << 2,
-            TopRightBuffer = 1 << 3,
-            RightBuffer = 1 << 4,
-            BottomRightBuffer = 1 << 5,
-            BottomBuffer = 1 << 6,
-            BottomLeftBuffer = 1 << 7,
-            Offset = 1 << 8,
-        };
-        QPointer<GraphicsBuffer> left;
-        QPointer<GraphicsBuffer> topLeft;
-        QPointer<GraphicsBuffer> top;
-        QPointer<GraphicsBuffer> topRight;
-        QPointer<GraphicsBuffer> right;
-        QPointer<GraphicsBuffer> bottomRight;
-        QPointer<GraphicsBuffer> bottom;
-        QPointer<GraphicsBuffer> bottomLeft;
-        QMarginsF offset;
-        Flags flags = Flags::None;
+    // Around the window, in the order of the protocol's requests
+    enum Part {
+        Left,
+        TopLeft,
+        Top,
+        TopRight,
+        Right,
+        BottomRight,
+        Bottom,
+        BottomLeft,
+        Parts,
     };
 
-    void commit();
-    void attach(Commit::Flags flag, wl_resource *buffer);
+    void attach(Part part, wl_resource *buffer);
+    void move(void (QMarginsF::*set)(qreal), wl_fixed_t offset);
 
     ShadowInterface *q;
     QPointer<SurfaceInterface> surface;
-    Commit pending;
 
-    GraphicsBufferRef left;
-    GraphicsBufferRef topLeft;
-    GraphicsBufferRef top;
-    GraphicsBufferRef topRight;
-    GraphicsBufferRef right;
-    GraphicsBufferRef bottomRight;
-    GraphicsBufferRef bottom;
-    GraphicsBufferRef bottomLeft;
+    // What the next commit changes
+    std::array<std::optional<QPointer<GraphicsBuffer>>, Parts> pending;
+    std::optional<QMarginsF> pendingOffset;
+
+    std::array<GraphicsBufferRef, Parts> buffers;
     QMarginsF offset;
 
 protected:
@@ -146,70 +133,29 @@ protected:
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_commit(Resource *resource)
 {
-    if (pending.flags & Commit::Flags::LeftBuffer) {
-        left = pending.left;
+    for (int part = 0; part < Parts; ++part) {
+        if (pending[part]) {
+            buffers[part] = pending[part]->data();
+        }
     }
-    if (pending.flags & Commit::Flags::TopLeftBuffer) {
-        topLeft = pending.topLeft;
-    }
-    if (pending.flags & Commit::Flags::TopBuffer) {
-        top = pending.top;
-    }
-    if (pending.flags & Commit::Flags::TopRightBuffer) {
-        topRight = pending.topRight;
-    }
-    if (pending.flags & Commit::Flags::RightBuffer) {
-        right = pending.right;
-    }
-    if (pending.flags & Commit::Flags::BottomRightBuffer) {
-        bottomRight = pending.bottomRight;
-    }
-    if (pending.flags & Commit::Flags::BottomBuffer) {
-        bottom = pending.bottom;
-    }
-    if (pending.flags & Commit::Flags::BottomLeftBuffer) {
-        bottomLeft = pending.bottomLeft;
-    }
-
-    if (pending.flags & Commit::Flags::Offset) {
-        offset = pending.offset;
-    }
-    pending = Commit();
+    offset = pendingOffset.value_or(offset);
+    pending = {};
+    pendingOffset.reset();
 }
 
-void ShadowInterfacePrivate::attach(Commit::Flags flag, wl_resource *buffer)
+void ShadowInterfacePrivate::attach(Part part, wl_resource *buffer)
 {
-    GraphicsBuffer *b = Display::bufferForResource(buffer);
-    switch (flag) {
-    case Commit::LeftBuffer:
-        pending.left = b;
-        break;
-    case Commit::TopLeftBuffer:
-        pending.topLeft = b;
-        break;
-    case Commit::TopBuffer:
-        pending.top = b;
-        break;
-    case Commit::TopRightBuffer:
-        pending.topRight = b;
-        break;
-    case Commit::RightBuffer:
-        pending.right = b;
-        break;
-    case Commit::BottomRightBuffer:
-        pending.bottomRight = b;
-        break;
-    case Commit::BottomBuffer:
-        pending.bottom = b;
-        break;
-    case Commit::BottomLeftBuffer:
-        pending.bottomLeft = b;
-        break;
-    default:
-        Q_UNREACHABLE();
-        break;
+    pending[part] = Display::bufferForResource(buffer);
+}
+
+void ShadowInterfacePrivate::move(void (QMarginsF::*set)(qreal), wl_fixed_t offset)
+{
+    if (surface) {
+        if (!pendingOffset) {
+            pendingOffset.emplace();
+        }
+        ((*pendingOffset).*set)(wl_fixed_to_double(offset) / surface->clientToCompositorScale());
     }
-    pending.flags = Commit::Flags(pending.flags | flag);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_destroy(Resource *resource)
@@ -224,78 +170,62 @@ void ShadowInterfacePrivate::org_kde_kwin_shadow_destroy_resource(Resource *reso
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_left(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::LeftBuffer, buffer);
+    attach(Left, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_top_left(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::TopLeftBuffer, buffer);
+    attach(TopLeft, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_top(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::TopBuffer, buffer);
+    attach(Top, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_top_right(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::TopRightBuffer, buffer);
+    attach(TopRight, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_right(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::RightBuffer, buffer);
+    attach(Right, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_bottom_right(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::BottomRightBuffer, buffer);
+    attach(BottomRight, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_bottom(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::BottomBuffer, buffer);
+    attach(Bottom, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_attach_bottom_left(Resource *resource, wl_resource *buffer)
 {
-    attach(Commit::BottomLeftBuffer, buffer);
+    attach(BottomLeft, buffer);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_set_left_offset(Resource *resource, wl_fixed_t offset)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
-    }
-    pending.flags = Commit::Flags(pending.flags | Commit::Offset);
-    pending.offset.setLeft(wl_fixed_to_double(offset) / surface->clientToCompositorScale());
+    move(&QMarginsF::setLeft, offset);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_set_top_offset(Resource *resource, wl_fixed_t offset)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
-    }
-    pending.flags = Commit::Flags(pending.flags | Commit::Offset);
-    pending.offset.setTop(wl_fixed_to_double(offset) / surface->clientToCompositorScale());
+    move(&QMarginsF::setTop, offset);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_set_right_offset(Resource *resource, wl_fixed_t offset)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
-    }
-    pending.flags = Commit::Flags(pending.flags | Commit::Offset);
-    pending.offset.setRight(wl_fixed_to_double(offset) / surface->clientToCompositorScale());
+    move(&QMarginsF::setRight, offset);
 }
 
 void ShadowInterfacePrivate::org_kde_kwin_shadow_set_bottom_offset(Resource *resource, wl_fixed_t offset)
 {
-    if (Q_UNLIKELY(!surface)) {
-        return;
-    }
-    pending.flags = Commit::Flags(pending.flags | Commit::Offset);
-    pending.offset.setBottom(wl_fixed_to_double(offset) / surface->clientToCompositorScale());
+    move(&QMarginsF::setBottom, offset);
 }
 
 ShadowInterfacePrivate::ShadowInterfacePrivate(ShadowInterface *_q, wl_resource *resource)
@@ -320,42 +250,42 @@ QMarginsF ShadowInterface::offset() const
 
 GraphicsBuffer *ShadowInterface::left() const
 {
-    return d->left.get();
+    return d->buffers[d->Left].get();
 }
 
 GraphicsBuffer *ShadowInterface::topLeft() const
 {
-    return d->topLeft.get();
+    return d->buffers[d->TopLeft].get();
 }
 
 GraphicsBuffer *ShadowInterface::top() const
 {
-    return d->top.get();
+    return d->buffers[d->Top].get();
 }
 
 GraphicsBuffer *ShadowInterface::topRight() const
 {
-    return d->topRight.get();
+    return d->buffers[d->TopRight].get();
 }
 
 GraphicsBuffer *ShadowInterface::right() const
 {
-    return d->right.get();
+    return d->buffers[d->Right].get();
 }
 
 GraphicsBuffer *ShadowInterface::bottomRight() const
 {
-    return d->bottomRight.get();
+    return d->buffers[d->BottomRight].get();
 }
 
 GraphicsBuffer *ShadowInterface::bottom() const
 {
-    return d->bottom.get();
+    return d->buffers[d->Bottom].get();
 }
 
 GraphicsBuffer *ShadowInterface::bottomLeft() const
 {
-    return d->bottomLeft.get();
+    return d->buffers[d->BottomLeft].get();
 }
 
 }

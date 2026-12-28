@@ -3,7 +3,8 @@
 // SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Which button of the mouse was pressed when, who hears about it, and what each program hears about scrolling.
+//! Which button of the mouse was pressed when, which keys are down, who hears about it, and what each program hears about
+//! scrolling.
 
 struct Button {
     code: u32,
@@ -62,6 +63,36 @@ pub fn code(button: u32) -> u32 {
     const CODES: [u32; 16] = [0x110, 0x111, 0x112, 0x116, 0x115, 0x117, 0x114, 0x113, 0x118, 0x119, 0x11a, 0x11b, 0x11c, 0x11d, 0x11e, 0x11f];
     if button.is_power_of_two() { CODES.get(button.trailing_zeros() as usize).copied().unwrap_or(0) } else { 0 }
 }
+
+/// The keys that the program with the keyboard knows to be down, in the order in which it heard of them.
+#[derive(Default)]
+pub struct Keys(Vec<u32>);
+
+impl Keys {
+    /// Another program gets the keyboard, while these are down.
+    pub fn begin(&mut self, down: &[u32]) {
+        self.0.clear();
+        self.0.extend_from_slice(down);
+    }
+
+    /// Whether the program hears about it. `state` is a `KeyboardKeyState`: released, pressed or repeated.
+    pub fn change(&mut self, key: u32, state: u32) -> bool {
+        let place = self.0.iter().position(|&k| k == key);
+        match (state, place) {
+            (0, Some(place)) => _ = self.0.remove(place),
+            (0, None) | (1, Some(_)) => return false,
+            (_, Some(_)) => {}
+            // Also when it's repeated: an input method may have kept the press for itself.
+            (_, None) => self.0.push(key),
+        }
+        true
+    }
+
+    pub fn down(&self) -> &[u32] { &self.0 }
+}
+
+/// How often a program should repeat a key in a second. From version 10 on, the compositor does it.
+pub fn key_rate(rate: i32, version: u32) -> i32 { if version >= 10 { 0 } else { rate } }
 
 /// Somebody scrolls.
 #[repr(C)]
@@ -149,6 +180,21 @@ mod tests {
     fn numbers_of_buttons() {
         assert_eq!([1, 2, 4, 8, 0x8000].map(code), [0x110, 0x111, 0x112, 0x116, 0x11f]);
         assert_eq!([0, 3, 0x10000, 0x8000_0000].map(code), [0; 4]);
+    }
+
+    #[test]
+    fn keys() {
+        let mut keys = Keys::default();
+        keys.begin(&[30, 31, 30]);
+        assert!(!keys.change(31, 1) && keys.change(32, 1) && keys.change(32, 2) && keys.change(33, 2));
+        assert_eq!(keys.down(), [30, 31, 30, 32, 33]);
+        // One of the two that it was told of
+        assert!(keys.change(30, 0));
+        assert_eq!(keys.down(), [31, 30, 32, 33]);
+        assert!(keys.change(30, 0) && !keys.change(30, 0));
+        keys.begin(&[]);
+        assert!(keys.down().is_empty() && !keys.change(31, 0));
+        assert_eq!([1, 9, 10, 11].map(|version| key_rate(25, version)), [25, 25, 0, 0]);
     }
 
     #[test]

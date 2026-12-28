@@ -1,10 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2016 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 #pragma once
 
+#include "facet/seat.h"
 #include "keyboard.h"
 #include "utils/ramfile.h"
 
@@ -26,7 +28,8 @@ public:
     void sendRepeatInfo(Resource *resource);
     void sendKeymap(Resource *resource);
     void sendModifiers(SurfaceInterface *surface);
-    void sendModifiers(SurfaceInterface *surface, quint32 depressed, quint32 latched, quint32 locked, quint32 group, quint32 serial);
+    // To the surface below the pointer, if another one has the keyboard.
+    void sendModifiersToOther();
 
     QList<Resource *> keyboardsForClient(ClientConnection *client) const;
     void sendLeave(SurfaceInterface *surface, quint32 serial);
@@ -39,7 +42,8 @@ public:
 
     SeatInterface *seat;
     SurfaceInterface *focusedSurface = nullptr;
-    QList<quint32> pressedKeys;
+    const std::unique_ptr<Facet::Keys, Facet::FreeKeys> keys{Facet::facet_keys_new()};
+    QByteArray keysDown() const;
     QMetaObject::Connection destroyConnection;
     QPointer<SurfaceInterface> modifierFocusSurface;
     QByteArray keymap;
@@ -58,10 +62,9 @@ public:
         quint32 locked = 0;
         quint32 group = 0;
         quint32 serial = 0;
+        bool operator==(const Modifiers &) const = default;
     };
     Modifiers modifiers;
-
-    bool updateKey(quint32 key, KeyboardKeyState state);
 
 protected:
     void keyboard_release(Resource *resource) override;

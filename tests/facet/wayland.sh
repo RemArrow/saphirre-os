@@ -12,6 +12,8 @@ sed -i -e 's/disconnect(d->currentSelection, nullptr, this, nullptr);/disconnect
   -e '/^void SeatInterface::setSelection/,/^}/s/ connect(selection, / d->selectionGone = connect(selection, /' \
   -e '/^void SeatInterface::setPrimarySelection/,/^}/s/ connect(selection, / d->primaryGone = connect(selection, /' "$out/original/wayland/seat.cpp"
 sed -i '/AbstractDataSource \*currentSelection = nullptr;/a QMetaObject::Connection selectionGone, primaryGone;' "$out/original/wayland/seat_p.h"
+sed -i '/^void SeatInterfacePrivate::update\(Primary\)\?Selection(/,/^{$/s/^{$/{\n    if (serial > UInt32Serial(display->serial())) {\n        serial = display->serial();\n    }/' "$out/original/wayland/seat.cpp"
+[[ $(grep -c 'serial = display->serial();' "$out/original/wayland/seat.cpp") == 2 ]] || die "the original's clipboard is not what it was"
 mkdir -p "$out"/{wayland,old/wayland,new/wayland}
 # Surfaces that don't belong together are applied in the order of their addresses. Here it is that of their numbers, on
 # both sides, or nothing could be compared.
@@ -35,6 +37,8 @@ for side in old new; do
       # Names that several files have, each for itself
       for own in s_version convertContentHint convertContentPurpose; do printf '#undef %s\n#define %s %s_%s\n' $own $own $own "${file//\//_}"; done
       printf '#include "%s.cpp"\n' "$file"
+      # Without what moc writes, the class would have no table of its functions. Most files bring it themselves.
+      ! grep -q Q_OBJECT "$from/$file.h" 2>/dev/null || grep -qE '^#include ".*moc' "$from/$file.cpp" || printf '#include "moc_%s.cpp"\n' "$(basename "$file")"
     done
     echo "#include \"$name-side.h\""; } > "$out/side-$side.cpp"
 done
@@ -56,17 +60,23 @@ done
 for protocol in wayland viewporter xdg-shell xx-pip-v1 {relative-pointer,pointer-gestures}-unstable-v1 text-input-unstable-v{2,3} $protocols; do start "wayland/$protocol.c"; start "wayland/qwayland-server-$protocol.cpp"; done
 for side in old new; do
   from=/src/facet/src; [[ $side == new ]] || from=original
-  for header in "$from"/wayland/*.h "$from"/core/{graphicsbuffer,output,syncobjtimeline,renderbackend,backendoutput,outputbackend,renderloop}.h; do
+  # There is a wayland/output.h and a core/output.h, and what moc makes of the first one is looked for in wayland.
+  for header in "$from"/wayland/*.h; do
+    ! grep -q Q_OBJECT "$header" || /usr/lib/qt6/moc -i "$header" -o "$side/wayland/moc_$(basename "$header" .h).cpp"
+  done
+  command cp -f "$side"/wayland/moc_*.cpp "$side"
+  for header in "$from"/core/{graphicsbuffer,output,syncobjtimeline,renderbackend,backendoutput,outputbackend,renderloop,inputdevice}.h; do
     ! grep -q Q_OBJECT "$header" || /usr/lib/qt6/moc -i "$header" -o "$side/moc_$(basename "$header" .h).cpp"
   done
-  command cp -f "$side"/moc_*.cpp "$side/wayland"
   for source in $(grep -lE '^#include ".*\.moc"' "$from"/wayland/*.cpp); do
     /usr/lib/qt6/moc -i "$source" -o "$side/wayland/$(basename "$source" .cpp).moc"; command cp -f "$side/wayland/$(basename "$source" .cpp).moc" "$side"
   done
+  # Not both at once, each takes more than two gigabytes.
+  [[ $side == old ]] || wait "${jobs[-1]}"
   start -iquote "$side" $([[ $side == new ]] || echo -iquote original) "side-$side.cpp"
 done
 libs="$(pkg-config --libs wayland-server libsystemd libdrm)"
-[[ -z $libraries ]] || libs+=" -lKF6ConfigCore -lKF6I18n $(pkg-config --libs libdisplay-info libxcvt)"
+[[ -z $libraries ]] || libs+=" -lKF6ConfigCore -lKF6I18n -lKF6CoreAddons $(pkg-config --libs libdisplay-info libxcvt)"
 # Whatever is missing leads to one place.
 finish() {
   { printf '.text\n'
