@@ -218,3 +218,24 @@ fn what_is_too_big_to_install_is_not_shared() {
     let e = share::export(&rice, &t.0.join("big.rice")).unwrap_err().to_string();
     assert!(e.contains("2000 at most") && !t.0.join("big.rice").exists(), "{e}");
 }
+
+#[test]
+fn what_is_in_the_way_stops_a_switch_before_it_begins() {
+    let t = Temp::new();
+    let p = t.places();
+    let rice = |id: &str, widget: &str| {
+        let dir = p.rices().join(id);
+        fs::create_dir_all(dir.join("widgets").join(widget)).unwrap();
+        Rice { dir, ..Rice::load(&t.rice(id, &GOOD.replacen("kind = \"theme\"", "kind = \"full\"", 1))).unwrap() }
+    };
+    let (one, two) = (rice("one", "a"), rice("two", "b"));
+    let at = |widget: &str| p.data.join("plasma/plasmoids").join(widget);
+    crate::apply::link_code(&p, Some(&one)).unwrap();
+    crate::apply::link_code(&p, Some(&one)).unwrap();
+    fs::create_dir(at("b")).unwrap();
+    let error = crate::apply::link_code(&p, Some(&two)).unwrap_err().to_string();
+    assert!(error.contains("is in the way") && at("a").is_symlink(), "{error}");
+    fs::remove_dir(at("b")).unwrap();
+    crate::apply::link_code(&p, Some(&two)).unwrap();
+    assert!(at("b").is_symlink() && !at("a").is_symlink());
+}

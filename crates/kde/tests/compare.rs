@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Our settings files next to KDE's kreadconfig6 and kwriteconfig6. Only for tests/services/compare.sh.
-//! Different on purpose: a group that the system locks is not locked in the user's file as well, where nobody would unlock it.
+//! Different on purpose:
+//! - A group that the system locks is not locked in the user's file as well, where nobody would unlock it.
+//! - A locked group without anything in it stays. KDE's loses the lock.
+//! - The lock of a deleted key is written as `[$id]`. KDE's writes `[$di]`, and doesn't see the lock when it reads that.
 use anyhow::{Result, ensure};
 use saphirre_kde::config::{Config, INSIDE};
 use saphirre_kde::testing::Random;
@@ -47,6 +50,12 @@ fn file(r: &mut Random) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Without groups that have nothing in them, and with one way to write a lock
+fn calm(text: &[u8]) -> String {
+    let text = "\n".to_owned() + &String::from_utf8_lossy(text).replace("[$di]", "[$id]");
+    text.split("\n[").map(str::trim_end).filter(|g| g.contains('\n')).collect::<Vec<_>>().join("\n\n[")
 }
 
 fn kde(program: &str, name: &str, folder: &Path, group: &str, key: &str, more: &[&str]) -> Result<Vec<u8>> {
@@ -109,8 +118,12 @@ fn files() -> Result<()> {
                 config = ours();
                 let [theirs, mine] = ["user", "ours"].map(|side| fs::read(folder.join(side).join(name)).unwrap_or_default());
                 wrote.fetch_add(1, Ordering::Relaxed);
-                let unlocked = |text: &[u8]| String::from_utf8_lossy(text).replace("[$i]", "").replace("[$ie]", "[$e]").replace("[$di]", "[$d]");
-                let same = if system.windows(5).any(|w| w == b"][$i]") { unlocked(&theirs) == unlocked(&mine) } else { theirs == mine };
+                let unlocked = |text: &[u8]| calm(text).replace("[$i]", "").replace("[$ie]", "[$e]").replace("[$id]", "[$d]");
+                let same = if system.windows(5).any(|w| w == b"][$i]") { unlocked(&theirs) == unlocked(&mine) } else { theirs == mine || calm(&theirs) == calm(&mine) };
+                if same && theirs != mine {
+                    // Both go on with the same locks.
+                    fs::write(folder.join("user").join(name), &mine)?;
+                }
                 if !same {
                     if bad.fetch_add(1, Ordering::Relaxed) < 8 {
                         println!("[{group}] {key}={value:?}\n--- system\n{}--- before\n{}--- KDE\n{}--- ours\n{}", show(&system), show(&text), show(&theirs), show(&mine));

@@ -5,10 +5,11 @@
 //! The file that the index is in: twelve tables, kept by LMDB. Dolphin, the launcher and KDE's program that reads
 //! documents have it open at the same time as we do, so it has to be the same LMDB as theirs: the one of the system.
 use anyhow::{Context, Result, bail, ensure};
-use rustix::fs::{IFlags, Mode, OFlags, ioctl_getflags, ioctl_setflags, open};
+use rustix::fs::{IFlags, Mode, OFlags, fstat, ioctl_getflags, ioctl_setflags, open};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
 use std::marker::PhantomData;
+use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{NonNull, null, null_mut};
@@ -51,6 +52,7 @@ unsafe extern "C" {
     fn mdb_env_set_mapsize(env: *mut c_void, size: usize) -> c_int;
     fn mdb_env_open(env: *mut c_void, path: *const c_char, flags: c_uint, mode: c_uint) -> c_int;
     fn mdb_env_close(env: *mut c_void);
+    fn mdb_env_get_fd(env: *mut c_void, file: *mut c_int) -> c_int;
     fn mdb_env_info(env: *mut c_void, info: *mut Info) -> c_int;
     fn mdb_reader_check(env: *mut c_void, dead: *mut c_int) -> c_int;
     fn mdb_txn_begin(env: *mut c_void, parent: *mut c_void, flags: c_uint, txn: *mut *mut c_void) -> c_int;
@@ -220,7 +222,19 @@ impl Store {
         let mut info = Info { address: null_mut(), limit: 0, last_page: 0, last_change: 0, most_readers: 0, readers: 0 };
         // SAFETY: The file is open, and it only fills this in.
         check(unsafe { mdb_env_info(self.env.as_ptr(), &mut info) })?;
-        Ok(info.last_page as u64 * PAGE)
+        // The first page is number 0.
+        Ok((info.last_page as u64 + 1) * PAGE)
+    }
+
+    /// Whether the file still has a name. Without one, nobody will ever read what we write into it.
+    pub fn is_there(&self) -> Result<bool> {
+        let mut file = -1;
+        // SAFETY: It only fills this in, and the file stays open as long as we are there.
+        let file = unsafe {
+            check(mdb_env_get_fd(self.env.as_ptr(), &mut file))?;
+            BorrowedFd::borrow_raw(file)
+        };
+        Ok(fstat(file)?.st_nlink > 0)
     }
 
     /// Waits until nobody else writes. Whatever isn't committed never happened.
@@ -391,7 +405,8 @@ pub fn open_or_new(folder: &Path) -> Result<(Store, bool)> {
 }
 
 pub fn remove(folder: &Path) -> Result<()> {
-    for name in ["index", "index-lock"] {
+    // The other way round, somebody could begin a new index with the lock that goes away a moment later.
+    for name in ["index-lock", "index"] {
         match fs::remove_file(folder.join(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -434,7 +449,7 @@ mod tests {
         assert_eq!(ids, [(7, 1), (7, 3)]);
         assert_eq!((look.count(Table::Changed)?, look.count(Table::Times)?), (2, 0));
         assert_eq!((look.size(Table::Changed)?, look.size(Table::Times)?), (PAGE, 0));
-        assert!(store.size()? >= PAGE);
+        assert_eq!(store.size()?, fs::metadata(folder.path().join("index"))?.len());
         drop(look);
         store.change()?.put(Table::Files, b"Fb", b"")?;
         assert!(!store.look()?.contains(Table::Files, b"Fb")?);
@@ -448,7 +463,11 @@ mod tests {
         let (store, is_new) = open_or_new(folder.path())?;
         assert!(is_new);
         assert_eq!(store.look()?.count(Table::Words)?, 0);
+        assert!(store.is_there()?);
+        remove(folder.path())?;
+        assert!(!store.is_there()?);
         drop(store);
+        drop(open_or_new(folder.path())?);
         assert!(!open_or_new(folder.path())?.1);
         Ok(())
     }

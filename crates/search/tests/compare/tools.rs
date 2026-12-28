@@ -44,7 +44,8 @@ fn ask(side: &Side, which: usize, name: &str, words: &[OsString], home: &Path) -
         line.to_owned()
     };
     let more = text(&done.stderr).split('\n').filter(|l| !l.starts_with("kf.") && !l.starts_with("qt.")).map(time).collect::<Vec<_>>().join("\n");
-    let mut answer = text(&done.stdout);
+    // KDE's forgets one page of the file.
+    let mut answer = text(&done.stdout).split_inclusive('\n').map(|l| if l.starts_with("File Size: ") { "File Size\n" } else { l }).collect::<String>();
     // KDE's shows both in another order each time.
     if answer.contains("Internal Info") || words.iter().any(|w| w.eq_ignore_ascii_case("excludeMimetypes")) {
         let mut lines: Vec<_> = answer.split_inclusive('\n').collect();

@@ -8,7 +8,9 @@
 //! - A path without a name in it, like `/`, crashes KDE's.
 //! - With more than 16 themes, those with the same title have no certain order in KDE's.
 //! - With an accent color, KDE's tells old programs about the new colors before it writes them.
-//! - People see on the other output why nothing was written, and a group that the system locks isn't locked in their file.
+//! - People see on the other output why nothing was written, and not that it worked, and a group that the system locks isn't
+//!   locked in their file. If the name of the theme is locked, nothing changes. KDE's still changes the colors then.
+//! - A scheme without a file changes nothing. KDE's takes all colors away, also when it only gets an accent color.
 use super::*;
 
 pub const PLACE: &str = "home/.local/share";
@@ -231,6 +233,12 @@ pub fn settle_words(case: &Case, seen: &mut [Seen; 2]) {
 }
 
 fn settle(case: &Case, seen: &mut [Seen; 2]) {
+    let mine = &mut seen[1];
+    let is_refused = ["ColorScheme", "cursorTheme", "name"].iter().any(|key| mine.complaints.iter().any(|c| c.ends_with(&format!(": {key} may not be changed"))));
+    if is_as_before(case, mine) && (is_refused && has_lock(case) && mine.code == Some(1) || mine.out.starts_with(b"The color scheme ") && mine.code == Some(255)) {
+        mine.complaints.clear();
+        seen[0] = seen[1].clone();
+    }
     forget_locks(case, seen);
     settle_words(case, seen);
     let [theirs, mine] = seen;
@@ -250,7 +258,10 @@ fn settle(case: &Case, seen: &mut [Seen; 2]) {
         seen.files.retain(|name, _| !name.starts_with("home/.cache") && !name.ends_with(".lock"));
         seen.complaints.retain(|c| ["xrdb", "xcb_connect", "QFSFileEngine"].iter().all(|n| !c.contains(n)));
     }
-    if mine.complaints.iter().any(|c| c.starts_with("plasma-apply-") && (c.contains("can't") || c.contains("may not"))) {
+    if mine.complaints.iter().any(|c| c.starts_with("plasma-apply-") && (c.contains("can't") || c.contains("may not"))) && mine.code != Some(0) {
+        if mine.out.is_empty() {
+            (mine.out, mine.code) = (theirs.out.clone(), theirs.code);
+        }
         mine.complaints.clear();
         theirs.said.retain(|s| !s.contains("notify"));
         mine.said.retain(|s| !s.contains("notify"));

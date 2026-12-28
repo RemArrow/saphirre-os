@@ -9,13 +9,16 @@ use crate::bus::{INDEXER, NAME, SCHEDULER};
 use crate::folders::{BASIC, FILE};
 use crate::index::Known;
 use crate::store::{self, Store, TABLES, Table};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use async_io::Timer;
 use futures_lite::{StreamExt, future};
 use saphirre_kde::config::Config;
 use saphirre_kde::service;
 use saphirre_kde::text::fill;
+use std::path::Path;
 use std::process::ExitCode;
+use std::sync::mpsc::channel;
+use std::thread;
 use std::time::Duration;
 use zbus::Connection;
 
@@ -41,10 +44,9 @@ fn program(words: &Words) -> Program {
     COMMANDS.iter().fold(program, |program, (name, help)| program.argument(name, name, words.get(help)))
 }
 
-pub async fn is_running(bus: &Connection) -> bool {
-    let ask = async { Ok::<_, zbus::Error>(zbus::fdo::DBusProxy::new(bus).await?.name_has_owner(NAME.try_into()?).await?) };
-    ask.await.unwrap_or(false)
-}
+async fn has_owner(bus: &Connection) -> Result<bool> { Ok(zbus::fdo::DBusProxy::new(bus).await?.name_has_owner(NAME.try_into()?).await?) }
+
+pub async fn is_running(bus: &Connection) -> bool { has_owner(bus).await.unwrap_or(false) }
 
 /// Like everybody who needs the service, by its name. The answer comes when it has the name.
 async fn start(bus: &Connection) -> Result<()> { Ok(zbus::fdo::DBusProxy::new(bus).await?.start_service_by_name(NAME.try_into()?, 0).await.map(drop)?) }
@@ -52,6 +54,7 @@ async fn start(bus: &Connection) -> Result<()> { Ok(zbus::fdo::DBusProxy::new(bu
 fn switch(is_on: bool) -> Result<()> {
     let mut config = Config::open(FILE);
     config.set_unless(BASIC, "Indexing-Enabled", &is_on, true);
+    ensure!(config.get(BASIC, "Indexing-Enabled", true) == is_on, "Indexing-Enabled may not be changed");
     save(config)?;
     let work = async |bus: &Connection| {
         let is_running = is_running(bus).await;
@@ -74,14 +77,27 @@ fn switch(is_on: bool) -> Result<()> {
     on_bus(work)
 }
 
+/// Removes the files of the index when nobody writes into them any more. `balooctl6 index` does that without the service.
+fn remove(folder: &Path, patience: Duration) -> Result<()> {
+    let (tell, done) = channel();
+    let folder = folder.to_owned();
+    thread::spawn(move || {
+        // Nobody can write into one that doesn't open.
+        let store = if folder.join("index").exists() { Store::open(&folder).ok() } else { None };
+        let _alone = store.as_ref().and_then(|s| s.change().ok());
+        let _ = tell.send(store::remove(&folder));
+    });
+    done.recv_timeout(patience).context("somebody is still writing into the index, so it's still there")?
+}
+
 /// Removes the index. The service begins a new one, if it was running.
 fn purge() -> Result<ExitCode> {
     let folder = crate::data()?;
     let work = async |bus: &Connection| {
-        if !is_running(bus).await {
+        if !has_owner(bus).await? {
             // KDE's forgets to end the line, and somebody may look for these words.
             say("File indexer was not running");
-            store::remove(&folder)?;
+            remove(&folder, LIMIT)?;
             say("Deleted the index database\n");
             return Ok(ExitCode::SUCCESS);
         }
@@ -103,14 +119,14 @@ fn purge() -> Result<ExitCode> {
         };
         future::or(wait_for(false), late).await?;
         say(" - done\n");
-        store::remove(&folder)?;
-        begin("Deleted the index database\nRestarting the File Indexer");
+        let removed = remove(&folder, LIMIT);
+        begin([if removed.is_ok() { "Deleted the index database\n" } else { "" }, "Restarting the File Indexer"].concat());
         if let Err(e) = start(bus).await {
             say("\n");
             return Err(e).context("It doesn't start again");
         }
         say(" - restarted\n");
-        Ok(ExitCode::SUCCESS)
+        removed.map(|()| ExitCode::SUCCESS)
     };
     on_bus(work)
 }
@@ -201,6 +217,39 @@ pub fn run() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FOLDER: &str = "SAPHIRRE_TEST_INDEX";
+
+    /// Only for `purge_waits`, which starts it as a program of its own: one program may open the index only once.
+    #[test]
+    #[ignore = "a part of another test"]
+    fn writes_until_told() -> Result<()> {
+        let store = Store::open(std::env::var_os(FOLDER).context(FOLDER)?.as_ref())?;
+        let mut change = store.change()?;
+        change.put(Table::Unread, &7u64.to_ne_bytes(), b"")?;
+        eprintln!("ready");
+        std::io::stdin().read_line(&mut String::new())?;
+        ensure!(store.is_there()?, "it's gone");
+        change.commit()
+    }
+
+    #[test]
+    fn purge_waits() -> Result<()> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let folder = tempfile::tempdir()?;
+        let mut child = Command::new(std::env::current_exe()?).args(["--exact", "--ignored", "--nocapture", "tools::control::tests::writes_until_told"]).env(FOLDER, folder.path()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        let mut news = BufReader::new(child.stderr.take().context("news")?).lines();
+        assert!(news.any(|line| line.is_ok_and(|l| l == "ready")));
+        assert!(remove(folder.path(), Duration::from_millis(300)).is_err());
+        assert!(folder.path().join("index").exists());
+        child.stdin.take().context("orders")?.write_all(b"\n")?;
+        assert!(child.wait()?.success());
+        // The first one has waited as well.
+        remove(folder.path(), Duration::from_secs(20))?;
+        assert!(!folder.path().join("index").exists());
+        Ok(())
+    }
 
     #[test]
     fn rows() {

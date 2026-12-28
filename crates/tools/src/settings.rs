@@ -9,6 +9,7 @@ use crate::options::{End, Given, HELP, Tool, flag, with};
 use saphirre_kde::config::{Config, INSIDE, expanded, from_home, system_folders, user_folder};
 use saphirre_kde::qt;
 use saphirre_kde::say::{self, News};
+use std::env;
 use std::path::Path;
 
 const FILE: crate::options::Option = with(&["file"], "Use <file> instead of global config", "file", "");
@@ -55,6 +56,13 @@ fn group(given: &Given) -> Result<String, End> {
     Ok(all.join(&INSIDE.to_string()))
 }
 
+/// The file that somebody means. One whose name isn't text would be mistaken for another.
+fn file(given: &Given) -> Result<Option<&str>, End> {
+    let file = given.value("file").filter(|f| !f.is_empty());
+    let is_odd = |file: &str| file.contains('\u{fffd}') && env::args_os().any(|a| a.to_str().is_none() && qt::text(a.as_encoded_bytes()).ends_with(file));
+    if file.is_some_and(is_odd) { Err(End::complains(format!("{}: the name of the file is not text", given.name()), 2)) } else { Ok(file) }
+}
+
 /// Text for the terminal. What comes after a zero is lost, as with KDE's.
 fn shown(text: &str) -> &str { text.split('\0').next().unwrap_or_default() }
 
@@ -67,7 +75,7 @@ pub fn read(given: &Given) -> Result<End, End> {
         _ if usual || all => "",
         _ => return Err(given.help(1)),
     };
-    let config = match given.value("file").filter(|f| !f.is_empty()) {
+    let config = match file(given)? {
         Some(file) => Config::at(file, user_folder(), system_folders(), given.has("include-globals")),
         // The settings of this program, which has none. So these are the ones that all programs share.
         None => {
@@ -109,7 +117,7 @@ pub fn write(given: &Given) -> Result<End, End> {
         Some(value) => value,
         None => return Err(given.help(1)),
     };
-    let file = given.value("file").filter(|f| !f.is_empty()).unwrap_or("kdeglobals");
+    let file = file(given)?.unwrap_or("kdeglobals");
     let mut config = Config::at(file, user_folder(), system_folders(), false);
     let (group, key) = (group(given)?, given.value("key").unwrap_or_default());
     if !config.is_writable() || config.is_fixed(&group, key) {
@@ -128,9 +136,9 @@ pub fn write(given: &Given) -> Result<End, End> {
         _ => config.set(&group, key, &value.to_owned()),
     }
     let is_new = !config.changed().is_empty();
-    // Scripts never hear about this. KDE's ends in the same way.
+    // KDE's says nothing about this, and ends well.
     if let Err(e) = config.save() {
-        return Ok(End::complains(format!("{}: {e:#}", given.name()), 0));
+        return Err(End::complains(format!("{}: {e:#}", given.name()), 2));
     } else if is_new && given.has("notify") && !Path::new(file).is_absolute() {
         // Nobody has to be there.
         let _ = say::changed(&config.bus_path(), &News::from([(group, vec![key.into()])]));

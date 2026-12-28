@@ -88,6 +88,23 @@ impl Filters {
     }
 }
 
+/// Longer paths first, by the length that Qt sees. `balooctl6` shows and writes them in this order.
+fn longest_first(a: &str, b: &str) -> std::cmp::Ordering {
+    let size = |path: &str| path.encode_utf16().count();
+    size(b).cmp(&size(a)).then_with(|| a.encode_utf16().cmp(b.encode_utf16()))
+}
+
+/// Names that don't belong into the index. Whoever has changed the list gets what is new in ours.
+pub fn filters(config: &Config) -> Vec<String> {
+    let standard = || FILTERS.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+    let mut all = config.get(GENERAL, "exclude filters", standard());
+    if config.get(GENERAL, "exclude filters version", 0) < VERSION {
+        let new: Vec<_> = standard().into_iter().filter(|one| !all.contains(one)).collect();
+        all.extend(new);
+    }
+    all
+}
+
 /// The user's folder. Without other settings, that is what belongs into the index.
 pub fn home() -> String { std::env::home_dir().unwrap_or_default().to_string_lossy().into_owned() }
 
@@ -95,21 +112,24 @@ impl Settings {
     pub fn load() -> Self { Self::from(&Config::open(FILE)) }
 
     pub fn from(config: &Config) -> Self {
-        let standard = || FILTERS.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
-        let mut filters = config.get(GENERAL, "exclude filters", standard());
-        // Whoever has changed the list gets what is new in ours.
-        if config.get(GENERAL, "exclude filters version", 0) < VERSION {
-            filters.extend(standard());
-        }
         Self {
             is_on: config.get(BASIC, "Indexing-Enabled", true),
             is_current: config.get(GENERAL, "dbVersion", 0) == FORMAT,
             folders: config.get(GENERAL, "folders", vec![home()]),
             without: config.get(GENERAL, "exclude folders", Vec::new()),
-            filters: Filters::new(&filters),
+            filters: Filters::new(&filters(config)),
             hidden: config.get(GENERAL, "index hidden folders", false),
             only_names: config.get(GENERAL, "only basic indexing", false),
         }
+    }
+
+    /// All folders on one of the lists, also those that don't count because of another one
+    pub fn written(&self, is_in: bool) -> Vec<String> {
+        let all = if is_in { &self.folders } else { &self.without };
+        let mut all: Vec<_> = all.iter().filter(|p| !p.is_empty()).map(|p| clean(p)).collect();
+        all.sort_by(|a, b| longest_first(a, b));
+        all.dedup();
+        all
     }
 
     #[cfg(test)]
@@ -176,9 +196,7 @@ impl Folders {
         settings.folders.iter().filter(|p| !p.is_empty()).for_each(|p| add(p, true));
         settings.without.iter().filter(|p| !p.is_empty()).for_each(|p| add(p, false));
         mounts.iter().filter(|m| is_away(m, &can_go)).filter_map(|m| m.place.to_str()).for_each(|p| add(p, false));
-        // By the length that Qt sees. `balooctl6` shows them in this order.
-        let size = |path: &str| path.encode_utf16().count();
-        all.sort_by(|a, b| size(&b.0).cmp(&size(&a.0)).then_with(|| a.0.encode_utf16().cmp(b.0.encode_utf16())));
+        all.sort_by(|a, b| longest_first(&a.0, &b.0));
         // What isn't in one of the folders is left out anyway.
         let known = all.clone();
         let mut at = 0;

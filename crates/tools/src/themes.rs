@@ -113,10 +113,11 @@ pub fn colors(given: &Given) -> Result<End, End> {
     if given.has("accent-color") {
         let text = given.value("accent-color").unwrap_or_default();
         let Some(accent) = color(text) else { return Err(says(&format!("Invalid accent color {text}"), 255)) };
+        let file = file_of_scheme(&now)?;
         fade();
-        let news = colors::apply_if_there(colors::find(&now).as_deref(), &mut settings, Some(accent), true);
-        let complaint = save(given, settings, news, Some(PALETTE)).err().unwrap_or_default();
-        return Ok(End { complaint, ..says(&format!("Successfully applied the accent color {text}"), 0) });
+        let news = colors::apply_if_there(Some(&file), &mut settings, Some(accent), true);
+        save(given, settings, news, Some(PALETTE))?;
+        return Ok(says(&format!("Successfully applied the accent color {text}"), 0));
     }
     let Some(asked) = given.words.first() else {
         if !given.has("list-schemes") {
@@ -142,11 +143,19 @@ pub fn colors(given: &Given) -> Result<End, End> {
     if all.iter().all(|t| t.name != wanted) {
         return Err(no_such(&format!("\"{wanted}\""), &all));
     }
+    let file = file_of_scheme(wanted)?;
+    let chosen = choose(given, &mut settings, "General", "ColorScheme", wanted, "BreezeLight")?;
     fade();
-    let mut news = colors::apply_if_there(colors::find(wanted).as_deref(), &mut settings, None, false);
-    news.extend(choose(&mut settings, "General", "ColorScheme", wanted, "BreezeLight"));
-    let complaint = save(given, settings, news, Some(PALETTE)).err().unwrap_or_default();
-    Ok(End { complaint, ..says(&format!("Successfully applied the color scheme {wanted} to your current Plasma session"), 0) })
+    let mut news = colors::apply_if_there(Some(&file), &mut settings, None, false);
+    news.extend(chosen);
+    save(given, settings, news, Some(PALETTE))?;
+    Ok(says(&format!("Successfully applied the color scheme {wanted} to your current Plasma session"), 0))
+}
+
+/// The list also has names of files that nobody finds by that name, such as `My` of `My.Dark.colors`. Without a file, all
+/// colors would go away and none would come.
+fn file_of_scheme(name: &str) -> Result<PathBuf, End> {
+    colors::find(name).filter(|f| fs::File::open(f).is_ok()).ok_or_else(|| says(&format!("The color scheme {name} has no file {name}.colors that can be read, so nothing was changed."), 255))
 }
 
 /// As Qt reads it: a name from the web, or a number with one to four digits for each part
@@ -180,16 +189,18 @@ fn color(text: &str) -> Option<Color> {
 fn fade() { let _ = say::ask("org.kde.KWin", "/org/kde/KWin/BlendChanges", "org.kde.KWin.BlendChanges", "start", &300i32); }
 
 /// Returns what is new.
-fn choose(settings: &mut Config, group: &str, key: &str, name: &str, built_in: &str) -> Vec<(String, String)> {
-    let old = settings.changed().len();
+fn choose(given: &Given, settings: &mut Config, group: &str, key: &str, name: &str, built_in: &str) -> Result<Vec<(String, String)>, End> {
+    if settings.is_fixed(group, key) {
+        return Err(End::complains(format!("{}: {key} may not be changed", given.name()), 1));
+    }
     settings.set_unless(group, key, &name.to_owned(), built_in.into());
-    if settings.changed().len() > old { vec![(group.into(), key.into())] } else { Vec::new() }
+    Ok(settings.changed())
 }
 
 /// Writes the settings, and tells everybody who is there. `more` is for old programs, and for those that want to hear about
-/// everything at once. Why nothing was written is for people: KDE's doesn't say it.
-fn save(given: &Given, mut settings: Config, news: Vec<(String, String)>, more: Option<i32>) -> Result<(), String> {
-    settings.save().map_err(|e| format!("{}: {e:#}\n", given.name()))?;
+/// everything at once. KDE's doesn't say why nothing was written, and that it worked.
+fn save(given: &Given, mut settings: Config, news: Vec<(String, String)>, more: Option<i32>) -> Result<(), End> {
+    settings.save().map_err(|e| End::complains(format!("{}: {e:#}", given.name()), 1))?;
     let _ = say::changed(&settings.bus_path(), &say::by_group(news));
     let _ = more.map(|what| say::tell("/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", &(what, 0i32)));
     Ok(())
@@ -254,8 +265,8 @@ pub fn pointer(given: &Given) -> Result<End, End> {
         return Ok(says(&format!("The requested theme “{wanted}” is already set as the theme for the current Plasma session."), 0));
     }
     let Some(theme) = all.iter().find(|t| t.name == wanted) else { return Err(no_such(&format!("“{wanted}”"), &all)) };
-    let news = choose(&mut settings, "Mouse", "cursorTheme", &theme.name, "default");
-    save(given, settings, news, Some(POINTER)).map_err(|complaint| End { complaint, ..says("You have to restart the Plasma session for your newly applied mouse pointer theme to display correctly.", 255) })?;
+    let news = choose(given, &mut settings, "Mouse", "cursorTheme", &theme.name, "default")?;
+    save(given, settings, news, Some(POINTER)).map_err(|End { complaint, .. }| End { complaint, ..says("You have to restart the Plasma session for your newly applied mouse pointer theme to display correctly.", 255) })?;
     // It goes on without us.
     let _ = Command::new(FOR_X11).stdin(Stdio::null()).spawn();
     Ok(says(&format!("Successfully applied the mouse pointer theme {} to your current Plasma session", theme.title), 0))
@@ -308,9 +319,9 @@ pub fn style(given: &Given) -> Result<End, End> {
     if all.iter().all(|t| t.name != wanted) {
         return Err(no_such(&format!("\"{wanted}\""), &all));
     }
-    let news = choose(&mut settings, "Theme", "name", wanted, "default");
-    let complaint = save(given, settings, news, None).err().unwrap_or_default();
-    Ok(End { complaint, ..says(&format!("The current Plasma session's theme has been set to {wanted}"), 0) })
+    let news = choose(given, &mut settings, "Theme", "name", wanted, "default")?;
+    save(given, settings, news, None)?;
+    Ok(says(&format!("The current Plasma session's theme has been set to {wanted}"), 0))
 }
 
 pub fn wallpaper(given: &Given) -> Result<End, End> {

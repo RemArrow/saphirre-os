@@ -7,7 +7,7 @@
 //! What the global theme wants, before any program looks at it. The settings of the user are above all of this.
 use crate::environment::Places;
 use anyhow::{Context, Result};
-use saphirre_kde::config::{Config, INSIDE};
+use saphirre_kde::config::{Config, INSIDE, replace};
 use saphirre_kde::colors;
 use saphirre_kde::daylight::Schedule;
 use std::fs;
@@ -123,7 +123,8 @@ fn write(places: &Places, theme: &str, only_look: bool) -> Result<()> {
         }
         // One that isn't there yet has another chance at the next login.
         let is_there = places.data(&format!("plasma/look-and-feel/{theme}")).is_some();
-        fs::write(folder.join(OWNER), if is_there { theme } else { BREEZE }).context("the theme's settings have no owner")?;
+        let owner = if is_there { theme } else { BREEZE };
+        replace(&folder.join(OWNER), owner.as_bytes()).context("the theme's settings have no owner")?;
     }
     Ok(())
 }

@@ -260,8 +260,11 @@ Different on purpose:
 - If no service can start that would hear `balooctl6 suspend`, `resume` or `check`, ours also says why. KDE's only says that it's done.
 - `balooctl6 index` lets the reader look into the files, so a broken one can't take it along. It leaves out texts of more than 10 MB, and knows a text that is called `.jpg` as a text, like the service. KDE's command goes by the name there. What is in a file that the index knows by name already gets into it, too; KDE's forgets that.
 - `balooctl6 clear` takes a folder out with everything in it. KDE's leaves the files in it behind, without a place.
-- After `balooctl6 config rm excludeFilters`, what somebody has taken out stays out. The service only adds what is new in KDE's list to lists that are older.
-- `balooctl6 indexSize` also counts more than 4 GB, and `purge` says so if the service doesn't start again. KDE's waits forever.
+- `balooctl6 index` also looks again at a file that has changed since or that has another name now, and `clear` finds a file that is gone by its name alone. What both have to say comes after the work, so nobody waits for a slow reader. Names that aren't text are not mistaken for others.
+- After `balooctl6 config rm excludeFilters`, what somebody has taken out stays out. The service only adds what is new in KDE's list to lists that are older, and so does `config` before it changes such a list.
+- `balooctl6 config` keeps a folder on the list that is in another one of the list. KDE's forgets it with the next change, and when the other one goes, it's in the index. Two at the same time don't lose what the other one adds. What is locked says no, also to `enable` and `disable`.
+- `balooctl6 indexSize` counts all of the file, also more than 4 GB, and `purge` says so if the service doesn't start again. KDE's waits forever. `purge` also waits for `balooctl6 index`, which would write into a file that is gone, and leaves the index alone if that takes longer than 30 seconds.
+- Searches with more than a thousand brackets or changes between AND and OR find nothing. Dates before 1970 and after 2106 don't count as one of the days at the ends of what the index can write.
 - `balooshow6` lists properties by their number, and `balooctl6 config` the kinds of files by name. With KDE's, the order is another one every time.
 - As with KDE's, `balooctl6 config` only writes the settings. The service reads them when it starts.
 
@@ -473,10 +476,15 @@ Scripts, other programs and the window for new themes call these by their names.
 Different on purpose:
 - Everybody hears about a change. KDE's `kwriteconfig6 --notify` often ends before the bus has read its message.
 - `plasma-apply-colorscheme --accent-color` writes first and tells the programs then. With KDE's, they can still read the old colors.
-- They say on the error output why a file was not written, and end with the same code as KDE's. Remarks for developers are left out, and so is the window that KDE's opens when the settings can't be written.
+- They say on the error output why a file was not written, and then they don't say that it worked and don't end well, so that scripts notice. Remarks for developers are left out, and so is the window that KDE's opens when the settings can't be written.
 - A file with a hundred or more broken lines stays whole. KDE's stops reading there, and loses the rest when it writes.
 - Carriage returns inside the first line of a file stay. KDE's loses them, only there.
 - A group that the system locks isn't locked in the user's file as well, where nobody would unlock it.
+- What is locked in a file stays, also if somebody locks it while a program waits to write it, and if a group has nothing else in it. KDE's writes the lock of a deleted key as `[$di]`, which it doesn't understand itself. Ours reads that, too, and writes `[$id]`.
+- Names of groups that aren't text stay different, a mark for UTF-8 at the start of a file isn't a part of the first name, and a key that begins with `#` doesn't become a remark.
+- A settings file of somebody else isn't emptied before the new text is there. A pipe or `/dev/null` in its place stays one.
+- A color scheme without a file of its name changes nothing. KDE's takes all colors away, for example with `My` out of `My.Dark.colors`.
+- `kquitapp6` speaks to the program that it has found, not to one that takes its name a moment later. `plasma_waitforname` doesn't wait forever if the time is no number, and without a bus it doesn't say that a program is gone.
 - If the file is a link to one that isn't there yet, that one is made. KDE's writes nothing and doesn't say so.
 - The help is in English like all that these tools say. In KDE's, Qt translates its own part of it. In lists of themes, letters like ä come where most languages have them, also in Swedish.
 - The tools for themes don't need a screen. A path without a name in it, like `/`, and names that can't be on the bus get an answer. KDE's crash.
@@ -488,6 +496,9 @@ A call takes 3 to 6 ms instead of 15 to 78, those that talk to another program a
 `plasma-apply-lookandfeel` is only the name: the work is in `crates/kde/src/look.rs`, and `saphirre-rice` calls that directly. A theme's values go into `kdedefaults`, and the user's own are taken away, so that they count.
 - Apart from the theme's name, everything is written before the programs hear about it, in KDE's order. KDE's writes a file again for every value, and a program that reads one in between finds half a theme.
 - A folder without a valid `metadata.json` and an empty name change nothing. KDE's changes to Breeze and remembers a theme that nobody finds later. A broken copy of Breeze in the user's folder makes KDE's crash with every theme.
+- What the user had only goes when the theme's own value is written. The file `package`, which says whose values those are, comes last, so the next login repairs what is missing. If the theme's name can't be written, nothing changes, and two themes at the same time wait for each other.
+- What is locked in the user's own files stays. KDE's takes it away.
+- A wallpaper isn't a theme, and a name can't lead to another folder. The layout only comes from a theme that is installed.
 - Themes with `Hidden` look like themselves, not like Breeze. Paths can lead over links and end with a slash, and a folder with the name of a theme where somebody stands doesn't matter.
 - An accent color that can't be read counts as none. KDE's writes colors called `invalid` then. A lock on a group also holds for the groups inside it.
 - Archives, `--author` and `--license` go to KDE's program in `/usr/bin`. The window for looks in the settings has KDE's library in it and stays KDE's.

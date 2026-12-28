@@ -6,12 +6,14 @@
 //! only when it starts the next time, or when somebody asks it to look.
 use super::{Words, absolute, save, say};
 use crate::filters::{FILTERS, KINDS, VERSION};
-use crate::folders::{FILE, Folders, GENERAL, Settings, home};
-use anyhow::Result;
-use saphirre_kde::config::Config;
+use crate::folders::{FILE, Folders, GENERAL, Settings, filters, home};
+use anyhow::{Result, ensure};
+use saphirre_kde::config::{Config, lock, user_folder};
 use saphirre_kde::mounts;
+use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 /// One of the lists, with all that there is to say about it
 struct List {
@@ -61,19 +63,22 @@ impl List {
     fn now(&self, config: &Config) -> Vec<String> {
         match self.folders {
             Some(is_in) => Folders::new(Settings::from(config), &mounts::read()).list(is_in).map(Into::into).collect(),
+            None if self.key == FILTER => filters(config),
             None => {
                 let mut all = config.get(GENERAL, self.key, self.standard());
-                if self.key != FILTER {
-                    // KDE's shows these in another order each time.
-                    all.sort();
-                    all.dedup();
-                }
+                // KDE's shows these in another order each time.
+                all.sort();
+                all.dedup();
                 all
             }
         }
     }
 
-    fn set(&self, mut config: Config, all: &[String]) -> Result<()> {
+    /// What somebody has put on it. KDE's changes the list that counts now, and so it forgets a folder inside of another one
+    /// that is on the list, too. When the other one goes, what is in there would be in the index.
+    fn written(&self, config: &Config) -> Vec<String> { self.folders.map_or_else(|| self.now(config), |is_in| Settings::from(config).written(is_in)) }
+
+    fn set(&self, config: &mut Config, all: &[String]) -> Result<()> {
         if self.folders.is_none() {
             config.set_unless(GENERAL, self.key, &all.to_vec(), self.standard());
             if self.key == FILTER && !config.changed().is_empty() {
@@ -83,7 +88,8 @@ impl List {
         } else if config.get(GENERAL, self.key, self.standard()) != all {
             if *all == self.standard() { config.delete(GENERAL, self.key) } else { config.set_paths(GENERAL, self.key, all) }
         }
-        save(config)
+        ensure!(config.get(GENERAL, self.key, self.standard()) == all, "{} may not be changed", self.key);
+        Ok(())
     }
 }
 
@@ -120,8 +126,12 @@ fn show(words: &Words, name: &str) -> Result<ExitCode> {
 fn change(words: &Words, name: &str, value: Option<&String>, adds: bool) -> Result<ExitCode> {
     let Some(list) = List::of(name) else { return wrong(words.get("Config parameter could not be found\n")) };
     let Some(value) = value else { return wrong(words.get(list.missing)) };
-    let config = Config::open(FILE);
-    let mut all = list.now(&config);
+    // Two at the same time would each write the list without what the other one adds.
+    fs::create_dir_all(user_folder())?;
+    let lists = user_folder().join(format!("{FILE}.lists"));
+    let _alone = lock(&lists, Duration::from_secs(45))?;
+    let mut config = Config::open(FILE);
+    let mut all = list.written(&config);
     let value = match list.folders {
         None => value.clone(),
         Some(_) if !adds => with_slash(&value.replace("$HOME", &home())),
@@ -129,13 +139,13 @@ fn change(words: &Words, name: &str, value: Option<&String>, adds: bool) -> Resu
         Some(_) if !Path::new(value).is_dir() => return wrong(words.get("Path is not a directory\n")),
         Some(_) => with_slash(&absolute(value)),
     };
-    if all.contains(&value) == adds {
+    if all.contains(&value) == adds || adds && list.now(&config).contains(&value) {
         let text = if adds { list.known } else { list.unknown };
         // Translators have some of them with the end of the line.
         return wrong(words.fill(text, &[&value]) + if text.ends_with('\n') { "" } else { "\n" });
     }
     if adds {
-        let is_in_other = |is_in: bool| LISTS.iter().filter(|l| l.folders == Some(!is_in)).any(|l| l.now(&config).contains(&value));
+        let is_in_other = |is_in: bool| LISTS.iter().filter(|l| l.folders == Some(!is_in)).any(|l| [l.now(&config), l.written(&config)].concat().contains(&value));
         if list.folders.is_some_and(is_in_other) {
             return wrong(words.fill(list.other, &[&value]) + "\n");
         }
@@ -143,7 +153,8 @@ fn change(words: &Words, name: &str, value: Option<&String>, adds: bool) -> Resu
     } else {
         all.retain(|one| *one != value);
     }
-    list.set(config, &all).map(|()| ExitCode::SUCCESS)
+    list.set(&mut config, &all)?;
+    save(config).map(|()| ExitCode::SUCCESS)
 }
 
 fn yes_or_no(text: &str) -> Option<bool> {
@@ -160,7 +171,9 @@ fn set(words: &Words, name: &str, value: Option<&String>) -> Result<ExitCode> {
     let Some(value) = value else { return wrong(words.get("A value must be provided\n")) };
     let Some(is_on) = yes_or_no(value) else { return wrong(words.get("Invalid value\n")) };
     let mut config = Config::open(FILE);
-    config.set_unless(GENERAL, if is_hidden { HIDDEN_KEY } else { ONLY_NAMES }, &(is_on == is_hidden), false);
+    let (key, is_on) = if is_hidden { (HIDDEN_KEY, is_on) } else { (ONLY_NAMES, !is_on) };
+    config.set_unless(GENERAL, key, &is_on, false);
+    ensure!(config.get(GENERAL, key, false) == is_on, "{key} may not be changed");
     save(config).map(|()| ExitCode::SUCCESS)
 }
 
@@ -189,6 +202,45 @@ pub fn run(words: &Words, all: &[String]) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The settings in a folder of their own
+    fn settings(text: &str) -> (tempfile::TempDir, Config) {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join(FILE), text).unwrap();
+        let config = Config::at(FILE, folder.path().into(), Vec::new(), false);
+        (folder, config)
+    }
+
+    #[test]
+    fn nothing_else_goes() -> Result<()> {
+        let [_, without, names, _] = &LISTS;
+        let (_folder, mut config) = settings("[General]\nfolders=/a/\nexclude folders=/a/b,/a/b/c,/x\n");
+        let mut all = without.written(&config);
+        assert_eq!((&all[..], &without.now(&config)[..]), (&["/a/b/c/", "/a/b/", "/x/"].map(String::from)[..], &["/a/b/".to_owned()][..]));
+        all.retain(|one| one != "/a/b/");
+        without.set(&mut config, &all)?;
+        assert_eq!(without.now(&config), ["/a/b/c/"]);
+
+        // An old list also counts with what is new in ours, before and after a change.
+        let (_folder, mut config) = settings("[General]\nexclude filters=*.md,*.o\nexclude filters version=8\n");
+        let mut all = names.written(&config);
+        assert!(all[..2] == ["*.md", "*.o"] && FILTERS.iter().all(|f| all.iter().any(|one| one == f)) && all.iter().filter(|one| *one == "*.o").count() == 1);
+        all.push("*.mine".into());
+        names.set(&mut config, &all)?;
+        assert_eq!((names.now(&config), config.get(GENERAL, "exclude filters version", 0)), (all, VERSION));
+        Ok(())
+    }
+
+    #[test]
+    fn locked_ones() {
+        let (_folder, mut config) = settings("[General]\nexclude folders[$i]=/a/\nexclude filters[$i]=*.a\nexclude filters version=9\n");
+        for list in &LISTS[1..3] {
+            let mut all = list.written(&config);
+            assert!(list.set(&mut config, &all).is_ok(), "{} is the same", list.name);
+            all.push("/b/".into());
+            assert!(list.set(&mut config, &all).is_err_and(|e| e.to_string().ends_with("may not be changed")), "{}", list.name);
+        }
+    }
 
     #[test]
     fn values() {

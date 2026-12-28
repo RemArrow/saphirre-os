@@ -59,8 +59,19 @@ pub(crate) fn quiet(program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+type Setting = (&'static str, &'static str, &'static str, String);
+
+/// Whether all of them may be changed. Otherwise a switch would end halfway.
+fn check(all: &[Setting]) -> Result<()> {
+    for (file, group, key, _) in all {
+        let config = Config::at(file, user_folder(), system_folders(), false);
+        ensure!(config.is_writable() && !config.is_fixed(group, key), "{key} in {file} may not be changed, so nothing was");
+    }
+    Ok(())
+}
+
 /// Write settings (file, group, key, value), and tell the programs that run.
-fn set(all: &[(&'static str, &'static str, &'static str, String)]) -> Result<()> {
+fn set(all: &[Setting]) -> Result<()> {
     for file in all.iter().map(|s| s.0).collect::<BTreeSet<_>>() {
         let mut config = Config::at(file, user_folder(), system_folders(), false);
         for (_, group, key, value) in all.iter().filter(|s| s.0 == file) {
@@ -160,10 +171,15 @@ pub fn apply(p: &Places, rice: &Rice, o: &Options) -> Result<()> {
         "{} is a full rice: it contains programs ({}) that can do anything you can do. If you trust {}, run this again with --allow-code",
         rice.m.name, code.join(", "), if rice.m.author.is_empty() { "its author" } else { &rice.m.author });
     let name = prepare(p, rice)?;
+    let package = theme::package(&name);
+    let look = Package::find(&package).with_context(|| format!("{package} is not there"))?;
+    let mut settings = theme::settings(rice, &name);
+    settings.push(("kdeglobals", "KDE", "LookAndFeelPackage", package));
+    check(&settings)?;
     let undo = Undo::of(p);
     write_layout();
     undo.start(p)?;
-    let result = switch(p, rice, &name, o);
+    let result = switch(p, rice, &name, &look, &settings, o);
     write_layout();
     undo.finish(p)?;
     result.context("something went wrong halfway; to return to the look from before: saphirre-rice back")?;
@@ -171,14 +187,11 @@ pub fn apply(p: &Places, rice: &Rice, o: &Options) -> Result<()> {
     Ok(())
 }
 
-fn switch(p: &Places, rice: &Rice, name: &str, o: &Options) -> Result<()> {
+fn switch(p: &Places, rice: &Rice, name: &str, look: &Package, settings: &[Setting], o: &Options) -> Result<()> {
     link_code(p, Some(rice))?;
     // This sets what a global theme can say, and tells running programs about it.
-    let package = theme::package(name);
-    look::apply(&Package::find(&package).with_context(|| format!("{package} is not there"))?, false, false)?;
-    let mut settings = theme::settings(rice, name);
-    settings.push(("kdeglobals", "KDE", "LookAndFeelPackage", package));
-    set(&settings)?;
+    look::apply(look, false, false)?;
+    set(settings)?;
     reconfigure();
     announce();
     if plasma_running() {
@@ -203,23 +216,23 @@ fn announce() {
 }
 
 /// Widgets and shell files of a full rice are linked into place, and those of the rice before are taken away.
-fn link_code(p: &Places, rice: Option<&Rice>) -> Result<()> {
+pub(crate) fn link_code(p: &Places, rice: Option<&Rice>) -> Result<()> {
     let (widgets, shells) = (p.data.join("plasma/plasmoids"), p.data.join("plasma/shells"));
+    let is_ours = |link: &Path| fs::read_link(link).is_ok_and(|to| to.starts_with(p.rices()) || to.starts_with(SYSTEM));
+    let mut links = Vec::new();
+    if let Some(rice) = rice.filter(|r| r.m.kind == Kind::Full) {
+        for e in fs::read_dir(rice.dir.join("widgets")).into_iter().flatten().flatten() { links.push((e.path(), widgets.join(e.file_name()))); }
+        if rice.dir.join("shell").is_dir() { links.push((rice.dir.join("shell"), shells.join(SHELL))); }
+    }
+    // Before those of the rice in use go away.
+    for (_, to) in &links { ensure!(fs::symlink_metadata(to).is_err() || is_ours(to), "{} is in the way; it was not made by a rice, so it stays", to.display()); }
     for dir in [&widgets, &shells] {
-        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if fs::read_link(e.path()).is_ok_and(|to| to.starts_with(p.rices()) || to.starts_with(SYSTEM)) { fs::remove_file(e.path())?; }
-        }
+        for e in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| is_ours(&e.path())) { fs::remove_file(e.path())?; }
     }
-    let Some(rice) = rice.filter(|r| r.m.kind == Kind::Full) else { return Ok(()) };
-    let link = |from: PathBuf, to: PathBuf| -> Result<()> {
-        ensure!(fs::symlink_metadata(&to).is_err(), "{} is in the way; it was not made by a rice, so it stays", to.display());
+    for (from, to) in links {
         fs::create_dir_all(to.parent().context("no folder")?)?;
-        std::os::unix::fs::symlink(&from, &to).map_err(Into::into)
-    };
-    for e in fs::read_dir(rice.dir.join("widgets")).into_iter().flatten().flatten() {
-        link(e.path(), widgets.join(e.file_name()))?;
+        std::os::unix::fs::symlink(&from, &to)?;
     }
-    if rice.dir.join("shell").is_dir() { link(rice.dir.join("shell"), shells.join(SHELL))?; }
     Ok(())
 }
 

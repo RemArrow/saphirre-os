@@ -280,14 +280,34 @@ fn less(case: &Case) -> Vec<Case> {
     all
 }
 
-/// Ours doesn't lock a group in the user's file because the system does.
+/// Ours doesn't lock a group in the user's file because the system does, but keeps the lock of one with nothing in it. It writes
+/// the lock of a deleted key so that KDE's programs find it.
 fn forget_locks(case: &Case, seen: &mut [Seen; 2]) {
-    let has_lock = |w: &What| matches!(w, What::File(bytes) if bytes.windows(4).any(|w| w == b"[$i]"));
-    if case.files.iter().any(|(_, w, _)| has_lock(w)) {
-        for (_, bytes) in seen.iter_mut().flat_map(|s| s.files.values_mut()) {
-            *bytes = String::from_utf8_lossy(bytes).replace("][$i]\n", "]\n").into_bytes();
-        }
+    if !has_lock(case) {
+        return;
     }
+    for (_, bytes) in seen.iter_mut().flat_map(|s| s.files.values_mut()) {
+        *bytes = without_empty(&String::from_utf8_lossy(bytes).replace("][$i]\n", "]\n").replace("[$di]\n", "[$id]\n")).into_bytes();
+    }
+}
+
+/// Settings without the groups that have nothing in them
+fn without_empty(text: &str) -> String {
+    let text = "\n".to_owned() + text;
+    // What comes first has no name.
+    let groups = text.split("\n[").enumerate().map(|(i, g)| if i == 0 { g.trim().to_owned() } else { format!("[{}", g.trim_end()) });
+    groups.filter(|g| !g.is_empty() && (!g.starts_with('[') || g.contains('\n'))).collect::<Vec<_>>().join("\n\n")
+}
+
+fn has_lock(case: &Case) -> bool { case.files.iter().any(|(_, what, _)| matches!(what, What::File(bytes) if bytes.windows(2).any(|w| w == b"[$"))) }
+
+fn before<'a>(case: &'a Case, name: &str) -> Option<&'a Vec<u8>> { case.files.iter().rev().find_map(|(n, what, _)| if let What::File(bytes) = what { (n == name).then_some(bytes) } else { None }) }
+
+/// Whether all settings of the user are what they were
+fn is_as_before(case: &Case, seen: &Seen) -> bool {
+    // The mode says that it's a file.
+    seen.files.iter().filter(|(name, (mode, _))| name.starts_with("config/") && mode & 0o170000 == 0o100000).all(|(name, (_, bytes))| before(case, name) == Some(bytes))
+        && case.files.iter().all(|(name, what, _)| !name.starts_with("config/") || !matches!(what, What::File(_)) || seen.files.contains_key(name))
 }
 
 /// Many random calls. `settle` takes away what is different on purpose.

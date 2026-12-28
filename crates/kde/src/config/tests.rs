@@ -128,6 +128,9 @@ fn locks() {
     c.set("A\x1dInside", "new", &1);
     c.set("B", "y", &2);
     assert!(c.changes.is_empty());
+    // Also one without anything in it says no.
+    f.write("user/testrc", "[C][$i]\n");
+    assert!(f.open(false).is_fixed("C", "x") && !f.open(false).is_fixed("D", "x"));
     f.write("system/testrc", "[$i]\n[A]\nx=1\n");
     f.write("user/testrc", "[A]\nx=2\n");
     let c = f.open(false);
@@ -140,12 +143,12 @@ fn a_full_disk_loses_nothing() {
     f.write("user/testrc", "[A]\nold=1\n");
     let mut c = f.open(false);
     c.set("A", "new", &2);
-    // The file that takes its place can't be written.
-    let next = f.0.join(format!("user/testrc.{}", std::process::id()));
-    fs::create_dir(&next).unwrap();
+    // The file that takes its place can't be written: all names for it are taken.
+    let names: Vec<_> = (0..100).map(|n| f.0.join(format!("user/testrc.{}{}", std::process::id(), if n == 0 { String::new() } else { format!(".{n}") }))).collect();
+    names.iter().for_each(|name| fs::create_dir(name).unwrap());
     assert!(c.save().is_err() && c.save().is_err());
     assert_eq!(f.read("user/testrc"), "[A]\nold=1\n");
-    fs::remove_dir(&next).unwrap();
+    names.iter().for_each(|name| fs::remove_dir(name).unwrap());
     c.save().unwrap();
     assert_eq!(f.read("user/testrc"), "[A]\nnew=2\nold=1\n");
     assert!(!f.0.join("user/testrc.lock").exists());
@@ -248,7 +251,7 @@ fn odd_lines() {
     let mut map = Map::default();
     map.parse(b"[A\n[]\nx=1\n[A][$i][B]\ny=\n[$i][$i]\nz=1\n[A]\nx[$di]\nw[$id]\nv[de][$d]\n[unclosed=1\nu]=1\nt[=1\ns[$ie]\nr[a][b]=1\n=1\nq", false);
     let names: Vec<_> = map.groups.iter().map(|(g, all)| (g.replace(INSIDE, "/"), all.entries.iter().map(|(n, e)| (str::from_utf8(&n.key).unwrap(), e.value.is_some(), e.immutable)).collect::<Vec<_>>())).collect();
-    let a = vec![("u]", true, false), ("v[de]", false, false), ("w", false, true), ("x", false, false)];
+    let a = vec![("u]", true, false), ("v[de]", false, false), ("w", false, true), ("x", false, true)];
     assert_eq!(names, [("".into(), vec![("x", true, false)]), ("$i".into(), vec![("z", true, true)]), ("A".into(), a), ("A/$i/B".into(), vec![("y", true, false)])]);
     assert!(!map.immutable);
     map.parse(b"[$i]\nx=2", false);
@@ -311,4 +314,138 @@ fn linked_settings() -> Result<()> {
         assert_eq!(f.read("dot/files/settings"),format!("[A]\nn={n}\n"));
     }
     Ok(())
+}
+
+#[test]
+fn what_is_locked_stays() {
+    let f = Folder::new("kept");
+    f.write("system/testrc", "[C][$i]\nx=0\n");
+    f.write("user/testrc", "[A][$i]\nx=1\n[B]\nw=1\ny[$i]=2\n[C]\nx=3\n");
+    let mut c = f.open(false);
+    // What the system's lock has made useless goes, but nobody takes away what somebody has locked in their own file.
+    assert_eq!([("A", "x"), ("B", "y"), ("B", "w"), ("C", "x")].map(|(group, key)| c.revert(group, key)), [false, false, true, true]);
+    assert_eq!((c.text("A", "x").as_deref(), c.text("B", "y").as_deref()), (Some("1"), Some("2")));
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "[A][$i]\nx[$i]=1\n\n[B]\ny[$i]=2\n");
+}
+
+#[test]
+fn locked_meanwhile() {
+    let f = Folder::new("meanwhile");
+    f.write("user/testrc", "[A]\nx=1\nz=1\n");
+    let mut c = f.open(false);
+    c.set("A", "x", &2);
+    c.set("A", "y", &2);
+    c.set("B", "y", &2);
+    c.revert("A", "z");
+    f.write("user/testrc", "[A]\nx[$i]=3\nother=1\nz[$i]=1\n[B][$i]\n");
+    // The rest is written, but it doesn't say that all is well.
+    assert!(format!("{:#}", c.save().unwrap_err()).contains("x may not be changed"));
+    assert_eq!(f.read("user/testrc"), "[A]\nother=1\nx[$i]=3\ny=2\nz[$i]=1\n\n[B][$i]\n");
+    c.set("A", "y", &4);
+    c.save().unwrap();
+    assert_eq!(f.open(false).get("A", "y", 0), 4);
+}
+
+#[test]
+fn locks_around() {
+    // Only the system has the inner group. So it has no lock, and saving may not think otherwise.
+    let f = Folder::new("around");
+    f.write("system/testrc", "[A][In]\nx=1\n");
+    f.write("user/testrc", "[A][$i]\ny=1\n");
+    let mut c = f.open(false);
+    assert!(!c.is_fixed(&format!("A{INSIDE}In"), "x") && c.is_fixed(&format!("A{INSIDE}New"), "x"));
+    for group in ["In", "New", &format!("In{INSIDE}New")] {
+        c.set(&format!("A{INSIDE}{group}"), "x", &2);
+    }
+    c.save().unwrap();
+    assert_eq!(f.read("user/testrc"), "[A][$i]\ny[$i]=1\n\n[A][In]\nx=2\n\n[A][In][New]\nx=2\n");
+}
+
+#[test]
+fn locks_survive() {
+    let f = Folder::new("survive");
+    f.write("user/testrc", "[Empty][$i]\n[A]\nx[$id]\ny[$di]\nz[$d]\n");
+    for n in [1, 2] {
+        let mut c = f.open(false);
+        ["x", "y", "new"].iter().for_each(|key| c.set("A", key, &1));
+        c.set("Empty", "x", &1);
+        c.set("Other", "n", &n);
+        c.save().unwrap();
+        // KDE's only knows the lock if it comes first.
+        assert_eq!(f.read("user/testrc"), format!("[A]\nnew=1\nx[$id]\ny[$id]\nz[$d]\n\n[Empty][$i]\n\n[Other]\nn={n}\n"));
+    }
+}
+
+#[test]
+fn odd_names_survive() {
+    let f = Folder::new("names");
+    let text = b"\xef\xbb\xbf[First]\r\nx=1\r\n[Gr\xfcn]\nx=1\n[Gr\xf6n][In]\nx=2\n[H]\n\\x23x=1\n";
+    fs::write(f.0.join("user/testrc"), text).unwrap();
+    for n in [1, 2] {
+        let mut c = f.open(false);
+        assert_eq!((c.get("First", "x", 0), c.get("H", "#x", 0)), (1, 1));
+        c.set("H", "n", &n);
+        c.save().unwrap();
+        let now = fs::read(f.0.join("user/testrc")).unwrap();
+        assert_eq!(now.escape_ascii().to_string(), format!("[First]\\nx=1\\n\\n[Gr\\xf6n][In]\\nx=2\\n\\n[Gr\\xfcn]\\nx=1\\n\\n[H]\\n\\\\x23x=1\\nn={n}\\n"));
+    }
+}
+
+#[test]
+fn whoever_asks_gets_it() {
+    let f = Folder::new("unless");
+    // A program asks for what is there for everybody, and somebody else has written what is there for one language.
+    f.write("user/testrc", "[A]\non[]=true\non=false\n");
+    let mut c = f.open(true);
+    c.set_unless("A", "on", &true, false);
+    c.save().unwrap();
+    assert!(f.open(true).get("A", "on", false));
+    // What the user has said for all programs would come back.
+    f.write("user/kdeglobals", "[A]\non=true\n");
+    for text in ["[A]\non=true\n", ""] {
+        f.write("user/testrc", text);
+        let mut c = f.open(true);
+        c.set_unless("A", "on", &false, false);
+        c.save().unwrap();
+        assert!(!f.open(true).get("A", "on", false));
+    }
+}
+
+#[test]
+fn other_files_stay() {
+    use std::os::unix::fs::symlink;
+    let f = Folder::new("other");
+    // Somebody has a file, and a link, with the names that ours would have on the way.
+    let [first, second] = ["", ".1"].map(|end| f.0.join(format!("user/testrc.{}{end}", std::process::id())));
+    fs::write(&first, "mine").unwrap();
+    f.write("system/other", "mine");
+    symlink("../system/other", &second).unwrap();
+    let mut c = f.open(false);
+    c.set("A", "n", &1);
+    c.save().unwrap();
+    assert_eq!([&*f.read("user/testrc"), &*fs::read_to_string(&first).unwrap(), &*f.read("system/other")], ["[A]\nn=1\n", "mine", "mine"]);
+    assert!(second.is_symlink() && fs::read_dir(f.0.join("user")).unwrap().count() == 3);
+}
+
+#[test]
+fn files_of_others() {
+    let f = Folder::new("theirs");
+    let file = f.0.join("user/testrc");
+    f.write("user/testrc", "[A]\na long text that was there=1\n");
+    for text in ["[A]\nx=1\n", "[A]\nx=1\nand=more than before\n", ""] {
+        write_over(&file, text.as_bytes()).unwrap();
+        assert_eq!(f.read("user/testrc"), text);
+    }
+    // Only the administrator can do this, which is who the tests run as.
+    if std::os::unix::fs::chown(&file, Some(1), Some(2)).is_err() {
+        return;
+    }
+    let before = fs::metadata(&file).unwrap().ino();
+    let mut c = f.open(false);
+    c.set("A", "n", &1);
+    c.save().unwrap();
+    let about = fs::metadata(&file).unwrap();
+    assert_eq!((about.uid(), about.gid(), f.read("user/testrc")), (1, 2, "[A]\nn=1\n".into()));
+    assert_ne!(about.ino(), before, "it was never half a file");
 }

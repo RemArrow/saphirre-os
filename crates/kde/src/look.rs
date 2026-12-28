@@ -14,7 +14,7 @@
 //! goes away, so that the theme's counts. A part that the theme doesn't name stays as it is. Only without a file for all of
 //! them is it Breeze's.
 use crate::colors;
-use crate::config::{Config, INSIDE, Value as _, own_place, user_folder};
+use crate::config::{self, Config, INSIDE, Value as _, own_place, user_folder};
 use crate::mime::{data_folders, names_in};
 use crate::say::{self, Wrong};
 use anyhow::{Result, ensure};
@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use std::{env, fs};
 use zbus::Message;
 use zbus::message::Flags;
@@ -65,7 +66,8 @@ pub struct Package {
 /// What a package says about itself
 fn about(folder: &Path) -> Option<Value> { serde_json::from_slice(&fs::read(folder.join("metadata.json")).ok()?).ok() }
 
-fn id(about: &Value) -> Option<&str> { about.get("KPlugin")?.get("Id")?.as_str().filter(|id| !id.is_empty()) }
+/// It is also the name of the folder that it is looked for in.
+fn id(about: &Value) -> Option<&str> { about.get("KPlugin")?.get("Id")?.as_str().filter(|id| !["", ".", ".."].contains(id) && !id.contains('/')) }
 
 /// The name of a package in the user's language
 pub fn title(about: &Value) -> String {
@@ -88,7 +90,8 @@ impl Package {
     pub fn find(name: &str) -> Option<Self> {
         let is_path = name.contains('/');
         let folder = if is_path { fs::canonicalize(name).ok()? } else { folder_of(name).filter(|_| !name.is_empty())? };
-        let about = about(&folder)?;
+        // Some themes don't say what they are, but a wallpaper isn't one.
+        let about = about(&folder).filter(|a| a.get("KPackageStructure").is_none_or(|k| k == KIND))?;
         let id = id(&about)?.to_owned();
         // Nobody would find it again after the next login.
         (is_path || id == name).then(|| Self { folder, id, title: title(&about) })
@@ -169,19 +172,20 @@ fn styles(plugin: &[u8]) -> Vec<&str> {
 
 /// All that a theme changes. The files are written at the end, and only then does anybody hear about it: whoever reads them
 /// then finds all of it.
-#[derive(Default)]
 struct Change {
+    /// Where the theme's settings are
+    folder: PathBuf,
     /// The user's settings, and the theme's for the folder
     files: BTreeMap<&'static str, [Config; 2]>,
     /// With the file that it's about: if that can't be written, there is nothing to say.
     news: Vec<(Option<&'static str>, Message)>,
 }
 
-fn defaults() -> PathBuf { user_folder().join("kdedefaults") }
-
 impl Change {
+    fn new(folder: PathBuf) -> Self { Self { folder, files: BTreeMap::new(), news: Vec::new() } }
+
     fn file(&mut self, name: &'static str) -> &mut [Config; 2] {
-        self.files.entry(name).or_insert_with(|| [Config::open(name), Config::at(name, defaults(), Vec::new(), false)])
+        self.files.entry(name).or_insert_with(|| [Config::open(name), Config::at(name, self.folder.clone(), Vec::new(), false)])
     }
 
     /// Returns whether the user or the system had something there: only then is it news for KDE's programs.
@@ -213,17 +217,19 @@ impl Change {
 
     /// Writes the files, and returns what went wrong.
     fn save(&mut self, owner: Option<&str>) -> Vec<String> {
-        let mut wrong = Vec::new();
-        // The theme's come first. So nothing is without a value in between.
-        self.files.values_mut().for_each(|[_, theirs]| wrong.extend(theirs.save().err()));
-        if let Some(owner) = owner {
-            wrong.extend(fs::write(defaults().join(OWNER), owner).err().map(Into::into));
-        }
-        for (name, [own, _]) in &mut self.files {
-            if let Err(e) = own.save() {
+        let (mut wrong, mut is_whole) = (Vec::new(), true);
+        for (name, [own, theirs]) in &mut self.files {
+            // The theme's comes first, so nothing is without a value in between. What the user has only goes if that is there.
+            let written = theirs.save();
+            is_whole &= written.is_ok();
+            if let Err(e) = written.and_then(|()| own.save()) {
                 wrong.push(e);
                 self.news.retain(|(file, _)| *file != Some(*name));
             }
+        }
+        // At the next login, a theme that isn't the owner is written again.
+        if let Some(owner) = owner.filter(|_| is_whole) {
+            wrong.extend(config::replace(&self.folder.join(OWNER), owner.as_bytes()).err());
         }
         wrong.iter().map(|e| format!("{e:#}")).collect()
     }
@@ -231,20 +237,29 @@ impl Change {
 
 /// Changes everything to this theme, and tells the programs that run. With `keeps_auto`, the change between a light and a
 /// dark one goes on. With `resets_layout`, the panels, the buttons of windows and where new windows open are the theme's, too.
-/// If a file can't be written, all others still are.
+/// If a file can't be written, all others still are. Without the theme's name, nothing is: the next login would bring the
+/// theme from before back, but not what the user had.
 pub fn apply(package: &Package, keeps_auto: bool, resets_layout: bool) -> Result<()> {
-    let mut change = Change::default();
+    // Plasma looks for the panels by the name alone.
+    ensure!(!resets_layout || folder_of(&package.id).as_ref() == Some(&package.folder), "{} is not installed, so its layout can't be used", package.id);
+    let folder = user_folder().join("kdedefaults");
+    // Two themes at the same time would each be half there.
+    fs::create_dir_all(user_folder())?;
+    let _alone = config::lock(&folder, Duration::from_secs(45))?;
+    let mut change = Change::new(folder.clone());
     let settings = &mut change.file("kdeglobals")[0];
+    let is_this = |s: &Config| s.local("KDE", "LookAndFeelPackage").as_deref().unwrap_or(BREEZE) == package.id;
+    ensure!(is_this(settings) || !settings.is_fixed("KDE", "LookAndFeelPackage"), "the theme may not be changed");
     if !keeps_auto {
         settings.set_unless("KDE", "AutomaticLookAndFeel", &false, false);
     }
-    settings.set_unless("KDE", "LookAndFeelPackage", &package.id, BREEZE.to_owned());
-    let news = say::by_group(settings.changed());
-    // If this doesn't work, it's said when all of them are written.
-    if settings.save().is_ok() {
-        // Nobody has to be there.
-        let _ = say::changed(&settings.bus_path(), &news);
+    if !is_this(settings) {
+        settings.set_unless("KDE", "LookAndFeelPackage", &package.id, BREEZE.to_owned());
     }
+    let news = say::by_group(settings.changed());
+    settings.save()?;
+    // Nobody has to be there.
+    let _ = say::changed(&settings.bus_path(), &news);
 
     let (wanted, own_colors) = (package.settings("defaults"), package.file("colors"));
     let text = |[file, group, key]: Place| wanted.as_ref()?.local(&format!("{file}{INSIDE}{group}"), key);
@@ -284,7 +299,8 @@ pub fn apply(package: &Package, keeps_auto: bool, resets_layout: bool) -> Result
             change.tell_all(STYLE)?;
         }
     }
-    if let Some(file) = own_colors.filter(|_| wanted.is_some()).or_else(|| scheme(colors.as_ref()?)) {
+    // Without a file that can be read, there would be no colors at all.
+    if let Some(file) = own_colors.filter(|_| wanted.is_some()).or_else(|| scheme(colors.as_ref()?)).filter(|f| fs::File::open(f).is_ok()) {
         let mut news = colors::apply_if_there(Some(&file), &mut change.file("kdeglobals")[0], None, true);
         let place @ [_, group, key] = ["kdeglobals", "General", "ColorScheme"];
         if change.set(place, colors.as_ref().unwrap_or(&package.title)) {
@@ -402,6 +418,63 @@ mod tests {
     fn names_of_schemes() {
         for (name, file) in [("my dark-scheme", "MyDarkScheme"), ("Bob's 2", "Bobs2"), ("a_b", "A_b"), ("aüb", "AB"), ("--", ""), ("", "")] {
             assert_eq!(joined(name), file, "{name}");
+        }
+    }
+
+    /// A folder that goes away with it
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(name: &str) -> Self {
+            let place = Self(env::temp_dir().join(format!("saphirre-kde-look-{}-{name}", std::process::id())));
+            fs::create_dir_all(place.0.join("kdedefaults")).unwrap();
+            place
+        }
+
+        fn write(&self, name: &str, text: &str) { fs::write(self.0.join(name), text).unwrap(); }
+
+        fn read(&self, name: &str) -> String { fs::read_to_string(self.0.join(name)).unwrap_or_default() }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn half_a_theme() {
+        let place = Place::new("half");
+        let folder = place.0.join("kdedefaults");
+        let mut change = Change::new(folder.clone());
+        for name in ["kwinrc", "plasmarc"] {
+            place.write(name, "[Theme]\nname=mine\n");
+            change.files.insert(name, [Config::at(name, place.0.clone(), vec![folder.clone()], false), Config::at(name, folder.clone(), Vec::new(), false)]);
+            change.set_and_tell([name, "Theme", "name"], "new").unwrap();
+        }
+        place.write("before", "org.test.before");
+        fs::hard_link(place.0.join("before"), folder.join(OWNER)).unwrap();
+        // This one can't be written.
+        fs::create_dir(folder.join("plasmarc")).unwrap();
+        assert_eq!(change.save(Some("org.test.new")).len(), 1);
+        // So what the user had stays, and the next login tries again.
+        assert_eq!(["plasmarc", "kwinrc", "kdedefaults/kwinrc", "kdedefaults/package"].map(|f| place.read(f)), ["[Theme]\nname=mine\n", "", "[Theme]\nname=new\n", "org.test.before"]);
+        assert_eq!(change.news.iter().map(|(file, _)| *file).collect::<Vec<_>>(), [Some("kwinrc")]);
+        fs::remove_dir(folder.join("plasmarc")).unwrap();
+        assert_eq!(change.save(Some("org.test.new")), Vec::<String>::new());
+        assert_eq!(["plasmarc", "kdedefaults/plasmarc", "kdedefaults/package"].map(|f| place.read(f)), ["", "[Theme]\nname=new\n", "org.test.new"]);
+        assert_eq!(place.read("before"), "org.test.before", "the old file was never half a file");
+    }
+
+    #[test]
+    fn what_a_theme_is() {
+        let place = Place::new("kinds");
+        let id = |about: &str| {
+            place.write("metadata.json", about);
+            Package::find(&format!("{}/", place.0.display())).map(|p| p.id)
+        };
+        assert_eq!(id(r#"{"KPackageStructure": "Plasma/LookAndFeel", "KPlugin": {"Id": "org.test"}}"#).as_deref(), Some("org.test"));
+        assert_eq!(id(r#"{"KPlugin": {"Id": "org.test"}}"#).as_deref(), Some("org.test"));
+        for about in [r#"{"KPackageStructure": "Plasma/Wallpaper", "KPlugin": {"Id": "org.test"}}"#, r#"{"KPlugin": {"Id": "../other"}}"#, r#"{"KPlugin": {"Id": ".."}}"#, r#"{"KPlugin": {"Id": ""}}"#, "{}", "{"] {
+            assert_eq!(id(about), None, "{about}");
         }
     }
 

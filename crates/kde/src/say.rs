@@ -66,6 +66,9 @@ fn call(name: &str, path: &str, interface: &str, method: &str, body: &(impl Seri
 
 pub fn has(name: &str) -> Result<bool, Error> { session()?.call_method(Some(BUS[0]), BUS[1], Some(BUS[2]), "NameHasOwner", &name)?.body().deserialize() }
 
+/// Who has this name now. What goes to them doesn't reach whoever has the name later, and starts nobody.
+pub fn owner(name: &str) -> Result<String, Error> { session()?.call_method(Some(BUS[0]), BUS[1], Some(BUS[2]), "GetNameOwner", &name)?.body().deserialize() }
+
 /// Tells all programs, and waits until the bus has heard it. KDE's often ends before that, and then nobody hears it.
 pub fn tell(path: &str, interface: &str, signal: &str, body: &(impl Serialize + DynamicType)) -> Result<()> { send(&[Message::signal(path, interface, signal)?.build(body)?]) }
 

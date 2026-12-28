@@ -2,28 +2,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `kquitapp6` and `plasma_waitforname`. KDE's kquitapp6 crashes without the name of a program and when a name or a path
-//! can't exist. Ours says that nothing is there. It also doesn't ask first what a program can do.
+//! can't exist. Ours says that nothing is there. It also doesn't ask first what a program can do, and speaks to the one that it
+//! has found, not to whoever has the name by then. If the time makes no sense, KDE's plasma_waitforname waits forever, and ours
+//! doesn't wait.
 use super::*;
 use std::process::Output;
 
-/// Programs that answer in different ways
-fn pretend(world: &World) -> Result<Connection> {
+/// A program that answers in a way of its own
+fn pretend(world: &World, name: &'static str) -> Result<Connection> {
     let bus = world.session.connect()?;
-    for name in ["good", "angry", "empty", "mute"] {
-        bus.request_name(format!("org.kde.{name}"))?;
-    }
+    bus.request_name(format!("org.kde.{name}"))?;
     let all = MessageIterator::from(&bus);
     let mine = bus.clone();
     thread::spawn(move || {
         for message in all.flatten().filter(|m| m.message_type() == Type::MethodCall) {
             let header = message.header();
-            let to = header.destination().map(ToString::to_string).unwrap_or_default();
             let quit = "<interface name='org.qtproject.Qt.QCoreApplication'><method name='quit'/></interface>";
-            let _ = match (&*to, header.member().map_or("", |m| m.as_str())) {
-                ("org.kde.empty", _) => mine.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &"No such object path"),
-                (_, "Introspect") => mine.reply(&header, &format!("<node>{}</node>", if to.ends_with("mute") { "" } else { quit })),
-                ("org.kde.angry", _) => mine.reply_error(&header, "org.example.No", &"not \"now\",\n\tü \\ please"),
-                ("org.kde.mute", _) => mine.reply_error(&header, "org.freedesktop.DBus.Error.UnknownMethod", &"No such method"),
+            let _ = match (name, header.member().map_or("", |m| m.as_str())) {
+                ("empty", _) => mine.reply_error(&header, "org.freedesktop.DBus.Error.UnknownObject", &"No such object path"),
+                (_, "Introspect") => mine.reply(&header, &format!("<node>{}</node>", if name == "mute" { "" } else { quit })),
+                ("angry", _) => mine.reply_error(&header, "org.example.No", &"not \"now\",\n\tü \\ please"),
+                ("mute", _) => mine.reply_error(&header, "org.freedesktop.DBus.Error.UnknownMethod", &"No such method"),
                 _ => mine.reply(&header, &()),
             };
         }
@@ -35,7 +34,7 @@ fn pretend(world: &World) -> Result<Connection> {
 #[ignore = "needs KDE's program"]
 fn quitting() -> Result<()> {
     let stage = Stage::new()?;
-    let _bus = pretend(&stage.world)?;
+    let _all = ["good", "angry", "empty", "mute"].map(|name| pretend(&stage.world, name)).into_iter().collect::<Result<Vec<_>>>()?;
     let calls: [&[&str]; 22] = [
         &["good"], &["good", "more"], &["angry"], &["angry", "more words"], &["empty"], &["mute"], &["nothing"], &["nothing", "x"], &["--service", "org.kde.good"], &["--service=org.kde.good", "other"],
         &["--service", "org.kde.angry", "other"], &["--service", "org.nothing.at.all", "other"], &["--path", "/Other", "good"], &["--path=/", "good"], &["--service", "org.freedesktop.DBus", "x"], &[], &["-h"], &["--help-all"], &["-v"], &["--version", "x"], &["--foo", "good"], &["--service"],
@@ -45,6 +44,8 @@ fn quitting() -> Result<()> {
         let case = Case { arguments: words(call), ..Case::default() };
         let [mut theirs, mine] = stage.both("kquitapp6", &case)?;
         theirs.said.retain(|s| !s.contains("Introspect"));
+        // Everything else says who has got it, too: how it ends, and what they say.
+        theirs.said.iter_mut().filter(|s| s.ends_with(".quit ")).for_each(|s| *s = ["good", "angry", "empty", "mute"].iter().fold(s.clone(), |s, n| s.replace(&format!(" org.kde.{n} "), "  ")));
         if theirs != mine {
             bad += 1;
             println!("kquitapp6{}", describe(&case, &[theirs, mine]));
@@ -102,7 +103,10 @@ fn waiting() -> Result<()> {
     for (call, name, then) in calls {
         let [theirs, mine] = [&*format!("/usr/bin/{}", "plasma_waitforname"), OURS].map(|program| wait(&stage, program, call, name, then));
         let (theirs, mine) = (theirs?, mine?);
-        if theirs != mine {
+        if call.starts_with(&["--timeout", "x"]) {
+            let text = String::from_utf8_lossy(&mine.0.stderr).into_owned();
+            ensure!(mine.0.status.code() == Some(1) && text.contains("Invalid timeout value"), "{call:?}: {mine:?}");
+        } else if theirs != mine {
             bad += 1;
             println!("{call:?} {then:?}: KDE {theirs:?}\nours {mine:?}");
         }

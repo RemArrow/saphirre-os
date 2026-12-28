@@ -11,9 +11,18 @@
 //! - An accent color that is none doesn't count. KDE's makes the colors "invalid" then, and buttons dark.
 //! - A lock on a group is also one on the groups inside, and nothing is written into it. KDE's still writes some of it, where
 //!   it doesn't count.
-//! - People see on the other output why something was not written, and a group that the system locks isn't locked in their file.
+//! - People see on the other output why something was not written, and not that it worked, and a group that the system locks isn't
+//!   locked in their file.
+//! - If the name of the theme can't be written or is locked, nothing changes. KDE's changes everything else, and the next login
+//!   brings the old theme back, but not what the user had.
+//! - What the user had only goes away if the theme's could be written. The file that says whose settings those are comes last, so
+//!   that the next login tries again.
+//! - What is locked in the user's own files stays. KDE's takes it away.
+//! - A package of another kind isn't a theme, and the layout only comes from a theme that is installed.
+//! - Nobody else can read whose settings these are, as with the settings.
 use super::themes::{PLACE, put, scheme};
 use super::*;
+use std::collections::BTreeSet;
 
 const PACKAGES: &str = "plasma/look-and-feel";
 const BREEZE: &str = "org.kde.breeze.desktop";
@@ -252,10 +261,94 @@ fn forget_locked(case: &Case, seen: &mut [Seen; 2]) {
     }
 }
 
+/// What can be changed in a settings file: groups, keys and values
+fn free_ones(case: &Case, name: &str, text: &[u8]) -> BTreeSet<(String, String)> {
+    let lines = |text: &[u8]| {
+        let (mut group, mut all) = (String::new(), Vec::new());
+        for line in String::from_utf8_lossy(text).lines() {
+            if line.starts_with('[') {
+                group = line.replace("[$i]", "");
+            }
+            all.push((group.clone(), line.trim().to_owned()));
+        }
+        all
+    };
+    let old = lines(before(case, name).map_or(b"", |b| b));
+    let is_locked = |group: &str, key: &str| old.iter().any(|(g, line)| g == group && (line.starts_with('[') && line.ends_with("[$i]") || line.split_once("[$i]=").is_some_and(|(k, _)| k == key)));
+    let keys = lines(text).into_iter().filter(|(_, line)| !line.starts_with(['[', '#'])).filter_map(|(group, line)| Some((group, line.split_once('=').map(|(key, value)| (key.split("[$").next().unwrap_or(key).to_owned(), value.to_owned()))?)));
+    keys.filter(|(group, (key, _))| !is_locked(group, key)).map(|(group, (key, value))| (group, format!("{key}={value}"))).collect()
+}
+
+/// If ours finds nothing in a file that it may change, it leaves the file alone. KDE's writes it again.
+fn forget_untouched(case: &Case, [theirs, mine]: &mut [Seen; 2]) {
+    for (name, (_, bytes)) in mine.files.iter().filter(|(name, (_, bytes))| name.starts_with("config/") && before(case, name) == Some(bytes) && bytes.windows(4).any(|w| w == b"[$i]")) {
+        if theirs.files.get(name).is_some_and(|(_, other)| free_ones(case, name, other) == free_ones(case, name, bytes)) {
+            theirs.files.insert(name.clone(), mine.files[name].clone());
+        }
+    }
+}
+
+/// Keys that the user has locked stay with ours, and nobody hears about them.
+fn forget_kept(case: &Case, seen: &mut [Seen; 2]) {
+    for (name, what, _) in &case.files {
+        let (Some(file), What::File(text)) = (name.strip_prefix("config/"), what) else { continue };
+        let text = String::from_utf8_lossy(text);
+        let mut group = "";
+        for line in text.lines() {
+            if line.starts_with('[') {
+                group = line.trim_end_matches("[$i]");
+            }
+            let Some((key, _)) = line.split_once("[$i]=") else { continue };
+            for seen in &mut *seen {
+                if let Some((_, bytes)) = seen.files.get_mut(name) {
+                    let (now, mut is_here) = (String::from_utf8_lossy(bytes).into_owned(), false);
+                    let is_other = |line: &&str| {
+                        if line.starts_with('[') {
+                            is_here = *line == group;
+                        }
+                        !is_here || !line.starts_with(&format!("{key}[$i]="))
+                    };
+                    // A group with nothing else in it goes, too.
+                    *bytes = without_empty(&now.lines().filter(is_other).collect::<Vec<_>>().join("\n")).into_bytes();
+                }
+                let place = format!("{:?} [", group.trim_matches(['[', ']']).replace("][", "\u{1d}"));
+                seen.said.retain_mut(|line| {
+                    if !line.contains(&format!(" /{file} ")) || !line.contains("ConfigChanged") {
+                        return true;
+                    }
+                    let Some(at) = line.find(&place).map(|at| at + place.len()) else { return true };
+                    let end = line[at..].find(']').map_or(line.len(), |end| at + end);
+                    let keys: Vec<_> = line[at..end].split(", ").filter(|k| *k != format!("{key:?}")).map(str::to_owned).collect();
+                    if !keys.is_empty() {
+                        line.replace_range(at..end, &keys.join(", "));
+                        return true;
+                    }
+                    let start = at - place.len();
+                    line.replace_range(start..(end + 1).min(line.len()), "");
+                    *line = line.replace("ConfigChanged , ", "ConfigChanged ").replace(", , ", ", ").trim_end_matches(", ").to_owned();
+                    !line.ends_with("ConfigChanged ")
+                });
+            }
+        }
+    }
+}
+
 fn settle(case: &Case, seen: &mut [Seen; 2]) {
+    let is_refused = ["the theme may not be changed", "/config/kdeglobals may not be changed", "/config/kdeglobals: ", "/config/kdedefaults: ", "its layout can't be used"].iter().any(|w| seen[1].complaints.iter().any(|c| c.contains(w)));
+    // Without the theme's own values, the user's have to be there still. The name of the theme and the colors are in the first one.
+    let kept: Vec<_> = ["kwinrc", "plasmarc", "kcminputrc", "ksplashrc", "kdeglobals"].into_iter().filter(|name| {
+        let place = format!("config/{name}");
+        seen[1].complaints.iter().any(|c| c.contains(&format!("/kdedefaults/{name}"))) && (*name == "kdeglobals" || before(case, &place) == seen[1].files.get(&place).map(|(_, bytes)| bytes))
+    }).collect();
+    if seen[1].code == Some(1) && is_refused && is_as_before(case, &seen[1]) {
+        seen[1].complaints.clear();
+        seen[0] = seen[1].clone();
+    }
+    forget_untouched(case, seen);
     themes::settle_words(case, seen);
     forget_locks(case, seen);
     forget_locked(case, seen);
+    forget_kept(case, seen);
     let has = |words: &[&str]| case.arguments.iter().any(|a| words.iter().any(|w| a == w));
     let [theirs, mine] = seen;
     let changed_nothing = mine.said.is_empty() && mine.code == Some(1) && mine.out.starts_with(b"Unable to find");
@@ -271,16 +364,30 @@ fn settle(case: &Case, seen: &mut [Seen; 2]) {
             seen.out = all.join(&b'\n');
         }
     }
+    for seen in [&mut *theirs, &mut *mine] {
+        seen.files.entry("config/kdedefaults/package".into()).and_modify(|(mode, _)| *mode = 0);
+    }
     // It could write everything else.
-    if mine.complaints.iter().any(|c| c.starts_with("plasma-apply-lookandfeel: ") && ["may not", "can't", "denied"].iter().any(|w| c.contains(w))) {
+    let complaint = mine.complaints.iter().find(|c| c.starts_with("plasma-apply-lookandfeel: ") && ["may not", "can't", "denied"].iter().any(|w| c.contains(w)));
+    if complaint.is_some() && mine.code == Some(1) {
         mine.complaints.clear();
+        (mine.code, mine.out) = (theirs.code, theirs.out.clone());
+        for name in kept {
+            for name in [format!("config/{name}"), "config/kdedefaults/package".into()] {
+                match mine.files.get(&name) {
+                    Some(file) => _ = theirs.files.insert(name, file.clone()),
+                    None => _ = theirs.files.remove(&name),
+                }
+            }
+            [&mut *theirs, &mut *mine].into_iter().for_each(|s| s.said.retain(|line| !line.contains(&format!(" /{name} "))));
+        }
     }
     let about = about(case);
     let has_id = about.contains("\"Id\"");
     let own_breeze = format!("{PLACE}/{PACKAGES}/{BREEZE}/");
     let is_breeze_broken = case.files.iter().any(|(f, ..)| f.starts_with(&own_breeze))
         && !case.files.iter().any(|(f, w, _)| *f == format!("{own_breeze}metadata.json") && matches!(w, What::File(t) if String::from_utf8_lossy(t).contains(&format!("\"Id\": \"{BREEZE}\""))));
-    if theirs.code == Some(0) && changed_nothing && !has_id || theirs.code.is_none() && is_breeze_broken || about.contains("\"Hidden\": true") {
+    if theirs.code == Some(0) && changed_nothing && (!has_id || about.contains("Plasma/Applet")) || theirs.code.is_none() && is_breeze_broken || about.contains("\"Hidden\": true") {
         *theirs = mine.clone();
     }
 }

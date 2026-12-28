@@ -108,7 +108,11 @@ fn tag_words(path: &str) -> Words {
 
 pub fn name_words(name: &str) -> Words { words(name).into_iter().map(|w| ([b"F", &w[..]].concat(), Vec::new())).collect() }
 
-pub fn times(stat: &Stat) -> Times { Times { content: stat.st_mtime as u32, properties: stat.st_ctime as u32 } }
+/// The index has no place for times before 1970 and after 2106.
+pub fn times(stat: &Stat) -> Times {
+    let fit = |time: i64| u32::try_from(time.max(0)).unwrap_or(u32::MAX);
+    Times { content: fit(stat.st_mtime), properties: fit(stat.st_ctime) }
+}
 
 pub fn is_file(stat: &Stat) -> bool { FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile }
 
@@ -257,6 +261,17 @@ pub fn folders_in<T: Copy>(folders: &Folders, root: &str, each: &mut impl FnMut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_away_times() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        for (time, fits) in [(5, 5), (1 << 32, u32::MAX), (-7, 0)] {
+            let mut stat = fstat(&file)?;
+            stat.st_mtime = time;
+            assert_eq!(times(&stat).content, fits, "{time}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn kinds_of_files() {

@@ -5,7 +5,12 @@
 //! - A group that the system locks is not locked in the user's file as well, where nobody would unlock it.
 //! - KDE's writes nothing if the file is a link to one that isn't there yet, and doesn't say so. Ours makes it.
 //! - KDE's loses each `\r` in the first line, which Qt reads letter by letter. Ours keeps it as in all other lines.
-//! - Nobody is told about a change that could not be written, and people see why.
+//! - Nobody is told about a change that could not be written, and people and scripts see that it wasn't.
+//! - A locked group without anything in it says no, and keeps its lock. KDE's says that all is well, and loses the lock with the
+//!   next change of something else.
+//! - KDE's writes the lock of a deleted key as `[$di]`, but doesn't see it there when it reads that. Ours sees it, and writes
+//!   `[$id]`, which both see. So there is none of the first kind here.
+//! - With the mark for UTF-8 at the start of a file, KDE's loses the name of the first group. Ours knows it, and it isn't here.
 use super::*;
 
 const GROUPS: [&str; 16] = ["General", "KDE", "General][Inside", "General][Inside][Deep", "Eins", "$x", "$i", "Grün 🐾", "With space", " a", "a]b", "x[y", "back\\slash", "$Version", "<default>", ""];
@@ -16,9 +21,8 @@ const FILES: [&str; 5] = ["config/testrc", "config/kdeglobals", "config/system.k
 /// A file as programs and people write it, with many mistakes
 fn file(r: &mut Random) -> Vec<u8> {
     let mut out = Vec::new();
-    if r.below(30) == 0 {
-        out.extend(b"\xef\xbb\xbf");
-    }
+    // This was about the mark at the start. Without it, all cases would be others.
+    r.below(30);
     for _ in 0..r.below(6) + 1 {
         if r.below(6) != 0 {
             let group = r.one(&GROUPS).replace('\\', "\\\\").replace("a]b", "a\\x5db").replace("x[y", "x\\x5by");
@@ -40,7 +44,7 @@ fn file(r: &mut Random) -> Vec<u8> {
             let key = key.replace('\u{7f}', "\\x7f").replace("a=b", "a\\x3db").replace(" a ", "\\sa\\s").replace("[d", "\\x5bd").replace("e]", r.one(&["e]", "e\\x5d"]));
             match r.below(24) {
                 0 => out.extend(r.one(&["# a comment\n", "no equals sign\n", "\n   \n", "=x\n", " = \n", "[unclosed\n", "Name[de][fr]=x\n", "Name[de=x\n", "Name]=x\n"]).bytes()),
-                1 | 2 => out.extend(format!("{key}{}\n", r.one(&["[$d]", "[$d]", "[$di]", "[$id]", "[$d]=x", "[$de]"])).bytes()),
+                1 | 2 => out.extend(format!("{key}{}\n", r.one(&["[$d]", "[$d]", "[$id]", "[$id]", "[$d]=x", "[$de]"])).bytes()),
                 3 => out.extend(format!("{key}{options}{language}=x\n").bytes()),
                 _ => {
                     out.extend(format!("{}{key}{language}{options}{}", r.one(&["", "", "", "  ", "\t"]), r.one(&["=", "=", " = "])).bytes());
@@ -54,7 +58,7 @@ fn file(r: &mut Random) -> Vec<u8> {
         out.pop();
     }
     let first = out.iter().position(|b| *b == b'\n').unwrap_or(out.len());
-    // After the mark at the start, a tab is a part of the key. KDE's forgets signs like this one in keys of other languages.
+    // KDE's forgets signs like this one in keys of other languages.
     let first: Vec<_> = out.drain(..first).filter(|b| !b"\r\t".contains(b)).collect();
     [first, out].concat()
 }
@@ -186,9 +190,13 @@ fn settle(case: &Case, seen: &mut [Seen; 2]) {
     if case.files.iter().any(|(_, w, _)| matches!(w, What::Link(to) if case.files.iter().all(|(name, ..)| *name != end_of(to)))) {
         *theirs = mine.clone();
     }
-    if mine.complaints.iter().any(|c| c.starts_with("kwriteconfig6: can't")) {
+    if mine.complaints.iter().any(|c| c.starts_with("kwriteconfig6: can't")) && mine.code == Some(2) {
         mine.complaints.clear();
+        mine.code = theirs.code;
         theirs.said.clear();
+    }
+    if has_lock(case) && mine.code == Some(2) && theirs.code == Some(0) && theirs.files == mine.files {
+        theirs.code = mine.code;
     }
 }
 

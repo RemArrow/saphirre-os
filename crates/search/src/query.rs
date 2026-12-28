@@ -52,6 +52,9 @@ impl Term {
     }
 }
 
+/// So many lists in other lists, and no more. Whoever goes through them does so for one inside of the other, and nobody types that.
+const MOST: usize = 1000;
+
 /// Words, brackets and signs. What is between quotation marks is one word.
 fn tokens(text: &str) -> Vec<String> {
     let (mut all, mut token, mut in_quotes) = (Vec::new(), String::new(), false);
@@ -100,10 +103,16 @@ fn sign(token: &str) -> Option<How> {
 struct Level {
     term: Term,
     join: Join,
+    /// How many lists are in others, at most
+    nested: usize,
 }
 
 impl Level {
-    fn add(&mut self, term: Term) { self.term = take(&mut self.term).join(self.join, term); }
+    fn add(&mut self, term: Term) {
+        let is_other = |t: &Term| matches!((t, self.join), (Term::All(_), Join::Any) | (Term::Any(_), Join::All));
+        self.nested += usize::from(is_other(&self.term)) + usize::from(is_other(&term));
+        self.term = take(&mut self.term).join(self.join, term);
+    }
 
     /// `join` is meant for only one term.
     fn end(&mut self, term: Term) {
@@ -120,6 +129,9 @@ pub fn parse(text: &str) -> Term {
     // After a sign comes a value, whatever it is.
     let mut wants_value = false;
     for token in tokens(text) {
+        if level.nested > MOST {
+            return Term::Nothing;
+        }
         if wants_value {
             let Term::Word { property, value, .. } = &mut term else { return Term::Nothing };
             if value.is_empty() {
@@ -140,11 +152,14 @@ pub fn parse(text: &str) -> Term {
             wants_value = true;
         } else if token.starts_with('(') {
             level.end(take(&mut term));
+            let nested = level.nested;
             outside.push(take(&mut level));
+            level.nested = nested;
         } else if token.starts_with(')') {
             // More of them than were opened don't matter.
             if let Some(mut above) = outside.pop() {
                 level.end(take(&mut term));
+                above.nested = level.nested;
                 above.add(take(&mut level.term));
                 above.join = Join::All;
                 level = above;
@@ -161,11 +176,12 @@ pub fn parse(text: &str) -> Term {
         level.add(term);
     }
     // Brackets that nobody has closed
-    while let Some(mut above) = outside.pop() {
+    while let Some(mut above) = outside.pop().filter(|_| level.nested <= MOST) {
+        above.nested = level.nested;
         above.add(level.term);
         level = above;
     }
-    level.term
+    if level.nested > MOST { Term::Nothing } else { level.term }
 }
 
 #[cfg(test)]
@@ -189,6 +205,13 @@ mod tests {
         assert_eq!(parse(":cat"), Term::Nothing);
         assert_eq!(parse("(cat) :"), Term::All(vec![plain("cat"), plain("")]));
         assert_eq!(parse("\"\""), plain(""));
+    }
+
+    #[test]
+    fn far_too_much() {
+        for (text, is_fine) in [("a OR b ".repeat(400), true), ("a OR b ".repeat(20_000), false), ("(a OR (b ".repeat(400), true), ("(a OR (b ".repeat(5000), false), ("a OR (b ".repeat(5000) + &") ".repeat(5000), false), ("a ".repeat(5000), true), ("a OR ".repeat(5000), true)] {
+            assert_eq!(parse(&text) != Term::Nothing, is_fine, "{}", &text[..20]);
+        }
     }
 
     #[test]

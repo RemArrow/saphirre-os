@@ -3,10 +3,12 @@
 use crate::apply::Places;
 use crate::theme::SHELL;
 use anyhow::{Context, Result, ensure};
+use saphirre_kde::config::{lock, replace};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Every file a switch can change. KDE's tool keeps the defaults of the global theme in kdedefaults.
 const FILES: &[&str] = &["kdeglobals", "kwinrc", "plasmarc", "kcminputrc", "ksplashrc", "konsolerc", "kscreenlockerrc", "plasmashellrc",
@@ -24,19 +26,17 @@ fn read(file: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Written beside it first, so there is never half a file.
+/// There is never half a file, and settings kept elsewhere and linked here stay linked.
 fn write(file: &Path, text: Option<&str>) -> Result<()> {
     let Some(text) = text else {
         return match fs::remove_file(file) { Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()), _ => Ok(()) };
     };
-    // Settings kept elsewhere and linked here stay linked.
-    let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-    let new = PathBuf::from(format!("{}.saphirre-new", file.display()));
     fs::create_dir_all(file.parent().context("no folder")?)?;
-    fs::write(&new, text)?;
-    if let Ok(m) = fs::metadata(&file) { fs::set_permissions(&new, m.permissions())?; }
-    fs::rename(&new, &file).with_context(|| format!("could not write {}", file.display()))
+    replace(file, text.as_bytes()).with_context(|| format!("could not write {}", file.display()))
 }
+
+/// Fine if it isn't there.
+fn remove(dir: &Path) -> Result<()> { match fs::remove_dir_all(dir) { Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()), _ => Ok(()) } }
 
 /// KDE's settings file: groups of keys. A key keeps its flags, like `name[$e]`.
 type Ini = BTreeMap<String, BTreeMap<String, String>>;
@@ -53,7 +53,8 @@ fn parse(text: &str) -> Ini {
 
 fn print(ini: &Ini) -> String {
     let mut out = String::new();
-    for (group, keys) in ini.iter().filter(|(_, k)| !k.is_empty()) {
+    // A locked group says something also without a key.
+    for (group, keys) in ini.iter().filter(|(g, k)| !k.is_empty() || g.ends_with("[$i]")) {
         if !out.is_empty() { out.push('\n'); }
         if !group.is_empty() { out += &format!("{group}\n"); }
         for (k, v) in keys { out += &format!("{k}{v}\n"); }
@@ -109,53 +110,129 @@ impl Undo {
     pub fn of(p: &Places) -> Undo { Undo { dir: p.state.join("undo"), new: p.state.join("undo.new") } }
 
     /// Before a switch. The copies of the switch before stay in use until `finish`.
-    pub fn start(&self, p: &Places) -> Result<()> {
-        match fs::remove_dir_all(&self.new) { Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()), _ => {} }
-        fs::create_dir_all(self.new.join("before"))?;
-        copy(&p.config, &self.new.join("before")).context("could not save the look in use, so nothing was changed")
+    pub fn start(&self, p: &Places) -> Result<()> { Self::begin(p, &self.new) }
+
+    /// `before` only has its name once everything is in it.
+    fn begin(p: &Places, new: &Path) -> Result<()> {
+        let part = new.join("part");
+        let save = || -> Result<()> { remove(new)?; fs::create_dir_all(&part)?; copy(&p.config, &part)?; Ok(fs::rename(&part, new.join("before"))?) };
+        save().context("could not save the look in use, so nothing was changed")
     }
 
     /// After a switch, also one that failed halfway.
-    pub fn finish(&self, p: &Places) -> Result<()> {
-        fs::create_dir_all(self.new.join("after"))?;
-        copy(&p.config, &self.new.join("after"))?;
-        self.promote()
+    pub fn finish(&self, p: &Places) -> Result<()> { self.end(p, &self.new) }
+
+    fn end(&self, p: &Places, new: &Path) -> Result<()> {
+        let after = new.join("after");
+        remove(&after)?;
+        fs::create_dir_all(&after)?;
+        copy(&p.config, &after)?;
+        remove(&self.dir)?;
+        fs::rename(new, &self.dir).map_err(Into::into)
     }
 
-    fn promote(&self) -> Result<()> {
-        match fs::remove_dir_all(&self.dir) { Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()), _ => {} }
-        fs::rename(&self.new, &self.dir).map_err(Into::into)
-    }
+    /// Whether nobody could finish the last switch, for example on a full disk.
+    fn is_unfinished(&self) -> bool { self.new.join("before").is_dir() }
 
-    pub fn possible(&self) -> bool { self.dir.join("before").is_dir() && self.dir.join("after").is_dir() }
+    pub fn possible(&self) -> bool { self.is_unfinished() || self.dir.join("before").is_dir() && self.dir.join("after").is_dir() }
 
     /// Names of the generated files that going back, or going back again, needs.
     pub fn names(&self) -> Vec<String> {
-        ["before", "after"].iter().filter_map(|d| read(&self.dir.join(d).join("kdeglobals")).ok()?)
+        [&self.dir, &self.new].iter().flat_map(|d| [d.join("before"), d.join("after")]).filter_map(|d| read(&d.join("kdeglobals")).ok()?)
             .filter_map(|t| parse(&t).get("[KDE]")?.get("LookAndFeelPackage")?.strip_prefix("=org.saphirre.").map(String::from)).collect()
     }
 
     /// Take the switch back. Plasma must not be running. Doing it twice returns to the newer look.
     pub fn back(&self, p: &Places) -> Result<()> {
         ensure!(self.possible(), "there is no earlier look to go back to");
-        self.start(p)?;
+        // The copies from before that are about another switch.
+        if self.is_unfinished() { self.finish(p)?; }
+        // A second try after a failure needs the copies in use, so these get another name until then.
+        let new = self.dir.with_extension("back");
+        Self::begin(p, &new)?;
+        // With another theme since then, its settings aren't ours to change.
+        let is_other = read(&p.config.join(MARKER))? != read(&self.dir.join("after").join(MARKER))?;
         for f in FILES.iter().map(|f| f.to_string()).chain([MARKER.into(), layout()]) {
             let [before, after] = ["before", "after"].map(|d| read(&self.dir.join(d).join(&f)));
-            let (before, after, now) = (before?, after?, read(&p.config.join(&f))?);
-            if before == after { continue; }
-            let old = if f == MARKER || now == after { before } else {
+            let (before, after, file) = (before?, after?, p.config.join(&f));
+            if before == after || is_other && f.starts_with("kdedefaults/") { continue; }
+            fs::create_dir_all(file.parent().context("no folder")?)?;
+            // Nobody else may change it between reading and writing.
+            let _alone = lock(&file, Duration::from_secs(20))?;
+            let now = read(&file)?;
+            let old = if now == after { before } else {
                 let how = if f == layout() { revert_layout } else { revert };
                 Some(how(before.as_deref().unwrap_or(""), after.as_deref().unwrap_or(""), now.as_deref().unwrap_or("")))
             };
-            write(&p.config.join(&f), old.as_deref())?;
+            write(&file, old.as_deref())?;
         }
-        self.finish(p)
+        self.end(p, &new)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Folders that go away again
+    struct Temp(Places);
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let dir = std::env::temp_dir().join(format!("saphirre-undo-test-{}-{name}", std::process::id()));
+            Temp(Places { data: dir.join("data"), config: dir.join("config"), state: dir.join("state") })
+        }
+        fn set(&self, file: &str, text: &str) { write(&self.0.config.join(file), Some(text)).unwrap(); }
+        fn get(&self, file: &str) -> String { read(&self.0.config.join(file)).unwrap().unwrap_or_default() }
+    }
+    impl Drop for Temp { fn drop(&mut self) { let _ = fs::remove_dir_all(self.0.config.parent().unwrap()); } }
+
+    #[test]
+    fn another_theme_since_then() {
+        let t = Temp::new("theme");
+        let undo = Undo::of(&t.0);
+        let look = |name: &str| { t.set(MARKER, name); t.set("kdedefaults/kwinrc", &format!("[X]\na={name}\nb=1\n")); t.set("plasmarc", &format!("[Theme]\nname={name}\n")); };
+        look("old");
+        undo.start(&t.0).unwrap();
+        look("rice");
+        undo.finish(&t.0).unwrap();
+        t.set(MARKER, "mine");
+        undo.back(&t.0).unwrap();
+        assert_eq!([MARKER, "kdedefaults/kwinrc", "plasmarc"].map(|f| t.get(f)), ["mine", "[X]\na=rice\nb=1\n", "[Theme]\nname=old\n"]);
+        // Without one, all of it goes back, and forth again.
+        look("old");
+        undo.start(&t.0).unwrap();
+        look("rice");
+        undo.finish(&t.0).unwrap();
+        for name in ["old", "rice"] {
+            undo.back(&t.0).unwrap();
+            assert_eq!([MARKER, "kdedefaults/kwinrc", "plasmarc"].map(|f| t.get(f)), [name.to_string(), format!("[X]\na={name}\nb=1\n"), format!("[Theme]\nname={name}\n")]);
+        }
+    }
+
+    #[test]
+    fn a_switch_that_nobody_finished() {
+        let t = Temp::new("unfinished");
+        let undo = Undo::of(&t.0);
+        for (n, is_finished) in [("1", true), ("2", false)] {
+            undo.start(&t.0).unwrap();
+            t.set("plasmarc", &format!("[Theme]\nname={n}\n"));
+            if is_finished { undo.finish(&t.0).unwrap(); }
+        }
+        assert!(undo.possible());
+        undo.back(&t.0).unwrap();
+        assert_eq!(t.get("plasmarc"), "[Theme]\nname=1\n");
+        undo.back(&t.0).unwrap();
+        assert_eq!(t.get("plasmarc"), "[Theme]\nname=2\n");
+        // Half a copy of the look before doesn't count.
+        fs::create_dir_all(t.0.state.join("undo.new/part")).unwrap();
+        undo.back(&t.0).unwrap();
+        assert_eq!(t.get("plasmarc"), "[Theme]\nname=1\n");
+    }
+
+    #[test]
+    fn locks_stay() {
+        assert_eq!(revert("[A]\nx=1\n", "[A]\nx=2\n", "[A]\nx=2\n[Theme][$i]\n"), "[A]\nx=1\n\n[Theme][$i]\n");
+    }
 
     #[test]
     fn only_the_switch_is_taken_back() {

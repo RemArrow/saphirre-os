@@ -203,21 +203,22 @@ impl Moment {
     fn zoned(&self) -> Option<Zoned> { self.time.to_zoned(self.zone.map_or_else(TimeZone::system, TimeZone::fixed)).ok() }
 }
 
-/// The first and the last second that fit
+/// The first and the last second that fit, if the index can have any of them
 fn times(value: &str, how: How) -> Option<(u32, u32)> {
-    let fit = |time: i64| u32::try_from(time.max(0)).unwrap_or(u32::MAX);
+    const LAST: i64 = u32::MAX as i64;
     let moment = Moment::read(value)?;
-    if matches!(how, How::Contains | How::Equal) {
-        let day = moment.time.date().to_zoned(TimeZone::system()).ok()?;
-        return Some((fit(day.timestamp().as_second()), fit(day.end_of_day().ok()?.timestamp().as_second())));
-    }
-    let time = fit(moment.zoned()?.timestamp().as_second());
-    match how {
-        How::AtMost => Some((0, time)),
-        How::Less => Some((0, time.saturating_sub(1))),
-        How::AtLeast => Some((time, u32::MAX)),
-        _ => time.checked_add(1).map(|time| (time, u32::MAX)),
-    }
+    let time = moment.zoned()?.timestamp().as_second();
+    let (first, last) = match how {
+        How::Contains | How::Equal => {
+            let day = moment.time.date().to_zoned(TimeZone::system()).ok()?;
+            (day.timestamp().as_second(), day.end_of_day().ok()?.timestamp().as_second())
+        }
+        How::AtMost => (0, time),
+        How::Less => (0, time - 1),
+        How::AtLeast => (time, LAST),
+        How::More => (time + 1, LAST),
+    };
+    Some((u32::try_from(first.max(0)).ok()?, u32::try_from(last.min(LAST)).ok()?)).filter(|(first, last)| first <= last)
 }
 
 fn changed(look: &Look, value: &str, how: How) -> Result<Files> {
@@ -341,6 +342,28 @@ pub fn files(look: &Look, term: &Term) -> Result<Files> {
                 found = Some(now);
             }
             Ok(found.unwrap_or_default())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_at_the_ends() {
+        for (value, how, is) in [
+            ("1970-01-01T00:00:00Z", How::Less, None),
+            ("1970-01-01T00:00:00Z", How::AtMost, Some((0, 0))),
+            ("1970-01-01T00:00:01Z", How::Less, Some((0, 0))),
+            ("0000-01-01", How::Equal, None),
+            ("0000-01-01", How::More, Some((0, u32::MAX))),
+            ("2106-02-07T06:28:15Z", How::More, None),
+            ("2106-02-07T06:28:15Z", How::AtLeast, Some((u32::MAX, u32::MAX))),
+            ("2200-01-01", How::Less, Some((0, u32::MAX))),
+            ("2200-01-01", How::Contains, None),
+        ] {
+            assert_eq!(times(value, how), is, "{value} {how:?}");
         }
     }
 }

@@ -81,12 +81,13 @@ pub fn quit(given: &Given) -> Result<End, End> {
     // KDE's crashes without a program, and also when the name or the path can't exist.
     let shown = if given.words.is_empty() { name.clone() } else { given.words.join(" ") };
     // The bus isn't one.
-    if !say::has(&name).unwrap_or_default() || name == "org.freedesktop.DBus" || !path.starts_with('/') {
+    let owner = say::owner(&name).ok().filter(|_| name != "org.freedesktop.DBus" && path.starts_with('/'));
+    let Some(owner) = owner else {
         let program = given.words.first().unwrap_or(&shown);
         return Err(End::complains(quoted(&format!("Application {program} could not be found using service {name} and path {path}.")), 1));
-    }
+    };
     let wrong = |e: say::Wrong| End::complains(quoted(&format!("Quitting application {shown} failed. Error reported was:\n\n     {} : {}", e.name, e.text)), 1);
-    say::ask(&name, path, "", "quit", &()).map(|()| End::code(0)).map_err(wrong)
+    say::ask(&owner, path, "", "quit", &()).map(|()| End::code(0)).map_err(wrong)
 }
 
 pub fn wait(given: &Given) -> Result<End, End> {
@@ -95,23 +96,25 @@ pub fn wait(given: &Given) -> Result<End, End> {
     unsafe { raw::signal(15, raw::end) };
     let name = given.words.first().map_or("org.freedesktop.Notifications", |n| n).to_owned();
     let is_wanted = !given.has("unregistered");
-    let time = given.value("timeout").and_then(|t| t.trim().parse::<i32>().ok());
-    if time.is_none() {
-        eprintln!("{ME}: Invalid timeout value");
-    }
+    // KDE's would wait forever.
+    let Some(time) = given.value("timeout").and_then(|t| t.trim().parse::<i32>().ok()) else { return Err(End::complains(format!("{ME}: Invalid timeout value"), 1)) };
     let (tell, news) = channel();
     thread::spawn(move || {
         // First listen, then look, so that nothing gets lost in between.
         let watch = say::watch(&name);
-        let is_there = say::has(&name).unwrap_or_default();
-        let _ = tell.send(is_there);
+        match say::has(&name) {
+            Ok(is_there) => _ = tell.send(is_there),
+            // What can't be a name isn't there. In all other cases, nobody knows.
+            Err(zbus::Error::MethodError(..)) => _ = tell.send(false),
+            Err(_) => {}
+        }
         watch.into_iter().flatten().for_each(|is_there| _ = tell.send(is_there));
         // Without a bus there is nothing to wait for, but whoever has called us expects us to take the time.
         loop {
             thread::park();
         }
     });
-    let end = time.filter(|t| *t > 0).map(|t| std::time::Instant::now() + Duration::from_secs(t as u64));
+    let end = Some(time).filter(|t| *t > 0).map(|t| std::time::Instant::now() + Duration::from_secs(t as u64));
     loop {
         let news = match end {
             Some(end) => news.recv_timeout(end.saturating_duration_since(std::time::Instant::now())),

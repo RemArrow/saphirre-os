@@ -2,10 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `balooctl6` and `balooshow6` next to KDE's: what they say, and what happens to the index, the settings and the service.
+//! Different on purpose:
+//! - `config` keeps a folder on the list that doesn't count because of another one. KDE's forgets it with the next change, so
+//!   that it's in the index when the other one goes. Such cases are only looked at from our side.
+//! - `index` looks again at a file that has changed since, or that is somewhere else now. KDE's says that it knows it.
+//! - `indexSize` counts all pages of the file.
 use super::tools::{Asked, change_some, command, everything, german, index_all, odd_names, share_index, show_cost, speak, spread_times};
 use super::*;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
 use std::process::Child;
 
 const CONTROL: &str = "balooctl6";
@@ -15,16 +21,31 @@ const SHOW: &str = "balooshow6";
 fn numbers(side: &Side) -> Result<Vec<u64>> { Ok(side.dump()?.keys().filter(|k| k.0 == "idfilename").filter_map(|k| Some(u64::from_ne_bytes(k.1[..].try_into().ok()?))).collect()) }
 
 /// Every path that the index knows
-fn paths(side: &Side) -> Result<Vec<PathBuf>> {
-    let names: BTreeMap<_, _> = side.dump()?.into_iter().filter(|(k, _)| k.0 == "idfilename").map(|(k, mut values)| (k.1, values.swap_remove(0))).collect();
-    Ok(names.values().map(|value| {
-        let (mut next, mut path) = (Some(value), Vec::new());
+fn paths(side: &Side) -> Result<Vec<PathBuf>> { Ok(paths_of(&side.dump()?).into_iter().map(|(_, path)| path).collect()) }
+
+/// The same with the numbers of the files
+fn paths_of(all: &Dump) -> Vec<(Vec<u8>, PathBuf)> {
+    let names: BTreeMap<_, _> = all.iter().filter(|(k, _)| k.0 == "idfilename").map(|(k, values)| (&k.1[..], &values[0])).collect();
+    names.iter().map(|(id, value)| {
+        let (mut next, mut path) = (Some(*value), Vec::new());
         while let Some(value) = next {
             path = [&b"/"[..], &value[8..], &path].concat();
-            next = names.get(&value[..8]);
+            next = names.get(&value[..8]).copied();
         }
-        OsString::from_vec(path).into()
-    }).collect())
+        (id.to_vec(), OsString::from_vec(path).into())
+    }).collect()
+}
+
+/// What the index knows from before a change, or by another name: its files have these numbers on the disk.
+fn old_ones(side: &Side, files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let all = side.dump()?;
+    let names: BTreeMap<_, _> = paths_of(&all).into_iter().collect();
+    let is_old = |file: &&PathBuf| fs::symlink_metadata(file).is_ok_and(|now| {
+        let times = [(now.mtime() as u32).to_ne_bytes(), (now.ctime() as u32).to_ne_bytes()].concat();
+        let known = names.iter().find(|(id, _)| id[4..] == (now.ino() as u32).to_ne_bytes());
+        known.is_some_and(|(id, path)| path != *file || all.get(&("documenttimedb", id.clone())).is_none_or(|t| t[0] != times))
+    });
+    Ok(files.iter().filter(is_old).cloned().collect())
 }
 
 /// Writes into the index that nobody has read some files yet, and that others can't be read. That is hard to bring about.
@@ -195,10 +216,13 @@ fn same_entries() -> Result<()> {
     let known = paths(&sides[0])?;
     let is_empty = |path: &PathBuf| !known.iter().any(|other| other != path && other.starts_with(path));
     files.extend(known.iter().filter(|p| !p.exists() && is_empty(p)).cloned());
+    let old = old_ones(&sides[1], &files)?;
+    let current: Vec<PathBuf> = files.iter().filter(|f| !old.contains(f)).cloned().collect();
     let mut wrong = Vec::new();
     for round in 0..40 {
         let what = random.one(&["index", "index", "clear"]);
-        let words: Vec<OsString> = std::iter::once(what.into()).chain((0..=random.below(6)).map(|_| random.one(&files).into_os_string())).collect();
+        let files = if what == "index" { &current } else { &files };
+        let words: Vec<OsString> = std::iter::once(what.into()).chain((0..=random.below(6)).map(|_| random.one(files).into_os_string())).collect();
         let mut asked = Asked::new(&mut sides, &home);
         asked.ask(CONTROL, &words)?;
         wrong.append(&mut asked.wrong);
@@ -211,6 +235,13 @@ fn same_entries() -> Result<()> {
     }
     eprintln!("40 rounds with single files, {} differ", wrong.len());
     ensure!(wrong.is_empty(), "{}", wrong[..wrong.len().min(8)].join("\n\n"));
+
+    // Ours looks at all others again, and then nothing about them is old.
+    let done = command(&sides[1], 1, CONTROL).arg("index").args(&old).output()?;
+    let left = old_ones(&sides[1], &old)?;
+    let missing: Vec<_> = { let known = paths(&sides[1])?; old.iter().filter(|f| !known.contains(f)).collect() };
+    ensure!(done.status.success() && !old.is_empty() && left.is_empty() && missing.is_empty(), "{left:?} are still old, {missing:?} are missing");
+    eprintln!("{} files that have changed are in our index again", old.len());
 
     // A folder goes with everything in it. In KDE's, what was inside stays without a place.
     let folder = home.join("deep");
@@ -228,13 +259,30 @@ fn same_entries() -> Result<()> {
 /// The settings that a command wrote. When nothing is left in them, KDE's wants to remove the file, but an empty one stays.
 fn settings(side: &Side) -> Option<String> { side.world.read("config/baloofilerc").filter(|text| !text.is_empty()) }
 
+const VERSION: &str = "exclude filters version";
+
+/// The folders on the list of those that don't belong into the index, as they are written down
+fn without(side: &Side) -> BTreeSet<String> {
+    let text = settings(side).unwrap_or_default();
+    let list = text.lines().find(|l| l.starts_with("exclude folders")).and_then(|l| l.split_once('=')).map_or("", |(_, list)| list);
+    list.split(',').filter(|one| !one.is_empty()).map(|one| one.trim_end_matches('/').to_owned()).collect()
+}
+
+/// Ours goes on with KDE's settings.
+fn follow(sides: &[Side; 2]) -> Result<()> {
+    let mut text = settings(&sides[0]).unwrap_or_default();
+    if text.contains("\nexclude filters") && !text.contains(VERSION) {
+        text = text.replacen("[General]\n", &format!("[General]\n{VERSION}=9\n"), 1);
+    }
+    sides[1].world.write("config/baloofilerc", &text)
+}
+
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_config() -> Result<()> {
-    const VERSION: &str = "exclude filters version";
     let mut random = Random(std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1));
     let german = german()?;
-    let mut count = 0;
+    let (mut count, mut kept) = (0, 0);
     for round in 0..4 {
         let home = place(&format!("config-{round}"))?.join("home");
         for file in ["a.txt", "b.o", "c.md", ".hidden/x.txt", "docs/one.md", "docs/two.o", "docs/old/three.txt", "Ünï/ß.txt", "node_modules/m.js", "x y/z.py", "po/de.po", "long name/x.txt"] {
@@ -281,6 +329,25 @@ fn same_config() -> Result<()> {
                     }
                 },
             }
+            if words.len() > 3 && words[2].to_lowercase().ends_with("folders") {
+                let shown = command(&sides[0], 0, CONTROL).args(["config", "ls", "excludeFolders"]).output()?.stdout;
+                let before = without(&sides[1]);
+                if before.len() + 1 != String::from_utf8_lossy(&shown).lines().count() {
+                    kept += 1;
+                    let wait = || thread::sleep(Duration::from_millis(100));
+                    wait();
+                    let sizes = heard.each_ref().map(|(_, all)| all.lock().expect("list").len());
+                    both(&mut sides, |which, side| Ok(command(side, which, CONTROL).args(&words).current_dir(&home).output()?))?;
+                    let lost: Vec<_> = before.difference(&without(&sides[1])).cloned().collect();
+                    if lost.len() > usize::from(what.starts_with('r') && words[2].to_lowercase().starts_with('e')) {
+                        wrong.push(format!("{words:?}: {lost:?} are gone"));
+                    }
+                    follow(&sides)?;
+                    wait();
+                    heard.iter().zip(sizes).for_each(|((_, all), size)| all.lock().expect("list").truncate(size));
+                    continue;
+                }
+            }
             let mut asked = Asked::new(&mut sides, &home);
             asked.ask(CONTROL, &words)?;
             wrong.append(&mut asked.wrong);
@@ -289,7 +356,7 @@ fn same_config() -> Result<()> {
             let now = [0, 1].map(|i| calm(settings(&sides[i])));
             if now[0] != now[1] {
                 wrong.push(format!("{words:?}: {} and\n{}", now[0].as_deref().unwrap_or("nothing"), now[1].as_deref().unwrap_or("nothing")));
-                fs::copy(sides[0].world.folder.join("config/baloofilerc"), sides[1].world.folder.join("config/baloofilerc"))?;
+                follow(&sides)?;
             }
         }
         thread::sleep(Duration::from_millis(500));
@@ -304,7 +371,27 @@ fn same_config() -> Result<()> {
         ensure!(all.is_empty(), "round {round}: {} differ\n{}\n{}", all.len(), settings(&sides[0]).unwrap_or_default(), all.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
         eprintln!("round {round}: {} signals, {} files in the index with these settings", heard[0].len(), numbers(&sides[0])?.len());
     }
-    eprintln!("{count} commands for the settings, 0 differ");
+    eprintln!("{count} commands for the settings, 0 differ, {kept} with a folder that KDE's forgets");
+    Ok(())
+}
+
+/// What only ours does: two at the same time, and settings that nobody may change
+#[test]
+#[ignore = "needs KDE's program"]
+fn settings_stay_whole() -> Result<()> {
+    let home = place("together")?.join("home");
+    let side = Side::new(&home, "[General]\nonly basic indexing[$i]=true\n[Basic Settings]\nIndexing-Enabled[$i]=true\n")?;
+    let all: Vec<String> = (0..12).map(|n| format!("*.together{n}")).collect();
+    let children = all.iter().map(|one| Ok(command(&side, 1, CONTROL).args(["config", "add", "excludeFilters", one]).spawn()?)).collect::<Result<Vec<_>>>()?;
+    for mut child in children {
+        ensure!(child.wait()?.success());
+    }
+    let text = settings(&side).context("settings")?;
+    ensure!(all.iter().all(|one| text.contains(&format!("{one},")) || text.contains(&format!("{one}\n"))), "{text}");
+    for (words, is_fine) in [(&["config", "set", "contentIndexing", "yes"][..], false), (&["config", "set", "contentIndexing", "no"], true), (&["disable"], false), (&["config", "set", "hidden", "yes"], true)] {
+        let done = command(&side, 1, CONTROL).args(words).output()?;
+        ensure!(done.status.success() == is_fine && done.stderr.is_empty() == is_fine, "{words:?}: {done:?}");
+    }
     Ok(())
 }
 

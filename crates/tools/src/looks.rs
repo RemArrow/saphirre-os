@@ -46,7 +46,6 @@ pub fn look(given: &Given) -> Result<End, End> {
     }
     let Some(wanted) = wanted else { return Err(given.help(0)) };
     let Some(package) = Package::find(wanted) else { return Err(End { code: 1, ..End::says(format!("Unable to find the theme named {wanted}")) }) };
-    let complaint = look::apply(&package, given.has("keep-auto"), given.has("resetLayout")).map_or_else(|e| format!("{}: {e:#}\n", given.name()), |()| String::new());
-    // KDE's ends well in any case.
-    Ok(if wanted.contains('/') { End { complaint, ..End::says("Absolute path to theme passed in, set that") } } else { End { complaint, ..End::code(0) } })
+    look::apply(&package, given.has("keep-auto"), given.has("resetLayout")).map_err(|e| End::complains(format!("{}: {e:#}", given.name()), 1))?;
+    Ok(if wanted.contains('/') { End::says("Absolute path to theme passed in, set that") } else { End::code(0) })
 }
