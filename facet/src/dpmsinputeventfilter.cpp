@@ -92,7 +92,12 @@ bool DpmsInputEventFilter::keyboardKey(KeyboardKeyEvent *event)
     }
 
     if (event->state == KeyboardKeyState::Pressed) {
-        notify();
+        // Whoever types in front of a dark, locked screen types the password, and it's wrong without its first letter.
+        // Escape only wakes: the lock window would turn the screens off again. On the way to sleep they stay dark, and
+        // nothing gets through.
+        const bool counts = waylandServer()->isScreenLocked() && event->key != Qt::Key_Escape;
+        notify(); // this filter is gone if the screens are on now
+        return !counts || workspace()->dpmsState() != Workspace::DpmsState::On;
     } else if (event->state == KeyboardKeyState::Released) {
         return false;
     }

@@ -146,16 +146,21 @@ Item {
         hoverEnabled: true
         cursorShape: uiVisible ? Qt.ArrowCursor : Qt.BlankCursor
         drag.filterChildren: true
-        onPressed: uiVisible = true;
+        onPressed: {
+            uiVisible = true;
+            // The compositor brings the keyboard to the screen with the pointer, but not to one that somebody touches.
+            // Never ask for it in onUiVisibleChanged: letters on the way from one screen to the other get lost.
+            Window.window.requestActivate();
+        }
         onPositionChanged: {
-            uiVisible = seenPositionChange;
+            // The first change can come from a mouse that nobody moves. It doesn't show the card, but it must not hide one
+            // either: that would stop the check of a password.
+            if (seenPositionChange) {
+                uiVisible = true;
+            }
             seenPositionChange = true;
         }
         onUiVisibleChanged: {
-            if (uiVisible) {
-                Window.window.requestActivate();
-            }
-
             if (blockUI) {
                 fadeoutTimer.running = false;
             } else if (uiVisible) {

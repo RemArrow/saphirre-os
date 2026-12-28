@@ -40,6 +40,7 @@ The locker of the screen isn't KWin's: it was KDE's library `libKScreenLocker`, 
 - Each try to start the lock window gets twice the time of the one before (30, 60, 120 and 240 seconds), and after the text that is shown when nothing can be started, waking up from sleep tries once more. A computer that is slow or out of memory for a moment doesn't shut its owner out for good.
 - KDE's tells a program that has just started to lock at once with a signal that ends it, for example when the lid closes right after `loginctl lock-session`, and counts that as a crash. Ours waits for the window. With the text for emergencies on the screen, KDE's sends that signal to the compositor itself, which ends.
 - When the power service or logind ends and starts again, locking after a while goes on, signals come once, and logind hears that the screen is locked.
+- On a dark, locked screen, the key that turns the screens on is the first letter of the password, too (`dpmsinputeventfilter.cpp`). KWin's keeps it, and the password is wrong. Escape only turns them on, because the lock window would turn them off again.
 
 ## Style
 Like the code that is there: short, plain names, comments that say why. No abbreviations in comments, no em dashes. One struct or function per idea. Fewer lines are better than more.
@@ -461,6 +462,7 @@ Different on purpose:
 - Themes hear when the pause after a wrong password begins and ends (`inPasswordDelay`).
 - A theme may answer or choose another way in the same moment in which it hears the question. KDE's loses such an answer, and crashes with the other.
 - Each screen has its own `wallpaper`. With KDE's, all of them get the last one's.
+- Our theme shows the card on the screen that has the keyboard as soon as somebody types, and Enter counts there if letters are in the field. With KDE's, letters only show the card on the screen with the mouse, and the first Enter on another one does nothing. The keyboard only goes to another screen when the mouse does or somebody touches it, because Qt loses letters on the way. The first move of the mouse doesn't hide the card and stop the check of a password. `tests/shell/locked.sh` tries all of this with one screen and with two.
 
 The comparison (`tests/services/compare.sh lock-window`) has real users and passwords, and a theme that writes down what it hears. `own_random` does everything in any order and looks whether the screen opens. `tests/shell/lock.sh` presses the same keys in both programs and compares the pictures. `OUTPUTS=2` adds a second screen that goes away and comes back.
 

@@ -96,8 +96,12 @@ SignInCard {
             // We need to explicitly disable cursor flashing to avoid unnecessary renders
             cursorVisible: visible
 
+            // The field keeps the letters to itself. Without a mouse over this screen, nobody else would show the card.
+            onTextEdited: sessionManager.wakeRequested()
+
             onAccepted: {
-                if (sessionManager.lockScreenUiVisible) {
+                // Enter alone only wakes it up. Letters can be there from another screen.
+                if (sessionManager.lockScreenUiVisible || text) {
                     sessionManager.startLogin();
                 }
             }
