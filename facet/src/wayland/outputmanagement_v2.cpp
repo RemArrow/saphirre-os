@@ -342,7 +342,7 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_brightness_
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sdr_gamut_wideness(Resource *resource, ::wl_resource *outputdevice, uint32_t gamut_wideness)
 {
     if (const auto set = changes(outputdevice)) {
-        set->sdrGamutWideness = gamut_wideness / 10'000.0;
+        set->sdrGamutWideness = std::min(gamut_wideness / 10'000.0, 1.0);
     }
 }
 
@@ -356,7 +356,7 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_profi
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_brightness(Resource *resource, ::wl_resource *outputdevice, uint32_t brightness)
 {
     if (const auto set = changes(outputdevice)) {
-        set->brightness = brightness / 10'000.0;
+        set->brightness = std::min(brightness / 10'000.0, 1.0);
         set->brightnessReason = BackendOutput::BrightnessReason::ManualAdjustment;
     }
 }
@@ -371,7 +371,7 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_color_power
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_dimming(Resource *resource, ::wl_resource *outputdevice, uint32_t multiplier)
 {
     if (const auto set = changes(outputdevice)) {
-        set->dimming = multiplier / 10'000.0;
+        set->dimming = std::min(multiplier / 10'000.0, 1.0);
     }
 }
 
@@ -410,7 +410,7 @@ void OutputConfigurationV2Interface::kde_output_configuration_v2_set_edr_policy(
 void OutputConfigurationV2Interface::kde_output_configuration_v2_set_sharpness(Resource *resource, ::wl_resource *outputdevice, uint32_t sharpness)
 {
     if (const auto set = changes(outputdevice)) {
-        set->sharpness = sharpness / 10'000.0;
+        set->sharpness = std::min(sharpness / 10'000.0, 1.0);
     }
 }
 
