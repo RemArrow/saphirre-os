@@ -4,8 +4,9 @@
 
     SPDX-FileCopyrightText: 2013 Antonis Tsiapaliokas <kok3rs@gmail.com>
     SPDX-FileCopyrightText: 2018 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -19,8 +20,17 @@
 #include <QString>
 #include <QUrl>
 
+#include <memory>
+
+class KPluginMetaData;
+
 namespace KWin
 {
+
+namespace Facet
+{
+struct Effects;
+}
 
 class KWIN_EXPORT EffectsModel : public QAbstractItemModel
 {
@@ -129,6 +139,7 @@ public:
     };
 
     explicit EffectsModel(QObject *parent = nullptr);
+    ~EffectsModel() override;
 
     // Reimplemented from QAbstractItemModel.
     QHash<int, QByteArray> roleNames() const override;
@@ -256,15 +267,12 @@ protected:
         QString category;
         QString serviceName;
         QString iconName;
-        Status status;
-        Status originalStatus;
-        bool enabledByDefault;
-        bool enabledByDefaultFunction;
+        bool enabledByDefault = false;
+        bool enabledByDefaultFunction = false;
         QUrl website;
-        bool supported;
+        bool supported = true;
         QString exclusiveGroup;
-        bool internal;
-        bool changed = false;
+        bool internal = false;
         QString configModule;
         QVariantList configArgs;
     };
@@ -278,13 +286,24 @@ protected:
     virtual bool shouldStore(const EffectData &data) const;
 
 private:
-    void loadBuiltInEffects(const KConfigGroup &kwinConfig);
-    void loadJavascriptEffects(const KConfigGroup &kwinConfig);
-    void loadPluginEffects(const KConfigGroup &kwinConfig);
-    bool isEnabledSystemWide(KConfigGroup &config, const QString &key) const;
+    static EffectData read(const KPluginMetaData &metaData);
+    void store(const EffectData &effect);
+    void loadBuiltInEffects();
+    void loadJavascriptEffects();
+    void loadPluginEffects();
+    int systemWide(int row) const;
 
+    struct Free
+    {
+        void operator()(Facet::Effects *effects) const;
+    };
+    using States = std::unique_ptr<Facet::Effects, Free>;
+
+    // What they say about themselves, and in the same order which are on
     QList<EffectData> m_effects;
+    States m_states;
     QList<EffectData> m_pendingEffects;
+    States m_pendingStates;
     QStringList m_excludeExclusiveGroups;
     QStringList m_excludeEffects;
     int m_lastSerial = -1;

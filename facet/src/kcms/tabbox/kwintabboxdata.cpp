@@ -9,7 +9,6 @@
 
 #include "kwintabboxdata.h"
 
-#include "kwinswitcheffectsettings.h"
 #include "kwintabboxsettings.h"
 #include "shortcutsettings.h"
 

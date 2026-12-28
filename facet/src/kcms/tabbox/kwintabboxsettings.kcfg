@@ -8,40 +8,40 @@
     </kcfgfile>
     <group name="$(TabBoxGroup)">
        <entry key="DesktopMode" type="Int">
-           <default code="true">TabBoxConfig::defaultDesktopMode()</default>
+           <default code="true">TabBoxConfig().desktopMode</default>
        </entry>
        <entry key="ActivitiesMode" type="Int">
-           <default code="true">TabBoxConfig::defaultActivitiesMode()</default>
+           <default code="true">TabBoxConfig().activitiesMode</default>
        </entry>
        <entry key="ApplicationsMode" type="Int">
-           <default code="true">TabBoxConfig::defaultApplicationsMode()</default>
+           <default code="true">TabBoxConfig().applicationsMode</default>
        </entry>
        <entry key="OrderMinimizedMode" type="Int">
-           <default code="true">TabBoxConfig::defaultOrderMinimizedMode()</default>
+           <default code="true">TabBoxConfig().orderMinimizedMode</default>
        </entry>
        <entry key="MinimizedMode" type="Int">
-           <default code="true">TabBoxConfig::defaultMinimizedMode()</default>
+           <default code="true">TabBoxConfig().minimizedMode</default>
        </entry>
        <entry key="ShowDesktopMode" type="Int">
-           <default code="true">TabBoxConfig::defaultShowDesktopMode()</default>
+           <default code="true">TabBoxConfig().showDesktopMode</default>
        </entry>
        <entry key="MultiScreenMode" type="Int">
-           <default code="true">TabBoxConfig::defaultMultiScreenMode()</default>
+           <default code="true">TabBoxConfig().multiScreenMode</default>
        </entry>
        <entry key="SwitchingMode" type="Int">
-           <default code="true">TabBoxConfig::defaultSwitchingMode()</default>
+           <default code="true">TabBoxConfig().switchingMode</default>
        </entry>
        <entry key="ShowScreenMode" type="Int">
-           <default code="true">TabBoxConfig::defaultShowScreenMode()</default>
+           <default code="true">TabBoxConfig().showScreenMode</default>
        </entry>
        <entry key="LayoutName" type="String">
-           <default code="true">TabBoxConfig::defaultLayoutName()</default>
+           <default code="true">TabBoxConfig().layoutName</default>
        </entry>
        <entry key="ShowTabBox" type="Bool">
-           <default code="true">TabBoxConfig::defaultShowTabBox()</default>
+           <default code="true">TabBoxConfig().showTabBox</default>
        </entry>
        <entry key="HighlightWindows" type="Bool">
-           <default code="true">TabBoxConfig::defaultHighlightWindow()</default>
+           <default code="true">TabBoxConfig().highlightWindows</default>
        </entry>
        <entry key="DelayTime" type="Int">
            <default>90</default>

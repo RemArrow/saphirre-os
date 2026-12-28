@@ -5,7 +5,7 @@
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "tabboxhandler.h"
 
@@ -92,7 +92,6 @@ TabBoxHandlerPrivate::TabBoxHandlerPrivate(TabBoxHandler *q)
 {
     this->q = q;
     isShown = false;
-    config = TabBoxConfig();
     m_clientModel = new ClientModel(q);
 }
 
@@ -138,7 +137,7 @@ bool TabBoxHandlerPrivate::isHighlightWindows() const
     if (w && w->visibility() == QWindow::FullScreen) {
         return false;
     }
-    return config.isHighlightWindows();
+    return config.highlightWindows;
 }
 
 void TabBoxHandlerPrivate::updateHighlightWindows()
@@ -150,7 +149,7 @@ void TabBoxHandlerPrivate::updateHighlightWindows()
     Window *currentClient = q->client(index);
     QWindow *w = window();
 
-    if (config.isShowTabBox() && w) {
+    if (config.showTabBox && w) {
         q->highlightWindows(currentClient, w);
     } else {
         q->highlightWindows(currentClient);
@@ -168,13 +167,13 @@ QObject *TabBoxHandlerPrivate::createSwitcherItem()
     // first try look'n'feel package
     QString file = QStandardPaths::locate(
         QStandardPaths::GenericDataLocation,
-        QStringLiteral("plasma/look-and-feel/%1/contents/windowswitcher/WindowSwitcher.qml").arg(config.layoutName()));
+        QStringLiteral("plasma/look-and-feel/%1/contents/windowswitcher/WindowSwitcher.qml").arg(config.layoutName));
     if (file.isNull()) {
-        QString path = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QLatin1StringView("kwin/tabbox/") + config.layoutName(), QStandardPaths::LocateDirectory);
+        QString path = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QLatin1StringView("kwin/tabbox/") + config.layoutName, QStandardPaths::LocateDirectory);
         if (path.isEmpty()) {
             // load default
-            qCWarning(KWIN_TABBOX) << "Could not load window switcher package" << config.layoutName() << ". Falling back to default";
-            path = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QLatin1StringView("kwin/tabbox/") + TabBoxConfig::defaultLayoutName(), QStandardPaths::LocateDirectory);
+            qCWarning(KWIN_TABBOX) << "Could not load window switcher package" << config.layoutName << ". Falling back to default";
+            path = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QLatin1StringView("kwin/tabbox/") + TabBoxConfig().layoutName, QStandardPaths::LocateDirectory);
         }
 
         KPackage::Package pkg = KPackage::PackageLoader::self()->loadPackage(QStringLiteral("KWin/WindowSwitcher"));
@@ -195,7 +194,7 @@ QObject *TabBoxHandlerPrivate::createSwitcherItem()
         m_qmlComponent.reset(nullptr);
     } else {
         QObject *object = m_qmlComponent->create(m_qmlContext.get());
-        m_clientTabBoxes.insert(config.layoutName(), object);
+        m_clientTabBoxes.insert(config.layoutName, object);
         return object;
     }
     return nullptr;
@@ -212,7 +211,7 @@ void TabBoxHandlerPrivate::show()
         m_qmlComponent = std::make_unique<QQmlComponent>(workspace()->scripting()->qmlEngine());
     }
     auto findMainItem = [this](const QMap<QString, QObject *> &tabBoxes) -> QObject * {
-        auto it = tabBoxes.constFind(config.layoutName());
+        auto it = tabBoxes.constFind(config.layoutName);
         if (it != tabBoxes.constEnd()) {
             return it.value();
         }
@@ -233,7 +232,7 @@ void TabBoxHandlerPrivate::show()
         if (!item->model()) {
             item->setModel(clientModel());
         }
-        item->setAllDesktops(config.clientDesktopMode() == TabBoxConfig::AllDesktopsClients);
+        item->setAllDesktops(config.desktopMode == TabBoxConfig::AllDesktopsClients);
         item->setCurrentIndex(indexRow);
         item->setNoModifierGrab(q->noModifierGrab());
         Q_EMIT item->aboutToShow();
@@ -291,7 +290,7 @@ void TabBoxHandler::setConfig(const TabBoxConfig &config)
 void TabBoxHandler::show()
 {
     d->isShown = true;
-    if (d->config.isShowTabBox()) {
+    if (d->config.showTabBox) {
         d->show();
     }
     if (d->isHighlightWindows()) {

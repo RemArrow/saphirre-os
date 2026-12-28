@@ -5,8 +5,9 @@
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Cyril Rossi <cyril.rossi@enioka.com>
     SPDX-FileCopyrightText: 2023 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "kwintabboxconfigform.h"
@@ -36,28 +37,33 @@ KWinTabBoxConfigForm::KWinTabBoxConfigForm(TabboxType type, TabBoxSettings *conf
 
     connect(ui->effectPreviewButton, &QPushButton::clicked, this, &KWinTabBoxConfigForm::effectPreviewClicked);
 
-    connect(ui->filterScreens, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterScreen);
-    connect(ui->currentScreen, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterScreen);
-    connect(ui->otherScreens, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterScreen);
-
-    connect(ui->filterDesktops, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterDesktop);
-    connect(ui->currentDesktop, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterDesktop);
-    connect(ui->otherDesktops, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterDesktop);
-
-    connect(ui->filterActivities, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterActivites);
-    connect(ui->currentActivity, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterActivites);
-    connect(ui->otherActivities, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterActivites);
-
-    connect(ui->filterMinimization, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterMinimization);
-    connect(ui->visibleWindows, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterMinimization);
-    connect(ui->hiddenWindows, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onFilterMinimization);
-
-    connect(ui->oneAppWindow, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onApplicationMode);
-    connect(ui->orderMinimized, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onOrderMinimizedMode);
-    connect(ui->showDesktop, &QAbstractButton::clicked, this, &KWinTabBoxConfigForm::onShowDesktopMode);
-
-    connect(ui->switchingModeCombo, &QComboBox::activated, this, &KWinTabBoxConfigForm::onSwitchingMode);
-    connect(ui->showScreenCombo, &QComboBox::activated, this, &KWinTabBoxConfigForm::onShowScreenMode);
+    const TabBoxConfig standard;
+    m_choices = {
+        {"MultiScreenMode", standard.multiScreenMode, {ui->filterScreens, ui->currentScreen, ui->otherScreens}},
+        {"DesktopMode", standard.desktopMode, {ui->filterDesktops, ui->currentDesktop, ui->otherDesktops}},
+        {"ActivitiesMode", standard.activitiesMode, {ui->filterActivities, ui->currentActivity, ui->otherActivities}},
+        {"MinimizedMode", standard.minimizedMode, {ui->filterMinimization, ui->visibleWindows, ui->hiddenWindows}},
+        {"ApplicationsMode", standard.applicationsMode, {ui->oneAppWindow}},
+        {"OrderMinimizedMode", standard.orderMinimizedMode, {ui->orderMinimized}},
+        {"ShowDesktopMode", standard.showDesktopMode, {ui->showDesktop}},
+        {"SwitchingMode", standard.switchingMode, {ui->switchingModeCombo}},
+        {"ShowScreenMode", standard.showScreenMode, {ui->showScreenCombo}},
+    };
+    for (const Choice &choice : std::as_const(m_choices)) {
+        const auto changed = [this, choice] {
+            if (KConfigSkeletonItem *item = m_config->findItem(QLatin1StringView(choice.key)); !item->isImmutable()) {
+                item->setProperty(shown(choice));
+            }
+            Q_EMIT configChanged();
+        };
+        for (QWidget *widget : choice.widgets) {
+            if (const auto button = qobject_cast<QAbstractButton *>(widget)) {
+                connect(button, &QAbstractButton::clicked, this, changed);
+            } else {
+                connect(static_cast<QComboBox *>(widget), &QComboBox::activated, this, changed);
+            }
+        }
+    }
     connect(ui->effectCombo, &QComboBox::activated, this, &KWinTabBoxConfigForm::onEffectCombo);
 
     auto initShortcutWidget = [this](KKeySequenceWidget *primary, KKeySequenceWidget *alternate, const QString &name) {
@@ -80,17 +86,14 @@ KWinTabBoxConfigForm::KWinTabBoxConfigForm(TabboxType type, TabBoxSettings *conf
         });
     };
 
-    if (TabboxType::Main == type) {
-        initShortcutWidget(ui->scAll, ui->scAllAlternate, QStringLiteral("Walk Through Windows"));
-        initShortcutWidget(ui->scAllReverse, ui->scAllReverseAlternate, QStringLiteral("Walk Through Windows (Reverse)"));
-        initShortcutWidget(ui->scCurrent, ui->scCurrentAlternate, QStringLiteral("Walk Through Windows of Current Application"));
-        initShortcutWidget(ui->scCurrentReverse, ui->scCurrentReverseAlternate, QStringLiteral("Walk Through Windows of Current Application (Reverse)"));
-    } else if (TabboxType::Alternative == type) {
-        initShortcutWidget(ui->scAll, ui->scAllAlternate, QStringLiteral("Walk Through Windows Alternative"));
-        initShortcutWidget(ui->scAllReverse, ui->scAllReverseAlternate, QStringLiteral("Walk Through Windows Alternative (Reverse)"));
-        initShortcutWidget(ui->scCurrent, ui->scCurrentAlternate, QStringLiteral("Walk Through Windows of Current Application Alternative"));
-        initShortcutWidget(ui->scCurrentReverse, ui->scCurrentReverseAlternate, QStringLiteral("Walk Through Windows of Current Application Alternative (Reverse)"));
-    }
+    const auto name = [type](const QString &which, const QString &direction) {
+        return QStringLiteral("Walk Through Windows%1%2%3").arg(which, type == TabboxType::Alternative ? QStringLiteral(" Alternative") : QString(), direction);
+    };
+    const QString all, current = QStringLiteral(" of Current Application"), forward, reverse = QStringLiteral(" (Reverse)");
+    initShortcutWidget(ui->scAll, ui->scAllAlternate, name(all, forward));
+    initShortcutWidget(ui->scAllReverse, ui->scAllReverseAlternate, name(all, reverse));
+    initShortcutWidget(ui->scCurrent, ui->scCurrentAlternate, name(current, forward));
+    initShortcutWidget(ui->scCurrentReverse, ui->scCurrentReverseAlternate, name(current, reverse));
 
     updateUiFromConfig();
 }
@@ -105,133 +108,28 @@ TabBoxSettings *KWinTabBoxConfigForm::config() const
     return m_config;
 }
 
-bool KWinTabBoxConfigForm::highlightWindows() const
+// A list is the number of its entry. A box is 0 or 1, and one with two buttons that belong to it says 1 or 2 for these.
+int KWinTabBoxConfigForm::shown(const Choice &choice)
 {
-    return ui->kcfg_HighlightWindows->isChecked();
-}
-
-bool KWinTabBoxConfigForm::showTabBox() const
-{
-    return ui->kcfg_ShowTabBox->isChecked();
-}
-
-int KWinTabBoxConfigForm::filterScreen() const
-{
-    if (ui->filterScreens->isChecked()) {
-        return ui->currentScreen->isChecked() ? TabBoxConfig::OnlyCurrentScreenClients : TabBoxConfig::ExcludeCurrentScreenClients;
-    } else {
-        return TabBoxConfig::IgnoreMultiScreen;
+    if (const auto list = qobject_cast<QComboBox *>(choice.widgets.first())) {
+        return list->currentIndex();
     }
+    const auto isChecked = [&choice](int widget) {
+        return static_cast<QAbstractButton *>(choice.widgets[widget])->isChecked();
+    };
+    return !isChecked(0) ? 0 : choice.widgets.size() == 1 || isChecked(1) ? 1 : 2;
 }
 
-int KWinTabBoxConfigForm::filterDesktop() const
+void KWinTabBoxConfigForm::display(const Choice &choice, int number)
 {
-    if (ui->filterDesktops->isChecked()) {
-        return ui->currentDesktop->isChecked() ? TabBoxConfig::OnlyCurrentDesktopClients : TabBoxConfig::ExcludeCurrentDesktopClients;
-    } else {
-        return TabBoxConfig::AllDesktopsClients;
+    if (const auto list = qobject_cast<QComboBox *>(choice.widgets.first())) {
+        list->setCurrentIndex(number);
+        return;
     }
-}
-
-int KWinTabBoxConfigForm::filterActivities() const
-{
-    if (ui->filterActivities->isChecked()) {
-        return ui->currentActivity->isChecked() ? TabBoxConfig::OnlyCurrentActivityClients : TabBoxConfig::ExcludeCurrentActivityClients;
-    } else {
-        return TabBoxConfig::AllActivitiesClients;
+    const bool alone = choice.widgets.size() == 1;
+    for (int i = 0; i < choice.widgets.size(); ++i) {
+        static_cast<QAbstractButton *>(choice.widgets[i])->setChecked(alone ? number == 1 : i == 0 ? number != 0 : number == i);
     }
-}
-
-int KWinTabBoxConfigForm::filterMinimization() const
-{
-    if (ui->filterMinimization->isChecked()) {
-        return ui->visibleWindows->isChecked() ? TabBoxConfig::ExcludeMinimizedClients : TabBoxConfig::OnlyMinimizedClients;
-    } else {
-        return TabBoxConfig::IgnoreMinimizedStatus;
-    }
-}
-
-int KWinTabBoxConfigForm::applicationMode() const
-{
-    return ui->oneAppWindow->isChecked() ? TabBoxConfig::OneWindowPerApplication : TabBoxConfig::AllWindowsAllApplications;
-}
-
-int KWinTabBoxConfigForm::orderMinimizedMode() const
-{
-    return ui->orderMinimized->isChecked() ? TabBoxConfig::GroupByMinimized : TabBoxConfig::NoGroupByMinimized;
-}
-
-int KWinTabBoxConfigForm::showDesktopMode() const
-{
-    return ui->showDesktop->isChecked() ? TabBoxConfig::ShowDesktopClient : TabBoxConfig::DoNotShowDesktopClient;
-}
-
-int KWinTabBoxConfigForm::switchingMode() const
-{
-    return ui->switchingModeCombo->currentIndex();
-}
-
-int KWinTabBoxConfigForm::showScreenMode() const
-{
-    return ui->showScreenCombo->currentIndex();
-}
-
-QString KWinTabBoxConfigForm::layoutName() const
-{
-    return ui->effectCombo->currentData().toString();
-}
-
-void KWinTabBoxConfigForm::setFilterScreen(TabBox::TabBoxConfig::ClientMultiScreenMode mode)
-{
-    ui->filterScreens->setChecked(mode != TabBoxConfig::IgnoreMultiScreen);
-    ui->currentScreen->setChecked(mode == TabBoxConfig::OnlyCurrentScreenClients);
-    ui->otherScreens->setChecked(mode == TabBoxConfig::ExcludeCurrentScreenClients);
-}
-
-void KWinTabBoxConfigForm::setFilterDesktop(TabBox::TabBoxConfig::ClientDesktopMode mode)
-{
-    ui->filterDesktops->setChecked(mode != TabBoxConfig::AllDesktopsClients);
-    ui->currentDesktop->setChecked(mode == TabBoxConfig::OnlyCurrentDesktopClients);
-    ui->otherDesktops->setChecked(mode == TabBoxConfig::ExcludeCurrentDesktopClients);
-}
-
-void KWinTabBoxConfigForm::setFilterActivities(TabBox::TabBoxConfig::ClientActivitiesMode mode)
-{
-    ui->filterActivities->setChecked(mode != TabBoxConfig::AllActivitiesClients);
-    ui->currentActivity->setChecked(mode == TabBoxConfig::OnlyCurrentActivityClients);
-    ui->otherActivities->setChecked(mode == TabBoxConfig::ExcludeCurrentActivityClients);
-}
-
-void KWinTabBoxConfigForm::setFilterMinimization(TabBox::TabBoxConfig::ClientMinimizedMode mode)
-{
-    ui->filterMinimization->setChecked(mode != TabBoxConfig::IgnoreMinimizedStatus);
-    ui->visibleWindows->setChecked(mode == TabBoxConfig::ExcludeMinimizedClients);
-    ui->hiddenWindows->setChecked(mode == TabBoxConfig::OnlyMinimizedClients);
-}
-
-void KWinTabBoxConfigForm::setApplicationMode(TabBox::TabBoxConfig::ClientApplicationsMode mode)
-{
-    ui->oneAppWindow->setChecked(mode == TabBoxConfig::OneWindowPerApplication);
-}
-
-void KWinTabBoxConfigForm::setOrderMinimizedMode(TabBox::TabBoxConfig::OrderMinimizedMode mode)
-{
-    ui->orderMinimized->setChecked(mode == TabBoxConfig::GroupByMinimized);
-}
-
-void KWinTabBoxConfigForm::setShowDesktopMode(TabBox::TabBoxConfig::ShowDesktopMode mode)
-{
-    ui->showDesktop->setChecked(mode == TabBoxConfig::ShowDesktopClient);
-}
-
-void KWinTabBoxConfigForm::setSwitchingModeChanged(TabBox::TabBoxConfig::ClientSwitchingMode mode)
-{
-    ui->switchingModeCombo->setCurrentIndex(mode);
-}
-
-void KWinTabBoxConfigForm::setShowScreenMode(TabBox::TabBoxConfig::ShowScreenMode mode)
-{
-    ui->showScreenCombo->setCurrentIndex(mode);
 }
 
 void KWinTabBoxConfigForm::setLayoutName(const QString &layoutName)
@@ -255,81 +153,21 @@ QVariant KWinTabBoxConfigForm::effectComboCurrentData(int role) const
     return ui->effectCombo->currentData(role);
 }
 
-void KWinTabBoxConfigForm::onFilterScreen()
-{
-    m_config->setMultiScreenMode(filterScreen());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onFilterDesktop()
-{
-    m_config->setDesktopMode(filterDesktop());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onFilterActivites()
-{
-    m_config->setActivitiesMode(filterActivities());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onFilterMinimization()
-{
-    m_config->setMinimizedMode(filterMinimization());
-    Q_EMIT configChanged();
-}
-
-void KWin::KWinTabBoxConfigForm::onApplicationMode()
-{
-    m_config->setApplicationsMode(applicationMode());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onOrderMinimizedMode()
-{
-    m_config->setOrderMinimizedMode(orderMinimizedMode());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onShowDesktopMode()
-{
-    m_config->setShowDesktopMode(showDesktopMode());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onSwitchingMode()
-{
-    m_config->setSwitchingMode(switchingMode());
-    Q_EMIT configChanged();
-}
-
-void KWinTabBoxConfigForm::onShowScreenMode()
-{
-    m_config->setShowScreenMode(showScreenMode());
-    Q_EMIT configChanged();
-}
-
 void KWinTabBoxConfigForm::onEffectCombo()
 {
     if (!ui->kcfg_ShowTabBox->isChecked()) {
         return;
     }
 
-    m_config->setLayoutName(layoutName());
+    m_config->setLayoutName(ui->effectCombo->currentData().toString());
     Q_EMIT configChanged();
 }
 
 void KWinTabBoxConfigForm::updateUiFromConfig()
 {
-    setFilterScreen(static_cast<TabBoxConfig::ClientMultiScreenMode>(m_config->multiScreenMode()));
-    setFilterDesktop(static_cast<TabBoxConfig::ClientDesktopMode>(m_config->desktopMode()));
-    setFilterActivities(static_cast<TabBoxConfig::ClientActivitiesMode>(m_config->activitiesMode()));
-    setFilterMinimization(static_cast<TabBoxConfig::ClientMinimizedMode>(m_config->minimizedMode()));
-    setApplicationMode(static_cast<TabBoxConfig::ClientApplicationsMode>(m_config->applicationsMode()));
-    setOrderMinimizedMode(static_cast<TabBoxConfig::OrderMinimizedMode>(m_config->orderMinimizedMode()));
-    setShowDesktopMode(static_cast<TabBoxConfig::ShowDesktopMode>(m_config->showDesktopMode()));
-    setSwitchingModeChanged(static_cast<TabBoxConfig::ClientSwitchingMode>(m_config->switchingMode()));
-    setShowScreenMode(static_cast<TabBoxConfig::ShowScreenMode>(m_config->showScreenMode()));
+    for (const Choice &choice : std::as_const(m_choices)) {
+        display(choice, m_config->findItem(QLatin1StringView(choice.key))->property().toInt());
+    }
     setLayoutName(m_config->layoutName());
 
     for (const auto &widget : {ui->scAll, ui->scAllReverse, ui->scCurrent, ui->scCurrentReverse}) {
@@ -344,34 +182,6 @@ void KWinTabBoxConfigForm::updateUiFromConfig()
     updateDefaultIndicators();
 }
 
-void KWinTabBoxConfigForm::setEnabledUi()
-{
-    ui->kcfg_HighlightWindows->setEnabled(!m_config->isHighlightWindowsImmutable());
-
-    ui->filterScreens->setEnabled(!m_config->isMultiScreenModeImmutable());
-    ui->currentScreen->setEnabled(!m_config->isMultiScreenModeImmutable());
-    ui->otherScreens->setEnabled(!m_config->isMultiScreenModeImmutable());
-
-    ui->filterDesktops->setEnabled(!m_config->isDesktopModeImmutable());
-    ui->currentDesktop->setEnabled(!m_config->isDesktopModeImmutable());
-    ui->otherDesktops->setEnabled(!m_config->isDesktopModeImmutable());
-
-    ui->filterActivities->setEnabled(!m_config->isActivitiesModeImmutable());
-    ui->currentActivity->setEnabled(!m_config->isActivitiesModeImmutable());
-    ui->otherActivities->setEnabled(!m_config->isActivitiesModeImmutable());
-
-    ui->filterMinimization->setEnabled(!m_config->isMinimizedModeImmutable());
-    ui->visibleWindows->setEnabled(!m_config->isMinimizedModeImmutable());
-    ui->hiddenWindows->setEnabled(!m_config->isMinimizedModeImmutable());
-
-    ui->oneAppWindow->setEnabled(!m_config->isApplicationsModeImmutable());
-    ui->orderMinimized->setEnabled(!m_config->isOrderMinimizedModeImmutable());
-    ui->showDesktop->setEnabled(!m_config->isShowDesktopModeImmutable());
-    ui->switchingModeCombo->setEnabled(!m_config->isSwitchingModeImmutable());
-    ui->showScreenCombo->setEnabled(!m_config->isShowScreenModeImmutable());
-    ui->effectCombo->setEnabled(!m_config->isLayoutNameImmutable());
-}
-
 void KWinTabBoxConfigForm::setDefaultIndicatorVisible(bool show)
 {
     m_showDefaultIndicator = show;
@@ -380,19 +190,9 @@ void KWinTabBoxConfigForm::setDefaultIndicatorVisible(bool show)
 
 void KWinTabBoxConfigForm::updateDefaultIndicators()
 {
-    applyDefaultIndicator({ui->filterScreens, ui->currentScreen, ui->otherScreens},
-                          m_config->multiScreenMode() == m_config->defaultMultiScreenModeValue());
-    applyDefaultIndicator({ui->filterDesktops, ui->currentDesktop, ui->otherDesktops},
-                          m_config->desktopMode() == m_config->defaultDesktopModeValue());
-    applyDefaultIndicator({ui->filterActivities, ui->currentActivity, ui->otherActivities},
-                          m_config->activitiesMode() == m_config->defaultActivitiesModeValue());
-    applyDefaultIndicator({ui->filterMinimization, ui->visibleWindows, ui->hiddenWindows},
-                          m_config->minimizedMode() == m_config->defaultMinimizedModeValue());
-    applyDefaultIndicator({ui->oneAppWindow}, m_config->applicationsMode() == m_config->defaultApplicationsModeValue());
-    applyDefaultIndicator({ui->orderMinimized}, m_config->orderMinimizedMode() == m_config->defaultOrderMinimizedModeValue());
-    applyDefaultIndicator({ui->showDesktop}, m_config->showDesktopMode() == m_config->defaultShowDesktopModeValue());
-    applyDefaultIndicator({ui->switchingModeCombo}, m_config->switchingMode() == m_config->defaultSwitchingModeValue());
-    applyDefaultIndicator({ui->showScreenCombo}, m_config->showScreenMode() == m_config->defaultShowScreenModeValue());
+    for (const Choice &choice : std::as_const(m_choices)) {
+        applyDefaultIndicator(choice.widgets, m_config->findItem(QLatin1StringView(choice.key))->property().toInt() == choice.standard);
+    }
     applyDefaultIndicator({ui->effectCombo}, m_config->layoutName() == m_config->defaultLayoutNameValue());
 
     for (const auto &widget : {ui->scAll, ui->scAllAlternate, ui->scAllReverse, ui->scAllReverseAlternate, ui->scCurrent, ui->scCurrentAlternate, ui->scCurrentReverse, ui->scCurrentReverseAlternate}) {

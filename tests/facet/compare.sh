@@ -45,6 +45,8 @@ case $name in
   method) . "$ROOT/tests/facet/method.sh" ;;
   scripts) . "$ROOT/tests/facet/scripts.sh" ;;
   asks) . "$ROOT/tests/facet/asks.sh" ;;
+  rulepage|framepage|edgepage|touchpage|effectpage|switchpage) . "$ROOT/tests/facet/pages.sh" ;;
+  desktopspage) . "$ROOT/tests/facet/desktopspage.sh" ;;
   crtcs)
     new=core/rect.cpp
     git -C "$ROOT" show "$original:facet/src/backends/drm/drm_gpu.cpp" > "$out/original/drm_gpu.cpp"
@@ -769,13 +771,14 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -n "$functions" "$out/original/useractions.cpp" > "$out/actions-old.inc"
     sed -n "$functions" "$ours/useractions.cpp" > "$out/actions-new.inc" ;;
   switcher)
-    new=tabbox/tabboxconfig.cpp
-    git -C "$ROOT" archive "$original:facet/src" tabbox/{clientmodel,tabboxhandler,tabbox}.cpp | tar -x -C "$out/original"
+    git -C "$ROOT" archive "$original:facet/src" tabbox/{clientmodel,tabboxhandler,tabbox,tabboxconfig}.cpp tabbox/tabboxconfig.h | tar -x -C "$out/original"
+    sed -n '/^class TabBoxConfigPrivate;/p; /^class TabBoxConfig$/,/^};/p' "$out/original/tabbox/tabboxconfig.h" > "$out/switcher-config-old.inc"
+    sed -n '/^class TabBoxConfigPrivate$/,/^} \/\/ namespace TabBox/{/^} \/\/ namespace/!{s/KWin::TabBox:://;p}}' "$out/original/tabbox/tabboxconfig.cpp" >> "$out/switcher-config-old.inc"
     functions='/^int ClientModel::\(columnCount\|rowCount\)(/,/^}/p; /^QModelIndex ClientModel::index(/,/^}/p; /^void ClientModel::create/,/^}/p
       /^QModelIndex TabBoxHandler::nextPrev(/,/^}/p; /^bool TabBoxHandler::eventFilter(/,/^}/p; /^static Window \*desktopWindow(/,/^}/p; /^static bool areModKeysDepressed(/,/^}/p
       /TabBoxHandlerImpl::\([A-Za-z]*\(FocusChain\|Client\)\|check[A-Z][A-Za-z]*\|clientToAddToList\|stackingOrder\|windows\)(/,/^}/p
       /^static constexpr const auto s_/p; /^static constexpr KLazyLocalizedString s_actions/,/^};/p; /^template<typename Slot>/p; /^QAction \*TabBox::key(/,/^}/p
-      /^void TabBox::\(initShortcuts\|globalShortcutChanged\|navigatingThroughWindows\|slotWalk[A-Za-z]*\|[CK]DEWalkThroughWindows\|keyPress\|modifiersReleased\)(/,/^}/p
+      /^void TabBox::\(initShortcuts\|globalShortcutChanged\|navigatingThroughWindows\|slotWalk[A-Za-z]*\|[CK]DEWalkThroughWindows\|keyPress\|loadConfig\|modifiersReleased\)(/,/^}/p
       /^TabBox::Shortcut::Shortcut(/,/^}/p; /^bool TabBox::Shortcut::isHeld(/,/^}/p; /^TabBox::Direction TabBox::matchShortcuts(/,/^}/p
       /^QList<QKeySequence> TabBox::activationShortcut(/,/^}/p; /^Window \*TabBox::[a-z]*ClientStatic(/,/^}/p'
     sed -n "$functions" "$out"/original/tabbox/{clientmodel,tabboxhandler,tabbox}.cpp > "$out/switcher-old.inc"

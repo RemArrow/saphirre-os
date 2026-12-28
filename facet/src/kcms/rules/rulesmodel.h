@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -13,6 +14,7 @@
 
 #include <QAbstractListModel>
 #include <QObject>
+#include <QPointer>
 #include <QSortFilterProxyModel>
 
 #if KWIN_BUILD_ACTIVITIES
@@ -89,21 +91,11 @@ private:
     QString defaultDescription() const;
     void processSuggestion(const QString &key, const QVariant &value);
 
-    bool wmclassWarning() const;
-    bool geometryWarning() const;
-    bool opacityWarning() const;
-
-    static const QHash<QString, QString> x11PropertyHash();
     void updateVirtualDesktops();
 
-    QList<OptionsModel::Data> windowTypesModelData() const;
     QList<OptionsModel::Data> virtualDesktopsModelData() const;
     QList<OptionsModel::Data> activitiesModelData() const;
-    QList<OptionsModel::Data> placementModelData() const;
-    QList<OptionsModel::Data> focusModelData() const;
     QList<OptionsModel::Data> colorSchemesModelData() const;
-    QList<OptionsModel::Data> layerModelData() const;
-    QList<OptionsModel::Data> decorationPolicyData() const;
 
 private Q_SLOTS:
     void selectX11Window();
@@ -115,7 +107,7 @@ private:
 #if KWIN_BUILD_ACTIVITIES
     KActivities::Consumer *m_activities;
 #endif
-    RuleSettings *m_settings;
+    QPointer<RuleSettings> m_settings;
 };
 
 }

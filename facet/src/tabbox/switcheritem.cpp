@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2013 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "switcheritem.h"
 // KWin
@@ -69,16 +70,10 @@ void SwitcherItem::setVisible(bool visible)
 
 QRect SwitcherItem::screenGeometry() const
 {
-    switch (tabBox->config().showScreenMode()) {
-    case TabBoxConfig::ShowOnPrimaryScreen:
-        if (!workspace()->outputOrder().isEmpty()) {
-            return workspace()->outputOrder().front()->geometry();
-        }
-        Q_FALLTHROUGH();
-    case TabBoxConfig::ShowOnActiveScreen:
-        return workspace()->activeOutput()->geometry();
+    if (tabBox->config().showScreenMode == TabBoxConfig::ShowOnPrimaryScreen && !workspace()->outputOrder().isEmpty()) {
+        return workspace()->outputOrder().front()->geometry();
     }
-    Q_UNREACHABLE();
+    return workspace()->activeOutput()->geometry();
 }
 
 void SwitcherItem::setCurrentIndex(int index)

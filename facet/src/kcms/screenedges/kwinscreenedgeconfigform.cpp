@@ -113,10 +113,7 @@ void KWinScreenEdgesConfigForm::sanitizeCooldown()
 void KWinScreenEdgesConfigForm::groupChanged()
 {
     // Monitor conflicts
-    bool hide = false;
-    if (ui->kcfg_ElectricBorders->currentIndex() == 2) {
-        hide = true;
-    }
+    const bool hide = ui->kcfg_ElectricBorders->currentIndex() == 2;
     monitorHideEdge(ElectricTop, hide);
     monitorHideEdge(ElectricRight, hide);
     monitorHideEdge(ElectricBottom, hide);

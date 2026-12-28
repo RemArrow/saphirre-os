@@ -4,14 +4,17 @@
 
     SPDX-FileCopyrightText: 2009 Lucas Murray <lmurray@undefinedfire.com>
     SPDX-FileCopyrightText: 2020 Cyril Rossi <cyril.rossi@enioka.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #pragma once
 
 #include <QWidget>
 
 #include "effect/globals.h"
+
+#include <array>
 
 namespace KWin
 {
@@ -32,14 +35,12 @@ public:
     void monitorAddItem(const QString &item);
     void monitorItemSetEnabled(int index, bool enabled);
 
-    QList<int> monitorCheckEffectHasEdge(int index) const;
-    int selectedEdgeItem(ElectricBorder border) const;
-
-    void monitorChangeEdge(ElectricBorder border, int index);
-    void monitorChangeEdge(const QList<int> &borderList, int index);
-
-    void monitorChangeDefaultEdge(ElectricBorder border, int index);
-    void monitorChangeDefaultEdge(const QList<int> &borderList, int index);
+    // What each edge is for, by its number in the menu, or -1 if nobody says.
+    using Edges = std::array<int, ELECTRIC_COUNT>;
+    Edges selected() const;
+    const Edges &reference() const { return m_reference; }
+    const Edges &defaults() const { return m_default; }
+    void setReference(const Edges &reference, const Edges &defaults);
 
     // revert to reference settings and assess for saveNeeded and default changed
     virtual void reload();
@@ -59,13 +60,10 @@ private:
     virtual bool isSaveNeeded() const;
     virtual bool isDefault() const;
 
-    // internal use, return Monitor::None if border equals ELECTRIC_COUNT or ElectricNone
-    static int electricBorderToMonitorEdge(ElectricBorder border);
-    static ElectricBorder monitorEdgeToElectricBorder(int edge);
+    void select(const Edges &edges);
 
-private:
-    QHash<ElectricBorder, int> m_reference; // reference settings
-    QHash<ElectricBorder, int> m_default; // default settings
+    Edges m_reference; // reference settings
+    Edges m_default; // default settings
 };
 
 } // namespace

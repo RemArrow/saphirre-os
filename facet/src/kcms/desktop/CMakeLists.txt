@@ -23,6 +23,8 @@ target_link_libraries(kcm_kwin_virtualdesktops PRIVATE
     KF6::KCMUtilsQuick
 
     kcmkwincommon
+    facet
 )
+target_link_options(kcm_kwin_virtualdesktops PRIVATE "LINKER:--exclude-libs,libfacet.a,--gc-sections")
 
 install(FILES virtualdesktopssettings.kcfg DESTINATION ${KDE_INSTALL_KCFGDIR})

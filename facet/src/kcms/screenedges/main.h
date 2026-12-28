@@ -4,26 +4,22 @@
 
     SPDX-FileCopyrightText: 2009 Lucas Murray <lmurray@undefinedfire.com>
     SPDX-FileCopyrightText: 2020 Cyril Rossi <cyril.rossi@enioka.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
 
-#include <kcmodule.h>
-#include <ksharedconfig.h>
-
-#include "effect/globals.h"
+#include "edgespage.h"
 
 namespace KWin
 {
 
 class KWinScreenEdgeData;
 class KWinScreenEdgesConfigForm;
-class KWinScreenEdgeScriptSettings;
-class KWinScreenEdgeEffectSettings;
 
-class KWinScreenEdgesConfig : public KCModule
+class KWinScreenEdgesConfig : public EdgesPage
 {
     Q_OBJECT
 
@@ -38,32 +34,7 @@ public Q_SLOTS:
 
 private:
     KWinScreenEdgesConfigForm *m_form;
-    KSharedConfigPtr m_config;
-    QStringList m_effects; // list of effect IDs ordered in the list they are presented in the menu
-    QStringList m_scripts; // list of script IDs ordered in the list they are presented in the menu
-    QHash<QString, KWinScreenEdgeScriptSettings *> m_scriptSettings;
-    QHash<QString, KWinScreenEdgeEffectSettings *> m_effectSettings;
     KWinScreenEdgeData *m_data;
-
-    enum EffectActions {
-        PresentWindowsAll = ELECTRIC_ACTION_COUNT, // Start at the end of built in actions
-        PresentWindowsCurrent,
-        PresentWindowsClass,
-        Overview,
-        Grid,
-        TabBox,
-        TabBoxAlternative,
-        EffectCount,
-    };
-
-    void monitorInit();
-    void monitorLoadSettings();
-    void monitorLoadDefaultSettings();
-    void monitorSaveSettings();
-    void monitorShowEvent();
-
-    static ElectricBorderAction electricBorderActionFromString(const QString &string);
-    static QString electricBorderActionToString(int action);
 };
 
 } // namespace

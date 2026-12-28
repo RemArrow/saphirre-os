@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "rulebookmodel.h"
@@ -102,13 +103,14 @@ bool RuleBookModel::insertRows(int row, int count, const QModelIndex &parent)
 
 bool RuleBookModel::removeRows(int row, int count, const QModelIndex &parent)
 {
-    if (row < 0 || row > rowCount() || parent.isValid()) {
+    if (row < 0 || count < 1 || count > rowCount() - row || parent.isValid()) {
         return false;
     }
 
     beginRemoveRows(parent, row, row + count - 1);
     for (int i = 0; i < count; i++) {
-        m_ruleBook->removeRuleSettingsAt(row + i);
+        m_unknownEntries.remove(m_ruleBook->ruleSettingsAt(row)->currentGroup());
+        m_ruleBook->removeRuleSettingsAt(row);
     }
     endRemoveRows();
 
@@ -167,6 +169,9 @@ void RuleBookModel::setRuleSettingsAt(int row, const RuleSettings &settings)
     Q_ASSERT(row >= 0 && row < rowCount());
 
     copySettingsTo(ruleSettingsAt(row), settings);
+    if (const auto entries = unknownEntriesOf(settings); !entries.isEmpty()) {
+        m_unknownEntries[ruleSettingsAt(row)->currentGroup()] = entries;
+    }
 
     Q_EMIT dataChanged(index(row), index(row), {});
 }
@@ -175,6 +180,7 @@ void RuleBookModel::load()
 {
     beginResetModel();
 
+    m_unknownEntries.clear();
     m_ruleBook->load();
 
     endResetModel();
@@ -182,12 +188,20 @@ void RuleBookModel::load()
 
 void RuleBookModel::save()
 {
+    for (int row = 0; row < rowCount(); ++row) {
+        const QString groupName = m_ruleBook->ruleSettingsAt(row)->currentGroup();
+        KConfigGroup group = m_ruleBook->sharedConfig()->group(groupName);
+        for (const auto &[key, value] : m_unknownEntries.take(groupName).asKeyValueRange()) {
+            group.writeEntry(key, value);
+        }
+    }
+    m_unknownEntries.clear();
     m_ruleBook->save();
 }
 
 bool RuleBookModel::isSaveNeeded()
 {
-    return m_ruleBook->usrIsSaveNeeded();
+    return m_ruleBook->usrIsSaveNeeded() || !m_unknownEntries.isEmpty();
 }
 
 void RuleBookModel::copySettingsTo(RuleSettings *dest, const RuleSettings &source)
@@ -197,6 +211,18 @@ void RuleBookModel::copySettingsTo(RuleSettings *dest, const RuleSettings &sourc
     for (const KConfigSkeletonItem *item : itemList) {
         dest->findItem(item->name())->setProperty(item->property());
     }
+}
+
+QMap<QString, QString> RuleBookModel::unknownEntriesOf(const RuleSettings &settings) const
+{
+    if (const auto waiting = m_unknownEntries.constFind(settings.currentGroup()); waiting != m_unknownEntries.constEnd() && settings.sharedConfig() == m_ruleBook->sharedConfig()) {
+        return *waiting;
+    }
+    QMap<QString, QString> entries = settings.sharedConfig()->group(settings.currentGroup()).entryMap();
+    for (const KConfigSkeletonItem *item : settings.items()) {
+        entries.remove(item->key());
+    }
+    return entries;
 }
 
 } // namespace

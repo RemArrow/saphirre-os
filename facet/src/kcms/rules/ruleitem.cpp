@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "ruleitem.h"
@@ -9,24 +10,26 @@
 namespace KWin
 {
 
-RuleItem::RuleItem(const QString &key,
-                   const RulePolicy::Type policyType,
-                   const RuleItem::Type type,
-                   const QString &name,
-                   const QString &section,
-                   const QIcon &icon,
-                   const QString &description)
-    : m_key(key)
-    , m_type(type)
-    , m_name(name)
-    , m_section(section)
-    , m_icon(icon)
-    , m_description(description)
+static_assert(RuleItem::OptionList == 10 && RulePolicy::ForceRule == 4 && RuleItem::SuggestionOnly == 16, "rust/pages/src/rules.rs has the same numbers");
+
+RuleItem::RuleItem(const Facet::RuleProperty &property)
+    : m_key(QLatin1StringView(property.key))
+    , m_type(Type(property.kind))
+    , m_name(ki18nd(TRANSLATION_DOMAIN, property.name).toString())
+    , m_section(ki18nd(TRANSLATION_DOMAIN, property.section).toString())
+    , m_icon(QIcon::fromTheme(property.icon))
+    , m_description(property.tip.text ? property.tip.localized().toString() : QString(""))
+    , m_toldKey(QLatin1StringView(property.told))
     , m_flags(NoFlags)
     , m_enabled(false)
-    , m_policy(std::make_unique<RulePolicy>(policyType))
+    , m_policy(std::make_unique<RulePolicy>(RulePolicy::Type(property.policy)))
 {
     reset();
+    // Nothing is there before the settings are.
+    m_flags = QFlags<Flags>::fromInt(property.flags);
+    if (property.list) {
+        setOptionsData(OptionsModel::choices(Facet::facet_rulepage_choice, property.list));
+    }
 }
 
 void RuleItem::reset()
@@ -70,6 +73,11 @@ QString RuleItem::description() const
     return m_description;
 }
 
+QString RuleItem::toldKey() const
+{
+    return m_toldKey;
+}
+
 bool RuleItem::isEnabled() const
 {
     return m_enabled;
@@ -85,11 +93,6 @@ bool RuleItem::hasFlag(RuleItem::Flags flag) const
     return m_flags.testFlag(flag);
 }
 
-void RuleItem::setFlag(RuleItem::Flags flag, bool active)
-{
-    m_flags.setFlag(flag, active);
-}
-
 RuleItem::Type RuleItem::type() const
 {
     return m_type;
@@ -97,7 +100,7 @@ RuleItem::Type RuleItem::type() const
 
 QVariant RuleItem::value() const
 {
-    if (m_options && m_type == Option) {
+    if (m_options && m_type == Option && m_options->selectedIndex() >= 0) {
         return m_options->value();
     }
     return m_value;
@@ -105,10 +108,25 @@ QVariant RuleItem::value() const
 
 void RuleItem::setValue(QVariant value)
 {
+    m_value = typedValue(value, m_value.toUInt());
+    selectOption();
+}
+
+void RuleItem::load(bool enabled, const QVariant &value)
+{
+    setEnabled(enabled);
+    m_value = m_type == NetTypes ? QVariant(value.toUInt()) : typedValue(value);
+    selectOption();
+}
+
+// A value that isn't offered leaves the list without a choice, and stays in the settings until somebody makes one. A property
+// that isn't in the rule offers the first one.
+void RuleItem::selectOption()
+{
     if (m_options && m_type == Option) {
-        m_options->setValue(typedValue(value));
+        const int index = m_options->indexOf(m_value);
+        m_options->select(index < 0 && !m_enabled ? 0 : index);
     }
-    m_value = typedValue(value);
 }
 
 QVariant RuleItem::suggestedValue() const
@@ -138,7 +156,7 @@ void RuleItem::setOptionsData(const QList<OptionsModel::Data> &data)
         m_options = std::make_unique<OptionsModel>(QList<OptionsModel::Data>{}, m_type == NetTypes);
     }
     m_options->updateModelData(data);
-    m_options->setValue(m_value);
+    selectOption();
 }
 
 int RuleItem::policy() const
@@ -166,7 +184,7 @@ QString RuleItem::policyKey() const
     return m_policy->policyKey(m_key);
 }
 
-QVariant RuleItem::typedValue(const QVariant &value) const
+QVariant RuleItem::typedValue(const QVariant &value, uint windowTypes) const
 {
     switch (type()) {
     case Undefined:
@@ -182,13 +200,8 @@ QVariant RuleItem::typedValue(const QVariant &value) const
     case Integer:
     case Percentage:
         return value.toInt();
-    case NetTypes: {
-        const uint typesMask = m_options ? value.toUInt() & m_options->allOptionsMask() : 0; // filter by the allowed mask in the model
-        if (typesMask == 0 || typesMask == m_options->allOptionsMask()) { // if no types or all of them are selected
-            return 0U - 1; // return an all active mask (NET:AllTypesMask)
-        }
-        return typesMask;
-    }
+    case NetTypes:
+        return Facet::facet_rulepage_kinds(value.toUInt(), m_options ? m_options->allOptionsMask() : 0, windowTypes);
     case Point: {
         const QPoint point = value.toPoint();
         return (point == invalidPoint) ? QPoint(0, 0) : point;

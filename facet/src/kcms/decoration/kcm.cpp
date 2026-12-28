@@ -1,8 +1,9 @@
 /*
     SPDX-FileCopyrightText: 2019 Valerio Pilo <vpilo@coldshock.net>
     SPDX-FileCopyrightText: 2019 Cyril Rossi <cyril.rossi@enioka.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: LGPL-2.0-only
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "kcm.h"
 
@@ -10,6 +11,7 @@
 
 #include "declarative-plugin/buttonsmodel.h"
 #include "decorationmodel.h"
+#include "facet/decorationpage.h"
 
 #include <KConfigGroup>
 #include <KLocalizedString>
@@ -24,25 +26,39 @@
 
 #include "kwindecorationdata.h"
 #include "kwindecorationsettings.h"
-#include "utils.h"
 
 K_PLUGIN_FACTORY_WITH_JSON(KCMKWinDecorationFactory, "kcm_kwindecoration.json", registerPlugin<KCMKWinDecoration>(); registerPlugin<KWinDecorationData>();)
 
-Q_DECLARE_METATYPE(KDecoration3::BorderSize)
+using namespace KWin;
 
-namespace
+static QList<KDecoration3::DecorationButtonType> buttonsIn(const QString &text)
 {
+    QVarLengthArray<int> found(text.size());
+    found.resize(Facet::facet_decoration_buttons(text, found.data()));
+    QList<KDecoration3::DecorationButtonType> buttons;
+    for (int button : found) {
+        buttons.append(KDecoration3::DecorationButtonType(button));
+    }
+    return buttons;
+}
 
-const KDecoration3::BorderSize s_defaultRecommendedBorderSize = KDecoration3::BorderSize::Normal;
-
+static QString written(const QList<KDecoration3::DecorationButtonType> &buttons, const QString &before)
+{
+    QVarLengthArray<int> kinds;
+    for (KDecoration3::DecorationButtonType button : buttons) {
+        kinds.append(int(button));
+    }
+    QVarLengthArray<char16_t> text(kinds.size() + before.size());
+    text.resize(Facet::facet_decorationpage_written(kinds.constData(), kinds.size(), before, text.data()));
+    return QString::fromUtf16(text.constData(), text.size());
 }
 
 KCMKWinDecoration::KCMKWinDecoration(QObject *parent, const KPluginMetaData &metaData)
     : KQuickManagedConfigModule(parent, metaData)
     , m_themesModel(new KDecoration3::Configuration::DecorationsModel(this))
     , m_proxyThemesModel(new QSortFilterProxyModel(this))
-    , m_leftButtonsModel(new KDecoration3::Preview::ButtonsModel(DecorationButtonsList(), this))
-    , m_rightButtonsModel(new KDecoration3::Preview::ButtonsModel(DecorationButtonsList(), this))
+    , m_leftButtonsModel(new KDecoration3::Preview::ButtonsModel(QList<KDecoration3::DecorationButtonType>(), this))
+    , m_rightButtonsModel(new KDecoration3::Preview::ButtonsModel(QList<KDecoration3::DecorationButtonType>(), this))
     , m_availableButtonsModel(new KDecoration3::Preview::ButtonsModel(this))
     , m_data(new KWinDecorationData(this))
     , m_excludeFromCaptureButtonSelected(isExcludeFromCaptureSelected())
@@ -110,20 +126,20 @@ void KCMKWinDecoration::load()
 {
     KQuickManagedConfigModule::load();
 
-    m_leftButtonsModel->replace(Utils::buttonsFromString(settings()->buttonsOnLeft()));
-    m_rightButtonsModel->replace(Utils::buttonsFromString(settings()->buttonsOnRight()));
+    m_leftButtonsModel->replace(buttonsIn(settings()->buttonsOnLeft()));
+    m_rightButtonsModel->replace(buttonsIn(settings()->buttonsOnRight()));
 
-    setBorderSize(borderSizeIndexFromString(settings()->borderSize()));
+    setBorderSize(Facet::facet_decoration_borders(settings()->borderSize()));
 
     Q_EMIT themeChanged();
 }
 
 void KCMKWinDecoration::save()
 {
-    if (!settings()->borderSizeAuto()) {
-        settings()->setBorderSize(borderSizeIndexToString(m_borderSizeIndex));
-    } else {
+    if (settings()->borderSizeAuto()) {
         settings()->setBorderSize(settings()->defaultBorderSizeValue());
+    } else if (isSaveNeeded()) {
+        settings()->setBorderSize(QString::fromLatin1(Facet::facet_decorationpage_width_name(m_borderSizeIndex)));
     }
 
     KQuickManagedConfigModule::save();
@@ -141,18 +157,18 @@ void KCMKWinDecoration::defaults()
 
     setBorderSize(recommendedBorderSize());
 
-    m_leftButtonsModel->replace(Utils::buttonsFromString(settings()->buttonsOnLeft()));
-    m_rightButtonsModel->replace(Utils::buttonsFromString(settings()->buttonsOnRight()));
+    m_leftButtonsModel->replace(buttonsIn(settings()->buttonsOnLeft()));
+    m_rightButtonsModel->replace(buttonsIn(settings()->buttonsOnRight()));
 }
 
 void KCMKWinDecoration::onLeftButtonsChanged()
 {
-    settings()->setButtonsOnLeft(Utils::buttonsToString(m_leftButtonsModel->buttons()));
+    settings()->setButtonsOnLeft(written(m_leftButtonsModel->buttons(), settings()->buttonsOnLeft()));
 }
 
 void KCMKWinDecoration::onRightButtonsChanged()
 {
-    settings()->setButtonsOnRight(Utils::buttonsToString(m_rightButtonsModel->buttons()));
+    settings()->setButtonsOnRight(written(m_rightButtonsModel->buttons(), settings()->buttonsOnRight()));
 }
 
 QSortFilterProxyModel *KCMKWinDecoration::themesModel() const
@@ -184,8 +200,12 @@ QStringList KCMKWinDecoration::borderSizesModel() const
 {
     // Use index 0 for borderSizeAuto == true
     // The rest of indexes get offset by 1
-    QStringList model = Utils::getBorderSizeNames().values();
-    model.insert(0, i18nc("%1 is the name of a border size", "Theme default (%1)", model.at(recommendedBorderSize())));
+    QStringList model;
+    Facet::Choice width;
+    for (int number = 0; Facet::facet_decorationpage_width(number, &width); ++number) {
+        model.append(width.name.localized().toString());
+    }
+    model.prepend(i18nc("%1 is the name of a border size", "Theme default (%1)", model.value(recommendedBorderSize())));
     return model;
 }
 
@@ -208,16 +228,8 @@ int KCMKWinDecoration::borderSize() const
 
 int KCMKWinDecoration::recommendedBorderSize() const
 {
-    typedef KDecoration3::Configuration::DecorationsModel::DecorationRole DecoRole;
-    const QModelIndex proxyIndex = m_proxyThemesModel->index(theme(), 0);
-    if (proxyIndex.isValid()) {
-        const QModelIndex index = m_proxyThemesModel->mapToSource(proxyIndex);
-        if (index.isValid()) {
-            QVariant ret = m_themesModel->data(index, DecoRole::RecommendedBorderSizeRole);
-            return Utils::getBorderSizeNames().keys().indexOf(Utils::stringToBorderSize(ret.toString()));
-        }
-    }
-    return Utils::getBorderSizeNames().keys().indexOf(s_defaultRecommendedBorderSize);
+    // Without a theme it has no name, and that is a normal one.
+    return Facet::facet_decoration_borders(m_proxyThemesModel->index(theme(), 0).data(KDecoration3::Configuration::DecorationsModel::RecommendedBorderSizeRole).toString());
 }
 
 int KCMKWinDecoration::theme() const
@@ -233,11 +245,6 @@ void KCMKWinDecoration::setBorderSize(int index)
     }
 }
 
-void KCMKWinDecoration::setBorderSize(KDecoration3::BorderSize size)
-{
-    settings()->setBorderSize(Utils::borderSizeToString(size));
-}
-
 void KCMKWinDecoration::setTheme(int index)
 {
     QModelIndex dataIndex = m_proxyThemesModel->index(index, 0);
@@ -250,25 +257,12 @@ void KCMKWinDecoration::setTheme(int index)
 
 bool KCMKWinDecoration::isSaveNeeded() const
 {
-    return !settings()->borderSizeAuto() && borderSizeIndexFromString(settings()->borderSize()) != m_borderSizeIndex;
-}
-
-int KCMKWinDecoration::borderSizeIndexFromString(const QString &size) const
-{
-    return Utils::getBorderSizeNames().keys().indexOf(Utils::stringToBorderSize(size));
-}
-
-QString KCMKWinDecoration::borderSizeIndexToString(int index) const
-{
-    return Utils::borderSizeToString(Utils::getBorderSizeNames().keys().at(index));
+    return !settings()->borderSizeAuto() && Facet::facet_decoration_borders(settings()->borderSize()) != m_borderSizeIndex;
 }
 
 bool KCMKWinDecoration::isExcludeFromCaptureSelected() const
 {
-    const auto left = Utils::buttonsFromString(settings()->buttonsOnLeft());
-    const auto right = Utils::buttonsFromString(settings()->buttonsOnRight());
-    const auto excludeFromCapture = KDecoration3::DecorationButtonType::ExcludeFromCapture;
-    return left.contains(excludeFromCapture) || right.contains(excludeFromCapture);
+    return buttonsIn(settings()->buttonsOnLeft() + settings()->buttonsOnRight()).contains(KDecoration3::DecorationButtonType::ExcludeFromCapture);
 }
 
 void KCMKWinDecoration::checkExcludeFromCaptureButtonPresence()

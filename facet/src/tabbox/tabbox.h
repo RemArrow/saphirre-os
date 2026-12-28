@@ -5,8 +5,9 @@
     SPDX-FileCopyrightText: 1999, 2000 Matthias Ettrich <ettrich@kde.org>
     SPDX-FileCopyrightText: 2003 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -40,7 +41,7 @@ class Window;
 namespace TabBox
 {
 
-class TabBoxConfig;
+struct TabBoxConfig;
 class TabBox;
 
 constexpr int TABBOX_MODE_COUNT = 4;
@@ -267,8 +268,7 @@ private:
     bool m_forcedGlobalMouseGrab;
     bool m_ready; // indicates whether the config is completely loaded
     QList<ElectricBorder> m_borderActivate, m_borderAlternativeActivate;
-    QHash<ElectricBorder, QAction *> m_touchActivate;
-    QHash<ElectricBorder, QAction *> m_touchAlternativeActivate;
+    QList<QAction *> m_touchActivate, m_touchAlternativeActivate;
     MouseWheelAccumulator m_scrollAccumulator;
 };
 

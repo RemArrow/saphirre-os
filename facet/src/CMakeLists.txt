@@ -401,7 +401,6 @@ if (KWIN_BUILD_TABBOX)
         tabbox/switcheritem.cpp
         tabbox/tabbox.cpp
         tabbox/tabbox_logging.cpp
-        tabbox/tabboxconfig.cpp
         tabbox/tabboxhandler.cpp
     )
     add_subdirectory(tabbox/switchers)

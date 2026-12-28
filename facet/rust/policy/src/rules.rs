@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What people want for certain windows: which windows a rule is for, which of several rules decides, and for how long.
+//! The page in System Settings takes names and numbers from here, too.
+
+use std::ffi::CStr;
 
 /// How strongly a rule wants something. The settings file has the same numbers. Others count as `APPLY`, and negative ones as
 /// `LEAVE`.
@@ -24,14 +27,33 @@ use strength::*;
 
 /// Everything that a rule can decide has a place in its list of strengths, first what it can only force or leave alone.
 pub const ONLY_FORCED: usize = 14;
+/// How strongly it can want those.
+pub const FORCING: [i32; 3] = [FORCE, FORCE_FOR_NOW, LEAVE];
 pub const COLOURS: usize = 5;
 pub const SIZE: usize = 15;
 pub const SUBJECTS: usize = 33;
+/// What the settings file calls them. With `rule` after it, a name stands for the strength.
+#[rustfmt::skip]
+pub const NAMES: [&CStr; SUBJECTS] = [
+    c"placement", c"minsize", c"maxsize", c"opacityactive", c"opacityinactive", c"decocolor", c"fsplevel", c"fpplevel", c"acceptfocus", c"closeable",
+    c"disableglobalshortcuts", c"layer", c"adaptivesync", c"tearing",
+    c"position", c"size", c"ignoregeometry", c"desktops", c"screen", c"activity", c"maximizevert", c"maximizehoriz", c"minimize", c"skiptaskbar",
+    c"skippager", c"skipswitcher", c"above", c"below", c"fullscreen", c"decorationpolicy", c"shortcut", c"desktopfile", c"excludefromcapture",
+];
+
+/// Rules know a kind of window by its bit. Windows that don't say what they are count as normal ones.
+pub fn kind_bit(kind: i32) -> u32 {
+    match kind {
+        -1 => 1,
+        0..=18 => 1 << kind,
+        _ => 0,
+    }
+}
 
 /// Makes sense of what the settings file says.
 pub fn tidy(strengths: &mut [i32; SUBJECTS], no_colours: bool, no_size: bool) {
     for strength in &mut strengths[..ONLY_FORCED] {
-        if !matches!(*strength, LEAVE | FORCE | FORCE_FOR_NOW) {
+        if !FORCING.contains(strength) {
             *strength = UNUSED;
         }
     }
@@ -147,11 +169,7 @@ pub struct Match {
 }
 
 impl Rule<'_> {
-    fn fits_kind(&self, kind: i32) -> bool {
-        // Windows that don't say what they are count as normal ones.
-        let kind = if kind == -1 { 0 } else { kind };
-        self.kinds == u32::MAX || (0..=18).contains(&kind) && self.kinds >> kind & 1 != 0
-    }
+    fn fits_kind(&self, kind: i32) -> bool { self.kinds == u32::MAX || self.kinds & kind_bit(kind) != 0 }
 
     fn fits_class(&self, window: &Window, finds: Finds) -> bool {
         if self.with_name && self.class.how != 0 {

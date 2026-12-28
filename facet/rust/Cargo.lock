@@ -20,6 +20,7 @@ dependencies = [
  "facet-input",
  "facet-keys",
  "facet-locker",
+ "facet-pages",
  "facet-placement",
  "facet-policy",
  "facet-remote",
@@ -112,6 +113,14 @@ version = "0.1.0"
 [[package]]
 name = "facet-locker"
 version = "0.1.0"
+
+[[package]]
+name = "facet-pages"
+version = "0.1.0"
+dependencies = [
+ "facet-edges",
+ "facet-policy",
+]
 
 [[package]]
 name = "facet-placement"

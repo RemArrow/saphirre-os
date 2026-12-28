@@ -4,12 +4,14 @@
 
     SPDX-FileCopyrightText: 2013 Antonis Tsiapaliokas <kok3rs@gmail.com>
     SPDX-FileCopyrightText: 2018 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "effectsmodel.h"
 
 #include "config-kwin.h"
+#include "facet/effectspage.h"
 
 #include <kwin_effects_interface.h>
 
@@ -25,76 +27,74 @@
 #include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
+#include <QDialog>
 #include <QDirIterator>
+#include <QJsonObject>
+#include <QMetaEnum>
 #include <QQuickRenderControl>
 #include <QStandardPaths>
 #include <QWindow>
+
+#include <algorithm>
+#include <tuple>
 
 namespace KWin
 {
 
 static QString translatedCategory(const QString &category)
 {
-    static const QList<QString> knownCategories = {
-        QStringLiteral("Accessibility"),
-        QStringLiteral("Appearance"),
-        QStringLiteral("Focus"),
-        QStringLiteral("Show Desktop Animation"),
-        QStringLiteral("Tools"),
-        QStringLiteral("Virtual Desktop Switching Animation"),
-        QStringLiteral("Window Management"),
-        QStringLiteral("Window Open/Close Animation")};
-
-    static const QList<QString> translatedCategories = {
-        i18nc("Category of Desktop Effects, used as section header", "Accessibility"),
-        i18nc("Category of Desktop Effects, used as section header", "Appearance"),
-        i18nc("Category of Desktop Effects, used as section header", "Focus"),
-        i18nc("Category of Desktop Effects, used as section header", "Peek at Desktop Animation"),
-        i18nc("Category of Desktop Effects, used as section header", "Tools"),
-        i18nc("Category of Desktop Effects, used as section header", "Virtual Desktop Switching Animation"),
-        i18nc("Category of Desktop Effects, used as section header", "Window Management"),
-        i18nc("Category of Desktop Effects, used as section header", "Window Open/Close Animation")};
-
-    const int index = knownCategories.indexOf(category);
-    if (index == -1) {
-        qDebug() << "Unknown category '" << category << "' and thus not translated";
-        return category;
-    }
-
-    return translatedCategories[index];
+    static const QHash<QString, QString> categories = {
+        {QStringLiteral("Accessibility"), i18nc("Category of Desktop Effects, used as section header", "Accessibility")},
+        {QStringLiteral("Appearance"), i18nc("Category of Desktop Effects, used as section header", "Appearance")},
+        {QStringLiteral("Focus"), i18nc("Category of Desktop Effects, used as section header", "Focus")},
+        {QStringLiteral("Show Desktop Animation"), i18nc("Category of Desktop Effects, used as section header", "Peek at Desktop Animation")},
+        {QStringLiteral("Tools"), i18nc("Category of Desktop Effects, used as section header", "Tools")},
+        {QStringLiteral("Virtual Desktop Switching Animation"), i18nc("Category of Desktop Effects, used as section header", "Virtual Desktop Switching Animation")},
+        {QStringLiteral("Window Management"), i18nc("Category of Desktop Effects, used as section header", "Window Management")},
+        {QStringLiteral("Window Open/Close Animation"), i18nc("Category of Desktop Effects, used as section header", "Window Open/Close Animation")},
+    };
+    return categories.value(category, category);
 }
 
-static EffectsModel::Status effectStatus(bool enabled)
+// What the files of the system say about an entry, for all users: yes, no or -1 for nothing
+static int whatSystemSays(KConfigGroup config, const QString &key)
 {
-    return enabled ? EffectsModel::Status::Enabled : EffectsModel::Status::Disabled;
+    if (!config.hasDefault(key)) {
+        return -1;
+    }
+    config.config()->setReadDefaults(true);
+    const bool enabled = config.readEntry(key, false);
+    config.config()->setReadDefaults(false);
+    return enabled;
+}
+
+static QString enabledKey(const QString &effect)
+{
+    return effect + QLatin1StringView("Enabled");
 }
 
 EffectsModel::EffectsModel(QObject *parent)
     : QAbstractItemModel(parent)
+    , m_states(Facet::facet_effectspage_new())
     , m_config(KSharedConfig::openConfig("kwinrc"))
 {
+}
+
+EffectsModel::~EffectsModel() = default;
+
+void EffectsModel::Free::operator()(Facet::Effects *effects) const
+{
+    Facet::facet_effectspage_free(effects);
 }
 
 QHash<int, QByteArray> EffectsModel::roleNames() const
 {
     QHash<int, QByteArray> roleNames;
-    roleNames[NameRole] = "NameRole";
-    roleNames[DescriptionRole] = "DescriptionRole";
-    roleNames[AuthorNameRole] = "AuthorNameRole";
-    roleNames[AuthorEmailRole] = "AuthorEmailRole";
-    roleNames[LicenseRole] = "LicenseRole";
-    roleNames[VersionRole] = "VersionRole";
-    roleNames[CategoryRole] = "CategoryRole";
-    roleNames[ServiceNameRole] = "ServiceNameRole";
-    roleNames[IconNameRole] = "IconNameRole";
-    roleNames[StatusRole] = "StatusRole";
-    roleNames[WebsiteRole] = "WebsiteRole";
-    roleNames[SupportedRole] = "SupportedRole";
-    roleNames[ExclusiveRole] = "ExclusiveRole";
-    roleNames[ConfigurableRole] = "ConfigurableRole";
-    roleNames[EnabledByDefaultRole] = "EnabledByDefaultRole";
-    roleNames[EnabledByDefaultFunctionRole] = "EnabledByDefaultFunctionRole";
-    roleNames[ConfigModuleRole] = "ConfigModuleRole";
+    const auto roles = QMetaEnum::fromType<AdditionalRoles>();
+    for (int i = 0; i < roles.keyCount(); ++i) {
+        roleNames[roles.value(i)] = roles.key(i);
+    }
+    roleNames.remove(InternalRole);
     return roleNames;
 }
 
@@ -127,11 +127,11 @@ int EffectsModel::rowCount(const QModelIndex &parent) const
 
 QVariant EffectsModel::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid()) {
+    if (!index.isValid() || index.row() >= m_effects.count()) {
         return {};
     }
 
-    const EffectData effect = m_effects.at(index.row());
+    const EffectData &effect = m_effects.at(index.row());
     switch (role) {
     case Qt::DisplayRole:
     case NameRole:
@@ -153,7 +153,7 @@ QVariant EffectsModel::data(const QModelIndex &index, int role) const
     case IconNameRole:
         return effect.iconName;
     case StatusRole:
-        return static_cast<int>(effect.status);
+        return Facet::facet_effectspage_status(m_states.get(), index.row());
     case WebsiteRole:
         return effect.website;
     case SupportedRole:
@@ -177,41 +177,47 @@ QVariant EffectsModel::data(const QModelIndex &index, int role) const
 
 bool EffectsModel::setData(const QModelIndex &index, const QVariant &value, int role)
 {
-    if (!index.isValid()) {
+    if (!index.isValid() || role != StatusRole) {
         return QAbstractItemModel::setData(index, value, role);
     }
 
-    if (role == StatusRole) {
-        // note: whenever the StatusRole is modified (even to the same value) the entry
-        // gets marked as changed and will get saved to the config file. This means the
-        // config file could get polluted
-        EffectData &data = m_effects[index.row()];
-        data.status = Status(value.toInt());
-        data.changed = data.status != data.originalStatus;
-        Q_EMIT dataChanged(index, index);
-
-        if (data.status == Status::Enabled && !data.exclusiveGroup.isEmpty()) {
-            // need to disable all other exclusive effects in the same category
-            for (int i = 0; i < m_effects.size(); ++i) {
-                if (i == index.row()) {
-                    continue;
-                }
-                EffectData &otherData = m_effects[i];
-                if (otherData.exclusiveGroup == data.exclusiveGroup) {
-                    otherData.status = Status::Disabled;
-                    otherData.changed = otherData.status != otherData.originalStatus;
-                    Q_EMIT dataChanged(this->index(i, 0), this->index(i, 0));
-                }
-            }
-        }
-
-        return true;
+    Facet::facet_effectspage_set(m_states.get(), index.row(), value.toInt());
+    Q_EMIT dataChanged(index, index);
+    for (ptrdiff_t other = -1; (other = Facet::facet_effectspage_rival(m_states.get(), index.row(), other + 1)) >= 0;) {
+        Q_EMIT dataChanged(this->index(other, 0), this->index(other, 0));
     }
-
-    return QAbstractItemModel::setData(index, value, role);
+    return true;
 }
 
-void EffectsModel::loadBuiltInEffects(const KConfigGroup &kwinConfig)
+// What all kinds of effects say about themselves in the same way
+EffectsModel::EffectData EffectsModel::read(const KPluginMetaData &metaData)
+{
+    const QJsonObject own = metaData.rawData().value("org.kde.kwin.effect").toObject();
+    return EffectData{
+        .name = metaData.name(),
+        .description = metaData.description(),
+        .license = metaData.license(),
+        .version = metaData.version(),
+        .untranslatedCategory = metaData.category(),
+        .category = translatedCategory(metaData.category()),
+        .serviceName = metaData.pluginId(),
+        .iconName = metaData.iconName(),
+        .enabledByDefault = metaData.isEnabledByDefault(),
+        .enabledByDefaultFunction = own.value("enabledByDefaultMethod").toBool(),
+        .website = QUrl(metaData.website()),
+        .exclusiveGroup = own.value("exclusiveGroup").toString(),
+        .configModule = metaData.value(QStringLiteral("X-KDE-ConfigModule")),
+    };
+}
+
+void EffectsModel::store(const EffectData &effect)
+{
+    if (shouldStore(effect)) {
+        m_pendingEffects << effect;
+    }
+}
+
+void EffectsModel::loadBuiltInEffects()
 {
     const QString rootDirectory = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
                                                          QStringLiteral("kwin/builtin-effects"),
@@ -227,188 +233,88 @@ void EffectsModel::loadBuiltInEffects(const KConfigGroup &kwinConfig)
             continue;
         }
 
-        EffectData effect;
-        effect.name = metaData.name();
-        effect.description = metaData.description();
+        EffectData effect = read(metaData);
         effect.authorName = i18n("KWin development team");
-        effect.authorEmail = QString(); // not used at all
-        effect.license = metaData.license();
-        effect.version = metaData.version();
-        effect.untranslatedCategory = metaData.category();
-        effect.category = translatedCategory(metaData.category());
-        effect.serviceName = metaData.pluginId();
-        effect.iconName = metaData.iconName();
-        effect.enabledByDefault = metaData.isEnabledByDefault();
-        effect.supported = true;
-        effect.enabledByDefaultFunction = false;
-        effect.internal = false;
-        effect.configModule = metaData.value(QStringLiteral("X-KDE-ConfigModule"));
-        effect.website = QUrl(metaData.website());
-
-        if (metaData.rawData().contains("org.kde.kwin.effect")) {
-            const QJsonObject d(metaData.rawData().value("org.kde.kwin.effect").toObject());
-            effect.exclusiveGroup = d.value("exclusiveGroup").toString();
-            effect.enabledByDefaultFunction = d.value("enabledByDefaultMethod").toBool();
-            effect.internal = d.value("internal").toBool();
-        }
-
-        const QString enabledKey = QStringLiteral("%1Enabled").arg(effect.serviceName);
-        if (kwinConfig.hasKey(enabledKey)) {
-            effect.status = effectStatus(kwinConfig.readEntry(effect.serviceName + "Enabled", effect.enabledByDefault));
-        } else if (effect.enabledByDefaultFunction) {
-            effect.status = Status::EnabledUndeterminded;
-        } else {
-            effect.status = effectStatus(effect.enabledByDefault);
-        }
-
-        effect.originalStatus = effect.status;
-
-        if (shouldStore(effect)) {
-            m_pendingEffects << effect;
-        }
+        effect.internal = metaData.rawData().value("org.kde.kwin.effect").toObject().value("internal").toBool();
+        store(effect);
     }
 }
 
-void EffectsModel::loadJavascriptEffects(const KConfigGroup &kwinConfig)
+void EffectsModel::loadJavascriptEffects()
 {
     const auto plugins = KPackage::PackageLoader::self()->listPackages(QStringLiteral("KWin/Effect"), QStringLiteral("kwin/effects"));
     for (const KPluginMetaData &plugin : plugins) {
-        EffectData effect;
-
-        effect.name = plugin.name();
-        effect.description = plugin.description();
-        const auto authors = plugin.authors();
-        effect.authorName = !authors.isEmpty() ? authors.first().name() : QString();
-        effect.authorEmail = !authors.isEmpty() ? authors.first().emailAddress() : QString();
-        effect.license = plugin.license();
-        effect.version = plugin.version();
-        effect.untranslatedCategory = plugin.category();
-        effect.category = translatedCategory(plugin.category());
-        effect.serviceName = plugin.pluginId();
-        effect.iconName = plugin.iconName();
-        effect.status = effectStatus(kwinConfig.readEntry(effect.serviceName + "Enabled", plugin.isEnabledByDefault()));
-        effect.originalStatus = effect.status;
-        effect.enabledByDefault = plugin.isEnabledByDefault();
+        EffectData effect = read(plugin);
+        if (const auto authors = plugin.authors(); !authors.isEmpty()) {
+            effect.authorName = authors.first().name();
+            effect.authorEmail = authors.first().emailAddress();
+        }
         effect.enabledByDefaultFunction = false;
-        effect.website = QUrl(plugin.website());
-        effect.supported = true;
         effect.exclusiveGroup = plugin.value(QStringLiteral("X-KWin-Exclusive-Category"));
         effect.internal = plugin.value(QStringLiteral("X-KWin-Internal"), false);
 
-        if (const QString configModule = plugin.value(QStringLiteral("X-KDE-ConfigModule")); !configModule.isEmpty()) {
-            if (configModule == QLatin1StringView("kcm_kwin4_genericscripted")) {
-                const QString xmlFile = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QLatin1StringView("kwin/effects/") + plugin.pluginId() + QLatin1StringView("/contents/config/main.xml"));
-                const QString uiFile = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QLatin1StringView("kwin/effects/") + plugin.pluginId() + QLatin1StringView("/contents/ui/config.ui"));
-                if (QFileInfo::exists(xmlFile) && QFileInfo::exists(uiFile)) {
-                    effect.configModule = configModule;
-                    effect.configArgs = QVariantList{plugin.pluginId(), QStringLiteral("KWin/Effect")};
-                }
+        // One that is for all scripts needs something to show.
+        if (effect.configModule == QLatin1StringView("kcm_kwin4_genericscripted")) {
+            const QString contents = QLatin1StringView("kwin/effects/") + plugin.pluginId() + QLatin1StringView("/contents/");
+            const auto exists = [&contents](QLatin1StringView file) {
+                return QFileInfo::exists(QStandardPaths::locate(QStandardPaths::GenericDataLocation, contents + file));
+            };
+            if (exists(QLatin1StringView("config/main.xml")) && exists(QLatin1StringView("ui/config.ui"))) {
+                effect.configArgs = QVariantList{plugin.pluginId(), QStringLiteral("KWin/Effect")};
             } else {
-                effect.configModule = configModule;
+                effect.configModule.clear();
             }
         }
-
-        if (shouldStore(effect)) {
-            m_pendingEffects << effect;
-        }
+        store(effect);
     }
 }
 
-void EffectsModel::loadPluginEffects(const KConfigGroup &kwinConfig)
+void EffectsModel::loadPluginEffects()
 {
     const auto pluginEffects = KPluginMetaData::findPlugins(QStringLiteral("kwin/effects/plugins"));
     for (const KPluginMetaData &pluginEffect : pluginEffects) {
         if (!pluginEffect.isValid()) {
             continue;
         }
-        EffectData effect;
-        effect.name = pluginEffect.name();
-        effect.description = pluginEffect.description();
-        effect.license = pluginEffect.license();
-        effect.version = pluginEffect.version();
-        effect.untranslatedCategory = pluginEffect.category();
-        effect.category = translatedCategory(pluginEffect.category());
-        effect.serviceName = pluginEffect.pluginId();
-        effect.iconName = pluginEffect.iconName();
-        effect.enabledByDefault = pluginEffect.isEnabledByDefault();
-        effect.supported = true;
-        effect.enabledByDefaultFunction = false;
-        effect.internal = false;
-        effect.configModule = pluginEffect.value(QStringLiteral("X-KDE-ConfigModule"));
-
-        for (int i = 0; i < pluginEffect.authors().count(); ++i) {
-            effect.authorName.append(pluginEffect.authors().at(i).name());
-            effect.authorEmail.append(pluginEffect.authors().at(i).emailAddress());
-            if (i + 1 < pluginEffect.authors().count()) {
-                effect.authorName.append(", ");
-                effect.authorEmail.append(", ");
-            }
+        EffectData effect = read(pluginEffect);
+        QStringList names, emails;
+        for (const KAboutPerson &author : pluginEffect.authors()) {
+            names << author.name();
+            emails << author.emailAddress();
         }
-
-        if (pluginEffect.rawData().contains("org.kde.kwin.effect")) {
-            const QJsonObject d(pluginEffect.rawData().value("org.kde.kwin.effect").toObject());
-            effect.exclusiveGroup = d.value("exclusiveGroup").toString();
-            effect.enabledByDefaultFunction = d.value("enabledByDefaultMethod").toBool();
-        }
-
-        effect.website = QUrl(pluginEffect.website());
-
-        const QString enabledKey = QStringLiteral("%1Enabled").arg(effect.serviceName);
-        if (kwinConfig.hasKey(enabledKey)) {
-            effect.status = effectStatus(kwinConfig.readEntry(effect.serviceName + "Enabled", effect.enabledByDefault));
-        } else if (effect.enabledByDefaultFunction) {
-            effect.status = Status::EnabledUndeterminded;
-        } else {
-            effect.status = effectStatus(effect.enabledByDefault);
-        }
-
-        effect.originalStatus = effect.status;
-
-        if (shouldStore(effect)) {
-            m_pendingEffects << effect;
-        }
+        effect.authorName = names.join(QLatin1StringView(", "));
+        effect.authorEmail = emails.join(QLatin1StringView(", "));
+        store(effect);
     }
 }
 
 void EffectsModel::load(LoadOptions options)
 {
-    KConfigGroup kwinConfig(m_config, QStringLiteral("Plugins"));
-
     m_pendingEffects.clear();
-    loadBuiltInEffects(kwinConfig);
-    loadJavascriptEffects(kwinConfig);
-    loadPluginEffects(kwinConfig);
+    loadBuiltInEffects();
+    loadJavascriptEffects();
+    loadPluginEffects();
 
     std::sort(m_pendingEffects.begin(), m_pendingEffects.end(), [](const EffectData &a, const EffectData &b) {
-        if (a.category == b.category) {
-            if (a.exclusiveGroup == b.exclusiveGroup) {
-                return a.name < b.name;
-            }
-            return a.exclusiveGroup < b.exclusiveGroup;
-        }
-        return a.category < b.category;
+        return std::tie(a.category, a.exclusiveGroup, a.name) < std::tie(b.category, b.exclusiveGroup, b.name);
     });
+
+    const KConfigGroup kwinConfig(m_config, QStringLiteral("Plugins"));
+    m_pendingStates.reset(Facet::facet_effectspage_new());
+    for (const EffectData &effect : std::as_const(m_pendingEffects)) {
+        const QString key = enabledKey(effect.serviceName);
+        const int entry = kwinConfig.hasKey(key) ? kwinConfig.readEntry(key, effect.enabledByDefault) : -1;
+        Facet::facet_effectspage_add(m_pendingStates.get(), effect.serviceName, effect.exclusiveGroup, effect.enabledByDefault, effect.enabledByDefaultFunction, entry);
+    }
 
     auto commit = [this, options] {
         if (options == LoadOptions::KeepDirty) {
-            for (const EffectData &oldEffect : std::as_const(m_effects)) {
-                if (!oldEffect.changed) {
-                    continue;
-                }
-                auto effectIt = std::find_if(m_pendingEffects.begin(), m_pendingEffects.end(), [oldEffect](const EffectData &data) {
-                    return data.serviceName == oldEffect.serviceName;
-                });
-                if (effectIt == m_pendingEffects.end()) {
-                    continue;
-                }
-                effectIt->status = oldEffect.status;
-                effectIt->changed = effectIt->status != effectIt->originalStatus;
-            }
+            Facet::facet_effectspage_keep(m_pendingStates.get(), m_states.get());
         }
 
         beginResetModel();
-        m_effects = m_pendingEffects;
-        m_pendingEffects.clear();
+        m_effects = std::exchange(m_pendingEffects, {});
+        m_states = std::exchange(m_pendingStates, States(Facet::facet_effectspage_new()));
         endResetModel();
 
         Q_EMIT loaded();
@@ -447,18 +353,9 @@ void EffectsModel::load(LoadOptions options)
             }
 
             for (int i = 0; i < effectNames.size(); ++i) {
-                const bool supported = supportedValues.at(i);
-                const QString effectName = effectNames.at(i);
-
-                auto it = std::find_if(m_pendingEffects.begin(), m_pendingEffects.end(), [effectName](const EffectData &data) {
-                    return data.serviceName == effectName;
-                });
-                if (it == m_pendingEffects.end()) {
-                    continue;
-                }
-
-                if ((*it).supported != supported) {
-                    (*it).supported = supported;
+                const auto it = std::ranges::find(m_pendingEffects, effectNames.at(i), &EffectData::serviceName);
+                if (it != m_pendingEffects.end()) {
+                    it->supported = supportedValues.at(i);
                 }
             }
 
@@ -467,14 +364,6 @@ void EffectsModel::load(LoadOptions options)
     } else {
         commit();
     }
-}
-
-bool EffectsModel::isEnabledSystemWide(KConfigGroup &config, const QString &key) const
-{
-    config.config()->setReadDefaults(true);
-    const bool enabled = config.readEntry(key, false);
-    config.config()->setReadDefaults(false);
-    return enabled;
 }
 
 void EffectsModel::setExcludeExclusiveGroups(const QStringList &exclusiveGroups)
@@ -496,53 +385,29 @@ void EffectsModel::save()
 {
     KConfigGroup kwinConfig(m_config, QStringLiteral("Plugins"));
 
-    for (EffectData &effect : m_effects) {
-        if (!effect.changed) {
-            continue;
-        }
-
-        effect.changed = false;
-        effect.originalStatus = effect.status;
-
-        const QString key = effect.serviceName + QStringLiteral("Enabled");
-        const bool shouldEnable = (effect.status != Status::Disabled);
-        if (kwinConfig.hasDefault(key)) {
-            if (shouldEnable == isEnabledSystemWide(kwinConfig, key)) {
-                kwinConfig.revertToDefault(key, KConfig::Notify);
-            } else {
-                kwinConfig.writeEntry(key, shouldEnable, KConfig::Notify);
-            }
-        } else if (effect.enabledByDefaultFunction) {
-            if (effect.status == Status::EnabledUndeterminded) {
-                kwinConfig.revertToDefault(key, KConfig::Notify);
-            } else {
-                kwinConfig.writeEntry(key, shouldEnable, KConfig::Notify);
-            }
-        } else {
-            if (shouldEnable == effect.enabledByDefault) {
-                kwinConfig.revertToDefault(key, KConfig::Notify);
-            } else {
-                kwinConfig.writeEntry(key, shouldEnable, KConfig::Notify);
-            }
+    for (int row = 0; row < rowCount(); ++row) {
+        const QString key = enabledKey(m_effects.at(row).serviceName);
+        const int entry = Facet::facet_effectspage_save(m_states.get(), row, whatSystemSays(kwinConfig, key));
+        if (entry >= 0) {
+            kwinConfig.writeEntry(key, bool(entry), KConfig::Notify);
+        } else if (entry == -1) {
+            kwinConfig.revertToDefault(key, KConfig::Notify);
         }
     }
 
     kwinConfig.sync();
 }
 
+int EffectsModel::systemWide(int row) const
+{
+    return whatSystemSays(KConfigGroup(m_config, QStringLiteral("Plugins")), enabledKey(m_effects.value(row).serviceName));
+}
+
 void EffectsModel::defaults(const QModelIndex &index)
 {
-    const auto &effect = m_effects.at(index.row());
-    KConfigGroup kwinConfig(m_config, QStringLiteral("Plugins"));
-    const QString key = effect.serviceName + "Enabled";
-
-    if (kwinConfig.hasDefault(key)) {
-        const bool enabled = isEnabledSystemWide(kwinConfig, key);
-        updateEffectStatus(index, enabled ? Status::Enabled : Status::Disabled);
-    } else if (effect.enabledByDefaultFunction && effect.status != Status::EnabledUndeterminded) {
-        updateEffectStatus(index, Status::EnabledUndeterminded);
-    } else if (static_cast<bool>(effect.status) != effect.enabledByDefault) {
-        updateEffectStatus(index, effect.enabledByDefault ? Status::Enabled : Status::Disabled);
+    const int status = Facet::facet_effectspage_fallback(m_states.get(), index.row(), systemWide(index.row()));
+    if (status >= 0) {
+        setData(index, status, StatusRole);
     }
 }
 
@@ -555,30 +420,7 @@ void EffectsModel::defaults()
 
 bool EffectsModel::isDefaults(const QModelIndex &index) const
 {
-    const auto &effect = m_effects.at(index.row());
-
-    KConfigGroup kwinConfig(m_config, QStringLiteral("Plugins"));
-    const QString enabledKey = QStringLiteral("%1Enabled").arg(effect.serviceName);
-
-    if (effect.enabledByDefaultFunction && effect.status != Status::EnabledUndeterminded) {
-        return false;
-    }
-
-    bool enabledByDefault = effect.enabledByDefault;
-
-    if (kwinConfig.hasDefault(enabledKey)) {
-        enabledByDefault = isEnabledSystemWide(kwinConfig, enabledKey);
-    }
-
-    if (effect.status == Status::Disabled && enabledByDefault) {
-        return false;
-    }
-
-    if (effect.status == Status::Enabled && !enabledByDefault) {
-        return false;
-    }
-
-    return true;
+    return Facet::facet_effectspage_is_default(m_states.get(), index.row(), systemWide(index.row()));
 }
 
 bool EffectsModel::isDefaults() const
@@ -593,20 +435,24 @@ bool EffectsModel::isDefaults() const
 
 bool EffectsModel::needsSave() const
 {
-    return std::any_of(m_effects.constBegin(), m_effects.constEnd(), [](const EffectData &data) {
-        return data.changed;
-    });
+    return Facet::facet_effectspage_needs_save(m_states.get());
 }
 
 QModelIndex EffectsModel::findByPluginId(const QString &pluginId) const
 {
-    auto it = std::find_if(m_effects.constBegin(), m_effects.constEnd(), [pluginId](const EffectData &data) {
-        return data.serviceName == pluginId;
-    });
-    if (it == m_effects.constEnd()) {
-        return {};
+    return index(std::ranges::find(m_effects, pluginId, &EffectData::serviceName) - m_effects.begin(), 0);
+}
+
+// Opens a window that belongs to the one that the page is in.
+static void open(QDialog *dialog, QQuickItem *context)
+{
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    if (context && context->window()) {
+        dialog->winId(); // so it creates windowHandle
+        dialog->windowHandle()->setTransientParent(QQuickRenderControl::renderWindowFor(context->window()));
+        dialog->setWindowModality(Qt::WindowModal);
     }
-    return index(std::distance(m_effects.constBegin(), it), 0);
+    dialog->open();
 }
 
 void EffectsModel::requestConfigure(const QModelIndex &index, QQuickItem *context)
@@ -620,15 +466,7 @@ void EffectsModel::requestConfigure(const QModelIndex &index, QQuickItem *contex
 
     KCMultiDialog *dialog = new KCMultiDialog();
     dialog->addModule(KPluginMetaData(QStringLiteral("kwin/effects/configs/") + effect.configModule), effect.configArgs);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-
-    if (context && context->window()) {
-        dialog->winId(); // so it creates windowHandle
-        dialog->windowHandle()->setTransientParent(QQuickRenderControl::renderWindowFor(context->window()));
-        dialog->setWindowModality(Qt::WindowModal);
-    }
-
-    dialog->open();
+    open(dialog, context);
 }
 
 void EffectsModel::requestAbout(const QModelIndex &index, QQuickItem *context)
@@ -637,31 +475,12 @@ void EffectsModel::requestAbout(const QModelIndex &index, QQuickItem *context)
         return;
     }
 
-    const QString name = index.data(EffectsModel::NameRole).toString();
-    const QString comment = index.data(EffectsModel::DescriptionRole).toString();
-    const QString author = index.data(EffectsModel::AuthorNameRole).toString();
-    const QString email = index.data(EffectsModel::AuthorEmailRole).toString();
-    const QString website = index.data(EffectsModel::WebsiteRole).toString();
-    const QString version = index.data(EffectsModel::VersionRole).toString();
-    const QString license = index.data(EffectsModel::LicenseRole).toString();
-    const QString icon = index.data(EffectsModel::IconNameRole).toString();
+    const EffectData &effect = m_effects.at(index.row());
+    KAboutData aboutData(effect.name, effect.name, effect.version, effect.description, KAboutLicense::byKeyword(effect.license).key(), QString(), QString(), effect.website.toString().toLatin1());
+    aboutData.setProgramLogo(effect.iconName);
 
-    const KAboutLicense::LicenseKey licenseType = KAboutLicense::byKeyword(license).key();
-
-    KAboutData aboutData(
-        name, // Plugin name
-        name, // Display name
-        version, // Version
-        comment, // Short description
-        licenseType, // License
-        QString(), // Copyright statement
-        QString(), // Other text
-        website.toLatin1() // Home page
-    );
-    aboutData.setProgramLogo(icon);
-
-    const QStringList authors = author.split(',');
-    const QStringList emails = email.split(',');
+    const QStringList authors = effect.authorName.split(',');
+    const QStringList emails = effect.authorEmail.split(',');
 
     if (authors.count() == emails.count()) {
         int i = 0;
@@ -673,37 +492,13 @@ void EffectsModel::requestAbout(const QModelIndex &index, QQuickItem *context)
         }
     }
 
-    auto *dialog = new KAboutApplicationDialog(aboutData);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    if (context && context->window()) {
-        dialog->winId(); // so it creates windowHandle
-        dialog->windowHandle()->setTransientParent(QQuickRenderControl::renderWindowFor(context->window()));
-        dialog->setWindowModality(Qt::WindowModal);
-    }
-    dialog->open();
+    open(new KAboutApplicationDialog(aboutData), context);
 }
 
 bool EffectsModel::shouldStore(const EffectData &data) const
 {
-    if (data.internal) {
-        return false;
-    }
-
-    if (m_excludeExclusiveGroups.contains(data.exclusiveGroup)) {
-        return false;
-    }
-
-    if (m_excludeEffects.contains(data.serviceName)) {
-        return false;
-    }
-
-    if (std::any_of(m_pendingEffects.cbegin(), m_pendingEffects.cend(), [&](const EffectData &effect) {
-        return effect.serviceName == data.serviceName;
-    })) {
-        return false;
-    }
-
-    return true;
+    return !data.internal && !m_excludeExclusiveGroups.contains(data.exclusiveGroup) && !m_excludeEffects.contains(data.serviceName)
+        && !std::ranges::contains(m_pendingEffects, data.serviceName, &EffectData::serviceName);
 }
 
 }

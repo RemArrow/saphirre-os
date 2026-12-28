@@ -17,8 +17,6 @@ class QQuickItem;
 namespace KDecoration3
 {
 
-enum class BorderSize;
-
 namespace Preview
 {
 
@@ -68,7 +66,6 @@ public:
 
     void setBorderIndex(int index);
     void setBorderSize(int index);
-    void setBorderSize(KDecoration3::BorderSize size);
     void setTheme(int index);
 
 Q_SIGNALS:
@@ -91,9 +88,6 @@ private Q_SLOTS:
 private:
     bool isSaveNeeded() const override;
     bool isExcludeFromCaptureSelected() const;
-
-    int borderSizeIndexFromString(const QString &size) const;
-    QString borderSizeIndexToString(int index) const;
 
     KDecoration3::Configuration::DecorationsModel *m_themesModel;
     QSortFilterProxyModel *m_proxyThemesModel;

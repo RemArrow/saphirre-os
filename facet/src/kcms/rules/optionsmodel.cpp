@@ -1,12 +1,11 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "optionsmodel.h"
-
-#include <KLocalizedString>
 
 namespace KWin
 {
@@ -83,9 +82,28 @@ QString OptionsModel::textOfValue(const QVariant &value) const
     return m_data.at(index).text;
 }
 
+OptionsModel::Data::Data(const Facet::Choice &choice)
+    : value(choice.value)
+    , text(choice.name.localized().toString())
+    , icon(choice.icon ? QIcon::fromTheme(choice.icon) : QIcon())
+    , description(choice.tip ? ki18nd(TRANSLATION_DOMAIN, choice.tip).toString() : QString())
+    , optionType(OptionType(choice.how))
+{
+}
+
+QList<OptionsModel::Data> OptionsModel::choices(decltype(&Facet::facet_rulepage_choice) list, uint which)
+{
+    QList<Data> data;
+    for (Facet::Choice choice; list(which, data.size(), choice);) {
+        data.append(Data(choice));
+    }
+    return data;
+}
+
 QVariant OptionsModel::value() const
 {
-    if (m_data.isEmpty()) {
+    // The list can have become shorter.
+    if (m_index < 0 || m_index >= m_data.size()) {
         return QVariant();
     }
     if (m_data.at(m_index).optionType == SelectAllOption) {
@@ -99,8 +117,14 @@ void OptionsModel::setValue(QVariant value)
     if (this->value() == value) {
         return;
     }
-    int index = indexOf(value);
-    if (index >= 0 && index != m_index) {
+    if (const int index = indexOf(value); index >= 0) {
+        select(index);
+    }
+}
+
+void OptionsModel::select(int index)
+{
+    if (index != m_index) {
         m_index = index;
         Q_EMIT selectedIndexChanged(index);
     }
@@ -181,74 +205,15 @@ QString RulePolicy::policyKey(const QString &key) const
 {
     switch (m_type) {
     case NoPolicy:
-        return QString();
+        break;
     case StringMatch:
     case BoolMatch:
-        return QStringLiteral("%1match").arg(key);
+        return key + QLatin1StringView("match");
     case SetRule:
     case ForceRule:
-        return QStringLiteral("%1rule").arg(key);
+        return key + QLatin1StringView("rule");
     }
-
     return QString();
-}
-
-QList<RulePolicy::Data> RulePolicy::policyOptions(RulePolicy::Type type)
-{
-    static const auto stringMatchOptions = QList<RulePolicy::Data>{
-        {Rules::UnimportantMatch, i18nc("@item:inlistbox", "Unimportant")},
-        {Rules::ExactMatch, i18nc("@item:inlistbox", "Exact match")},
-        {Rules::SubstringMatch, i18nc("@item:inlistbox", "Substring match")},
-        {Rules::RegExpMatch, i18nc("@item:inlistbox", "Regular expression")}};
-    static const auto boolMatchOptions = QList<RulePolicy::Data>{
-        {Rules::UnimportantMatch, i18nc("@item:inlistbox", "Unimportant")},
-        {Rules::ExactMatch, i18nc("@item:inlistbox This is a noun", "Match")},
-    };
-
-    static const auto setRuleOptions = QList<RulePolicy::Data>{
-        {Rules::Apply,
-         i18n("Apply initially"),
-         i18n("The window property will be only set to the given value after the window is created."
-              "\nNo further changes will be affected.")},
-        {Rules::ApplyNow,
-         i18n("Apply now"),
-         i18n("The window property will be set to the given value immediately and will not be affected later"
-              "\n(this action will be deleted afterwards).")},
-        {Rules::Remember,
-         i18n("Remember"),
-         i18n("The value of the window property will be remembered and, every time the window"
-              " is created, the last remembered value will be applied.")},
-        {Rules::DontAffect,
-         i18n("Do not affect"),
-         i18n("The window property will not be affected and therefore the default handling for it will be used."
-              "\nSpecifying this will block more generic window settings from taking effect.")},
-        {Rules::Force,
-         i18n("Force"),
-         i18n("The window property will be always forced to the given value.")},
-        {Rules::ForceTemporarily,
-         i18n("Force temporarily"),
-         i18n("The window property will be forced to the given value until it is hidden"
-              "\n(this action will be deleted after the window is hidden).")}};
-
-    static auto forceRuleOptions = QList<RulePolicy::Data>{
-        setRuleOptions.at(4), // Rules::Force
-        setRuleOptions.at(5), // Rules::ForceTemporarily
-        setRuleOptions.at(3), // Rules::DontAffect
-    };
-
-    switch (type) {
-    case NoPolicy:
-        return {};
-    case StringMatch:
-        return stringMatchOptions;
-    case BoolMatch:
-        return boolMatchOptions;
-    case SetRule:
-        return setRuleOptions;
-    case ForceRule:
-        return forceRuleOptions;
-    }
-    return {};
 }
 
 } // namespace

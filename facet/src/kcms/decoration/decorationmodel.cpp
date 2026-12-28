@@ -1,10 +1,11 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "decorationmodel.h"
-#include "utils.h"
+#include "facet/decorationpage.h"
 // KDecoration3
 #include <KDecoration3/Decoration>
 #include <KDecoration3/DecorationSettings>
@@ -56,7 +57,7 @@ QVariant DecorationsModel::data(const QModelIndex &index, int role) const
     case KcmoduleNameRole:
         return d.configurationName();
     case RecommendedBorderSizeRole:
-        return Utils::borderSizeToString(d.borderSize());
+        return QString::fromLatin1(KWin::Facet::facet_decorationpage_width_name(int(d.borderSize())));
     }
     return QVariant();
 }
@@ -72,42 +73,6 @@ QHash<int, QByteArray> DecorationsModel::roleNames() const
     return roles;
 }
 
-static bool isThemeEngine(const QVariantMap &decoSettingsMap)
-{
-    auto it = decoSettingsMap.find(QStringLiteral("themes"));
-    if (it == decoSettingsMap.end()) {
-        return false;
-    }
-    return it.value().toBool();
-}
-
-static KDecoration3::BorderSize recommendedBorderSize(const QVariantMap &decoSettingsMap)
-{
-    auto it = decoSettingsMap.find(QStringLiteral("recommendedBorderSize"));
-    if (it == decoSettingsMap.end()) {
-        return KDecoration3::BorderSize::Normal;
-    }
-    return Utils::stringToBorderSize(it.value().toString());
-}
-
-static QString themeListKeyword(const QVariantMap &decoSettingsMap)
-{
-    auto it = decoSettingsMap.find(QStringLiteral("themeListKeyword"));
-    if (it == decoSettingsMap.end()) {
-        return QString();
-    }
-    return it.value().toString();
-}
-
-static QString findKNewStuff(const QVariantMap &decoSettingsMap)
-{
-    auto it = decoSettingsMap.find(QStringLiteral("KNewStuff"));
-    if (it == decoSettingsMap.end()) {
-        return QString();
-    }
-    return it.value().toString();
-}
-
 void DecorationsModel::init()
 {
     beginResetModel();
@@ -119,13 +84,12 @@ void DecorationsModel::init()
         KDecoration3::DecorationThemeMetaData data;
         const auto decoSettingsMap = info.rawData().value("org.kde.kdecoration3").toObject().toVariantMap();
         if (themeFinder) {
-            const QString &kns = findKNewStuff(decoSettingsMap);
+            const QString kns = decoSettingsMap.value("KNewStuff").toString();
             if (!kns.isEmpty() && !m_knsProviders.contains(kns)) {
                 m_knsProviders.append(kns);
             }
-            if (isThemeEngine(decoSettingsMap)) {
-                const QString keyword = themeListKeyword(decoSettingsMap);
-                if (keyword.isNull()) {
+            if (decoSettingsMap.value("themes").toBool()) {
+                if (decoSettingsMap.value("themeListKeyword").toString().isNull()) {
                     // We cannot list the themes
                     continue;
                 }
@@ -144,7 +108,8 @@ void DecorationsModel::init()
         }
 
         data.setConfigurationName(info.value("X-KDE-ConfigModule"));
-        data.setBorderSize(recommendedBorderSize(decoSettingsMap));
+        // Without a name it's a normal one.
+        data.setBorderSize(KDecoration3::BorderSize(KWin::Facet::facet_decoration_borders(decoSettingsMap.value("recommendedBorderSize").toString())));
         data.setVisibleName(info.name().isEmpty() ? info.pluginId() : info.name());
         data.setPluginId(info.pluginId());
         data.setThemeName(data.visibleName());

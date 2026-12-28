@@ -1,11 +1,13 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
 
+#include "facet/rulepage.h"
 #include <rules.h>
 
 #include <QAbstractListModel>
@@ -55,6 +57,8 @@ public:
         {
         }
 
+        explicit Data(const Facet::Choice &choice);
+
         QVariant value;
         QString text;
         QIcon icon;
@@ -77,6 +81,8 @@ public:
 
     QVariant value() const;
     void setValue(QVariant value);
+    // -1 for none of them
+    void select(int index);
     void resetValue();
 
     bool useFlags() const;
@@ -84,6 +90,8 @@ public:
     uint allOptionsMask() const;
 
     void updateModelData(const QList<Data> &data);
+    // The choices that are always the same, from one of the two functions that have them
+    static QList<Data> choices(decltype(&Facet::facet_rulepage_choice) list, uint which);
 
     Q_INVOKABLE int indexOf(const QVariant &value) const;
     Q_INVOKABLE QString textOfValue(const QVariant &value) const;
@@ -115,7 +123,7 @@ public:
 
 public:
     RulePolicy(Type type)
-        : OptionsModel(policyOptions(type))
+        : OptionsModel(choices(Facet::facet_rulepage_policy, type))
         , m_type(type)
     {
     }
@@ -123,9 +131,6 @@ public:
     Type type() const;
     int value() const;
     QString policyKey(const QString &key) const;
-
-private:
-    static QList<Data> policyOptions(RulePolicy::Type type);
 
 private:
     Type m_type;

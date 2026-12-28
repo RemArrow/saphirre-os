@@ -3,8 +3,9 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -62,7 +63,7 @@ namespace TabBox
 {
 
 class ClientModel;
-class TabBoxConfig;
+struct TabBoxConfig;
 class TabBoxHandlerPrivate;
 
 /**
@@ -115,8 +116,8 @@ public:
      * Call this method to show the TabBoxView. Depending on current
      * configuration this method might not do anything.
      * If highlight windows effect is to be used it will be activated.
-     * @see TabBoxConfig::isShowTabBox
-     * @see TabBoxConfig::isHighlightWindows
+     * @see TabBoxConfig::showTabBox
+     * @see TabBoxConfig::highlightWindows
      */
     void show();
     /**

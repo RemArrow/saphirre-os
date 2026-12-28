@@ -105,8 +105,12 @@ static Around *kwinApp() { return &around; }
 static Around *input() { return &around; }
 struct KConfigGroup
 {
+    KConfigGroup() = default;
     KConfigGroup(int, const QString &) {}
     bool readEntry(const char *, bool) const { return around.everyDesktop; }
+    QHash<QString, QString> entries;
+    template<typename T>
+    T readEntry(const char *key, const T &standard) const { return entries.contains(key) ? QVariant(entries[key]).value<T>() : standard; }
 };
 enum class KeyboardKeyState { Released, Pressed, Repeated };
 struct KeyboardKeyEvent
@@ -271,6 +275,7 @@ constexpr int TABBOX_MODE_COUNT = 4;
         Direction matchShortcuts(const KeyboardKeyEvent &keyEvent, const QList<QKeySequence> &forward, const QList<QKeySequence> &backward) const; \
         QList<QKeySequence> activationShortcut(TabBoxMode mode) const;                                                            \
         void keyPress(const KeyboardKeyEvent &keyEvent);                                                                          \
+        void loadConfig(const KConfigGroup &config, TabBoxConfig &tabBoxConfig);                                                  \
         void modifiersReleased();                                                                                                 \
         Window *nextClientStatic(Window *) const;                                                                                 \
         Window *previousClientStatic(Window *) const;                                                                             \
@@ -279,6 +284,7 @@ constexpr int TABBOX_MODE_COUNT = 4;
 
 namespace Before
 {
+#include "switcher-config-old.inc"
 CLASSES
 QList<Window *> ClientModel::clientList() const { return m_mutableClientList; }
 #include "switcher-old.inc"
@@ -344,17 +350,25 @@ static void lists()
     for (int round = 0; round < 500000; ++round) {
         clear();
         auto all = windows(roll(9));
-        TabBoxConfig config;
         // Any number can be in the settings file.
-        config.setClientDesktopMode(TabBoxConfig::ClientDesktopMode(roll(4)));
-        config.setClientActivitiesMode(TabBoxConfig::ClientActivitiesMode(roll(4)));
-        config.setClientApplicationsMode(TabBoxConfig::ClientApplicationsMode(roll(4)));
-        config.setClientMinimizedMode(TabBoxConfig::ClientMinimizedMode(roll(4)));
-        config.setClientMultiScreenMode(TabBoxConfig::ClientMultiScreenMode(roll(4)));
-        config.setShowDesktopMode(TabBoxConfig::ShowDesktopMode(roll(2)));
-        config.setOrderMinimizedMode(TabBoxConfig::OrderMinimizedMode(roll(2)));
-        config.setClientSwitchingMode(TabBoxConfig::ClientSwitchingMode(roll(2)));
-        Before::theHandler.d->config = config, After::theHandler.d->config = config;
+        KConfigGroup file;
+        for (const char *key : {"DesktopMode", "ActivitiesMode", "ApplicationsMode", "MinimizedMode", "MultiScreenMode"}) {
+            file.entries[key] = QString::number(roll(4));
+        }
+        for (const char *key : {"ShowDesktopMode", "OrderMinimizedMode", "SwitchingMode", "ShowScreenMode"}) {
+            file.entries[key] = QString::number(roll(2));
+        }
+        for (const char *key : {"ShowTabBox", "HighlightWindows"}) {
+            file.entries[key] = roll(2) ? "true" : "false";
+        }
+        file.entries["LayoutName"] = QString::number(roll(3));
+        file.entries.removeIf([](const auto &) { return roll(8) == 0; });
+        auto &before = Before::theHandler.d->config;
+        auto &after = After::theHandler.d->config;
+        Before::theBox.loadConfig(file, before), After::theBox.loadConfig(file, after);
+        const auto text = [](auto... numbers) { return QStringList{QString::number(int(numbers))...}; };
+        compare(text(before.clientDesktopMode(), before.clientActivitiesMode(), before.clientApplicationsMode(), before.orderMinimizedMode(), before.clientMinimizedMode(), before.showDesktopMode(), before.clientMultiScreenMode(), before.clientSwitchingMode(), before.showScreenMode(), before.isShowTabBox(), before.isHighlightWindows()) << before.layoutName(),
+                text(after.desktopMode, after.activitiesMode, after.applicationsMode, after.orderMinimizedMode, after.minimizedMode, after.showDesktopMode, after.multiScreenMode, after.switchingMode, after.showScreenMode, after.showTabBox, after.highlightWindows) << after.layoutName, "settings");
         for (int again = 0; again < 3; ++again) {
             auto &space = *workspace();
             space.stack = space.all, shuffle(space.stack);
@@ -523,7 +537,7 @@ int main(int argc, char **argv)
     }
     workspace()->stack = workspace()->chain.recent = workspace()->all;
     workspace()->active = &all[29];
-    Before::theHandler.d->config = After::theHandler.d->config = TabBoxConfig();
+    Before::theHandler.d->config = Before::TabBoxConfig(), After::theHandler.d->config = TabBoxConfig();
     printTimes("list of 30 windows", nanoseconds([&] { Before::theHandler.d->model.createClientList(false); }), nanoseconds([&] { After::theHandler.d->model.createClientList(false); }));
     printTimes("a step", nanoseconds([&] { Before::theHandler.d->index = Before::theHandler.nextPrev(true); }), nanoseconds([&] { After::theHandler.d->index = After::theHandler.nextPrev(true); }));
     const KeyboardKeyEvent event{KeyboardKeyState::Pressed, Qt::Key_Backtab, Qt::AltModifier | Qt::ShiftModifier};

@@ -19,7 +19,6 @@ namespace TabBox
 {
 
 class TabBoxSettings;
-class SwitchEffectSettings;
 class ShortcutSettings;
 
 class KWinTabboxData : public KCModuleData

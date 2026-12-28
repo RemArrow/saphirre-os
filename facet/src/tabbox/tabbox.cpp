@@ -7,7 +7,7 @@
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 // #define QT_CLEAN_NAMESPACE
@@ -73,10 +73,10 @@ static Window *desktopWindow()
 QList<Window *> TabBoxHandlerImpl::windows(Window *first) const
 {
     QList<Window *> order;
-    const bool stacked = config().clientSwitchingMode() == TabBoxConfig::StackingOrderSwitching;
+    const bool stacked = config().switchingMode == TabBoxConfig::StackingOrderSwitching;
     if (stacked) {
         std::ranges::copy_if(workspace()->stackingOrder(), std::back_inserter(order), &Window::isClient);
-    } else if (config().clientSwitchingMode() == TabBoxConfig::FocusChainSwitching) {
+    } else if (config().switchingMode == TabBoxConfig::FocusChainSwitching) {
         const FocusChain *chain = workspace()->focusChain();
         Window *start = chain->contains(first) || !chain->firstMostRecentlyUsed() ? first : chain->firstMostRecentlyUsed();
         for (Window *window = start; window && (order.isEmpty() || window != start); window = chain->nextMostRecentlyUsed(window)) {
@@ -101,15 +101,15 @@ QList<Window *> TabBoxHandlerImpl::windows(Window *first) const
         });
     }
     const Facet::SwitcherRules rules{
-        .desktops = config().clientDesktopMode(),
-        .activities = config().clientActivitiesMode(),
-        .applications = config().clientApplicationsMode(),
-        .minimized = config().clientMinimizedMode(),
-        .screens = config().clientMultiScreenMode(),
+        .desktops = config().desktopMode,
+        .activities = config().activitiesMode,
+        .applications = config().applicationsMode,
+        .minimized = config().minimizedMode,
+        .screens = config().multiScreenMode,
         .active = workspace()->activeWindow(),
         .first = stacked ? first : nullptr,
-        .desktop = config().showDesktopMode() == TabBoxConfig::ShowDesktopClient ? desktopWindow() : nullptr,
-        .minimizedLast = config().orderMinimizedMode() == TabBoxConfig::GroupByMinimized,
+        .desktop = config().showDesktopMode == TabBoxConfig::ShowDesktopClient ? desktopWindow() : nullptr,
+        .minimizedLast = config().orderMinimizedMode == TabBoxConfig::GroupByMinimized,
     };
     const auto sameApplication = [](const Window *one, const Window *other) {
         return Window::belongToSameApplication(one, other, Window::SameApplicationCheck::AllowCrossProcesses);
@@ -380,86 +380,67 @@ void TabBox::reconfigure()
     loadConfig(c->group(QStringLiteral("TabBoxAlternative")), m_configs[TabBoxWindowsAlternativeMode]);
 
     m_configs[TabBoxCurrentAppWindowsMode] = m_configs[TabBoxWindowsMode];
-    m_configs[TabBoxCurrentAppWindowsMode].setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
+    m_configs[TabBoxCurrentAppWindowsMode].applicationsMode = TabBoxConfig::AllWindowsCurrentApplication;
     m_configs[TabBoxCurrentAppWindowsAlternativeMode] = m_configs[TabBoxWindowsAlternativeMode];
-    m_configs[TabBoxCurrentAppWindowsAlternativeMode].setClientApplicationsMode(TabBoxConfig::AllWindowsCurrentApplication);
+    m_configs[TabBoxCurrentAppWindowsAlternativeMode].applicationsMode = TabBoxConfig::AllWindowsCurrentApplication;
 
     m_tabBox->setConfig(m_configs[TabBoxWindowsMode]);
 
     m_delayShowTime = config.readEntry<int>("DelayTime", 90);
 
-    QList<ElectricBorder> *borders = &m_borderActivate;
-    QString borderConfig = QStringLiteral("BorderActivate");
-    for (int i = 0; i < 2; ++i) {
+    const auto edges = [&config](const char *key) {
+        QList<ElectricBorder> edges;
+        for (const QString &text : config.readEntry(key, QStringList())) {
+            bool ok;
+            const int edge = text.toInt(&ok);
+            if (ok) {
+                edges.append(ElectricBorder(edge));
+            }
+        }
+        return edges;
+    };
+    for (const auto &[key, borders] : {std::pair("BorderActivate", &m_borderActivate), std::pair("BorderAlternativeActivate", &m_borderAlternativeActivate)}) {
         for (ElectricBorder border : std::as_const(*borders)) {
             workspace()->screenEdges()->unreserve(border, this);
         }
-        borders->clear();
-        QStringList list = config.readEntry(borderConfig, QStringList());
-        for (const QString &s : std::as_const(list)) {
-            bool ok;
-            const int i = s.toInt(&ok);
-            if (!ok) {
-                continue;
-            }
-            borders->append(ElectricBorder(i));
-            workspace()->screenEdges()->reserve(ElectricBorder(i), this, "toggle");
+        *borders = edges(key);
+        for (ElectricBorder border : std::as_const(*borders)) {
+            workspace()->screenEdges()->reserve(border, this, "toggle");
         }
-        borders = &m_borderAlternativeActivate;
-        borderConfig = QStringLiteral("BorderAlternativeActivate");
     }
-
-    auto touchConfig = [this, config](const QString &key, QHash<ElectricBorder, QAction *> &actions, TabBoxMode mode, const QStringList &defaults = QStringList{}) {
-        // fist erase old config
-        for (auto it = actions.begin(); it != actions.end();) {
-            delete it.value();
-            it = actions.erase(it);
-        }
-        // now new config
-        const QStringList list = config.readEntry(key, defaults);
-        for (const auto &s : list) {
-            bool ok;
-            const int i = s.toInt(&ok);
-            if (!ok) {
-                continue;
-            }
+    const auto touch = [this, &edges](const char *key, QList<QAction *> &actions, TabBoxMode mode) {
+        qDeleteAll(std::exchange(actions, {}));
+        for (ElectricBorder border : edges(key)) {
             QAction *a = new QAction(this);
             connect(a, &QAction::triggered, this, std::bind(&TabBox::toggleMode, this, mode));
-            workspace()->screenEdges()->reserveTouch(ElectricBorder(i), a);
-            actions.insert(ElectricBorder(i), a);
+            workspace()->screenEdges()->reserveTouch(border, a);
+            actions.append(a);
         }
     };
-    touchConfig(QStringLiteral("TouchBorderActivate"), m_touchActivate, TabBoxWindowsMode);
-    touchConfig(QStringLiteral("TouchBorderAlternativeActivate"), m_touchAlternativeActivate, TabBoxWindowsAlternativeMode);
+    touch("TouchBorderActivate", m_touchActivate, TabBoxWindowsMode);
+    touch("TouchBorderAlternativeActivate", m_touchAlternativeActivate, TabBoxWindowsAlternativeMode);
 }
 
 void TabBox::loadConfig(const KConfigGroup &config, TabBoxConfig &tabBoxConfig)
 {
-    tabBoxConfig.setClientDesktopMode(TabBoxConfig::ClientDesktopMode(
-        config.readEntry<int>("DesktopMode", TabBoxConfig::defaultDesktopMode())));
-    tabBoxConfig.setClientActivitiesMode(TabBoxConfig::ClientActivitiesMode(
-        config.readEntry<int>("ActivitiesMode", TabBoxConfig::defaultActivitiesMode())));
-    tabBoxConfig.setClientApplicationsMode(TabBoxConfig::ClientApplicationsMode(
-        config.readEntry<int>("ApplicationsMode", TabBoxConfig::defaultApplicationsMode())));
-    tabBoxConfig.setOrderMinimizedMode(TabBoxConfig::OrderMinimizedMode(
-        config.readEntry<int>("OrderMinimizedMode", TabBoxConfig::defaultOrderMinimizedMode())));
-    tabBoxConfig.setClientMinimizedMode(TabBoxConfig::ClientMinimizedMode(
-        config.readEntry<int>("MinimizedMode", TabBoxConfig::defaultMinimizedMode())));
-    tabBoxConfig.setShowDesktopMode(TabBoxConfig::ShowDesktopMode(
-        config.readEntry<int>("ShowDesktopMode", TabBoxConfig::defaultShowDesktopMode())));
-    tabBoxConfig.setClientMultiScreenMode(TabBoxConfig::ClientMultiScreenMode(
-        config.readEntry<int>("MultiScreenMode", TabBoxConfig::defaultMultiScreenMode())));
-    tabBoxConfig.setClientSwitchingMode(TabBoxConfig::ClientSwitchingMode(
-        config.readEntry<int>("SwitchingMode", TabBoxConfig::defaultSwitchingMode())));
-    tabBoxConfig.setShowScreenMode(TabBoxConfig::ShowScreenMode(
-        config.readEntry<int>("ShowScreenMode", TabBoxConfig::defaultShowScreenMode())));
-
-    tabBoxConfig.setShowTabBox(config.readEntry<bool>("ShowTabBox",
-                                                      TabBoxConfig::defaultShowTabBox()));
-    tabBoxConfig.setHighlightWindows(config.readEntry<bool>("HighlightWindows",
-                                                            TabBoxConfig::defaultHighlightWindow()));
-
-    tabBoxConfig.setLayoutName(config.readEntry<QString>("LayoutName", TabBoxConfig::defaultLayoutName()));
+    static constexpr std::pair<const char *, int TabBoxConfig::*> numbers[] = {
+        {"DesktopMode", &TabBoxConfig::desktopMode},
+        {"ActivitiesMode", &TabBoxConfig::activitiesMode},
+        {"ApplicationsMode", &TabBoxConfig::applicationsMode},
+        {"OrderMinimizedMode", &TabBoxConfig::orderMinimizedMode},
+        {"MinimizedMode", &TabBoxConfig::minimizedMode},
+        {"ShowDesktopMode", &TabBoxConfig::showDesktopMode},
+        {"MultiScreenMode", &TabBoxConfig::multiScreenMode},
+        {"SwitchingMode", &TabBoxConfig::switchingMode},
+        {"ShowScreenMode", &TabBoxConfig::showScreenMode},
+    };
+    tabBoxConfig = TabBoxConfig();
+    for (const auto &[key, number] : numbers) {
+        tabBoxConfig.*number = config.readEntry<int>(key, tabBoxConfig.*number);
+    }
+    tabBoxConfig.showTabBox = config.readEntry<bool>("ShowTabBox", tabBoxConfig.showTabBox);
+    tabBoxConfig.highlightWindows = config.readEntry<bool>("HighlightWindows", tabBoxConfig.highlightWindows);
+    tabBoxConfig.layoutName = config.readEntry<QString>("LayoutName", tabBoxConfig.layoutName);
 }
 
 void TabBox::delayedShow()
@@ -747,7 +728,7 @@ void TabBox::accept(bool closeTabBox)
     if (c) {
         Workspace::self()->activateWindow(c);
         if (c->isDesktop()) {
-            Workspace::self()->setShowingDesktop(!Workspace::self()->showingDesktop(), !m_configs[TabBoxWindowsMode].isHighlightWindows());
+            Workspace::self()->setShowingDesktop(!Workspace::self()->showingDesktop(), !m_configs[TabBoxWindowsMode].highlightWindows);
         }
     }
 }

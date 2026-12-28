@@ -1,13 +1,11 @@
 /*
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "buttonsmodel.h"
-
-#include <KLocalizedString>
-
-#include <QFontDatabase>
+#include "facet/decorationpage.h"
 
 namespace KDecoration3
 {
@@ -21,22 +19,14 @@ ButtonsModel::ButtonsModel(const QList<DecorationButtonType> &buttons, QObject *
 {
 }
 
+// All that there are
 ButtonsModel::ButtonsModel(QObject *parent)
-    : ButtonsModel(QList<DecorationButtonType>({
-                       DecorationButtonType::Menu,
-                       DecorationButtonType::ApplicationMenu,
-                       DecorationButtonType::OnAllDesktops,
-                       DecorationButtonType::Minimize,
-                       DecorationButtonType::Maximize,
-                       DecorationButtonType::Close,
-                       DecorationButtonType::ContextHelp,
-                       DecorationButtonType::KeepBelow,
-                       DecorationButtonType::KeepAbove,
-                       DecorationButtonType::ExcludeFromCapture,
-                       DecorationButtonType::Spacer,
-                   }),
-                   parent)
+    : QAbstractListModel(parent)
 {
+    KWin::Facet::Choice button;
+    for (int number = 0; KWin::Facet::facet_decorationpage_button(number, &button); ++number) {
+        m_buttons.append(DecorationButtonType(button.value));
+    }
 }
 
 ButtonsModel::~ButtonsModel() = default;
@@ -51,32 +41,13 @@ int ButtonsModel::rowCount(const QModelIndex &parent) const
 
 static QString buttonToName(DecorationButtonType type)
 {
-    switch (type) {
-    case DecorationButtonType::Menu:
-        return i18n("Window menu");
-    case DecorationButtonType::ApplicationMenu:
-        return i18n("Application menu");
-    case DecorationButtonType::OnAllDesktops:
-        return i18n("On all desktops");
-    case DecorationButtonType::Minimize:
-        return i18n("Minimize");
-    case DecorationButtonType::Maximize:
-        return i18n("Maximize");
-    case DecorationButtonType::Close:
-        return i18n("Close");
-    case DecorationButtonType::ContextHelp:
-        return i18n("Context help");
-    case DecorationButtonType::KeepBelow:
-        return i18n("Keep below other windows");
-    case DecorationButtonType::KeepAbove:
-        return i18n("Keep above other windows");
-    case DecorationButtonType::ExcludeFromCapture:
-        return i18n("Hide from screenshots and screen recordings");
-    case DecorationButtonType::Spacer:
-        return i18n("Spacer");
-    default:
-        return QString();
+    KWin::Facet::Choice button;
+    for (int number = 0; KWin::Facet::facet_decorationpage_button(number, &button); ++number) {
+        if (button.value == int(type)) {
+            return button.name.localized().toString();
+        }
     }
+    return QString();
 }
 
 QVariant ButtonsModel::data(const QModelIndex &index, int role) const
@@ -113,33 +84,24 @@ void ButtonsModel::remove(int row)
 
 void ButtonsModel::down(int index)
 {
-    if (m_buttons.count() < 2 || index == m_buttons.count() - 1) {
-        return;
-    }
-    beginMoveRows(QModelIndex(), index, index, QModelIndex(), index + 2);
-    m_buttons.insert(index + 1, m_buttons.takeAt(index));
-    endMoveRows();
+    move(index, index + 1);
 }
 
 void ButtonsModel::up(int index)
 {
-    if (m_buttons.count() < 2 || index == 0) {
-        return;
-    }
-    beginMoveRows(QModelIndex(), index, index, QModelIndex(), index - 1);
-    m_buttons.insert(index - 1, m_buttons.takeAt(index));
-    endMoveRows();
+    move(index, index - 1);
 }
 
 void ButtonsModel::add(DecorationButtonType type)
 {
-    beginInsertRows(QModelIndex(), m_buttons.count(), m_buttons.count());
-    m_buttons.append(type);
-    endInsertRows();
+    add(m_buttons.count(), int(type));
 }
 
 void ButtonsModel::add(int index, int type)
 {
+    if (index < 0 || index > m_buttons.count()) {
+        return;
+    }
     beginInsertRows(QModelIndex(), index, index);
     m_buttons.insert(index, KDecoration3::DecorationButtonType(type));
     endInsertRows();
@@ -147,21 +109,13 @@ void ButtonsModel::add(int index, int type)
 
 void ButtonsModel::move(int sourceIndex, int targetIndex)
 {
-    if (sourceIndex == std::max(0, targetIndex)) {
+    targetIndex = std::max(0, targetIndex);
+    if (sourceIndex == targetIndex || sourceIndex < 0 || sourceIndex >= m_buttons.count() || targetIndex >= m_buttons.count()) {
         return;
     }
-
-    /* When moving an item down, the destination index needs to be incremented
-       by one, as explained in the documentation:
-       https://doc.qt.io/qt-5/qabstractitemmodel.html#beginMoveRows */
-    if (targetIndex > sourceIndex) {
-        // Row will be moved down
-        beginMoveRows(QModelIndex(), sourceIndex, sourceIndex, QModelIndex(), targetIndex + 1);
-    } else {
-        beginMoveRows(QModelIndex(), sourceIndex, sourceIndex, QModelIndex(), std::max(0, targetIndex));
-    }
-
-    m_buttons.move(sourceIndex, std::max(0, targetIndex));
+    // Qt wants to know before which row it goes, and on the way down the row itself still counts.
+    beginMoveRows(QModelIndex(), sourceIndex, sourceIndex, QModelIndex(), targetIndex > sourceIndex ? targetIndex + 1 : targetIndex);
+    m_buttons.move(sourceIndex, targetIndex);
     endMoveRows();
 }
 

@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -45,16 +46,7 @@ public:
     };
 
 public:
-    RuleItem()
-    {
-    }
-    RuleItem(const QString &key,
-             const RulePolicy::Type policyType,
-             const Type type,
-             const QString &name,
-             const QString &section,
-             const QIcon &icon = QIcon::fromTheme("window"),
-             const QString &description = QString(""));
+    explicit RuleItem(const Facet::RuleProperty &property);
 
     QString key() const;
     QString name() const;
@@ -62,16 +54,19 @@ public:
     QIcon icon() const;
     QString iconName() const;
     QString description() const;
+    // What queryWindowInfo calls it, if it says anything about it
+    QString toldKey() const;
 
     bool isEnabled() const;
     void setEnabled(bool enabled);
 
     bool hasFlag(RuleItem::Flags flag) const;
-    void setFlag(RuleItem::Flags flag, bool active = true);
 
     Type type() const;
     QVariant value() const;
     void setValue(QVariant value);
+    // What is in the settings, also if the page has no words for it.
+    void load(bool enabled, const QVariant &value);
     QVariant suggestedValue() const;
     void setSuggestedValue(QVariant value);
 
@@ -87,7 +82,8 @@ public:
     void reset();
 
 private:
-    QVariant typedValue(const QVariant &value) const;
+    QVariant typedValue(const QVariant &value, uint windowTypes = 0) const;
+    void selectOption();
 
 private:
     QString m_key;
@@ -96,6 +92,7 @@ private:
     QString m_section;
     QIcon m_icon;
     QString m_description;
+    QString m_toldKey;
     QFlags<Flags> m_flags;
 
     bool m_enabled;

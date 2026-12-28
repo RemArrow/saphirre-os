@@ -2,6 +2,7 @@
 add_definitions(-DTRANSLATION_DOMAIN=\"kcmkwinscreenedges\")
 
 set(kcm_screenedges_SRCS
+    edgespage.cpp
     monitor.cpp
     screenpreviewwidget.cpp
     kwinscreenedge.cpp
@@ -22,7 +23,7 @@ kcmutils_generate_module_data(
 )
 
 ki18n_wrap_ui(kcm_kwinscreenedges_PART_SRCS main.ui)
-kconfig_add_kcfg_files(kcm_kwinscreenedges_PART_SRCS kwinscreenedgesettings.kcfgc kwinscreenedgescriptsettings.kcfgc kwinscreenedgeeffectsettings.kcfgc)
+kconfig_add_kcfg_files(kcm_kwinscreenedges_PART_SRCS kwinscreenedgesettings.kcfgc)
 kcoreaddons_add_plugin(kcm_kwinscreenedges SOURCES ${kcm_kwinscreenedges_PART_SRCS} INSTALL_NAMESPACE "plasma/kcms/systemsettings_qwidgets")
 set(kcm_screenedges_LIBS
     Qt::DBus
@@ -32,8 +33,11 @@ set(kcm_screenedges_LIBS
     KF6::I18n
     KF6::Package
     KF6::Svg
+
+    facet
 )
 target_link_libraries(kcm_kwinscreenedges ${X11_LIBRARIES} ${kcm_screenedges_LIBS})
+target_link_options(kcm_kwinscreenedges PRIVATE "LINKER:--exclude-libs,libfacet.a,--gc-sections")
 
 qt_add_dbus_interface(kcm_kwintouchscreen_dbus_SRCS ${KWin_SOURCE_DIR}/src/org.kde.KWin.InputDeviceManager.xml inputdevicemanager_interface)
 
@@ -55,6 +59,7 @@ kcmutils_generate_module_data(
 )
 
 ki18n_wrap_ui(kcm_kwintouchscreenedges_PART_SRCS main.ui touch.ui)
-kconfig_add_kcfg_files(kcm_kwintouchscreenedges_PART_SRCS kwintouchscreensettings.kcfgc kwintouchscreenscriptsettings.kcfgc kwintouchscreenedgeeffectsettings.kcfgc)
+kconfig_add_kcfg_files(kcm_kwintouchscreenedges_PART_SRCS kwintouchscreensettings.kcfgc)
 kcoreaddons_add_plugin(kcm_kwintouchscreen SOURCES ${kcm_kwintouchscreenedges_PART_SRCS} INSTALL_NAMESPACE "plasma/kcms/systemsettings_qwidgets")
 target_link_libraries(kcm_kwintouchscreen ${X11_LIBRARIES} ${kcm_screenedges_LIBS})
+target_link_options(kcm_kwintouchscreen PRIVATE "LINKER:--exclude-libs,libfacet.a,--gc-sections")

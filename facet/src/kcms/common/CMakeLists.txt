@@ -11,7 +11,7 @@ qt_add_dbus_interface(kcmkwincommon_SRC
 
 add_library(kcmkwincommon SHARED ${kcmkwincommon_SRC})
 
-target_link_libraries(kcmkwincommon
+target_link_libraries(kcmkwincommon PUBLIC
     Qt::Core
     Qt::DBus
     Qt::Quick
@@ -21,7 +21,10 @@ target_link_libraries(kcmkwincommon
     KF6::Package
     KF6::KCMUtils
     KF6::XmlGui # KAboutApplicationDialog
+PRIVATE
+    facet
 )
+target_link_options(kcmkwincommon PRIVATE "LINKER:--exclude-libs,libfacet.a,--gc-sections")
 
 set_target_properties(kcmkwincommon PROPERTIES
     VERSION ${PROJECT_VERSION}

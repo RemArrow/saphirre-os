@@ -22,6 +22,8 @@ target_link_libraries(kdecorationprivatedeclarative PRIVATE
     KF6::I18n
     KF6::Service
     KF6::ColorScheme
+    facet
 )
+target_link_options(kdecorationprivatedeclarative PRIVATE "LINKER:--exclude-libs,libfacet.a,--gc-sections")
 
 ecm_finalize_qml_module(kdecorationprivatedeclarative)

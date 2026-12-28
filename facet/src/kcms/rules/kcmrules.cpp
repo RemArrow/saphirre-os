@@ -1,11 +1,13 @@
 /*
     SPDX-FileCopyrightText: 2004 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "kcmrules.h"
+#include "facet/rulepage.h"
 #include "facet/rules.h"
 #include "rulesettings.h"
 
@@ -249,13 +251,24 @@ void KCMKWinRules::exportToFile(const QUrl &path, const QList<int> &indexes)
     }
 
     for (int index : indexes) {
-        if (index < 0 || index > m_ruleBookModel->rowCount()) {
+        if (index < 0 || index >= m_ruleBookModel->rowCount()) {
             continue;
         }
         const RuleSettings *origin = m_ruleBookModel->ruleSettingsAt(index);
-        RuleSettings exported(config, origin->description());
+        // Each rule needs a group of its own, also if two have the same description or one has none.
+        const QString name = origin->description().isEmpty() ? origin->currentGroup() : origin->description();
+        QString groupName = name;
+        for (int number = 2; config->hasGroup(groupName); ++number) {
+            groupName = QStringLiteral("%1 (%2)").arg(name).arg(number);
+        }
+        RuleSettings exported(config, groupName);
 
         RuleBookModel::copySettingsTo(&exported, *origin);
+        // An import takes only rules that have one.
+        exported.setDescription(name);
+        for (const auto &[key, value] : m_ruleBookModel->unknownEntriesOf(*origin).asKeyValueRange()) {
+            config->group(groupName).writeEntry(key, value);
+        }
         exported.save();
     }
 }
@@ -268,6 +281,8 @@ void KCMKWinRules::importFromFile(const QUrl &path)
         return;
     }
 
+    // Two rules in the file that have the same description don't replace each other.
+    QSet<const RuleSettings *> imported;
     for (const QString &groupName : groups) {
         RuleSettings settings(config, groupName);
 
@@ -280,7 +295,7 @@ void KCMKWinRules::importFromFile(const QUrl &path)
         // Try to find a rule with the same description to replace
         int newIndex = -2;
         for (int index = 0; index < m_ruleBookModel->rowCount(); index++) {
-            if (m_ruleBookModel->descriptionAt(index) == importDescription) {
+            if (m_ruleBookModel->descriptionAt(index) == importDescription && !imported.contains(m_ruleBookModel->ruleSettingsAt(index))) {
                 newIndex = index;
                 break;
             }
@@ -297,6 +312,7 @@ void KCMKWinRules::importFromFile(const QUrl &path)
         }
 
         m_ruleBookModel->setRuleSettingsAt(newIndex, settings);
+        imported.insert(m_ruleBookModel->ruleSettingsAt(newIndex));
 
         // Reset rule editor if the current rule changed when importing
         if (m_editIndex.row() == newIndex) {
@@ -328,85 +344,22 @@ QModelIndex KCMKWinRules::findRuleWithProperties(const QVariantMap &info, bool w
         .tag = QString(),
     };
 
-    int bestMatchRow = -1;
-    int bestMatchScore = 0;
-
+    QList<Facet::RuleCandidate> candidates;
     for (int row = 0; row < m_ruleBookModel->rowCount(); row++) {
         const RuleSettings *settings = m_ruleBookModel->ruleSettingsAt(row);
-
-        // If the rule doesn't match try the next one
-        if (!Rules(settings).matchApplication(window)) {
-            continue;
-        }
-
-        if (settings->wmclassmatch() != Rules::ExactMatch) {
-            continue; // too generic
-        }
-
-        // Now that the rule matches the window, check the quality of the match
-        // It stablishes a quality depending on the match policy of the rule
-        int score = 0;
-        bool generic = true;
-
-        // from now on, it matches the app - now try to match for a specific window
-        if (settings->wmclasscomplete()) {
-            score += 1;
-            generic = false; // this can be considered specific enough (old X apps)
-        }
-        if (!wholeApp) {
-            if (settings->windowrolematch() != Rules::UnimportantMatch) {
-                score += settings->windowrolematch() == Rules::ExactMatch ? 5 : 1;
-                generic = false;
-            }
-            if (settings->titlematch() != Rules::UnimportantMatch) {
-                score += settings->titlematch() == Rules::ExactMatch ? 3 : 1;
-                generic = false;
-            }
-            if (settings->tagmatch() != Rules::UnimportantMatch) {
-                score += settings->tagmatch() == Rules::ExactMatch ? 3 : 1;
-                generic = false;
-            }
-            if (settings->types() != NET::AllTypesMask) {
-                // Checks that type fits the mask, and only one of the types
-                int bits = 0;
-                for (unsigned int bit = 1; bit < 1U << 31; bit <<= 1) {
-                    if (settings->types() & bit) {
-                        ++bits;
-                    }
-                }
-                if (bits == 1) {
-                    score += 2;
-                }
-            }
-
-            if (settings->hastransientparentmatch() != Rules::UnimportantBoolMatch) {
-                // Never consider a rule for a window with a parent a valid match for one without and vice versa.
-                if (settings->hastransientparent() != hasTransientParent) {
-                    continue;
-                }
-                score += 3;
-                generic = false;
-            }
-
-            if (generic) { // ignore generic rules, use only the ones that are for this window
-                continue;
-            }
-        } else {
-            if (settings->types() == NET::AllTypesMask) {
-                score += 2;
-            }
-        }
-
-        if (score > bestMatchScore) {
-            bestMatchRow = row;
-            bestMatchScore = score;
-        }
+        candidates.append({
+            .fits = Rules(settings).matchApplication(window),
+            .whole = settings->wmclasscomplete(),
+            .windowClass = settings->wmclassmatch(),
+            .role = settings->windowrolematch(),
+            .title = settings->titlematch(),
+            .tag = settings->tagmatch(),
+            .kinds = settings->types(),
+            .parent = settings->hastransientparentmatch(),
+            .hasParent = settings->hastransientparent(),
+        });
     }
-
-    if (bestMatchRow < 0) {
-        return QModelIndex();
-    }
-    return m_ruleBookModel->index(bestMatchRow);
+    return m_ruleBookModel->index(Facet::facet_rulepage_best(candidates.constData(), candidates.size(), wholeApp, hasTransientParent));
 }
 
 // Code adapted from original `findRule()` method in `kwin_rules_dialog::main.cpp`
@@ -415,91 +368,33 @@ void KCMKWinRules::fillSettingsFromProperties(RuleSettings *settings, const QVar
     const QString wmclass_class = info.value("resourceClass").toString();
     const QString wmclass_name = info.value("resourceName").toString();
     const QString role = info.value("role").toString();
-    const NET::WindowType type = static_cast<NET::WindowType>(info.value("type").toInt());
     const QString title = info.value("caption").toString();
     const QString machine = info.value("clientMachine").toString();
     const QString tag = info.value("tag").toString();
     const bool hasTransientParent = info.value("hasTransientParent").toBool();
 
-    settings->setDefaults();
+    const Facet::FreshRule rule = Facet::facet_rulepage_fresh(wmclass_name, wmclass_class, role, info.value("type").toInt(), wholeApp);
 
+    settings->setDefaults();
+    if (!wmclass_class.isEmpty()) {
+        settings->setDescription(wholeApp ? i18n("Application settings for %1", wmclass_class) : i18n("Window settings for %1", wmclass_class));
+    }
+    settings->setTypes(rule.kinds);
+    settings->setWmclasscomplete(rule.whole);
+    settings->setWmclass(rule.whole ? QStringLiteral("%1 %2").arg(wmclass_name, wmclass_class) : wmclass_class);
+    settings->setWmclassmatch(Rules::ExactMatch);
+    settings->setClientmachine(machine); // set, but make unimportant
     if (wholeApp) {
-        if (!wmclass_class.isEmpty()) {
-            settings->setDescription(i18n("Application settings for %1", wmclass_class));
-        }
-        // TODO maybe exclude some types? If yes, then also exclude them when searching.
-        settings->setTypes(NET::AllTypesMask);
-        settings->setTitlematch(Rules::UnimportantMatch);
-        settings->setClientmachine(machine); // set, but make unimportant
-        settings->setClientmachinematch(Rules::UnimportantMatch);
-        settings->setWindowrolematch(Rules::UnimportantMatch);
-        if (wmclass_name == wmclass_class) {
-            settings->setWmclasscomplete(false);
-            settings->setWmclass(wmclass_class);
-            settings->setWmclassmatch(Rules::ExactMatch);
-        } else {
-            // WM_CLASS components differ - perhaps the app got -name argument
-            settings->setWmclasscomplete(true);
-            settings->setWmclass(QStringLiteral("%1 %2").arg(wmclass_name, wmclass_class));
-            settings->setWmclassmatch(Rules::ExactMatch);
-        }
         return;
     }
-
-    if (!wmclass_class.isEmpty()) {
-        settings->setDescription(i18n("Window settings for %1", wmclass_class));
-    }
-    if (type == NET::Unknown) {
-        settings->setTypes(NET::NormalMask);
-    } else {
-        settings->setTypes(NET::WindowTypeMask(1 << type)); // convert type to its mask
-    }
-    settings->setTitle(title); // set, but make unimportant
-    settings->setTitlematch(Rules::UnimportantMatch);
-    settings->setClientmachine(machine); // set, but make unimportant
-    settings->setClientmachinematch(Rules::UnimportantMatch);
-    if (!role.isEmpty() && role != "unknown" && role != "unnamed") { // Qt sets this if not specified
+    settings->setTitle(title);
+    settings->setTitlematch(rule.title ? Rules::ExactMatch : Rules::UnimportantMatch);
+    if (rule.role) {
         settings->setWindowrole(role);
         settings->setWindowrolematch(Rules::ExactMatch);
-        if (wmclass_name == wmclass_class) {
-            settings->setWmclasscomplete(false);
-            settings->setWmclass(wmclass_class);
-            settings->setWmclassmatch(Rules::ExactMatch);
-        } else {
-            // WM_CLASS components differ - perhaps the app got -name argument
-            settings->setWmclasscomplete(true);
-            settings->setWmclass(QStringLiteral("%1 %2").arg(wmclass_name, wmclass_class));
-            settings->setWmclassmatch(Rules::ExactMatch);
-        }
-    } else { // no role set
-        if (wmclass_name != wmclass_class) {
-            // WM_CLASS components differ - perhaps the app got -name argument
-            settings->setWmclasscomplete(true);
-            settings->setWmclass(QStringLiteral("%1 %2").arg(wmclass_name, wmclass_class));
-            settings->setWmclassmatch(Rules::ExactMatch);
-        } else {
-            // This is a window that has no role set, and both components of WM_CLASS
-            // match (possibly only differing in case), which most likely means either
-            // the application doesn't give a damn about distinguishing its various
-            // windows, or it's an app that uses role for that, but this window
-            // lacks it for some reason. Use non-complete WM_CLASS matching, also
-            // include window title in the matching, and pray it causes many more positive
-            // matches than negative matches.
-            // WM_CLASS components differ - perhaps the app got -name argument
-            settings->setTitlematch(Rules::ExactMatch);
-            settings->setWmclasscomplete(false);
-            settings->setWmclass(wmclass_class);
-            settings->setWmclassmatch(Rules::ExactMatch);
-        }
     }
-    settings->setTag(tag);
-    if (tag.isEmpty()) {
-        settings->setTagmatch(Rules::UnimportantMatch);
-    } else {
-        settings->setTagmatch(Rules::ExactMatch);
-    }
+    settings->setTag(tag); // these two are set, but unimportant
     settings->setHastransientparent(hasTransientParent);
-    settings->setTagmatch(Rules::UnimportantBoolMatch);
 }
 
 K_PLUGIN_CLASS_WITH_JSON(KCMKWinRules, "kcm_kwinrules.json");

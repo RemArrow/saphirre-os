@@ -1,13 +1,12 @@
 /*
     SPDX-FileCopyrightText: 2018 Eike Hein <hein@kde.org>
     SPDX-FileCopyrightText: 2018 Marco Martin <mart@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "desktopsmodel.h"
-
-#include <cmath>
 
 #include <KLocalizedString>
 
@@ -21,23 +20,28 @@
 #include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QMetaEnum>
-#include <QRegularExpression>
 #include <QUuid>
 
 namespace KWin
 {
+
+using Facet::DesktopsNews;
 
 static const QString s_serviceName(QStringLiteral("org.kde.KWin"));
 static const QString s_virtualDesktopsInterface(QStringLiteral("org.kde.KWin.VirtualDesktopManager"));
 static const QString s_virtDesktopsPath(QStringLiteral("/VirtualDesktopManager"));
 static const QString s_fdoPropertiesInterface(QStringLiteral("org.freedesktop.DBus.Properties"));
 
+// What the window manager tells, and who listens
+static const std::pair<QString, const char *> s_signals[] = {
+    {QStringLiteral("desktopCreated"), SLOT(desktopCreated(QString, KWin::DBusDesktopDataStruct))},
+    {QStringLiteral("desktopRemoved"), SLOT(desktopRemoved(QString))},
+    {QStringLiteral("desktopDataChanged"), SLOT(desktopDataChanged(QString, KWin::DBusDesktopDataStruct))},
+    {QStringLiteral("rowsChanged"), SLOT(desktopRowsChanged(uint))},
+};
+
 DesktopsModel::DesktopsModel(QObject *parent)
     : QAbstractListModel(parent)
-    , m_userModified(false)
-    , m_serverModified(false)
-    , m_serverSideRows(-1)
-    , m_rows(-1)
 {
     qDBusRegisterMetaType<KWin::DBusDesktopDataStruct>();
     qDBusRegisterMetaType<KWin::DBusDesktopDataVector>();
@@ -49,37 +53,9 @@ DesktopsModel::DesktopsModel(QObject *parent)
     });
 
     QObject::connect(m_serviceWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this]() {
-        QDBusConnection::sessionBus().disconnect(
-            s_serviceName,
-            s_virtDesktopsPath,
-            s_virtualDesktopsInterface,
-            QStringLiteral("desktopCreated"),
-            this,
-            SLOT(desktopCreated(QString, KWin::DBusDesktopDataStruct)));
-
-        QDBusConnection::sessionBus().disconnect(
-            s_serviceName,
-            s_virtDesktopsPath,
-            s_virtualDesktopsInterface,
-            QStringLiteral("desktopRemoved"),
-            this,
-            SLOT(desktopRemoved(QString)));
-
-        QDBusConnection::sessionBus().disconnect(
-            s_serviceName,
-            s_virtDesktopsPath,
-            s_virtualDesktopsInterface,
-            QStringLiteral("desktopDataChanged"),
-            this,
-            SLOT(desktopDataChanged(QString, KWin::DBusDesktopDataStruct)));
-
-        QDBusConnection::sessionBus().disconnect(
-            s_serviceName,
-            s_virtDesktopsPath,
-            s_virtualDesktopsInterface,
-            QStringLiteral("rowsChanged"),
-            this,
-            SLOT(desktopRowsChanged(uint)));
+        for (const auto &[signal, slot] : s_signals) {
+            QDBusConnection::sessionBus().disconnect(s_serviceName, s_virtDesktopsPath, s_virtualDesktopsInterface, signal, this, slot);
+        }
     });
 
     reset();
@@ -104,40 +80,31 @@ QHash<int, QByteArray> DesktopsModel::roleNames() const
 
 QVariant DesktopsModel::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid() || index.row() < 0 || index.row() > (m_desktops.count() - 1)) {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_shown.count()) {
         return QVariant();
     }
-
-    if (role == Qt::DisplayRole) {
-        return m_names.value(m_desktops.at(index.row()));
-    } else if (role == Id) {
-        return m_desktops.at(index.row());
-    } else if (role == DesktopRow) {
-        const int rows = std::max(m_rows, 1);
-        const int perRow = std::ceil((qreal)m_desktops.count() / (qreal)rows);
-
-        return (index.row() / perRow) + 1;
-
-    } else if (role == IsDefault) {
+    switch (role) {
+    case Qt::DisplayRole:
+        return m_shown.at(index.row()).second;
+    case Id:
+        return m_shown.at(index.row()).first;
+    case DesktopRow:
+        return Facet::facet_desktopspage_row(m_desktops.get(), index.row());
+    case IsDefault:
         // According to defaults(), first desktop is default
         return index.row() == 0;
     }
-
     return QVariant();
 }
 
 int DesktopsModel::rowCount(const QModelIndex &parent) const
 {
-    if (parent.isValid()) {
-        return 0;
-    }
-
-    return m_desktops.count();
+    return parent.isValid() ? 0 : m_shown.count();
 }
 
 bool DesktopsModel::ready() const
 {
-    return !m_desktops.isEmpty();
+    return !m_shown.isEmpty();
 }
 
 QString DesktopsModel::error() const
@@ -147,33 +114,23 @@ QString DesktopsModel::error() const
 
 bool DesktopsModel::userModified() const
 {
-    return m_userModified;
+    return Facet::facet_desktopspage_user_modified(m_desktops.get());
 }
 
 bool DesktopsModel::serverModified() const
 {
-    return m_serverModified;
+    return Facet::facet_desktopspage_server_modified(m_desktops.get());
 }
 
 int DesktopsModel::rows() const
 {
-    return m_rows;
+    return Facet::facet_desktopspage_rows(m_desktops.get());
 }
 
 void DesktopsModel::setRows(int rows)
 {
-    if (!ready()) {
-        return;
-    }
-
-    if (m_rows != rows) {
-        m_rows = rows;
-
-        Q_EMIT rowsChanged();
-        Q_EMIT dataChanged(index(0, 0), index(m_desktops.count() - 1, 0), QList<int>{DesktopRow});
-
-        updateModifiedState();
-    }
+    Facet::facet_desktopspage_set_rows(m_desktops.get(), rows);
+    tell();
 }
 
 int DesktopsModel::desktopCount() const
@@ -183,10 +140,9 @@ int DesktopsModel::desktopCount() const
 
 QString DesktopsModel::createDesktopName() const
 {
-    const QStringList nameValues = m_names.values();
     for (int index = 1;; ++index) {
         const QString desktopName = i18ncp("A numbered name for virtual desktops", "Desktop %1", "Desktop %1", index);
-        if (!nameValues.contains(desktopName)) {
+        if (!Facet::facet_desktopspage_has_name(m_desktops.get(), desktopName)) {
             return desktopName;
         }
     }
@@ -197,175 +153,140 @@ void DesktopsModel::createDesktop()
     if (!ready()) {
         return;
     }
-
-    beginInsertRows(QModelIndex(), m_desktops.count(), m_desktops.count());
-
-    const QString &dummyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-
-    m_desktops.append(dummyId);
-    m_names[dummyId] = createDesktopName();
-
-    endInsertRows();
-    Q_EMIT desktopCountChanged();
-
-    updateModifiedState();
+    // The window manager has another id for it later.
+    Facet::facet_desktopspage_create(m_desktops.get(), QUuid::createUuid().toString(QUuid::WithoutBraces), createDesktopName());
+    tell();
 }
 
 void DesktopsModel::removeDesktop(const QString &id)
 {
-    if (!ready() || !m_desktops.contains(id)) {
-        return;
-    }
-
-    const int desktopIndex = m_desktops.indexOf(id);
-
-    beginRemoveRows(QModelIndex(), desktopIndex, desktopIndex);
-
-    m_desktops.removeAt(desktopIndex);
-    m_names.remove(id);
-
-    endRemoveRows();
-    Q_EMIT desktopCountChanged();
-
-    updateModifiedState();
+    Facet::facet_desktopspage_remove(m_desktops.get(), id);
+    tell();
 }
 
 void DesktopsModel::setDesktopName(const QString &id, const QString &name)
 {
-    if (!ready() || !m_desktops.contains(id)) {
-        return;
-    }
-
-    m_names[id] = name;
-
-    const QModelIndex &idx = index(m_desktops.indexOf(id), 0);
-
-    Q_EMIT dataChanged(idx, idx, QList<int>{Qt::DisplayRole});
-
-    updateModifiedState();
+    Facet::facet_desktopspage_rename(m_desktops.get(), id, name);
+    tell();
 }
 
 void DesktopsModel::syncWithServer()
 {
-    auto callFinished = [this](QDBusPendingCallWatcher *call) {
-        QDBusPendingReply<void> reply = *call;
+    Facet::facet_desktopspage_sync(m_desktops.get());
+    tell();
+}
 
-        if (reply.isError()) {
-            handleCallError();
+bool DesktopsModel::needsSave() const
+{
+    return userModified();
+}
+
+bool DesktopsModel::isDefaults() const
+{
+    return Facet::facet_desktopspage_is_default(m_desktops.get());
+}
+
+void DesktopsModel::defaults()
+{
+    Facet::facet_desktopspage_defaults(m_desktops.get());
+    tell();
+}
+
+void DesktopsModel::load()
+{
+    Facet::facet_desktopspage_load(m_desktops.get());
+    tell();
+}
+
+// Tells everybody, and the window manager, what has happened in Rust.
+void DesktopsModel::tell()
+{
+    const auto look = [this] {
+        m_shown.resize(Facet::facet_desktopspage_len(m_desktops.get()));
+        for (int place = 0; place < m_shown.count(); ++place) {
+            const auto [id, name] = Facet::facet_desktopspage_get(m_desktops.get(), place);
+            m_shown[place] = {id.string(), name.string()};
         }
-
-        --m_pendingCalls;
-
-        call->deleteLater();
     };
-
-    if (m_desktops.count() > m_serverSideDesktops.count()) {
-        auto call = QDBusMessage::createMethodCall(
-            s_serviceName,
-            s_virtDesktopsPath,
-            s_virtualDesktopsInterface,
-            QStringLiteral("createDesktop"));
-
-        const int newIndex = m_serverSideDesktops.count();
-
-        call.setArguments({(uint)newIndex, m_names.value(m_desktops.at(newIndex))});
-
-        ++m_pendingCalls;
-        QDBusPendingCall pending = QDBusConnection::sessionBus().asyncCall(call);
-
-        const auto *watcher = new QDBusPendingCallWatcher(pending, this);
-        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, callFinished);
-
-        return; // The change-handling slot will call syncWithServer() again,
-                // until everything is in sync.
-    }
-
-    if (m_desktops.count() < m_serverSideDesktops.count()) {
-        QStringListIterator i(m_serverSideDesktops);
-
-        i.toBack();
-
-        while (i.hasPrevious()) {
-            const QString &previous = i.previous();
-
-            if (!m_desktops.contains(previous)) {
-                auto call = QDBusMessage::createMethodCall(
-                    s_serviceName,
-                    s_virtDesktopsPath,
-                    s_virtualDesktopsInterface,
-                    QStringLiteral("removeDesktop"));
-
-                call.setArguments({previous});
-
-                ++m_pendingCalls;
-                QDBusPendingCall pending = QDBusConnection::sessionBus().asyncCall(call);
-
-                const QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(pending, this);
-                QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, callFinished);
-
-                return; // The change-handling slot will call syncWithServer() again,
-                        // until everything is in sync.
-            }
+    for (DesktopsNews news; Facet::facet_desktopspage_next(m_desktops.get(), &news);) {
+        switch (news.kind) {
+        case DesktopsNews::ResetBegins:
+            beginResetModel();
+            look();
+            break;
+        case DesktopsNews::ResetEnds:
+            endResetModel();
+            break;
+        case DesktopsNews::Added:
+            beginInsertRows(QModelIndex(), news.place, news.place);
+            look();
+            endInsertRows();
+            break;
+        case DesktopsNews::Removed:
+            beginRemoveRows(QModelIndex(), news.place, news.place);
+            look();
+            endRemoveRows();
+            break;
+        case DesktopsNews::Changed: {
+            look();
+            const QModelIndex first = index(std::max<int>(news.place, 0), 0), last = news.place < 0 ? index(rowCount() - 1, 0) : first;
+            Q_EMIT dataChanged(first, last, {news.what == DesktopsNews::Name ? int(Qt::DisplayRole) : news.what == DesktopsNews::Id ? int(Id) : int(DesktopRow)});
+            break;
+        }
+        case DesktopsNews::Rows:
+            Q_EMIT rowsChanged();
+            break;
+        case DesktopsNews::Count:
+            Q_EMIT desktopCountChanged();
+            break;
+        case DesktopsNews::Ready:
+            Q_EMIT readyChanged();
+            break;
+        case DesktopsNews::UserModified:
+            Q_EMIT userModifiedChanged();
+            break;
+        case DesktopsNews::ServerModified:
+            Q_EMIT serverModifiedChanged();
+            break;
+        case DesktopsNews::Failed:
+            m_error = news.what ? i18n("There was an error saving the settings to the compositor.") : i18n("There was an error requesting information from the compositor.");
+            Q_EMIT errorChanged();
+            break;
+        case DesktopsNews::Call:
+            call(news);
+            break;
         }
     }
+}
 
-    // Sync ids. Replace dummy ids in the process.
-    for (int i = 0; i < m_serverSideDesktops.count(); ++i) {
-        const QString oldId = m_desktops.at(i);
-        const QString &newId = m_serverSideDesktops.at(i);
-        m_desktops[i] = newId;
-        m_names[newId] = m_names.take(oldId);
-    }
-
-    Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), QList<int>{Qt::DisplayRole});
-
-    // Sync names.
-    if (m_names != m_serverSideNames) {
-        QHashIterator<QString, QString> i(m_names);
-
-        while (i.hasNext()) {
-            i.next();
-
-            if (i.value() != m_serverSideNames.value(i.key())) {
-                auto call = QDBusMessage::createMethodCall(
-                    s_serviceName,
-                    s_virtDesktopsPath,
-                    s_virtualDesktopsInterface,
-                    QStringLiteral("setDesktopName"));
-
-                call.setArguments({i.key(), i.value()});
-
-                ++m_pendingCalls;
-                QDBusPendingCall pending = QDBusConnection::sessionBus().asyncCall(call);
-
-                const QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(pending, this);
-                QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, callFinished);
-
-                break;
-            }
+// The answer is a signal, and what comes after that is up to Rust.
+void DesktopsModel::call(const DesktopsNews &news)
+{
+    const auto message = [](const QString &interface, const QString &method, const QVariantList &arguments) {
+        auto call = QDBusMessage::createMethodCall(s_serviceName, s_virtDesktopsPath, interface, method);
+        call.setArguments(arguments);
+        return QDBusConnection::sessionBus().asyncCall(call);
+    };
+    QDBusPendingCall pending = [&] {
+        switch (news.what) {
+        case DesktopsNews::Create:
+            return message(s_virtualDesktopsInterface, QStringLiteral("createDesktop"), {uint(news.place), Facet::facet_desktopspage_get(m_desktops.get(), news.place).name.string()});
+        case DesktopsNews::Remove:
+            return message(s_virtualDesktopsInterface, QStringLiteral("removeDesktop"), {Facet::facet_desktopspage_server(m_desktops.get(), news.place).string()});
+        case DesktopsNews::Rename: {
+            const auto [id, name] = Facet::facet_desktopspage_named(m_desktops.get(), news.place);
+            return message(s_virtualDesktopsInterface, QStringLiteral("setDesktopName"), {id.string(), name.string()});
         }
-
-        return; // The change-handling slot will call syncWithServer() again,
-                // until everything is in sync..
-    }
-
-    // Sync rows.
-    if (m_rows != m_serverSideRows) {
-        auto call = QDBusMessage::createMethodCall(
-            s_serviceName,
-            s_virtDesktopsPath,
-            s_fdoPropertiesInterface,
-            QStringLiteral("Set"));
-
-        call.setArguments({s_virtualDesktopsInterface,
-                           QStringLiteral("rows"), QVariant::fromValue(QDBusVariant(QVariant((uint)m_rows)))});
-
-        ++m_pendingCalls;
-        QDBusPendingCall pending = QDBusConnection::sessionBus().asyncCall(call);
-
-        const QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(pending, this);
-        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, callFinished);
-    }
+        default:
+            return message(s_fdoPropertiesInterface, QStringLiteral("Set"), {s_virtualDesktopsInterface, QStringLiteral("rows"), QVariant::fromValue(QDBusVariant(uint(rows())))});
+        }
+    }();
+    const auto *watcher = new QDBusPendingCallWatcher(pending, this);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
+        Facet::facet_desktopspage_answered(m_desktops.get(), call->isError());
+        tell();
+        call->deleteLater();
+    });
 }
 
 void DesktopsModel::reset()
@@ -385,296 +306,54 @@ void DesktopsModel::reset()
         SLOT(handleCallError()));
 }
 
-bool DesktopsModel::needsSave() const
-{
-    return m_userModified;
-}
-
-bool DesktopsModel::isDefaults() const
-{
-    return m_rows == 2 && m_desktops.count() == 1;
-}
-
-void DesktopsModel::defaults()
-{
-    beginResetModel();
-    // default is 1 desktop with 2 rows
-    // see kwin/virtualdesktops.cpp  VirtualDesktopGrid::VirtualDesktopGrid
-    while (m_desktops.count() > 1) {
-        const auto desktop = m_desktops.takeLast();
-        m_names.remove(desktop);
-    }
-    setRows(2);
-
-    endResetModel();
-
-    m_userModified = true;
-    updateModifiedState();
-}
-
-void DesktopsModel::load()
-{
-    beginResetModel();
-    m_desktops = m_serverSideDesktops;
-    m_names = m_serverSideNames;
-    setRows(m_serverSideRows);
-    endResetModel();
-
-    m_userModified = true;
-    updateModifiedState();
-}
-
 void DesktopsModel::getAllAndConnect(const QDBusMessage &msg)
 {
-    const QVariantMap &data = qdbus_cast<QVariantMap>(msg.arguments().at(0).value<QDBusArgument>());
-
-    const KWin::DBusDesktopDataVector &desktops = qdbus_cast<KWin::DBusDesktopDataVector>(
-        data.value(QStringLiteral("desktops")).value<QDBusArgument>());
-
-    const int newServerSideRows = data.value(QStringLiteral("rows")).toUInt();
-    QStringList newServerSideDesktops;
-    QHash<QString, QString> newServerSideNames;
-
-    for (const KWin::DBusDesktopDataStruct &d : desktops) {
-        newServerSideDesktops.append(d.id);
-        newServerSideNames[d.id] = d.name;
+    const QVariantMap data = qdbus_cast<QVariantMap>(msg.arguments().value(0).value<QDBusArgument>());
+    const auto desktops = qdbus_cast<KWin::DBusDesktopDataVector>(data.value(QStringLiteral("desktops")).value<QDBusArgument>());
+    std::vector<Facet::NamedDesktop> all;
+    for (const KWin::DBusDesktopDataStruct &desktop : desktops) {
+        all.push_back({desktop.id, desktop.name});
     }
+    Facet::facet_desktopspage_answer(m_desktops.get(), all.data(), all.size(), data.value(QStringLiteral("rows")).toUInt());
+    tell();
 
-    // If the server-side state changed during a KWin restart, and the
-    // user had made notifications, the model should notify about the
-    // change.
-    if (m_serverSideDesktops != newServerSideDesktops
-        || m_serverSideNames != newServerSideNames
-        || m_serverSideRows != newServerSideRows) {
-        if (!m_serverSideDesktops.isEmpty() || m_userModified) {
-            m_serverModified = true;
-            Q_EMIT serverModifiedChanged();
+    for (const auto &[signal, slot] : s_signals) {
+        if (!QDBusConnection::sessionBus().connect(s_serviceName, s_virtDesktopsPath, s_virtualDesktopsInterface, signal, this, slot)) {
+            m_error = i18n("There was an error connecting to the compositor.");
+            Q_EMIT errorChanged();
+            return;
         }
-
-        m_serverSideDesktops = newServerSideDesktops;
-        m_serverSideNames = newServerSideNames;
-        m_serverSideRows = newServerSideRows;
-    }
-
-    // For the case KWin restarts while the KCM was open: If the user had
-    // made no modifications, just reset to the server data. E.g. perhaps
-    // the user intentionally nuked the KWin config while it was down, so
-    // we should follow.
-    if (!m_userModified || m_desktops.empty()) {
-        beginResetModel();
-        m_desktops = m_serverSideDesktops;
-        m_names = m_serverSideNames;
-        m_rows = m_serverSideRows;
-        endResetModel();
-
-        Q_EMIT rowsChanged();
-    }
-
-    Q_EMIT readyChanged();
-
-    auto handleConnectionError = [this]() {
-        m_error = i18n("There was an error connecting to the compositor.");
-        Q_EMIT errorChanged();
-    };
-
-    bool connected = QDBusConnection::sessionBus().connect(
-        s_serviceName,
-        s_virtDesktopsPath,
-        s_virtualDesktopsInterface,
-        QStringLiteral("desktopCreated"),
-        this,
-        SLOT(desktopCreated(QString, KWin::DBusDesktopDataStruct)));
-
-    if (!connected) {
-        handleConnectionError();
-
-        return;
-    }
-
-    connected = QDBusConnection::sessionBus().connect(
-        s_serviceName,
-        s_virtDesktopsPath,
-        s_virtualDesktopsInterface,
-        QStringLiteral("desktopRemoved"),
-        this,
-        SLOT(desktopRemoved(QString)));
-
-    if (!connected) {
-        handleConnectionError();
-
-        return;
-    }
-
-    connected = QDBusConnection::sessionBus().connect(
-        s_serviceName,
-        s_virtDesktopsPath,
-        s_virtualDesktopsInterface,
-        QStringLiteral("desktopDataChanged"),
-        this,
-        SLOT(desktopDataChanged(QString, KWin::DBusDesktopDataStruct)));
-
-    if (!connected) {
-        handleConnectionError();
-
-        return;
-    }
-
-    connected = QDBusConnection::sessionBus().connect(
-        s_serviceName,
-        s_virtDesktopsPath,
-        s_virtualDesktopsInterface,
-        QStringLiteral("rowsChanged"),
-        this,
-        SLOT(desktopRowsChanged(uint)));
-
-    if (!connected) {
-        handleConnectionError();
-
-        return;
     }
 }
 
 void DesktopsModel::desktopCreated(const QString &id, const KWin::DBusDesktopDataStruct &data)
 {
-    m_serverSideDesktops.insert(data.position, id);
-    m_serverSideNames[data.id] = data.name;
-
-    // If the user didn't make any changes, we can just stay in sync.
-    if (!m_userModified) {
-        beginInsertRows(QModelIndex(), data.position, data.position);
-
-        m_desktops = m_serverSideDesktops;
-        m_names = m_serverSideNames;
-
-        endInsertRows();
-    } else {
-        // Remove dummy data.
-        const QString dummyId = m_desktops.at(data.position);
-        m_desktops[data.position] = id;
-        m_names.remove(dummyId);
-        m_names[id] = data.name;
-        const QModelIndex &idx = index(data.position, 0);
-        Q_EMIT dataChanged(idx, idx, QList<int>{Id});
-
-        updateModifiedState(/* server */ true);
-    }
+    Facet::facet_desktopspage_created(m_desktops.get(), id, data.id, data.name, data.position);
+    tell();
 }
 
 void DesktopsModel::desktopRemoved(const QString &id)
 {
-    const int desktopIndex = m_serverSideDesktops.indexOf(id);
-
-    m_serverSideDesktops.removeAt(desktopIndex);
-    m_serverSideNames.remove(id);
-
-    // If the user didn't make any changes, we can just stay in sync.
-    if (!m_userModified) {
-        beginRemoveRows(QModelIndex(), desktopIndex, desktopIndex);
-
-        m_desktops = m_serverSideDesktops;
-        m_names = m_serverSideNames;
-
-        endRemoveRows();
-    } else {
-        updateModifiedState(/* server */ true);
-    }
+    Facet::facet_desktopspage_removed(m_desktops.get(), id);
+    tell();
 }
 
 void DesktopsModel::desktopDataChanged(const QString &id, const KWin::DBusDesktopDataStruct &data)
 {
-    const int desktopIndex = m_serverSideDesktops.indexOf(id);
-
-    m_serverSideDesktops[desktopIndex] = id;
-    m_serverSideNames[id] = data.name;
-
-    // If the user didn't make any changes, we can just stay in sync.
-    if (!m_userModified) {
-        m_desktops = m_serverSideDesktops;
-        m_names = m_serverSideNames;
-
-        const QModelIndex &idx = index(desktopIndex, 0);
-
-        Q_EMIT dataChanged(idx, idx, QList<int>{Qt::DisplayRole});
-    } else {
-        updateModifiedState(/* server */ true);
-    }
+    Facet::facet_desktopspage_renamed(m_desktops.get(), id, data.name);
+    tell();
 }
 
 void DesktopsModel::desktopRowsChanged(uint rows)
 {
-    // Unfortunately we sometimes get this signal from the server with an unchanged value.
-    if ((int)rows == m_serverSideRows) {
-        return;
-    }
-
-    m_serverSideRows = rows;
-
-    // If the user didn't make any changes, we can just stay in sync.
-    if (!m_userModified) {
-        m_rows = m_serverSideRows;
-
-        Q_EMIT rowsChanged();
-        Q_EMIT dataChanged(index(0, 0), index(m_desktops.count() - 1, 0), QList<int>{DesktopRow});
-    } else {
-        updateModifiedState(/* server */ true);
-    }
-}
-
-void DesktopsModel::updateModifiedState(bool server)
-{
-    // Count is the same but contents are not: The user may have
-    // removed and created new desktops in the UI, but there were
-    // no changes to send to the server because number and names
-    // have remained the same. In that case we can just clean
-    // that up here.
-    if (m_desktops.count() == m_serverSideDesktops.count()
-        && m_desktops != m_serverSideDesktops) {
-        for (int i = 0; i < m_serverSideDesktops.count(); ++i) {
-            const QString oldId = m_desktops.at(i);
-            const QString &newId = m_serverSideDesktops.at(i);
-            m_desktops[i] = newId;
-            m_names[newId] = m_names.take(oldId);
-        }
-
-        Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), QList<int>{Qt::DisplayRole});
-    }
-
-    if (m_desktops == m_serverSideDesktops
-        && m_names == m_serverSideNames
-        && m_rows == m_serverSideRows) {
-        m_userModified = false;
-        Q_EMIT userModifiedChanged();
-
-        m_serverModified = false;
-        Q_EMIT serverModifiedChanged();
-    } else {
-        if (m_pendingCalls > 0) {
-            m_serverModified = false;
-            Q_EMIT serverModifiedChanged();
-
-            syncWithServer();
-        } else if (server) {
-            m_serverModified = true;
-            Q_EMIT serverModifiedChanged();
-        } else {
-            m_userModified = true;
-            Q_EMIT userModifiedChanged();
-        }
-    }
+    Facet::facet_desktopspage_rows_changed(m_desktops.get(), rows);
+    tell();
 }
 
 void DesktopsModel::handleCallError()
 {
-    if (m_pendingCalls > 0) {
-        m_serverModified = false;
-        Q_EMIT serverModifiedChanged();
-
-        m_error = i18n("There was an error saving the settings to the compositor.");
-        Q_EMIT errorChanged();
-    } else {
-        m_error = i18n("There was an error requesting information from the compositor.");
-        Q_EMIT errorChanged();
-    }
+    Facet::facet_desktopspage_failed(m_desktops.get());
+    tell();
 }
 
 }

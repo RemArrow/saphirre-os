@@ -4,10 +4,12 @@
 
 //! What the settings say about the frames of windows. Texts are in UTF-16 as Qt has them.
 
+use std::ffi::CStr;
+
 /// The letters of the buttons, in the order of `KDecoration3::DecorationButtonType`. Two of them have none.
 const LETTERS: &[u8] = b"MNSIAXH BF _E";
 /// Widths, as in `KDecoration3::BorderSize`
-const BORDERS: [&str; 9] = ["None", "NoSides", "Tiny", "Normal", "Large", "VeryLarge", "Huge", "VeryHuge", "Oversized"];
+pub const BORDERS: [&CStr; 9] = [c"None", c"NoSides", c"Tiny", c"Normal", c"Large", c"VeryLarge", c"Huge", c"VeryHuge", c"Oversized"];
 const NORMAL: usize = 3;
 
 /// The buttons on one side of the title bar. Letters that mean nothing are left out.
@@ -16,8 +18,11 @@ pub fn buttons(text: &[u16]) -> Vec<i32> {
     text.iter().filter_map(one).map(|number| number as i32).collect()
 }
 
+/// The letter of a button, if it has one
+pub fn letter(button: i32) -> Option<u16> { usize::try_from(button).ok().and_then(|number| LETTERS.get(number)).filter(|letter| **letter != b' ').map(|letter| u16::from(*letter)) }
+
 /// The width of borders with this name. A name nobody knows is a normal one.
-pub fn borders(name: &[u16]) -> i32 { BORDERS.iter().position(|known| known.encode_utf16().eq(name.iter().copied())).unwrap_or(NORMAL) as i32 }
+pub fn borders(name: &[u16]) -> i32 { BORDERS.iter().position(|known| known.to_bytes().iter().map(|letter| u16::from(*letter)).eq(name.iter().copied())).unwrap_or(NORMAL) as i32 }
 
 /// What draws the frames
 #[derive(Clone, Copy, Debug)]

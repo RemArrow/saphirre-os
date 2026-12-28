@@ -1,15 +1,19 @@
 /*
     SPDX-FileCopyrightText: 2018 Eike Hein <hein@kde.org>
     SPDX-FileCopyrightText: 2018 Marco Martin <mart@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
 
 #include <QAbstractListModel>
 
+#include "facet/desktopspage.h"
 #include "virtualdesktopsdbustypes.h"
+
+#include <memory>
 
 class QDBusArgument;
 class QDBusMessage;
@@ -105,21 +109,16 @@ protected Q_SLOTS:
     void desktopRemoved(const QString &id);
     void desktopDataChanged(const QString &id, const KWin::DBusDesktopDataStruct &data);
     void desktopRowsChanged(uint rows);
-    void updateModifiedState(bool server = false);
     void handleCallError();
 
 private:
+    void tell();
+    void call(const Facet::DesktopsNews &news);
+
     QDBusServiceWatcher *m_serviceWatcher;
     QString m_error;
-    bool m_userModified;
-    bool m_serverModified;
-    QStringList m_serverSideDesktops;
-    QHash<QString, QString> m_serverSideNames;
-    int m_serverSideRows;
-    QStringList m_desktops;
-    QHash<QString, QString> m_names;
-    int m_rows;
-    int m_pendingCalls = 0;
+    const std::unique_ptr<Facet::Desktops, decltype(&Facet::facet_desktopspage_free)> m_desktops{Facet::facet_desktopspage_new(), Facet::facet_desktopspage_free};
+    QList<std::pair<QString, QString>> m_shown; // what everybody has been told about: ids and names
 };
 
 }

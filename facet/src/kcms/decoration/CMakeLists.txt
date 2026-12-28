@@ -7,7 +7,6 @@ set(kcmkwindecoration_SRCS
     declarative-plugin/buttonsmodel.cpp
     decorationmodel.cpp
     kcm.cpp
-    utils.cpp
 )
 
 kcmutils_generate_module_data(
@@ -29,12 +28,13 @@ target_link_libraries(kcm_kwindecoration PRIVATE
     KF6::KCMUtilsQuick
     Qt::Quick
     Qt::DBus
+    facet
 )
+target_link_options(kcm_kwindecoration PRIVATE "LINKER:--exclude-libs,libfacet.a,--gc-sections")
 
 set(kwin-applywindowdecoration_SRCS
     kwin-applywindowdecoration.cpp
     decorationmodel.cpp
-    utils.cpp
 )
 
 kconfig_add_kcfg_files(kwin-applywindowdecoration_SRCS kwindecorationsettings.kcfgc GENERATE_MOC)
@@ -45,7 +45,9 @@ target_link_libraries(kwin-applywindowdecoration
     Qt::DBus
     KF6::I18n
     KF6::KCMUtils
+    facet
 )
+target_link_options(kwin-applywindowdecoration PRIVATE "LINKER:--gc-sections")
 
 configure_file(window-decorations.knsrc.cmake ${CMAKE_CURRENT_BINARY_DIR}/window-decorations.knsrc)
 

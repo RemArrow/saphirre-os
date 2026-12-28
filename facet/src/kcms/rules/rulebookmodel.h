@@ -1,7 +1,8 @@
 /*
     SPDX-FileCopyrightText: 2020 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -49,9 +50,13 @@ public:
 
     // Helper function to copy RuleSettings properties
     static void copySettingsTo(RuleSettings *dest, const RuleSettings &source);
+    // What a rule has in the file that isn't known here, for example from a newer version
+    QMap<QString, QString> unknownEntriesOf(const RuleSettings &settings) const;
 
 private:
     RuleBookSettings *m_ruleBook;
+    // For the groups of rules that are copies of others. They get them when the rest is saved, too.
+    QHash<QString, QMap<QString, QString>> m_unknownEntries;
 };
 
 } // namespace

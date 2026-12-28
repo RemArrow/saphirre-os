@@ -5,8 +5,9 @@
     SPDX-FileCopyrightText: 2009 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Cyril Rossi <cyril.rossi@enioka.com>
     SPDX-FileCopyrightText: 2023 Ismael Asensio <isma.af@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #pragma once
@@ -52,7 +53,6 @@ public:
     ~KWinTabBoxConfigForm() override;
 
     TabBox::TabBoxSettings *config() const;
-    bool highlightWindows() const;
 
     void updateUiFromConfig();
     void setDefaultIndicatorVisible(bool visible);
@@ -66,51 +66,27 @@ Q_SIGNALS:
     void effectPreviewClicked();
 
 private Q_SLOTS:
-    void onFilterScreen();
-    void onFilterDesktop();
-    void onFilterActivites();
-    void onFilterMinimization();
-    void onApplicationMode();
-    void onOrderMinimizedMode();
-    void onShowDesktopMode();
-    void onSwitchingMode();
-    void onShowScreenMode();
     void onEffectCombo();
     void updateDefaultIndicators();
 
 private:
-    void setEnabledUi();
-    void applyDefaultIndicator(QList<QWidget *> widgets, bool visible);
-
-    // UI property getters
-    bool showTabBox() const;
-    int filterScreen() const;
-    int filterDesktop() const;
-    int filterActivities() const;
-    int filterMinimization() const;
-    int applicationMode() const;
-    int orderMinimizedMode() const;
-    int showDesktopMode() const;
-    int switchingMode() const;
-    int showScreenMode() const;
-    QString layoutName() const;
-
-    // UI property setters
-    void setFilterScreen(TabBox::TabBoxConfig::ClientMultiScreenMode mode);
-    void setFilterDesktop(TabBox::TabBoxConfig::ClientDesktopMode mode);
-    void setFilterActivities(TabBox::TabBoxConfig::ClientActivitiesMode mode);
-    void setFilterMinimization(TabBox::TabBoxConfig::ClientMinimizedMode mode);
-    void setApplicationMode(TabBox::TabBoxConfig::ClientApplicationsMode mode);
-    void setOrderMinimizedMode(TabBox::TabBoxConfig::OrderMinimizedMode mode);
-    void setShowDesktopMode(TabBox::TabBoxConfig::ShowDesktopMode mode);
-    void setSwitchingModeChanged(TabBox::TabBoxConfig::ClientSwitchingMode mode);
-    void setShowScreenMode(TabBox::TabBoxConfig::ShowScreenMode mode);
+    // A setting that is a number, and what shows it
+    struct Choice
+    {
+        const char *key;
+        int standard;
+        QList<QWidget *> widgets;
+    };
+    static int shown(const Choice &choice);
+    static void display(const Choice &choice, int number);
     void setLayoutName(const QString &layoutName);
+    void applyDefaultIndicator(QList<QWidget *> widgets, bool visible);
 
 private:
     TabBox::TabBoxSettings *m_config = nullptr;
     TabBox::ShortcutSettings *m_shortcuts = nullptr;
     bool m_showDefaultIndicator = false;
+    QList<Choice> m_choices;
 
     Ui::KWinTabBoxConfigForm *ui;
 };

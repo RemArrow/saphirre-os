@@ -4,8 +4,9 @@
 
     SPDX-FileCopyrightText: 2009 Lucas Murray <lmurray@undefinedfire.com>
     SPDX-FileCopyrightText: 2020 Cyril Rossi <cyril.rossi@enioka.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-3.0-or-later
 */
 
 #include "kwinscreenedge.h"
@@ -15,9 +16,14 @@
 namespace KWin
 {
 
+// Where the edges are in the monitor, by ElectricBorder
+static constexpr int s_places[ELECTRIC_COUNT] = {Monitor::Top, Monitor::TopRight, Monitor::Right, Monitor::BottomRight, Monitor::Bottom, Monitor::BottomLeft, Monitor::Left, Monitor::TopLeft};
+
 KWinScreenEdge::KWinScreenEdge(QWidget *parent)
     : QWidget(parent)
 {
+    m_reference.fill(-1);
+    m_default.fill(-1);
     QMetaObject::invokeMethod(this, &KWinScreenEdge::createConnection, Qt::QueuedConnection);
 }
 
@@ -27,178 +33,77 @@ KWinScreenEdge::~KWinScreenEdge()
 
 void KWinScreenEdge::monitorHideEdge(ElectricBorder border, bool hidden)
 {
-    const int edge = KWinScreenEdge::electricBorderToMonitorEdge(border);
-    monitor()->setEdgeHidden(edge, hidden);
+    monitor()->setEdgeHidden(s_places[border], hidden);
 }
 
 void KWinScreenEdge::monitorEnableEdge(ElectricBorder border, bool enabled)
 {
-    const int edge = KWinScreenEdge::electricBorderToMonitorEdge(border);
-    monitor()->setEdgeEnabled(edge, enabled);
+    monitor()->setEdgeEnabled(s_places[border], enabled);
 }
 
 void KWinScreenEdge::monitorAddItem(const QString &item)
 {
-    for (int i = 0; i < 8; i++) {
-        monitor()->addEdgeItem(i, item);
+    for (int place : s_places) {
+        monitor()->addEdgeItem(place, item);
     }
 }
 
 void KWinScreenEdge::monitorItemSetEnabled(int index, bool enabled)
 {
-    for (int i = 0; i < 8; i++) {
-        monitor()->setEdgeItemEnabled(i, index, enabled);
+    for (int place : s_places) {
+        monitor()->setEdgeItemEnabled(place, index, enabled);
     }
 }
 
-void KWinScreenEdge::monitorChangeEdge(const QList<int> &borderList, int index)
+KWinScreenEdge::Edges KWinScreenEdge::selected() const
 {
-    for (int border : borderList) {
-        monitorChangeEdge(static_cast<ElectricBorder>(border), index);
+    Edges edges;
+    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+        edges[border] = monitor()->selectedEdgeItem(s_places[border]);
+    }
+    return edges;
+}
+
+void KWinScreenEdge::select(const Edges &edges)
+{
+    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+        if (edges[border] >= 0) {
+            monitor()->selectEdgeItem(s_places[border], edges[border]);
+        }
     }
 }
 
-void KWinScreenEdge::monitorChangeEdge(ElectricBorder border, int index)
+void KWinScreenEdge::setReference(const Edges &reference, const Edges &defaults)
 {
-    if (ELECTRIC_COUNT == border || ElectricNone == border) {
-        return;
-    }
-    m_reference[border] = index;
-    monitor()->selectEdgeItem(KWinScreenEdge::electricBorderToMonitorEdge(border), index);
-}
-
-QList<int> KWinScreenEdge::monitorCheckEffectHasEdge(int index) const
-{
-    QList<int> list;
-    if (monitor()->selectedEdgeItem(Monitor::Top) == index) {
-        list.append(ElectricTop);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::TopRight) == index) {
-        list.append(ElectricTopRight);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::Right) == index) {
-        list.append(ElectricRight);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::BottomRight) == index) {
-        list.append(ElectricBottomRight);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::Bottom) == index) {
-        list.append(ElectricBottom);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::BottomLeft) == index) {
-        list.append(ElectricBottomLeft);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::Left) == index) {
-        list.append(ElectricLeft);
-    }
-    if (monitor()->selectedEdgeItem(Monitor::TopLeft) == index) {
-        list.append(ElectricTopLeft);
-    }
-
-    if (list.isEmpty()) {
-        list.append(ElectricNone);
-    }
-    return list;
-}
-
-int KWinScreenEdge::selectedEdgeItem(ElectricBorder border) const
-{
-    return monitor()->selectedEdgeItem(KWinScreenEdge::electricBorderToMonitorEdge(border));
-}
-
-void KWinScreenEdge::monitorChangeDefaultEdge(ElectricBorder border, int index)
-{
-    if (ELECTRIC_COUNT == border || ElectricNone == border) {
-        return;
-    }
-    m_default[border] = index;
-}
-
-void KWinScreenEdge::monitorChangeDefaultEdge(const QList<int> &borderList, int index)
-{
-    for (int border : borderList) {
-        monitorChangeDefaultEdge(static_cast<ElectricBorder>(border), index);
-    }
+    m_reference = reference;
+    m_default = defaults;
+    select(m_reference);
 }
 
 void KWinScreenEdge::reload()
 {
-    for (auto it = m_reference.cbegin(); it != m_reference.cend(); ++it) {
-        monitor()->selectEdgeItem(KWinScreenEdge::electricBorderToMonitorEdge(it.key()), it.value());
-    }
+    select(m_reference);
     onChanged();
 }
 
 void KWinScreenEdge::setDefaults()
 {
-    for (auto it = m_default.cbegin(); it != m_default.cend(); ++it) {
-        monitor()->selectEdgeItem(KWinScreenEdge::electricBorderToMonitorEdge(it.key()), it.value());
-    }
+    select(m_default);
     onChanged();
-}
-
-int KWinScreenEdge::electricBorderToMonitorEdge(ElectricBorder border)
-{
-    switch (border) {
-    case ElectricTop:
-        return Monitor::Top;
-    case ElectricTopRight:
-        return Monitor::TopRight;
-    case ElectricRight:
-        return Monitor::Right;
-    case ElectricBottomRight:
-        return Monitor::BottomRight;
-    case ElectricBottom:
-        return Monitor::Bottom;
-    case ElectricBottomLeft:
-        return Monitor::BottomLeft;
-    case ElectricLeft:
-        return Monitor::Left;
-    case ElectricTopLeft:
-        return Monitor::TopLeft;
-    default: // ELECTRIC_COUNT and ElectricNone
-        return Monitor::None;
-    }
-}
-
-ElectricBorder KWinScreenEdge::monitorEdgeToElectricBorder(int edge)
-{
-    const Monitor::Edges monitorEdge = static_cast<Monitor::Edges>(edge);
-    switch (monitorEdge) {
-    case Monitor::Left:
-        return ElectricLeft;
-    case Monitor::Right:
-        return ElectricRight;
-    case Monitor::Top:
-        return ElectricTop;
-    case Monitor::Bottom:
-        return ElectricBottom;
-    case Monitor::TopLeft:
-        return ElectricTopLeft;
-    case Monitor::TopRight:
-        return ElectricTopRight;
-    case Monitor::BottomLeft:
-        return ElectricBottomLeft;
-    case Monitor::BottomRight:
-        return ElectricBottomRight;
-    default:
-        return ElectricNone;
-    }
 }
 
 void KWinScreenEdge::onChanged()
 {
-    bool needSave = isSaveNeeded();
-    for (auto it = m_reference.cbegin(); it != m_reference.cend(); ++it) {
-        needSave |= it.value() != monitor()->selectedEdgeItem(KWinScreenEdge::electricBorderToMonitorEdge(it.key()));
-    }
-    Q_EMIT saveNeededChanged(needSave);
-
-    bool defaults = isDefault();
-    for (auto it = m_default.cbegin(); it != m_default.cend(); ++it) {
-        defaults &= it.value() == monitor()->selectedEdgeItem(KWinScreenEdge::electricBorderToMonitorEdge(it.key()));
-    }
-    Q_EMIT defaultChanged(defaults);
+    const auto shows = [now = selected()](const Edges &edges) {
+        for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+            if (edges[border] >= 0 && edges[border] != now[border]) {
+                return false;
+            }
+        }
+        return true;
+    };
+    Q_EMIT saveNeededChanged(isSaveNeeded() || !shows(m_reference));
+    Q_EMIT defaultChanged(isDefault() && shows(m_default));
 }
 
 void KWinScreenEdge::createConnection()
