@@ -113,6 +113,11 @@ public:
      * Takes back what testPendingConfiguration changed, for all outputs that aren't leased
      */
     void revertPendingConfiguration();
+    /**
+     * Makes what testPendingConfiguration changed the state to go back to. The test may also have moved outputs that nobody
+     * wanted to change.
+     */
+    void keepPendingConfiguration();
     void releaseUnusedBuffers();
     bool needsModeset() const;
     void maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFrame> &frame);
@@ -129,6 +134,10 @@ public:
     void dispatchEvents();
 
     void addDefunctCommit(std::unique_ptr<DrmCommit> &&commit);
+    /**
+     * Has all outputs painted again, and shows that with a modeset. For a driver that has lost track of what it shows.
+     */
+    void startOver();
 
 Q_SIGNALS:
     void outputAdded(BackendOutput *output);
@@ -144,6 +153,10 @@ private:
     void setRenderDevice(RenderDevice *device);
     void updateRenderDevice();
 
+    /**
+     * Nothing may touch the others: they belong to the programs that have leased them
+     */
+    QList<DrmPipeline *> unleasedPipelines() const;
     std::expected<void, OutputError> testPipelines();
     QList<DrmObject *> unusedModesetObjects() const;
     void assignOutputLayers();

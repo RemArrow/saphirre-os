@@ -1,4 +1,4 @@
-use crate::{Out, slice};
+use crate::{Out, room, slice};
 use facet_displays::curve::{self, Point};
 use facet_displays::file::Outside;
 use facet_displays::json::Text;
@@ -141,6 +141,16 @@ extern "C" fn facet_displays_save(store: &Store, context: *mut c_void, write: ex
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_displays_query(store: &mut Store, connected: *const Connected, len: usize, is_lid_closed: bool, new_uuid: NewUuid) -> Answer {
     store.query(&unsafe { displays(connected, len) }, is_lid_closed, &uuid(new_uuid))
+}
+
+/// Says for each display whether it will be on when the computer starts. Knows nothing about displays that were never together.
+///
+/// # Safety
+/// As for [`facet_displays_query`]. `enabled` needs room for as many answers, which only this function uses.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_displays_expected(store: &Store, connected: *const Connected, len: usize, enabled: *mut bool) -> bool {
+    let expected = store.expected(&unsafe { displays(connected, len) }, false);
+    expected.map(|all| unsafe { room(enabled, len) }.write_copy_of_slice(&all)).is_some()
 }
 
 /// # Safety

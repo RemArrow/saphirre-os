@@ -10,8 +10,8 @@ for side in original ours; do
   { part gpumanager 'QStringList GpuManager::splitPathList'
     part gpumanager 'RenderDevice \*GpuManager::findCompatibleRenderDevice'
     part renderdevice 'static QString prettify'
-    part backendoutput 'AutoBrightnessCurve::AutoBrightnessCurve'
-    part backendoutput 'static std::vector<Facet::CurvePoint> points'
+    sed -n '/^AutoBrightnessCurve::AutoBrightnessCurve()$/,/^}/p' "$from/backendoutput.cpp"
+    part backendoutput 'static std::vector<Facet::CurvePoint> toRust'
     part backendoutput 'double AutoBrightnessCurve::sample'
     part backendoutput 'void AutoBrightnessCurve::adjust'
     part backendoutput 'QSize BackendOutput::orientateSize'

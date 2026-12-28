@@ -36,9 +36,31 @@ struct HeldScreen
     bool followsLight;
 };
 
+// A display that may show the picture of another one. The size is in pixels, as people see it.
+struct Mirroring
+{
+    const char16_t *uuid;
+    size_t uuidLen;
+    const char16_t *source;
+    size_t sourceLen;
+    double scale;
+    int width;
+    int height;
+    bool enabled;
+};
+
+struct Mirrored
+{
+    double scale;
+    int x;
+    int y;
+};
+
 extern "C" {
-// Returns the scale, and writes how far to move the picture to x and y.
-double facet_display_mirror(int sourceWidth, int sourceHeight, double sourceScale, int targetWidth, int targetHeight, int &x, int &y);
+// Writes for all displays that are switched on how to show the picture. The others stay as they are.
+void facet_display_mirrors(const Mirroring *displays, size_t len, Mirrored *mirrored);
+// What the sensor calls the side that is up, as a number of AccelerometerOrientation.
+int facet_display_side(const char16_t *name, size_t len);
 bool facet_display_follows_turns(const HeldScreen *screens, size_t len, bool isTablet);
 bool facet_display_follows_light(const HeldScreen *screens, size_t len);
 // The side has the values of AccelerometerOrientation. Returns by how many quarters to turn the picture, -1 for the way that the

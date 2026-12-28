@@ -16,6 +16,8 @@ pub const REDUCED_BLANKING: u32 = 16;
 
 const INTERLACED: u32 = 1 << 4;
 const DOUBLED: u32 = 1 << 5;
+/// In thousandths of a Hertz. Files and programs get it as a signed number.
+const FASTEST: u64 = i32::MAX as u64;
 
 /// Exact timings, laid out like `KWin::CvtModeline`
 #[repr(C)]
@@ -36,8 +38,8 @@ pub struct Timings {
 }
 
 impl Timings {
-    /// In thousandths of a Hertz
-    pub fn refresh(&self) -> u32 {
+    /// In thousandths of a Hertz. That can be more than a mode can keep.
+    fn wide_refresh(&self) -> u64 {
         let (htotal, vtotal) = (i64::from(self.htotal), i64::from(self.vtotal));
         // Somebody could have written that into the file.
         if htotal == 0 || vtotal == 0 {
@@ -50,7 +52,17 @@ impl Timings {
         if self.flags & DOUBLED != 0 {
             refresh /= 2;
         }
-        (refresh / u64::from(self.vscan.max(1))) as u32
+        refresh / u64::from(self.vscan.max(1))
+    }
+
+    /// In thousandths of a Hertz
+    pub fn refresh(&self) -> u32 { self.wide_refresh() as u32 }
+
+    /// Whether there is a picture at all, and at least one in 500 seconds. Everybody who plans pictures divides by how often
+    /// they come.
+    pub fn is_real(&self) -> bool {
+        let all_are_shown = (1..=self.htotal).contains(&self.hdisplay) && (1..=self.vtotal).contains(&self.vdisplay);
+        all_are_shown && (2..=FASTEST).contains(&self.wide_refresh())
     }
 }
 
@@ -84,8 +96,10 @@ impl Offered {
 }
 
 impl Modeline {
-    pub fn exact(timings: Timings, flags: u32) -> Self {
-        Self { width: timings.hdisplay.into(), height: timings.vdisplay.into(), refresh: timings.refresh(), flags, is_exact: true, timings }
+    /// Nothing for timings that can't be. Somebody could have typed them in.
+    pub fn exact(timings: Timings, flags: u32) -> Option<Self> {
+        let refresh = timings.refresh();
+        timings.is_real().then_some(Self { width: timings.hdisplay.into(), height: timings.vdisplay.into(), refresh, flags, is_exact: true, timings })
     }
 
     pub fn size(&self) -> (i32, i32) { (self.width, self.height) }
@@ -109,7 +123,7 @@ impl Modeline {
         let Some(timings) = from.object("cvt") else { return Self::read_plain(from.object("basic")?, flags) };
         let short = |name| timings.int(name) as u16;
         let clock = Some(timings.int("clock")).filter(|clock| *clock > 0)?;
-        Some(Self::exact(
+        Self::exact(
             Timings {
                 clock: clock as u32,
                 hdisplay: short("hdisplay"),
@@ -125,7 +139,7 @@ impl Modeline {
                 flags: timings.int("flags") as u32,
             },
             flags,
-        ))
+        )
     }
 
     /// From a file of an older version. There, everything is at the top.

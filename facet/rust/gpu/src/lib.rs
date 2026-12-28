@@ -10,6 +10,7 @@ pub mod context;
 pub mod copy;
 pub mod format;
 pub mod import;
+pub mod memory;
 pub mod names;
 pub mod render;
 pub mod shader;

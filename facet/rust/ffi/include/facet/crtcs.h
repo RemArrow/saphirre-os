@@ -11,6 +11,11 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace KWin
+{
+enum class OutputLayerType;
+}
+
 namespace KWin::Facet
 {
 
@@ -65,6 +70,11 @@ struct Plane
 extern "C" {
 // In the end, chosen has the last numbers that were tried.
 CrtcAnswer facet_crtcs_assign(const Connector *connectors, size_t connectorCount, const Crtc *crtcs, size_t crtcCount, const CrtcRules &rules, const CrtcDriver &driver, int *chosen);
+// What a plane is good for. The kind is as DrmPlane::TypeIndex, and only the pointer may be on a plane that the host of a virtual
+// machine moves by itself.
+OutputLayerType facet_plane_role(uint32_t kind, bool onlyPointer);
+// How high it is if the driver doesn't say so.
+int facet_plane_usual_height(uint32_t kind);
 // The number of the primary plane for a CRTC, or -1.
 ptrdiff_t facet_planes_primary(const Plane *planes, size_t len, uint32_t id, uint32_t index);
 // Which planes every screen gets in addition to its primary one. A screen is the index of its CRTC, -1 if it has none, or

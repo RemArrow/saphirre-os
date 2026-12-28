@@ -12,6 +12,7 @@
 #include "core/gpumanager.h"
 #include "core/graphicsbuffer.h"
 #include "core/udmabufallocator.h"
+#include "facet/buffer.h"
 #include "utils/common.h"
 #include "utils/memorymap.h"
 
@@ -29,6 +30,10 @@ static inline std::optional<DmaBufAttributes> dmaBufAttributesForBo(gbm_bo *bo, 
 {
     DmaBufAttributes attributes;
     attributes.planeCount = gbm_bo_get_plane_count(bo);
+    if (attributes.planeCount > int(attributes.fd.size())) {
+        qCWarning(KWIN_CORE, "The driver allocated a buffer with %d planes", attributes.planeCount);
+        return std::nullopt;
+    }
     attributes.width = gbm_bo_get_width(bo);
     attributes.height = gbm_bo_get_height(bo);
     attributes.format = gbm_bo_get_format(bo);
@@ -167,7 +172,8 @@ static GraphicsBuffer *allocateDmaBuf(gbm_device *device, dev_t deviceId, const 
     if (options.scanout) {
         flags |= GBM_BO_USE_SCANOUT;
     }
-    if (!options.modifiers.empty() && !(options.modifiers.size() == 1 && options.modifiers.front() == DRM_FORMAT_MOD_INVALID)) {
+    const Facet::BufferWish wish = Facet::facet_buffer_wish(options.modifiers.constData(), options.modifiers.size());
+    if (wish.listed) {
         gbm_bo *bo = gbm_bo_create_with_modifiers2(device,
                                                    options.size.width(),
                                                    options.size.height(),
@@ -192,9 +198,9 @@ static GraphicsBuffer *allocateDmaBuf(gbm_device *device, dev_t deviceId, const 
         }
     }
 
-    if (options.modifiers.size() == 1 && options.modifiers.front() == DRM_FORMAT_MOD_LINEAR) {
+    if (wish.rows) {
         flags |= GBM_BO_USE_LINEAR;
-    } else if (!options.modifiers.empty() && !options.modifiers.contains(DRM_FORMAT_MOD_INVALID)) {
+    } else if (!wish.any) {
         return nullptr;
     }
 
@@ -209,11 +215,7 @@ static GraphicsBuffer *allocateDmaBuf(gbm_device *device, dev_t deviceId, const 
         if (!attributes.has_value()) {
             return nullptr;
         }
-        if (flags & GBM_BO_USE_LINEAR) {
-            attributes->modifier = DRM_FORMAT_MOD_LINEAR;
-        } else {
-            attributes->modifier = DRM_FORMAT_MOD_INVALID;
-        }
+        attributes->modifier = wish.rows ? DRM_FORMAT_MOD_LINEAR : DRM_FORMAT_MOD_INVALID;
         return new GbmGraphicsBuffer(std::move(attributes.value()));
     }
 
@@ -284,7 +286,7 @@ uint32_t GbmGraphicsBuffer::pitch() const
 DumbGraphicsBuffer::DumbGraphicsBuffer(int drmFd, uint32_t handle, DmaBufAttributes attributes)
     : m_drmFd(drmFd)
     , m_handle(handle)
-    , m_size(attributes.pitch[0] * attributes.height)
+    , m_size(size_t(attributes.pitch[0]) * attributes.height)
     , m_dmabufAttributes(std::move(attributes))
     , m_hasAlphaChannel(alphaChannelFromDrmFormat(m_dmabufAttributes.format))
 {

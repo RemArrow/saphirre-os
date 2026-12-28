@@ -22,6 +22,7 @@ DrmProperty::DrmProperty(DrmObject *obj, const QByteArray &name, const QList<QBy
     , m_propName(name)
     , m_enumNames(enumNames)
 {
+    Q_ASSERT(enumNames.size() <= std::ssize(m_names.values));
 }
 
 bool DrmProperty::setPropertyLegacy(uint64_t value)
@@ -47,37 +48,21 @@ void DrmProperty::update(DrmPropertyList &propertyList)
         m_propId = prop->prop_id;
         m_current = value;
         m_flags = prop->flags;
-        if ((prop->flags & DRM_MODE_PROP_RANGE) || (prop->flags & DRM_MODE_PROP_SIGNED_RANGE)) {
-            Q_ASSERT(prop->count_values > 1);
+        if ((prop->flags & (DRM_MODE_PROP_RANGE | DRM_MODE_PROP_SIGNED_RANGE)) && prop->count_values > 1) {
             m_minValue = prop->values[0];
             m_maxValue = prop->values[1];
         }
-        m_enumToPropertyMap.clear();
-        m_propertyToEnumMap.clear();
-        m_names = 0;
+        m_names = Facet::facet_property_names(isBitmask());
+        m_enumValues.clear();
         // bitmasks need translation too, not just enums
         if (prop->flags & (DRM_MODE_PROP_ENUM | DRM_MODE_PROP_BITMASK)) {
-            for (int i = 0; i < prop->count_enums; i++) {
-                struct drm_mode_property_enum *en = &prop->enums[i];
-                int j = m_enumNames.indexOf(QByteArray(en->name));
-                if (j >= 0) {
-                    m_names |= uint64_t(1) << j;
-                    if (m_flags & DRM_MODE_PROP_BITMASK) {
-                        m_enumToPropertyMap[1 << j] = 1 << en->value;
-                        m_propertyToEnumMap[1 << en->value] = 1 << j;
-                    } else {
-                        m_enumToPropertyMap[j] = en->value;
-                        m_propertyToEnumMap[en->value] = j;
-                    }
-                }
-            }
-        }
-        m_enumValues.clear();
-        if (prop->flags & DRM_MODE_PROP_ENUM) {
-            QList<QString> names;
             for (const drm_mode_property_enum &en : std::span(prop->enums, prop->count_enums)) {
-                m_enumValues.push_back(en.value);
-                names.push_back(en.name);
+                if (const auto ours = m_enumNames.indexOf(QByteArray(en.name)); ours >= 0) {
+                    Facet::facet_property_learn(m_names, ours, en.value);
+                }
+                if (prop->flags & DRM_MODE_PROP_ENUM) {
+                    m_enumValues.push_back(en.value);
+                }
             }
         }
         if ((m_flags & DRM_MODE_PROP_IMMUTABLE) && (m_flags & DRM_MODE_PROP_BLOB)) {
@@ -93,29 +78,18 @@ void DrmProperty::update(DrmPropertyList &propertyList)
     } else {
         m_propId = 0;
         m_immutableBlob.reset();
-        m_enumToPropertyMap.clear();
-        m_propertyToEnumMap.clear();
-        m_names = 0;
+        m_names = Facet::facet_property_names(isBitmask());
     }
 }
 
 Facet::Offer DrmProperty::offer() const
 {
-    return {.there = isValid(), .fixed = isImmutable(), .bits = isBitmask(), .names = m_names, .min = m_minValue, .max = m_maxValue};
+    return {.there = isValid(), .fixed = isImmutable(), .bits = isBitmask(), .names = m_names.known, .min = m_minValue, .max = m_maxValue};
 }
 
 uint64_t DrmProperty::valueFor(uint64_t ours) const
 {
-    if (!isBitmask()) {
-        return m_enumToPropertyMap[ours];
-    }
-    uint64_t set = 0;
-    for (uint64_t mask = 1; ours >= mask && mask != 0; mask <<= 1) {
-        if (ours & mask) {
-            set |= m_enumToPropertyMap[mask];
-        }
-    }
-    return set;
+    return Facet::facet_property_to_driver(m_names, ours);
 }
 
 QList<uint64_t> DrmProperty::possibleEnumValues() const
@@ -126,11 +100,6 @@ QList<uint64_t> DrmProperty::possibleEnumValues() const
 uint64_t DrmProperty::value() const
 {
     return m_current;
-}
-
-bool DrmProperty::hasAllEnums() const
-{
-    return m_enumToPropertyMap.count() == m_enumNames.count();
 }
 
 uint32_t DrmProperty::propId() const

@@ -29,6 +29,7 @@ mod fold;
 mod gamepad;
 mod area;
 mod bridge;
+mod buffer;
 mod cast;
 mod choice;
 mod backlight;

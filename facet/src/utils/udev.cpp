@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "udev.h"
+#include "facet/choice.h"
 #include "utils/common.h"
 // Qt
 #include <QByteArray>
@@ -124,29 +125,18 @@ std::vector<std::unique_ptr<UdevDevice>> Udev::listGPUs()
     enumerate.addMatch(UdevEnumerate::Match::SubSystem, "drm");
     enumerate.addMatch(UdevEnumerate::Match::SysName, "card[0-9]");
     enumerate.scan();
-    auto vect = enumerate.find();
-    std::sort(vect.begin(), vect.end(), [](const auto &device1, const auto &device2) {
-        // prevent usb devices from becoming the primaryGpu
-        if (device1->isHotpluggable()) {
-            return false;
-        }
-
-        if (device2->isHotpluggable()) {
-            return true;
-        }
-
-        // if set as boot GPU, prefer 1
-        if (device1->isBootVga()) {
-            return true;
-        }
-        // if set as boot GPU, prefer 2
-        if (device2->isBootVga()) {
-            return false;
-        }
-
-        return false;
-    });
-    return vect;
+    auto devices = enumerate.find();
+    std::vector<Facet::FoundCard> cards;
+    for (const auto &device : devices) {
+        cards.push_back({device->isHotpluggable(), device->isBootVga()});
+    }
+    std::vector<size_t> order(cards.size());
+    Facet::facet_cards_order(cards.data(), cards.size(), order.data());
+    std::vector<std::unique_ptr<UdevDevice>> sorted;
+    for (const size_t index : order) {
+        sorted.push_back(std::move(devices[index]));
+    }
+    return sorted;
 #endif
 }
 

@@ -6,6 +6,7 @@
 #include "udmabufallocator.h"
 #include "core/gpumanager.h"
 #include "core/graphicsbuffer.h"
+#include "facet/buffer.h"
 #include "utils/common.h"
 #include "utils/memorymap.h"
 
@@ -133,16 +134,10 @@ GraphicsBuffer *UDmabufAllocator::allocate(uint32_t format, const QSize &size)
     if (!GpuManager::self()->udmabuf().isValid()) {
         return nullptr;
     }
-    auto info = FormatInfo::get(format);
-    if (!info) {
+    Facet::BufferLayout layout;
+    if (!Facet::facet_buffer_lent(format, size.width(), size.height(), getpagesize(), layout)) {
         return nullptr;
     }
-    // padding to 64 pixels is required to work around a crash in llvmpipe:
-    // https://gitlab.freedesktop.org/mesa/mesa/-/work_items/16447
-    const int paddedWidth = align(size.width(), 64);
-    const int paddedHeight = align(size.height(), 64);
-    const int stride = align(paddedWidth * info->bitsPerPixel / 8, 256);
-    const int bufferSize = align(paddedHeight * stride, getpagesize());
 
     FileDescriptor fd = FileDescriptor(memfd_create("udmabuf", MFD_CLOEXEC | MFD_ALLOW_SEALING));
     if (!fd.isValid()) {
@@ -150,7 +145,7 @@ GraphicsBuffer *UDmabufAllocator::allocate(uint32_t format, const QSize &size)
         return nullptr;
     }
 
-    if (ftruncate(fd.get(), bufferSize) < 0) {
+    if (ftruncate(fd.get(), layout.size) < 0) {
         qCWarning(KWIN_CORE, "Resizing memfd for udmabuf failed!");
         return nullptr;
     }
@@ -159,7 +154,7 @@ GraphicsBuffer *UDmabufAllocator::allocate(uint32_t format, const QSize &size)
         return nullptr;
     }
 
-    MemoryMap memoryMap(stride * size.height(), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
+    MemoryMap memoryMap(layout.stride * size.height(), PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
     if (!memoryMap.isValid()) {
         qCWarning(KWIN_CORE, "Mapping memfd for udmabuf failed!");
         return nullptr;
@@ -167,9 +162,9 @@ GraphicsBuffer *UDmabufAllocator::allocate(uint32_t format, const QSize &size)
 
     ShmAttributes attributes{
         .fd = std::move(fd),
-        .stride = stride,
+        .stride = int(layout.stride),
         .offset = 0,
-        .size = QSize(size.width(), paddedHeight),
+        .size = QSize(size.width(), layout.rows),
         .format = format,
     };
     auto dmabufAttributes = GpuManager::self()->createUdmabuf(&attributes);

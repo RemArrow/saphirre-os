@@ -145,8 +145,34 @@ pub fn choose_scale(pixels: (i32, i32), size: (i32, i32), place: Place) -> f64 {
     }
 }
 
+/// A display as a setup wants it. The texts are in UTF-16.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown<'a> {
+    pub uuid: &'a [u16],
+    /// The uuid of the display whose picture it should show, if any
+    pub source: &'a [u16],
+    /// The one that the user has set.
+    pub scale: f64,
+    /// In pixels, as people see it.
+    pub size: (i32, i32),
+    pub enabled: bool,
+}
+
+/// How large everything is on each display that is switched on, and how far to move the picture. Those that show the one of another
+/// display fit it in, and the user's scale counts for the others.
+pub fn mirrors(displays: &[Shown]) -> Vec<Option<(f64, (i32, i32))>> {
+    let one = |(i, display): (usize, &Shown)| {
+        let source = displays.iter().enumerate().find(|(other, source)| *other != i && source.enabled && source.uuid == display.source);
+        display.enabled.then(|| match source {
+            Some((_, source)) if !display.source.is_empty() => mirror(source.size, source.scale, display.size),
+            _ => (display.scale, (0, 0)),
+        })
+    };
+    displays.iter().enumerate().map(one).collect()
+}
+
 /// How to show one display's picture on another: the scale, and how far to move it so that it is in the middle.
-pub fn mirror(source: (i32, i32), source_scale: f64, target: (i32, i32)) -> (f64, (i32, i32)) {
+fn mirror(source: (i32, i32), source_scale: f64, target: (i32, i32)) -> (f64, (i32, i32)) {
     let factor = (f64::from(target.0) / f64::from(source.0)).min(f64::from(target.1) / f64::from(source.1));
     let scale = factor * source_scale;
     let offset = |source: i32, target: i32| {

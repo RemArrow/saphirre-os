@@ -60,4 +60,30 @@ fn scales() {
 fn mirroring() {
     assert_eq!(mirror((1920, 1080), 1.0, (3840, 2160)), (2.0, (0, 0)));
     assert_eq!(mirror((1920, 1200), 1.0, (1920, 1080)), (0.9, (96, 0)));
+    let one = Shown { uuid: &[1], source: &[], scale: 1.0, size: (1920, 1200), enabled: true };
+    let copy = Shown { uuid: &[2], source: &[1], scale: 2.0, size: (1920, 1080), enabled: true };
+    assert_eq!(mirrors(&[copy, one]), [Some((0.9, (96, 0))), Some((1.0, (0, 0)))]);
+    // The other one is off or not there, or it's the display itself, or nobody has a name yet.
+    assert_eq!(mirrors(&[copy, Shown { enabled: false, ..one }]), [Some((2.0, (0, 0))), None]);
+    assert_eq!(mirrors(&[Shown { uuid: &[1], ..copy }, Shown { uuid: &[3], ..one }]), [Some((2.0, (0, 0))), Some((1.0, (0, 0)))]);
+    assert_eq!(mirrors(&[Shown { source: &[], ..copy }, Shown { uuid: &[], ..one }]), [Some((2.0, (0, 0))), Some((1.0, (0, 0)))]);
+}
+
+#[test]
+fn impossible_timings() {
+    use crate::json::Value;
+    use crate::modes::{Modeline, Timings};
+    let full_hd = Timings { clock: 148_500, hdisplay: 1920, htotal: 2200, vdisplay: 1080, vtotal: 1125, ..Timings::default() };
+    assert_eq!((full_hd.refresh(), full_hd.is_real()), (60_000, true));
+    let too_fast = Timings { clock: 1 << 26, hdisplay: 100, htotal: 125, vdisplay: 100, vtotal: 125, ..full_hd };
+    assert_eq!((too_fast.refresh(), too_fast.is_real()), (0, false));
+    for wrong in [Timings::default(), Timings { clock: 0, ..full_hd }, Timings { hdisplay: 0, ..full_hd }, Timings { vtotal: 1079, ..full_hd }, Timings { clock: 1, vscan: 500, ..full_hd }] {
+        assert!(!wrong.is_real(), "{wrong:?}");
+    }
+    let read = |text: &str| Modeline::read(Value::read(text.as_bytes()).unwrap().object().unwrap());
+    assert_eq!(read(r#"{"cvt":{"clock":1}}"#), None);
+    assert_eq!(read(r#"{"cvt":{"clock":67108864,"hdisplay":100,"htotal":125,"vdisplay":100,"vtotal":125}}"#), None);
+    let mode = read(r#"{"cvt":{"clock":148500,"hdisplay":1920,"htotal":2200,"vdisplay":1080,"vtotal":1125},"flags":8}"#);
+    assert_eq!(mode, Modeline::exact(full_hd, 8));
+    assert_eq!(mode.map(|mode| (mode.width, mode.height, mode.refresh)), Some((1920, 1080, 60_000)));
 }

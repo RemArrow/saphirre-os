@@ -5,6 +5,7 @@
 */
 
 #include "utils/cursortheme.h"
+#include "facet/cursor.h"
 #include "utils/svgcursorreader.h"
 #include "utils/xcursorreader.h"
 
@@ -29,27 +30,10 @@ public:
     std::chrono::milliseconds delay;
 };
 
-struct CursorThemeXEntryInfo
+struct CursorThemeEntry
 {
     QString path;
-};
-
-struct CursorThemeSvgEntryInfo
-{
-    QString path;
-};
-
-using CursorThemeEntryInfo = std::variant<CursorThemeXEntryInfo,
-                                          CursorThemeSvgEntryInfo>;
-
-class CursorThemeEntry
-{
-public:
-    explicit CursorThemeEntry(const CursorThemeEntryInfo &info);
-
-    void load(int size, qreal devicePixelRatio);
-
-    CursorThemeEntryInfo info;
+    bool isSvg;
     QList<CursorSprite> sprites;
 };
 
@@ -60,14 +44,15 @@ public:
     CursorThemePrivate(const QString &themeName, int size, qreal devicePixelRatio);
 
     void discover(const QStringList &searchPaths);
-    void discoverXCursors(const QString &packagePath);
-    void discoverSvgCursors(const QString &packagePath);
+    void discoverCursors(const QString &packagePath, bool areSvg);
 
     QString name;
     int size = 0;
     qreal devicePixelRatio = 0;
 
-    QHash<QByteArray, std::shared_ptr<CursorThemeEntry>> registry;
+    // Knows which of the entries a name stands for.
+    std::shared_ptr<Facet::Theme> names{Facet::facet_theme_new(), Facet::facet_theme_free};
+    std::vector<std::shared_ptr<CursorThemeEntry>> entries;
 };
 
 CursorSprite::CursorSprite()
@@ -124,78 +109,30 @@ CursorThemePrivate::CursorThemePrivate(const QString &themeName, int size, qreal
 {
 }
 
-CursorThemeEntry::CursorThemeEntry(const CursorThemeEntryInfo &info)
-    : info(info)
+void CursorThemePrivate::discoverCursors(const QString &packagePath, bool areSvg)
 {
-}
-
-void CursorThemeEntry::load(int size, qreal devicePixelRatio)
-{
-    if (!sprites.isEmpty()) {
-        return;
+    const QFileInfoList folder = QDir(packagePath).entryInfoList((areSvg ? QDir::Dirs : QDir::Files) | QDir::NoDotAndDotDot);
+    std::vector<std::pair<QByteArray, QByteArray>> kept;
+    std::vector<Facet::ThemeFile> files;
+    kept.reserve(folder.size());
+    for (const QFileInfo &entry : folder) {
+        const QFileInfo target = entry.isSymLink() ? QFileInfo(entry.symLinkTarget()) : QFileInfo();
+        const auto &[name, targetName] = kept.emplace_back(QFile::encodeName(entry.fileName()), QFile::encodeName(target.fileName()));
+        files.push_back({
+            .name = name.constData(),
+            .nameLen = size_t(name.size()),
+            .target = targetName.constData(),
+            .targetLen = size_t(targetName.size()),
+            .isLink = entry.isSymLink(),
+            .hasTarget = entry.isSymLink() && target.absolutePath() == entry.absolutePath(),
+        });
     }
-
-    if (const auto raster = std::get_if<CursorThemeXEntryInfo>(&info)) {
-        sprites = XCursorReader::load(raster->path, size, devicePixelRatio);
-    } else if (const auto svg = std::get_if<CursorThemeSvgEntryInfo>(&info)) {
-        sprites = SvgCursorReader::load(svg->path, size, devicePixelRatio);
-    }
-}
-
-void CursorThemePrivate::discoverXCursors(const QString &packagePath)
-{
-    const QDir dir(packagePath);
-    QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
-    std::partition(entries.begin(), entries.end(), [](const QFileInfo &fileInfo) {
-        return !fileInfo.isSymLink();
+    auto add = [&](size_t index) {
+        entries.push_back(std::make_shared<CursorThemeEntry>(folder[index].absoluteFilePath(), areSvg));
+    };
+    Facet::facet_theme_add(*names, files.data(), files.size(), &add, [](void *context, size_t index) {
+        (*static_cast<decltype(add) *>(context))(index);
     });
-
-    for (const QFileInfo &entry : std::as_const(entries)) {
-        const QByteArray shape = QFile::encodeName(entry.fileName());
-        if (registry.contains(shape)) {
-            continue;
-        }
-        if (entry.isSymLink()) {
-            const QFileInfo symLinkInfo(entry.symLinkTarget());
-            if (symLinkInfo.absolutePath() == entry.absolutePath()) {
-                if (auto alias = registry.value(QFile::encodeName(symLinkInfo.fileName()))) {
-                    registry.insert(shape, alias);
-                    continue;
-                }
-            }
-        }
-        registry.insert(shape, std::make_shared<CursorThemeEntry>(CursorThemeXEntryInfo{
-                                   .path = entry.absoluteFilePath(),
-                               }));
-    }
-}
-
-void CursorThemePrivate::discoverSvgCursors(const QString &packagePath)
-{
-    const QDir dir(packagePath);
-    QFileInfoList entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-    std::partition(entries.begin(), entries.end(), [](const QFileInfo &fileInfo) {
-        return !fileInfo.isSymLink();
-    });
-
-    for (const QFileInfo &entry : std::as_const(entries)) {
-        const QByteArray shape = QFile::encodeName(entry.fileName());
-        if (registry.contains(shape)) {
-            continue;
-        }
-        if (entry.isSymLink()) {
-            const QFileInfo symLinkInfo(entry.symLinkTarget());
-            if (symLinkInfo.absolutePath() == entry.absolutePath()) {
-                if (auto alias = registry.value(QFile::encodeName(symLinkInfo.fileName()))) {
-                    registry.insert(shape, alias);
-                    continue;
-                }
-            }
-        }
-        registry.insert(shape, std::make_shared<CursorThemeEntry>(CursorThemeSvgEntryInfo{
-                                   .path = entry.absoluteFilePath(),
-                               }));
-    }
 }
 
 static QStringList defaultSearchPaths()
@@ -244,9 +181,9 @@ void CursorThemePrivate::discover(const QStringList &searchPaths)
                 continue;
             }
             if (const QDir package = dir.filePath(QLatin1StringView("cursors_scalable")); package.exists()) {
-                discoverSvgCursors(package.path());
+                discoverCursors(package.path(), true);
             } else if (const QDir package = dir.filePath(QLatin1StringView("cursors")); package.exists()) {
-                discoverXCursors(package.path());
+                discoverCursors(package.path(), false);
             }
             if (inherits.isEmpty()) {
                 const KConfig config(dir.filePath(QStringLiteral("index.theme")), KConfig::NoGlobals);
@@ -314,16 +251,20 @@ qreal CursorTheme::devicePixelRatio() const
 
 bool CursorTheme::isEmpty() const
 {
-    return d->registry.isEmpty();
+    return Facet::facet_theme_is_empty(*d->names);
 }
 
 QList<CursorSprite> CursorTheme::shape(const QByteArray &name) const
 {
-    if (auto entry = d->registry.value(name)) {
-        entry->load(d->size, d->devicePixelRatio);
-        return entry->sprites;
+    const auto index = Facet::facet_theme_find(*d->names, name.constData(), name.size());
+    if (index < 0) {
+        return {};
     }
-    return QList<CursorSprite>();
+    CursorThemeEntry &entry = *d->entries[index];
+    if (entry.sprites.isEmpty()) {
+        entry.sprites = (entry.isSvg ? SvgCursorReader::load : XCursorReader::load)(entry.path, d->size, d->devicePixelRatio);
+    }
+    return entry.sprites;
 }
 
 } // namespace KWin

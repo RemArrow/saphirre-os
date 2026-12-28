@@ -52,22 +52,29 @@ case $name in
     git -C "$ROOT" show "$original:facet/src/backends/drm/drm_gpu.cpp" > "$out/original/drm_gpu.cpp"
     # What is wrong with it is at the top of crtcs.cpp.
     sed -i 's/^    std::expected<void, OutputError> ret;$/    std::expected<void, OutputError> ret = std::unexpected(OutputError{.code = OutputErrorCode::NotEnoughCrtcs, .message = QStringLiteral("More outputs are enabled than there are CRTCs")});/
-      s/std::sort(connectors/std::stable_sort(connectors/; /^void DrmGpu::assignOutputLayers/,/^}/s/if (!pipeline->enabled())/if (!pipeline->enabled() || !pipeline->crtc())/
+      s/std::sort(connectors/std::stable_sort(connectors/; /^void DrmGpu::assignOutputLayers/,/^}/{
+        s/if (!pipeline->enabled())/if (!pipeline->enabled() || !pipeline->crtc())/
+        s/^ *QList<DrmPipelineLayer \*> layers = .*$/&\n            if (pipeline->output()->lease()) {\n                pipeline->setLayers(layers);\n                continue;\n            }/
+      }
       /^std::expected<void, OutputError> DrmGpu::testPendingConfiguration/,/^}/s/^{$/{\n    m_lastLowBandwidthMode = m_forceLowBandwidthMode;/
       /^std::unique_ptr<DrmLease> DrmGpu::leaseOutputs/,/^}/{
         s/^\(.*= testPendingConfiguration();\)$/    auto revert = qScopeGuard([this] { revertPendingConfiguration(); });\n\1/
-        s/^\( *return std::make_unique<DrmLease>\)/        revert.dismiss();\n\1/
+        s/^    QList<uint32_t> objects;$/    if (leavesFor(outputs)) {\n        revert.dismiss();\n        return nullptr;\n    }\n&/
+        s/^\( *return std::make_unique<DrmLease>\)/        revert.dismiss();\n        for (DrmPipeline *other : std::as_const(m_pipelines)) {\n            if (!other->output()->lease() \&\& !outputs.contains(other->output())) {\n                other->applyPendingChanges();\n            }\n        }\n\1/
       }
       /^void DrmGpu::removeOutput(/,/^}/{
         s/^\( *m_pipelineMap.erase(.*\)$/    m_pendingModesetFrames.erase(output->pipeline());\n\1/
         s/if (m_pipelines.isEmpty())/if (m_pipelines.isEmpty() || !m_pendingModesetFrames.empty())/
       }
-      /^std::expected<void, OutputError> DrmGpu::testPipelines/,/^}/s/layer->setEnabled(true);/layer->setEnabled(true); layer->plain = true;/' "$out/original/drm_gpu.cpp"
-    [[ $(grep -c 'revert.dismiss\|qScopeGuard(\[this\] {\|m_lastLow\|Frames.erase(output\|Empty() || !m_p\|plain = true' "$out/original/drm_gpu.cpp") == 6 ]] || die "the original is not what it was"
-    sed -n '/^void DrmGpu::revertPendingConfiguration(/,/^}/p' "$ours/backends/drm/drm_gpu.cpp" >> "$out/original/drm_gpu.cpp"
+      /^std::expected<void, OutputError> DrmGpu::testPipelines/,/^}/{
+        s/layer->setEnabled(true);/layer->setEnabled(true); layer->plain = true;/
+        s/m_pipelines/pipelines/; s/^{$/{\n    auto pipelines = m_pipelines;\n    pipelines.removeIf([](DrmPipeline *pipeline) { return pipeline->output()->lease(); });/
+      }' "$out/original/drm_gpu.cpp"
+    [[ $(grep -c 'revert.dismiss\|qScopeGuard(\[this\] {\|m_lastLow\|Frames.erase(output\|Empty() || !m_p\|plain = true\|outputs.contains(other\|leavesFor\|pipelines.removeIf\|output()->lease()) {$' "$out/original/drm_gpu.cpp") == 11 ]] || die "the original is not what it was"
+    sed -n '/^void DrmGpu::revertPendingConfiguration(/,/^}/p; /DrmGpu::unleasedPipelines(/,/^}/p' "$ours/backends/drm/drm_gpu.cpp" >> "$out/original/drm_gpu.cpp"
     sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/crtcs-types.inc"
     functions='/^static std::vector<Facet::Plane> describePlanes(/,/^}/p; /^DrmLease::/,/^}/p; /^[^ ]* DrmLease::/,/^}/p; /^FileDescriptor &DrmLease::/,/^}/p
-      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|revertPendingConfiguration\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
+      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|revertPendingConfiguration\|keepPendingConfiguration\|unleasedPipelines\|startOver\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
     clock='s/std::chrono::steady_clock::now()/theClock.now()/'
     sed -n "$functions" "$out/original/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-old.inc"
     sed -n "$functions" "$ours/backends/drm/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-new.inc" ;;
@@ -82,7 +89,15 @@ case $name in
       [[ $side == new ]] || sed -i '/^std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(/,/^}/{
         s/^            pipeline->revertPendingChanges();$/            const State wanted = pipeline->m_pending;\n&/
         s/^            (void)pipeline->applyPendingChangesLegacy();$/&\n            if (mode != CommitMode::CommitModeset) pipeline->m_pending = wanted;/
-      }' "$from/drm_pipeline_legacy.cpp"
+        s/^            pipeline->applyPendingChanges();$/            if (mode == CommitMode::CommitModeset) pipeline->applyPendingChanges();/
+        s/^ *drmModeSetCrtc(.*$/&\n                shownCrtc = crtc == shownCrtc ? nullptr : shownCrtc;/
+      }
+      /^std::expected<void, OutputError> DrmPipeline::legacyModeset/,/^}/s/^    return {};$/    shownCrtc = m_pending.crtc;\n&/
+      s/m_pending.crtc != m_next.crtc/m_pending.crtc != shownCrtc/
+      s/^ *\(m_connector->hdrMetadata.setPropertyLegacy(.*)\);$/            if (!\1 \&\& m_pending.hdr) return DrmCommit::errnoToError();/
+      s/^ *\(m_connector->colorspace.setEnumLegacy(.*)\);$/            if (!\1 \&\& m_pending.wcg) return DrmCommit::errnoToError();/
+      s/if (m_connector->colorspace.isValid()) {/if (m_connector->colorspace.isValid() \&\& (!m_pending.wcg || m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB))) {/' "$from/drm_pipeline_legacy.cpp"
+      [[ $side == new || $(grep -c 'shownCrtc\|= wanted\|Modeset) pipeline->applyP\|(!m_connector->.* && m_pending' "$from/drm_pipeline_legacy.cpp") == 7 ]] || die "the original is not what it was"
       sed -n '/^    enum class UnderscanOptions/,/^private:/p' "$from/drm_connector.h" | sed '$d' > "$out/modeset-connector-$side.inc"
       sed -n '/^    enum class TypeIndex/,/^private:/p' "$from/drm_plane.h" | sed '$d' > "$out/modeset-plane-$side.inc"
       sed -n '/^    DrmProperty modeId;/,/^private:/p' "$from/drm_crtc.h" | sed '$d' > "$out/modeset-crtc-$side.inc"
@@ -113,8 +128,9 @@ case $name in
     git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
     # What is wrong with it is at the top of modes.cpp.
     sed -i 's/^\( *\)const auto modes = std::span(m_conn->modes, m_conn->count_modes);$/\1auto modes = std::span(m_conn->modes, m_conn->count_modes) | std::views::filter(isReal);/
-      s/^    \/\/ update modes$/    if (m_conn->connection != DRM_MODE_CONNECTED) {\n        m_driverModes.clear();\n        m_modes.clear();\n    }/' "$out/original/drm/drm_connector.cpp"
-    [[ $(grep -c 'filter(isReal)\|^        m_driverModes.clear();' "$out/original/drm/drm_connector.cpp") == 3 ]] || die "the original is not what it was"
+      s/^    \/\/ parse edid$/    const Edid before = m_edid;/; s/if (!equal && m_conn->count_modes > 0)/if (!equal \&\& m_conn->count_modes > 0 \&\& !isGone)/
+      s/^    \/\/ update modes$/    const bool isGone = m_conn->connection != DRM_MODE_CONNECTED;\n    const bool isAnother = before.isValid() \&\& m_edid.isValid() \&\& before.raw() != m_edid.raw();\n    if (isGone || (isAnother \&\& m_conn->count_modes == 0)) {\n        m_driverModes.clear();\n        m_modes.clear();\n    }/' "$out/original/drm/drm_connector.cpp"
+    [[ $(grep -c 'filter(isReal)\|^        m_driverModes.clear();\|Edid before\|isGone' "$out/original/drm/drm_connector.cpp") == 7 ]] || die "the original is not what it was"
     sed '1,/^{$/d; /^LogicalOutput::LogicalOutput(/,$d; /^QDebug operator/,/^}$/d' "$ours/core/output.cpp" > "$out/modes-output.inc"
     for side in old new; do
       from="$ours/backends/drm"; [[ $side == new ]] || from="$out/original/drm"
@@ -162,10 +178,50 @@ case $name in
     command cp -f "$ROOT/tests/facet/hardware.h" "$out/drm_object.h"
     touch "$out"/{drm_blob,drm_commit,drm_gpu,utils/envvar}.h ;;
   cursor) old="3rdparty/xcursor.c" ;;
+  buffers)
+    new="core/drm_formats.cpp"
+    # What is wrong with these is at the top of buffers.cpp.
+    sed -i 's/^    const int stride = options.size.width() \* 4;$/    if (isImpossible(options.size, 1, 1, 32, 1, INT_MAX)) {\n        return nullptr;\n    }\n&/' "$out/original/core/shmgraphicsbufferallocator.cpp"
+    sed -i 's/^    const int paddedWidth = .*$/    if (isImpossible(size, 64, 256, info->bitsPerPixel, getpagesize(), INT_MAX)) {\n        return nullptr;\n    }\n&/' "$out/original/core/udmabufallocator.cpp"
+    sed -i 's/^    const uint32_t stride = options.size.width() .*$/    if (options.size.width() < 0 || options.size.height() < 0 || qint64(options.size.width()) * info->bitsPerPixel \/ 8 > UINT_MAX || (!options.size.isEmpty() \&\& isImpossible(options.size, 1, 1, info->bitsPerPixel, m_alignment, UINT_MAX))) {\n        return nullptr;\n    }\n&/' "$out/original/core/hostmemoryallocator.cpp"
+    sed -i 's/^    , m_size(attributes.pitch\[0\] \* attributes.height)$/    , m_size(size_t(attributes.pitch[0]) * attributes.height)/; s/^    attributes.width = gbm_bo_get_width(bo);$/    if (attributes.planeCount > 4) {\n        return std::nullopt;\n    }\n&/' "$out/original/core/gbmgraphicsbufferallocator.cpp"
+    [[ $(cat "$out"/original/core/*allocator.cpp | grep -c 'isImpossible(\|m_size(size_t\|planeCount > 4') == 5 ]] || die "the original is not what it was"
+    for side in old new; do
+      from="$ours/core"; [[ $side == new ]] || from="$out/original/core"
+      for file in udmabufallocator hostmemoryallocator shmgraphicsbufferallocator gbmgraphicsbufferallocator; do
+        sed -n '/^class KWIN_EXPORT/,/^};/p' "$from/$file.h" | sed 's/KWIN_EXPORT //'
+        sed '1,/^{$/d; /^#include/d; /Q_OBJECT/d' "$from/$file.cpp" | tac | sed '0,/^}/d' | tac
+      done > "$out/buffers-$side.inc"
+    done
+    sed -n '/^struct DmaBufAttributes$/,/^};/p; /^struct ShmAttributes$/,/^};/p; /^struct HostMemoryAttributes$/,/^};/p' "$ours/core/graphicsbuffer.h" > "$out/buffers-types.inc" ;;
+  choices)
+    for file in utils/udev utils/orientationsensor backends/drm/drm_layer; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$(basename "$file").cpp"; done
+    { sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h"; sed -n '/^enum class AccelerometerOrientation/,/^};/p' "$ours/utils/orientationsensor.h"; } > "$out/choices-types.inc"
+    for side in old new; do
+      from() { if [[ $side == new ]]; then echo "$ours/$1"; else echo "$out/original/$(basename "$1")"; fi; }
+      { sed -n '/^std::vector<std::unique_ptr<UdevDevice>> Udev::listGPUs()/,/^}/p' "$(from utils/udev.cpp)"
+        sed -n '/^void OrientationSensorSubscription::setReading(/,/^}/p' "$(from utils/orientationsensor.cpp)"
+        sed -n '/^static .*(\(DrmPlane \*plane\)\?.*)\( const)\)\?$/,/^}/p; /^static_assert/p; /^DrmPipelineLayer::DrmPipelineLayer(/,/^}/p' "$(from backends/drm/drm_layer.cpp)"; } > "$out/choices-$side.inc"
+    done ;;
+  theme)
+    for file in cursortheme.{cpp,h} svgcursorreader.{cpp,h}; do git -C "$ROOT" show "$original:facet/src/utils/$file" > "$out/original/$file"; done
+    # As in what we ship. Otherwise Qt ends the program for a size that isn't a number.
+    inside='flags+=" -DQT_NO_DEBUG"'
+    # See the top of theme.cpp.
+    sed -i 's/^        QImage image(bounds.size() \* devicePixelRatio, .*$/        if (isTooMuch(bounds.size() * devicePixelRatio)) {\n            return {};\n        }\n&/' "$out/original/svgcursorreader.cpp"
+    [[ $(grep -c 'isTooMuch(' "$out/original/svgcursorreader.cpp") == 1 ]] || die "the original is not what it was"
+    for side in old new; do
+      from="$ours/utils"; [[ $side == old ]] && from="$out/original"
+      for file in cursortheme.h svgcursorreader.h svgcursorreader.cpp cursortheme.cpp; do sed '1,/^{$/d; /^} .. namespace KWin$/,$d; s/KWIN_EXPORT //' "$from/$file"; done > "$out/theme-$side.inc"
+    done ;;
   timing)
-    old="core/renderjournal.cpp"
-    sed -n '/^void RenderLoopPrivate::scheduleRepaint(/,/^}/p' "$out/original/core/renderloop.cpp" |
-      sed 's/std::chrono::steady_clock::now().time_since_epoch()/now/' > "$out/scheduleRepaint.inc" ;;
+    old="core/renderjournal.cpp" new="core/rect.cpp"
+    for side in old new; do
+      from="$ours/core"; [[ $side == new ]] || from="$out/original/core"
+      { sed '1,/^{$/d; /^} .. namespace KWin$/,$d; /Q_OBJECT/d; s/KWIN_EXPORT //; s/^Q_SIGNALS:/public:/; /^class [A-Z][A-Za-z]*\(Item\|Output\|Layer\);$/d; /^class Item;$/d' "$from/renderloop.h"
+        sed '1,/^{$/d; /^} .. namespace KWin$/,$d; s/KWIN_EXPORT //; /^class [A-Z][A-Za-z]*;$/d' "$from/renderloop_p.h"
+        sed '1,/^{$/d; /^} .. namespace KWin$/,$d; s/std::chrono::steady_clock::now()/theClock.now()/g' "$from/renderloop.cpp"; } > "$out/timing-$side.inc"
+    done ;;
   transform)
     old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp"
     sed -n '/^class KWIN_EXPORT OutputTransform/,/^};/p' "$out/original/core/output.h" > "$out/OutputTransform.h"
@@ -728,8 +784,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
         sed '/^enum class AccelerometerOrientation;$/d; /^class OutputConfiguration;$/d' > "$out/displays-$side.inc"
     done
     # See displays.cpp for what is wrong with these.
-    sed -i 's/= AutoBrightnessCurve::fromArray(/= curveFromFile(/' "$out/displays-old.inc"
-    grep -q 'curveFromFile' "$out/displays-old.inc" || die "the original is not what it was"
+    sed -i 's/= AutoBrightnessCurve::fromArray(/= curveFromFile(/; s/output.autoBrightnessCurve->toArray()/curveToFile(*output.autoBrightnessCurve)/' "$out/displays-old.inc"
+    sed -i 's/ = \(read\(LegacyCustom\)\?Mode(obj\(ect\)\?)\))/ = possible(\1))/' "$out/displays-old.inc"
+    [[ $(grep -c 'curveFromFile\|curveToFile\| = possible(' "$out/displays-old.inc") == 5 ]] || die "the original is not what it was"
     sed -i 's/return closestSetup->globalOutputIndices.contains(output);/return closestSetup->globalOutputIndices.contains(output) \&\& std::ranges::contains(closestSetup->setup->outputs, closestSetup->globalOutputIndices.at(output), \&SetupState::outputIndex);/' "$out/displays-old.inc"
     curve() { sed -n '/^class KWIN_EXPORT AutoBrightnessCurve/,/^};/p' "$1.h"; sed -n '/^AutoBrightnessCurve::AutoBrightnessCurve()/,/^BackendOutput::BackendOutput(/{/^BackendOutput::/!p}' "$1.cpp"; }
     curve "$out/original/core/backendoutput" > "$out/displays-old-curve.inc"

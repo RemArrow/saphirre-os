@@ -86,9 +86,14 @@ public:
 
     void pageFlipped(std::chrono::nanoseconds timestamp) override;
     /**
-     * To be called in the main thread if the driver refused this commit for real
+     * To be called in the main thread if the driver refused this commit for real, with everything that was lost with it
      */
-    void failed();
+    void failed(const std::unordered_set<DrmPlane *> &planes);
+    /**
+     * To be called in the main thread if the driver never said that this commit is on the screen. The buffers stay, as they
+     * may be there, but nobody waits for the pictures anymore.
+     */
+    void lost();
 
     bool areBuffersReadable() const;
     void setDeadline(std::chrono::steady_clock::time_point deadline);

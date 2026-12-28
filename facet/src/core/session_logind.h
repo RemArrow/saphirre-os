@@ -8,6 +8,7 @@
 
 #include "session.h"
 
+#include <QDBusObjectPath>
 #include <QDBusUnixFileDescriptor>
 
 namespace KWin
@@ -35,6 +36,7 @@ private Q_SLOTS:
     void handlePauseDevice(uint major, uint minor, const QString &type);
     void handlePropertiesChanged(const QString &interfaceName, const QVariantMap &properties);
     void handlePrepareForSleep(bool sleep);
+    void handleSessionRemoved(const QString &id, const QDBusObjectPath &path);
 
 private:
     explicit LogindSession(const QString &sessionPath);

@@ -12,8 +12,6 @@
 
 #include <expected>
 
-class QJsonArray;
-
 namespace KWin
 {
 
@@ -32,6 +30,10 @@ class KWIN_EXPORT AutoBrightnessCurve
 {
 public:
     AutoBrightnessCurve();
+    /**
+     * Continues with the points of another curve
+     */
+    explicit AutoBrightnessCurve(std::map<double, double> &&luxToBrightness);
 
     /**
      * Returns the brightness value for the given @a lux light sensor reading.
@@ -43,12 +45,9 @@ public:
      */
     void adjust(double brightness, double lux);
 
-    QJsonArray toArray() const;
-    static std::optional<AutoBrightnessCurve> fromArray(const QJsonArray &array);
+    const std::map<double, double> &points() const;
 
 private:
-    AutoBrightnessCurve(Qt::Initialization);
-
     // light sensor reading in lux => brightness value
     std::map<double, double> m_luxToBrightness;
 };

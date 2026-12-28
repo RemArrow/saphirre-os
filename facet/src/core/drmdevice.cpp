@@ -186,8 +186,7 @@ std::unique_ptr<DrmDevice> DrmDevice::openWithAuthentication(const QString &path
         drm_magic_t magic;
         if (drmGetMagic(fd.get(), &magic) < 0) {
             qCDebug(KWIN_CORE) << "Failed to get the drm magic token for" << path;
-        }
-        if (drmAuthMagic(authenticatedFd, magic) < 0) {
+        } else if (drmAuthMagic(authenticatedFd, magic) < 0) {
             qCWarning(KWIN_CORE) << "Failed to authenticate the drm magic token. path:" << path << "error:" << strerror(errno);
         }
     }

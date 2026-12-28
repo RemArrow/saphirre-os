@@ -28,6 +28,14 @@ struct Offer
     uint64_t max = -1;
 };
 
+// Which number the driver has for each of our names for values, see rust/card/src/offer.rs. Only Rust changes what is in here.
+struct PropertyNames
+{
+    uint64_t values[8];
+    uint64_t known; // one bit for each of our names
+    bool bits;
+};
+
 struct DriverStep
 {
     uint32_t property; // one of those below
@@ -106,6 +114,13 @@ static_assert(sizeof(hdr_metadata_infoframe) == 26);
 static_assert(int(YUVMatrixCoefficients::Identity) == 0 && int(YUVMatrixCoefficients::BT601) == 1 && int(YUVMatrixCoefficients::BT709) == 2 && int(YUVMatrixCoefficients::BT2020) == 3);
 
 extern "C" {
+PropertyNames facet_property_names(bool bits);
+void facet_property_learn(PropertyNames &names, size_t ours, uint64_t driver);
+bool facet_property_has(const PropertyNames &names, uint64_t ours);
+uint64_t facet_property_to_driver(const PropertyNames &names, uint64_t ours);
+// Returns false if we have no name for it.
+bool facet_property_from_driver(const PropertyNames &names, uint64_t driver, uint64_t &ours);
+
 // Both need one offer for each property, except for those which aren't properties. The overscan in wishes becomes the one
 // that the driver gets.
 DriverPlan facet_modeset_plan(const Offer *offers, Wishes &wishes);

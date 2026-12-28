@@ -542,7 +542,11 @@ struct World
     Journal journal;
 };
 inline World *world = nullptr;
-inline QList<BackendOutput *> allOutputs;
+inline QList<BackendOutput *> allOutputs, rememberedOutputs;
+struct OutputConfigurationStore
+{
+    static QList<BackendOutput *> expectedOutputs(const QList<BackendOutput *> &) { return rememberedOutputs; }
+};
 
 struct Application
 {

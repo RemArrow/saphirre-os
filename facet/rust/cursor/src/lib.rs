@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod names;
+pub mod theme;
 
 const MAGIC: u32 = u32::from_le_bytes(*b"Xcur");
 const IMAGE: u32 = 0xfffd_0002;

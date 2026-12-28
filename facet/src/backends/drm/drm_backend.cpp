@@ -414,6 +414,7 @@ std::expected<void, OutputError> DrmBackend::applyOutputChanges(const OutputConf
         }
     }
     for (const auto &gpu : m_gpus) {
+        gpu->keepPendingConfiguration();
         gpu->releaseUnusedBuffers();
     }
     // only then apply changes to the virtual outputs

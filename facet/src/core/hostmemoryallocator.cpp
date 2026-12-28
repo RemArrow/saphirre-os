@@ -5,6 +5,7 @@
 */
 #include "hostmemoryallocator.h"
 #include "core/graphicsbuffer.h"
+#include "facet/buffer.h"
 
 namespace KWin
 {
@@ -72,22 +73,20 @@ GraphicsBuffer *HostMemoryGraphicsBufferAllocator::allocate(const GraphicsBuffer
     if (!options.modifiers.contains(DRM_FORMAT_MOD_LINEAR)) {
         return nullptr;
     }
-    const auto info = FormatInfo::get(options.format);
-    if (!info) {
+    Facet::BufferLayout layout;
+    if (!Facet::facet_buffer_plain(options.format, options.size.width(), options.size.height(), m_alignment, layout)) {
         return nullptr;
     }
-    const uint32_t stride = options.size.width() * info->bitsPerPixel / 8;
-    const size_t size = align(stride * options.size.height(), m_alignment);
-    std::unique_ptr<std::byte[]> data(new (std::align_val_t(m_alignment)) std::byte[size]());
+    std::unique_ptr<std::byte[]> data(new (std::align_val_t(m_alignment)) std::byte[layout.size]());
     if (!data) {
         return nullptr;
     }
     return new HostMemoryBuffer(HostMemoryAttributes{
         .data = std::move(data),
         .size = options.size,
-        .stride = stride,
+        .stride = layout.stride,
         .format = options.format,
-        .sizeInBytes = size,
+        .sizeInBytes = layout.size,
     });
 }
 

@@ -21,8 +21,17 @@ struct Card
     uint32_t displays = 0;
 };
 
+// A card that the kernel knows.
+struct FoundCard
+{
+    bool pluggable; // it can be gone at any time
+    bool boot; // the computer has started with it
+};
+
 extern "C" {
 size_t facet_cards_best(const Card *cards, size_t count);
+// Writes the places of the cards in the list, the most important one first.
+void facet_cards_order(const FoundCard *cards, size_t count, size_t *order);
 // Calls found for each path, which it has to copy.
 void facet_paths_split(const char *text, size_t length, void *context, void (*found)(void *context, const char *path, size_t length));
 }

@@ -71,7 +71,7 @@ static QString findProcessSessionPath()
         return QString();
     }
 
-    return reply.arguments().constFirst().value<QDBusObjectPath>().path();
+    return reply.arguments().value(0).value<QDBusObjectPath>().path();
 }
 
 static bool takeControl(const QString &sessionPath)
@@ -165,7 +165,7 @@ std::expected<int, Session::Error> LogindSession::openRestricted(const QString &
         }
     }
 
-    const QDBusUnixFileDescriptor descriptor = reply.arguments().constFirst().value<QDBusUnixFileDescriptor>();
+    const QDBusUnixFileDescriptor descriptor = reply.arguments().value(0).value<QDBusUnixFileDescriptor>();
     if (!descriptor.isValid()) {
         return std::unexpected(Error::Other);
     }
@@ -222,7 +222,7 @@ std::shared_ptr<FileDescriptor> LogindSession::delaySleep(const QString &reason)
         qCWarning(KWIN_CORE, "Failed to delay sleep: %s", qPrintable(reply.errorMessage()));
         return nullptr;
     }
-    auto ret = std::make_shared<FileDescriptor>(reply.arguments().constFirst().value<QDBusUnixFileDescriptor>().takeFileDescriptor());
+    auto ret = std::make_shared<FileDescriptor>(reply.arguments().value(0).value<QDBusUnixFileDescriptor>().takeFileDescriptor());
     m_suspendLock = ret;
     return ret;
 }
@@ -293,6 +293,11 @@ bool LogindSession::initialize()
                                          this,
                                          SLOT(handlePrepareForSleep(bool)));
 
+    QDBusConnection::systemBus().connect(s_serviceName, s_managerPath, s_managerInterface,
+                                         QStringLiteral("SessionRemoved"),
+                                         this,
+                                         SLOT(handleSessionRemoved(QString, QDBusObjectPath)));
+
     QDBusConnection::systemBus().connect(s_serviceName, m_sessionPath, s_sessionInterface,
                                          QStringLiteral("PauseDevice"),
                                          this,
@@ -316,6 +321,15 @@ void LogindSession::updateActive(bool active)
     if (m_isActive != active) {
         m_isActive = active;
         Q_EMIT activeChanged(active);
+    }
+}
+
+void LogindSession::handleSessionRemoved(const QString &id, const QDBusObjectPath &path)
+{
+    // Nobody says "Active" for a session that is gone, but it can't open any device anymore either. That logind itself goes
+    // away means nothing: it keeps the sessions while it restarts.
+    if (path.path() == m_sessionPath) {
+        updateActive(false);
     }
 }
 

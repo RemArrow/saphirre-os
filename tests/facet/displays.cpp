@@ -9,6 +9,7 @@
 //   new one can end up on top of another. Here the original is repaired.
 // - It reads past the end of a list if all modes are interlaced and none is preferred. Left out.
 // - It divides by zero if a file has timings without a length. Ours takes the refresh rate as 0. Left out.
+// - It takes timings from a file that no display can have, with a rate of 0 for example. Here the original is repaired.
 // - It also divides by zero for an old file with only one step of brightness, and takes a brightness from a file that no display
 //   can have. Here the original is repaired.
 #include <QtCore>
@@ -28,6 +29,7 @@
 #include "facet/displays.h"
 #include "facet/displaystore.h"
 #include "facet/transform.h"
+#include "timings.h"
 
 static int warnings[2];
 static void count(QtMsgType type, const QMessageLogContext &context, const QString &text)
@@ -195,6 +197,24 @@ using QUuid = FakeUuid<0>;
 using QStandardPaths = FakePaths<0>;
 Q_STATIC_LOGGING_CATEGORY(KWIN_OUTPUT_CONFIG, "original")
 Q_STATIC_LOGGING_CATEGORY(KWIN_CORE, "original")
+// These two classes are ours everywhere else.
+namespace Before
+{
+#include "displays-old-curve.inc"
+struct CvtModeline : KWin::CvtModeline
+{
+    uint32_t refreshRate() const;
+};
+#include "displays-old-refresh.inc"
+}
+static QJsonArray curveToFile(const AutoBrightnessCurve &curve)
+{
+    QJsonArray all;
+    for (const auto &[light, brightness] : curve.points()) {
+        all.append(QJsonArray{light, brightness});
+    }
+    return all;
+}
 // Without a brightness that no display can have, and without a single step of an old file
 static std::optional<AutoBrightnessCurve> curveFromFile(QJsonArray points)
 {
@@ -207,20 +227,16 @@ static std::optional<AutoBrightnessCurve> curveFromFile(QJsonArray points)
             point = pair;
         }
     }
-    return AutoBrightnessCurve::fromArray(points);
+    return Before::AutoBrightnessCurve::fromArray(points).transform([](const Before::AutoBrightnessCurve &curve) {
+        std::map<double, double> all;
+        for (const QJsonValue &point : curve.toArray()) {
+            all.emplace(point[0].toDouble(), point[1].toDouble());
+        }
+        return AutoBrightnessCurve(std::move(all));
+    });
 }
+static std::optional<OutputModeline> possible(const std::optional<OutputModeline> &mode) { return mode && mode->cvt() && !isReal(*mode->cvt()) ? std::nullopt : mode; }
 #include "displays-old.inc"
-
-// These two classes are ours everywhere else.
-namespace Before
-{
-#include "displays-old-curve.inc"
-struct CvtModeline : KWin::CvtModeline
-{
-    uint32_t refreshRate() const;
-};
-#include "displays-old-refresh.inc"
-}
 }
 
 namespace KWin
@@ -230,7 +246,7 @@ using QStandardPaths = FakePaths<1>;
 Q_STATIC_LOGGING_CATEGORY(KWIN_OUTPUT_CONFIG, "ours")
 #include "displays-new.inc"
 
-static bool operator==(const AutoBrightnessCurve &a, const AutoBrightnessCurve &b) { return a.toArray() == b.toArray(); }
+static bool operator==(const AutoBrightnessCurve &a, const AutoBrightnessCurve &b) { return a.points() == b.points(); }
 }
 
 using namespace KWin;
@@ -636,9 +652,11 @@ int main(int count, char **arguments)
         const QSize size = someSize(), target = someSize();
         const double sourceScale = 1 + roll(9) * 0.25;
         const double mirrored = Original::mirrorScale(size, sourceScale, target);
-        int x, y;
-        check("mirrored scale", mirrored == Facet::facet_display_mirror(size.width(), size.height(), sourceScale, target.width(), target.height(), x, y));
-        check("mirrored offset", Original::calculateRenderOffset(size, sourceScale, target, mirrored) == QPoint(x, y));
+        const Facet::Mirroring both[]{{u"a", 1, nullptr, 0, sourceScale, size.width(), size.height(), true}, {u"b", 1, u"a", 1, 3.0, target.width(), target.height(), true}};
+        Facet::Mirrored answers[2];
+        Facet::facet_display_mirrors(both, 2, answers);
+        check("mirrored scale", mirrored == answers[1].scale && answers[0].scale == sourceScale);
+        check("mirrored offset", Original::calculateRenderOffset(size, sourceScale, target, mirrored) == QPoint(answers[1].x, answers[1].y));
 
         const auto number = [] {
             return uint16_t(roll(2) ? roll(65536) : roll(10));
@@ -654,7 +672,7 @@ int main(int count, char **arguments)
             const double brightness = one({roll(0.0, 1.0), roll(5) * 0.25}), light = one({roll(0.0, 2000.0), roll(5) * 100.0});
             before.adjust(brightness, light);
             after.adjust(brightness, light);
-            check("curve", before.toArray() == after.toArray());
+            check("curve", before.toArray() == Original::curveToFile(after));
         }
     }
     printf("%d checks, %d differ\n", checks, differences);

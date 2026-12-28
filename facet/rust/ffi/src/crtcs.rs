@@ -3,7 +3,7 @@
 
 use crate::{slice, slice_mut};
 use facet_card::crtcs::{self, Answer, Connector, Crtc, Driver, Rules};
-use facet_card::planes::{self, Plane, Screen};
+use facet_card::planes::{self, Plane, Role, Screen};
 use std::ffi::c_void;
 
 #[repr(C)]
@@ -30,6 +30,12 @@ unsafe extern "C" fn facet_crtcs_assign(
     let (connectors, crtcs) = unsafe { (slice(connectors, connectors_len), slice(crtcs, crtcs_len)) };
     crtcs::assign(connectors, crtcs, rules, unsafe { slice_mut(chosen, connectors_len) }, &mut Shell(driver))
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_plane_role(kind: u32, only_pointer: bool) -> Role { planes::role(kind, only_pointer) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_plane_usual_height(kind: u32) -> i32 { planes::usual_height(kind) }
 
 /// The number of the primary plane for a CRTC, or -1.
 ///

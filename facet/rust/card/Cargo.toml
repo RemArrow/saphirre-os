@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 facet-color = { path = "../color" }
+facet-displays = { path = "../displays" }
 
 [lints]
 workspace = true

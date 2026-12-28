@@ -11,7 +11,10 @@
 // - A commit in front that no other joins stays the same. The original copies it and lets the main thread forget the old one.
 // - The thread only looks with the lock held whether it should end, and doesn't ask the main thread about a late page flip
 //   then. The original can miss that and wait forever, and the main thread for it.
+// - The thread also ends while it waits for the time of the next picture. The original sleeps until then and sends it.
 // - When the driver refuses a commit, the output hears of it. The original keeps the old picture until something changes.
+// - When a page flip doesn't come for 12 seconds, ours stops waiting and starts over with a modeset. The original waits
+//   forever, and the screen shows the same picture until then. No plan is that long, so checkOurs() has this.
 // - With tearing, or with a screen that waits for pictures, a commit that joins others keeps saying so. This one isn't to be
 //   seen here, as both sides have our commits.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
@@ -52,7 +55,7 @@ static bool mainThread = true;
 static long droppedByThread = 0; // pictures, which only the main thread may forget
 static int failures = 0; // that an output has heard of
 // When the main thread wants the thread to end
-enum class End { Never, WhenAsked, AfterTimeout };
+enum class End { Never, WhenAsked, AfterTimeout, Asleep };
 struct Hangs { };
 static std::optional<int> environmentVariableIntValue(const char *) { return std::nullopt; }
 
@@ -210,6 +213,17 @@ template<typename World> static bool ends(End end)
     }
     return true;
 }
+// With a picture that is only due in seconds
+template<typename World> static bool endsSoon()
+{
+    std::vector<Entry> list;
+    journal = &list;
+    World world({.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}, .refresh = 100});
+    world.end = End::Asleep;
+    world.run();
+    journal = nullptr;
+    return now < TimePoint(1001s) && world.thread->m_commits.size() == 1 && std::ranges::none_of(list, [](const Entry &entry) { return !strcmp(entry.what, "commit"); });
+}
 static std::optional<PresentationMode> joined(std::optional<PresentationMode> first, std::optional<PresentationMode> second)
 {
     After::World world(Plan{});
@@ -218,17 +232,43 @@ static std::optional<PresentationMode> joined(std::optional<PresentationMode> fi
     one->merge(other.get());
     return one->m_mode;
 }
+// One commit every 100 seconds, and only some of them get to the screen.
+static void checkLost(const std::set<int64_t> &arriving, long lost, long sent)
+{
+    Plan plan;
+    for (int i = 6; i > 0; --i) {
+        plan.events.push_back({.at = TimePoint(1001s + i * 100s), .commit = {.number = 10 + i, .planes = 1}}); // waits for the other one
+        plan.events.push_back({.at = TimePoint(1000s + i * 100s), .commit = {.number = i, .planes = 1}});
+    }
+    std::vector<Entry> list;
+    journal = &list;
+    droppedByThread = 0;
+    {
+        After::World world(plan);
+        world.arriving = arriving;
+        world.run();
+    }
+    journal = nullptr;
+    const auto count = [&](const char *what) { return std::ranges::count_if(list, [&](const Entry &entry) { return !strcmp(entry.what, what); }); };
+    printf("%ld commits, of which %ld got lost\n", count("commit"), count("starts over"));
+    check("lost commits are given up, but not more than three in a row", count("starts over") == lost && count("commit") == sent && !droppedByThread);
+}
+
 static void checkOurs()
 {
     for (const End end : {End::WhenAsked, End::AfterTimeout}) {
         check("the original hangs, or this doesn't test anything", !ends<Before::World>(end));
         check("the thread ends whenever the main thread wants that", ends<After::World>(end));
     }
+    check("the original sleeps on, or this doesn't test anything", !endsSoon<Before::World>());
+    check("the thread doesn't wait for the next picture", endsSoon<After::World>());
     failures = 0;
     live<After::World>({.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}, .moody = 100});
     check("the output hears of a refused commit, once and in the main thread", failures == 1);
     live<After::World>({.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}});
     check("and only of refused ones", failures == 1);
+    checkLost({}, 3, 4);
+    checkLost({2, 12}, 4, 7);
     using enum PresentationMode;
     check("a picture on top of a pointer keeps its mode", joined({}, AdaptiveSync) == AdaptiveSync && joined(VSync, AdaptiveSync) == AdaptiveSync && joined(AdaptiveSync, VSync) == VSync);
     check("a pointer on top of a picture changes nothing", joined(AdaptiveSync, {}) == AdaptiveSync && joined(Async, {}) == Async && !joined({}, {}));

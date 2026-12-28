@@ -42,13 +42,15 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
     }
 
     m_thread.reset(QThread::create([this]() {
-        const auto thread = QThread::currentThread();
+        const auto stopped = [thread = QThread::currentThread()] {
+            return thread->isInterruptionRequested();
+        };
         gainRealTime();
         while (true) {
             // The destructor asks for the end with the lock held. Whoever looks without it can get its wake-up between looking
             // and waiting, and then waits forever.
             std::unique_lock lock(m_mutex);
-            if (thread->isInterruptionRequested()) {
+            if (stopped()) {
                 return;
             }
             bool timeout = false;
@@ -58,7 +60,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                 m_commitPending.wait(lock);
             }
             if (m_committed) {
-                if (timeout && !thread->isInterruptionRequested()) {
+                if (timeout && !stopped()) {
                     // if the main thread just hung for a while, the pageflip will be processed after the wait
                     // but not if it's a real pageflip timeout
                     m_ping = false;
@@ -79,6 +81,9 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                         }
                         qCCritical(KWIN_DRM, "With the output of 'sudo dmesg' and 'journalctl --user-unit plasma-kwin_wayland --boot 0'");
                         m_pageflipTimeoutDetected = true;
+                        if (Facet::facet_pace_is_lost(m_pace, nanoseconds(std::chrono::steady_clock::now()))) {
+                            QMetaObject::invokeMethod(this, &DrmCommitThread::giveUp, Qt::ConnectionType::QueuedConnection);
+                        }
                     } else {
                         qCWarning(KWIN_DRM, "The main thread was hanging temporarily!");
                     }
@@ -93,11 +98,10 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
             const auto now = std::chrono::steady_clock::now();
             const auto wakeupTime = timePoint(m_pace.target - m_pace.margin);
             if (wakeupTime > now) {
-                lock.unlock();
-                std::this_thread::sleep_until(wakeupTime);
-                lock.lock();
+                // With a very slow mode this takes minutes, but the destructor doesn't wait for them.
+                const bool stop = m_commitPending.wait_until(lock, wakeupTime, stopped);
                 // the main thread might've modified the list
-                if (m_commits.empty()) {
+                if (stop || m_commits.empty()) {
                     continue;
                 }
             }
@@ -129,7 +133,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     bool timeout = true;
                     while (std::chrono::steady_clock::now() < delayedTarget && timeout && m_commits.front()->allowedVrrDelay().has_value()) {
                         timeout = m_commitPending.wait_for(lock, 50us) == std::cv_status::timeout;
-                        if (m_commits.empty()) {
+                        if (stopped() || m_commits.empty()) {
                             break;
                         }
                         optimizeCommits(delayedTarget);
@@ -139,7 +143,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                         continue;
                     }
                 }
-                if (m_commits.empty()) {
+                if (stopped() || m_commits.empty()) {
                     continue;
                 }
             }
@@ -172,8 +176,7 @@ void DrmCommitThread::submit()
         // the kernel might still take some time to actually apply the commit
         // after we return from the commit ioctl, but we don't have any better
         // way to know when it's done
-        m_lastCommitTime = std::chrono::steady_clock::now();
-        Facet::facet_pace_sent(m_pace, nanoseconds(m_lastCommitTime), vrr ? *vrr : -1, tearing);
+        Facet::facet_pace_sent(m_pace, nanoseconds(std::chrono::steady_clock::now()), vrr ? *vrr : -1, tearing);
     } else {
         if (m_commits.size() > 1) {
             // the failure may have been because of the reordering of commits
@@ -189,10 +192,10 @@ void DrmCommitThread::submit()
             }
         }
         for (auto &commit : m_commits) {
+            m_refused.insert(commit->modifiedPlanes().begin(), commit->modifiedPlanes().end());
             m_commitsToDelete.push_back(std::move(commit));
         }
         m_commits.clear();
-        m_failed = true;
         qCWarning(KWIN_DRM, "Atomic commit failed: %s", qPrintable(success.error().message));
     }
     if (!m_commitsToDelete.empty()) {
@@ -320,11 +323,13 @@ void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit
 void DrmCommitThread::clearDroppedCommits()
 {
     std::unique_lock lock(m_mutex);
-    if (std::exchange(m_failed, false)) {
+    const auto dropped = std::exchange(m_commitsToDelete, {});
+    const auto refused = std::exchange(m_refused, {});
+    lock.unlock(); // whoever hears of it wants to know what still waits here
+    if (!refused.empty()) {
         // all of them are for the same output
-        m_commitsToDelete.front()->failed();
+        dropped.front()->failed(refused);
     }
-    m_commitsToDelete.clear();
 }
 
 // TODO reduce the default for this, once we have a more accurate way to know when an atomic commit
@@ -342,7 +347,7 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
 {
     std::unique_lock lock(m_mutex);
     if (m_pageflipTimeoutDetected) {
-        qCCritical(KWIN_DRM, "Pageflip arrived after all, %lums after the commit", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_lastCommitTime).count());
+        qCCritical(KWIN_DRM, "Pageflip arrived after all, %lums after the commit", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - timePoint(m_pace.underway)).count());
         m_pageflipTimeoutDetected = false;
     }
     m_committed.reset();
@@ -366,6 +371,27 @@ void DrmCommitThread::handlePing()
     std::unique_lock lock(m_mutex);
     m_ping = true;
     m_pong.notify_one();
+}
+
+void DrmCommitThread::giveUp()
+{
+    std::unique_ptr<DrmCommit> lost;
+    {
+        std::unique_lock lock(m_mutex);
+        if (!Facet::facet_pace_give_up(m_pace, nanoseconds(std::chrono::steady_clock::now()))) {
+            return; // it came after all
+        }
+        lost = std::move(m_committed);
+        m_pageflipTimeoutDetected = false;
+        std::ranges::move(m_commits, std::back_inserter(m_commitsToDelete));
+        m_commits.clear();
+    }
+    qCWarning(KWIN_DRM, "Giving up on the pageflip, trying a modeset");
+    // the page flip may still come, but it doesn't belong to anything then
+    static_cast<DrmAtomicCommit *>(lost.get())->lost();
+    m_gpu->addDefunctCommit(std::move(lost));
+    clearDroppedCommits();
+    m_gpu->startOver();
 }
 
 }

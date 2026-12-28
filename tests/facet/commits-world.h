@@ -22,16 +22,25 @@ struct Mutex
     void unlock() { held = false; }
     bool held = false;
 };
+static void sleepUntil(TimePoint until, const std::function<bool()> &stopped = [] { return false; });
 struct Condition
 {
     void notify_all() { woken = true; }
     void notify_one() { woken = true; }
     void wait(std::unique_lock<Mutex> &lock);
     std::cv_status wait_until(std::unique_lock<Mutex> &lock, TimePoint until);
+    bool wait_until(std::unique_lock<Mutex> &lock, TimePoint until, const auto &stopped)
+    {
+        lock.unlock();
+        if (!stopped()) {
+            sleepUntil(until, stopped);
+        }
+        lock.lock();
+        return stopped();
+    }
     std::cv_status wait_for(std::unique_lock<Mutex> &lock, std::chrono::nanoseconds time) { return wait_until(lock, now + time); }
     bool woken = false;
 };
-static void sleepUntil(TimePoint until);
 static void gainRealTime() { }
 template<typename T> static void later(T *object, void (T::*function)(), Qt::ConnectionType);
 
@@ -53,6 +62,7 @@ public:
     DrmDevice device;
     void dispatchEvents();
     void addDefunctCommit(std::unique_ptr<DrmCommit> &&);
+    void startOver();
 };
 struct DrmPlane
 {
@@ -87,7 +97,12 @@ DrmCommit::~DrmCommit() = default;
 void DrmCommit::setDefunct() { m_defunct = true; }
 DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines) : DrmCommit(gpu), m_pipelines(pipelines) { }
 void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds) { }
-void DrmAtomicCommit::failed() { failures += mainThread ? 1 : 1000; }
+void DrmAtomicCommit::failed(const std::unordered_set<DrmPlane *> &planes) { failures += mainThread && !planes.empty() ? 1 : 1000; }
+void DrmAtomicCommit::lost()
+{
+    setDefunct();
+    m_frames.clear();
+}
 static std::vector<int64_t> contents(const DrmAtomicCommit &commit)
 {
     std::map<std::pair<uint32_t, uint32_t>, uint64_t> all;
@@ -131,6 +146,7 @@ struct World
     int64_t interval;
     End end = End::Never;
     bool ending = false;
+    std::optional<std::set<int64_t>> arriving; // the only commits that get to the screen
 
     explicit World(const Plan &plan)
         : events(plan.events)
@@ -281,7 +297,7 @@ void Condition::wait(std::unique_lock<Mutex> &lock)
 std::cv_status Condition::wait_until(std::unique_lock<Mutex> &lock, TimePoint until)
 {
     lock.unlock();
-    if (world->end == End::Never && world->over()) {
+    if (world->end == End::Never && world->over() && (world->thread->m_committed || world->thread->m_commits.empty())) {
         world->thread->m_thread->interrupted = true;
     }
     woken = false;
@@ -297,9 +313,15 @@ std::cv_status Condition::wait_until(std::unique_lock<Mutex> &lock, TimePoint un
     lock.lock();
     return woken ? std::cv_status::no_timeout : std::cv_status::timeout;
 }
-static void sleepUntil(TimePoint until)
+static void sleepUntil(TimePoint until, const std::function<bool()> &stopped)
 {
     while (world->step(until)) {
+    }
+    if (world->end == End::Asleep) {
+        world->finish();
+        if (stopped()) {
+            return;
+        }
     }
     // Nobody wakes up exactly on time.
     now = std::max(now, until) + std::chrono::nanoseconds(driver.next() % 200'000);
@@ -317,6 +339,11 @@ void DrmGpu::dispatchEvents()
         world->flip(at);
     }
 }
+void DrmGpu::startOver()
+{
+    note("starts over", {number(now)});
+    world->flip(now); // the modeset works
+}
 void DrmGpu::addDefunctCommit(std::unique_ptr<DrmCommit> &&) { note("defunct", {}); }
 std::expected<void, OutputError> DrmAtomicCommit::commit()
 {
@@ -326,6 +353,9 @@ std::expected<void, OutputError> DrmAtomicCommit::commit()
     now += std::chrono::nanoseconds(20'000 + driver.next() % (driver.next() % 20 ? 300'000 : 6'000'000));
     if (driver.refuses()) {
         return std::unexpected(OutputError{});
+    }
+    if (world->arriving && !world->arriving->contains(m_properties.begin()->second.at(1))) {
+        return {};
     }
     // The next picture, or right now if the screen waits for that. Sometimes nobody ever says so.
     const int64_t since = number(now) - number(TimePoint(1000s));

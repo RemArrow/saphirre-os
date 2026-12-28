@@ -228,6 +228,12 @@ void MockConnector::setVrrCapable(bool cap)
     prop.value = cap ? 1 : 0;
 }
 
+void MockConnector::setEdid(const QByteArray &edid)
+{
+    gpu->propertyBlobs.push_back(std::make_unique<MockPropertyBlob>(gpu, edid.constData(), edid.size()));
+    setProp(QStringLiteral("EDID"), gpu->propertyBlobs.back()->id);
+}
+
 //
 
 MockCrtc::MockCrtc(MockGpu *gpu, const std::shared_ptr<MockPlane> &legacyPlane, int pipeIndex, int gamma_size)
@@ -340,8 +346,20 @@ int drmGetCap(int fd, uint64_t capability, uint64_t *value)
 
 int drmHandleEvent(int fd, drmEventContextPtr evctx)
 {
-    GPU(fd, -EINVAL);
-    return -(errno = ENOTSUP);
+    QList<void *> flips;
+    {
+        GPU(fd, -EINVAL);
+        if (!gpu->reportsFlips) {
+            return -(errno = ENOTSUP);
+        }
+        flips = std::exchange(gpu->flips, {});
+    }
+    for (void *data : std::as_const(flips)) {
+        timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        evctx->page_flip_handler2(fd, 0, now.tv_sec, now.tv_nsec / 1000, 0, data);
+    }
+    return 0;
 }
 
 int drmIoctl(int fd, unsigned long request, void *arg)
@@ -375,6 +393,9 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         int ret = drmModeAtomicCommit(fd, req, args->flags, reinterpret_cast<void *>(args->user_data));
         drmModeAtomicFree(req);
         return ret;
+    } else if (request == DRM_IOCTL_MODE_CURSOR2) {
+        const auto args = static_cast<const drm_mode_cursor2 *>(arg);
+        return drmModeSetCursor(fd, args->crtc_id, args->handle, args->width, args->height);
     } else if (request == DRM_IOCTL_MODE_RMFB) {
         drmModeRmFB(fd, *static_cast<const uint32_t *>(arg));
     }
@@ -545,8 +566,26 @@ int drmModeSetCrtc(int fd, uint32_t crtcId, uint32_t bufferId,
 
     auto req = drmModeAtomicAlloc();
     req->legacyEmulation = true;
-    drmModeAtomicAddProperty(req, crtcId, crtc->getPropId(QStringLiteral("MODE_ID")), modeBlob);
-    drmModeAtomicAddProperty(req, crtcId, crtc->getPropId(QStringLiteral("ACTIVE")), modeBlob && count);
+    const auto setUp = [req](const MockCrtc *crtc, uint32_t modeBlob, bool active) {
+        drmModeAtomicAddProperty(req, crtc->id, crtc->getPropId(QStringLiteral("MODE_ID")), modeBlob);
+        drmModeAtomicAddProperty(req, crtc->id, crtc->getPropId(QStringLiteral("ACTIVE")), active);
+        drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_ID")), active ? crtc->id : 0);
+    };
+    setUp(crtc, modeBlob, modeBlob && count);
+    // the kernel switches off what has no connector anymore
+    QList<MockCrtc *> left;
+    for (const auto &other : std::as_const(gpu->crtcs)) {
+        const auto uses = [&](const auto &conn) {
+            return conn->getProp(QStringLiteral("CRTC_ID")) == other->id;
+        };
+        const auto moves = [&](const auto &conn) {
+            return !uses(conn) || std::ranges::contains(connectors, connectors + count, conn->id);
+        };
+        if (other->id != crtcId && std::ranges::any_of(gpu->connectors, uses) && std::ranges::all_of(gpu->connectors, moves)) {
+            setUp(other.get(), 0, false);
+            left << other.get();
+        }
+    }
     QList<uint32_t> conns;
     for (int i = 0; i < count; i++) {
         conns << connectors[i];
@@ -566,16 +605,19 @@ int drmModeSetCrtc(int fd, uint32_t crtcId, uint32_t bufferId,
         drmModeAtomicFree(req);
         return -(errno = EINVAL);
     }
-    drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_ID")), modeBlob && count ? crtc->id : 0);
     drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_X")), x);
     drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_Y")), y);
-    drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_W")), mode->hdisplay - x);
-    drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_H")), mode->vdisplay - y);
+    drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_W")), mode ? mode->hdisplay - x : 0);
+    drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("CRTC_H")), mode ? mode->vdisplay - y : 0);
     drmModeAtomicAddProperty(req, crtc->legacyPlane->id, crtc->legacyPlane->getPropId(QStringLiteral("FB_ID")), bufferId);
     int result = drmModeAtomicCommit(fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
     drmModeAtomicFree(req);
     if (result == 0) {
         drmModeDestroyPropertyBlob(fd, oldModeBlob);
+        crtc->mode = mode ? *mode : drmModeModeInfo{};
+        for (MockCrtc *other : std::as_const(left)) {
+            other->mode = {};
+        }
     }
     return result;
 }
@@ -1014,7 +1056,7 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
         qWarning() << "PAGE_FLIP_ASYNC is currently not supported with AMS";
         return -(errno = EINVAL);
     }
-    if (gpu->refuses && gpu->refuses(flags)) {
+    if (gpu->refuses && gpu->refuses(flags, req->props)) {
         return -(errno = EINVAL);
     }
 
@@ -1062,7 +1104,7 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
                 return -(errno = EINVAL);
             }
             if (prop->value != p.value) {
-                if (!(flags & DRM_MODE_ATOMIC_ALLOW_MODESET) && (prop->name == QStringLiteral("CRTC_ID") || prop->name == QStringLiteral("ACTIVE"))) {
+                if (!(flags & DRM_MODE_ATOMIC_ALLOW_MODESET) && !dynamic_cast<MockPlane *>(obj) && (prop->name == QStringLiteral("CRTC_ID") || prop->name == QStringLiteral("ACTIVE"))) {
                     qWarning("Atomic request without DRM_MODE_ATOMIC_ALLOW_MODESET tries to do a modeset with object %u", obj->id);
                     return -(errno = EINVAL);
                 }
@@ -1118,6 +1160,9 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
         }
     }
     for (int i = 0; i < planeCopies.count(); i++) {
+        if (planeCopies[i].type != PlaneType::Primary) {
+            continue;
+        }
         if (auto crtc = planeCopies[i].getProp(QStringLiteral("CRTC_ID"))) {
             bool found = false;
             for (int p = 0; p < pipelines.count(); p++) {
@@ -1212,7 +1257,7 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
         }
 
         if (flags & DRM_MODE_PAGE_FLIP_EVENT) {
-            // Unsupported
+            gpu->flips << user_data;
         }
     }
 
@@ -1224,6 +1269,9 @@ int drmModeCreatePropertyBlob(int fd, const void *data, size_t size, uint32_t *i
     GPU(fd, -EINVAL);
     if (!data || !size || !id) {
         return -(errno = EINVAL);
+    }
+    if (size == gpu->refusedBlobs) {
+        return -(errno = ENOMEM);
     }
     auto blob = std::make_unique<MockPropertyBlob>(gpu, data, size);
     *id = blob->id;

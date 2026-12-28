@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QSize>
 #include <QTest>
@@ -16,6 +17,8 @@
 #include "core/gpumanager.h"
 #include "core/graphicsbuffer.h"
 #include "core/outputlayer.h"
+#include "core/renderbackend.h"
+#include "core/renderloop_p.h"
 #include "core/session.h"
 #include "drm_backend.h"
 #include "drm_buffer.h"
@@ -36,10 +39,12 @@
 
 #include <drm_fourcc.h>
 #include <fcntl.h>
+#include <numeric>
 #include <sys/socket.h>
 #include <sys/utsname.h>
 
 using namespace KWin;
+using namespace std::chrono_literals;
 
 Q_LOGGING_CATEGORY(KWIN_CORE, "kwin_core", QtWarningMsg)
 Q_LOGGING_CATEGORY(KWIN_OPENGL, "kwin_scene_opengl", QtWarningMsg)
@@ -119,6 +124,7 @@ public:
     {
         const uint32_t none[4]{};
         uint32_t id = 0;
+        m_formats = chooseDrawnFormats();
         const QSize size = targetRect().size();
         if (drmModeAddFB2(gpu()->fd(), size.width(), size.height(), DRM_FORMAT_XRGB8888, none, none, none, &id, 0) != 0) {
             return false;
@@ -148,8 +154,14 @@ public:
     {
         return m_output;
     }
+    // the ones that the last test was with, and that the picture after it has to be drawn with
+    const FormatModifierMap &testedFormats() const
+    {
+        return m_formats;
+    }
 
 private:
+    FormatModifierMap m_formats;
     std::shared_ptr<DrmFramebuffer> m_buffer;
 };
 
@@ -207,7 +219,79 @@ private Q_SLOTS:
     void testImpossibleModes();
     void testRefusals_data();
     void testRefusals();
+    void testLeaseMovesOthers();
+    void testLostPageflip();
+    void testTearingFormats();
+    void testRefusedPictures();
+    void testRefusedBeforeModeset();
+    void testSlowMode();
+    void testLegacyRollback_data();
+    void testLegacyRollback();
+    void testLegacyHdr();
 };
+
+// A card with a backend that needs no real one. The first output shows a picture, with nothing on its way.
+struct BlankScreens
+{
+    explicit BlankScreens(MockGpu *mockGpu)
+        : session(Session::create(Session::Type::Noop))
+        , backend(std::make_unique<DrmBackend>(session.get()))
+        , renderBackend(std::make_unique<BlankBackend>(backend.get()))
+        , gpu(std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode)))
+    {
+        gpu->updateOutputs();
+        outputs = gpu->drmOutputs();
+        for (DrmOutput *output : std::as_const(outputs)) {
+            output->renderLoop()->inhibit(); // there is no compositor
+        }
+        gpu->createLayers();
+        outputs[0]->pipeline()->setEnable(true);
+        works = gpu->testPendingConfiguration().has_value();
+        for (DrmOutput *output : std::as_const(outputs)) {
+            output->pipeline()->applyPendingChanges();
+        }
+        outputs[0]->pipeline()->maybeModeset(frame(PresentationMode::VSync));
+        works = works && QTest::qWaitFor([this]() {
+            return !gpu->needsModeset();
+        });
+    }
+
+    std::shared_ptr<OutputFrame> frame(PresentationMode mode, int output = 0)
+    {
+        outputs[output]->renderLoop()->prepareNewFrame();
+        const auto frame = std::make_shared<OutputFrame>(outputs[output]->renderLoop(), 16ms);
+        frame->setPresentationMode(mode);
+        return frame;
+    }
+
+    BlankLayer *layer(int output) const
+    {
+        return static_cast<BlankLayer *>(outputs[output]->pipeline()->layers().front());
+    }
+
+    std::unique_ptr<Session> session;
+    std::unique_ptr<DrmBackend> backend;
+    std::unique_ptr<BlankBackend> renderBackend;
+    std::unique_ptr<DrmGpu> gpu;
+    QList<DrmOutput *> outputs;
+    bool works = false;
+};
+
+// Of a display that can show HDR
+static QByteArray makeEdid(char serial)
+{
+    QByteArray edid = QByteArray::fromHex("00ffffffffffff00") + QByteArray(120, 0) + QByteArray::fromHex("02030c00e3060401e3058000");
+    edid.resize(256, 0);
+    edid[12] = serial;
+    edid[18] = 1; // the version
+    edid[19] = 4;
+    for (const int entry : {54, 72, 90, 108}) {
+        edid[entry + 3] = 0x10; // nothing in there
+    }
+    edid[126] = 1; // how many more blocks there are
+    edid[127] = -std::accumulate(edid.cbegin(), edid.cbegin() + 127, 0);
+    return edid;
+}
 
 static void verifyCleanup(MockGpu *mockGpu)
 {
@@ -857,6 +941,25 @@ void DrmTest::testOtherScreen()
     QCOMPARE(gpu->drmOutputs().front()->modes().size(), 1);
     QCOMPARE(gpu->drmOutputs().front()->modes().front()->size(), QSize(1280, 1024));
 
+    // nobody has to say that the old one is gone, but the next one says who it is
+    conn->setEdid(makeEdid(1));
+    QVERIFY(gpu->updateOutputs());
+    conn->modes.clear();
+    QVERIFY(gpu->updateOutputs());
+    QCOMPARE(gpu->drmOutputs().size(), 1);
+    conn->setEdid(makeEdid(2));
+    QVERIFY(gpu->updateOutputs());
+    QVERIFY(gpu->drmOutputs().empty());
+
+    // what is offered without a screen isn't for the next one
+    conn->addMode(1920, 1080, 60);
+    conn->connection = DRM_MODE_DISCONNECTED;
+    QVERIFY(gpu->updateOutputs());
+    conn->modes.clear();
+    conn->connection = DRM_MODE_CONNECTED;
+    QVERIFY(gpu->updateOutputs());
+    QVERIFY(gpu->drmOutputs().empty());
+
     gpu.reset();
     verifyCleanup(mockGpu.get());
 }
@@ -869,6 +972,8 @@ void DrmTest::testImpossibleModes()
     conn->addMode(1920, 1200, 60);
     conn->modes[0].clock = 0;
     conn->modes[1].vtotal = 0;
+    // 4294967296 mHz, which doesn't fit into 32 bits
+    conn->modes.push_back({.clock = 1 << 26, .hdisplay = 100, .htotal = 125, .vdisplay = 100, .vtotal = 125, .type = DRM_MODE_TYPE_PREFERRED});
     mockGpu->connectors.push_back(conn);
 
     const auto session = Session::create(Session::Type::Noop);
@@ -935,7 +1040,7 @@ void DrmTest::testRefusals()
     };
 
     mockGpu->refusesLeases = refused == 2;
-    mockGpu->refuses = [refused](uint32_t flags) {
+    mockGpu->refuses = [refused](uint32_t flags, const auto &) {
         return refused < 2 || (refused == 3 && !(flags & DRM_MODE_ATOMIC_TEST_ONLY));
     };
     switch (refused) {
@@ -958,6 +1063,425 @@ void DrmTest::testRefusals()
     QVERIFY(isUnchanged());
 
     gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testLeaseMovesOthers()
+{
+    // the panel has the only CRTC that the headset can use, and has to move to another one for a lease
+    const auto mockGpu = findPrimaryDevice(2);
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get(), true));
+    mockGpu->connectors[1]->encoder->possible_crtcs = 1;
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        DrmPipeline *const panel = screens.outputs[0]->pipeline();
+        DrmPipeline *const headset = screens.outputs[1]->pipeline();
+        DrmCrtc *const crtc = panel->crtc();
+        QCOMPARE(crtc->pipeIndex(), 0);
+
+        const auto showsPicture = [&]() {
+            panel->maybeModeset(screens.frame(PresentationMode::VSync));
+            return QTest::qWaitFor([&]() {
+                return !screens.gpu->needsModeset();
+            }, 1000) && mockGpu->connectors[0]->getProp(QStringLiteral("CRTC_ID")) == panel->crtc()->id();
+        };
+
+        // as long as it's there, nobody else can have the CRTC, so the first request only makes it go
+        auto lease = screens.gpu->leaseOutputs({screens.outputs[1]});
+        if (!lease) {
+            QVERIFY(!headset->enabled() && !headset->crtc());
+            QVERIFY(screens.layer(0)->needsRepaint());
+            QVERIFY(showsPicture());
+            lease = screens.gpu->leaseOutputs({screens.outputs[1]});
+        }
+        QVERIFY(lease);
+        QCOMPARE(headset->crtc(), crtc);
+        QCOMPARE_NE(mockGpu->connectors[0]->getProp(QStringLiteral("CRTC_ID")), crtc->id());
+        DrmCrtc *const other = panel->crtc();
+        QVERIFY(other && other != crtc);
+        screens.gpu->startOver();
+        QVERIFY(showsPicture());
+
+        // what is in the lease isn't for the desktop, also not in tests
+        const auto leased = mockGpu->leases.constLast().objects;
+        mockGpu->refuses = [&leased](uint32_t, const QList<Prop> &props) {
+            return std::ranges::any_of(props, [&leased](const Prop &prop) {
+                return leased.contains(prop.obj);
+            });
+        };
+        const auto works = screens.gpu->testPendingConfiguration();
+        QVERIFY2(works, works ? "" : qPrintable(works.error().message));
+
+        // when the next change doesn't work, the panel doesn't get back what is in the lease now
+        mockGpu->refuses = [](uint32_t, const auto &) {
+            return true;
+        };
+        QVERIFY(!screens.gpu->testPendingConfiguration());
+        screens.gpu->revertPendingConfiguration();
+        QCOMPARE(panel->crtc(), other);
+        QCOMPARE(headset->crtc(), crtc);
+        QCOMPARE(screens.layer(0)->plane(), other->primaryPlane());
+        QCOMPARE(screens.layer(0)->shownOn(), screens.outputs[0]);
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testLostPageflip()
+{
+    // the mock never says that a picture is on the screen, like some broken drivers
+    const auto mockGpu = findPrimaryDevice(1);
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        DrmPipeline *const panel = screens.outputs[0]->pipeline();
+        BlankLayer *const layer = screens.layer(0);
+        const auto &waiting = RenderLoopPrivate::get(screens.outputs[0]->renderLoop())->loop.pending;
+        QCOMPARE(waiting, 0);
+
+        layer->resetRepaints();
+        QVERIFY(panel->present({layer}, screens.frame(PresentationMode::VSync)));
+        QCOMPARE(waiting, 1);
+        // nothing happens as long as the page flip may still come
+        QVERIFY(!QTest::qWaitFor([&]() {
+            return layer->needsRepaint() || screens.gpu->needsModeset() || waiting != 1;
+        }, 10000));
+        QVERIFY(!screens.gpu->isIdle());
+        // then the picture is painted again, and shown with a modeset
+        QTRY_VERIFY_WITH_TIMEOUT(layer->needsRepaint(), 10000);
+        QVERIFY(screens.gpu->needsModeset());
+        QVERIFY(screens.gpu->isIdle());
+        QCOMPARE(waiting, 0);
+
+        std::atomic<int> modesets = 0;
+        mockGpu->refuses = [&modesets](uint32_t flags, const auto &) {
+            modesets += (flags & (DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY)) == DRM_MODE_ATOMIC_ALLOW_MODESET;
+            return false;
+        };
+        panel->maybeModeset(screens.frame(PresentationMode::VSync));
+        QTRY_VERIFY(!screens.gpu->needsModeset());
+        QCOMPARE(modesets, 1);
+        QCOMPARE(waiting, 0);
+        // and everything goes on
+        QVERIFY(panel->present({layer}, screens.frame(PresentationMode::VSync)));
+        QVERIFY(!screens.gpu->isIdle());
+        screens.gpu.reset(); // while the thread uses what is above
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+static void addFormats(MockPlane *plane, const QString &property, uint64_t modifier)
+{
+    const struct
+    {
+        drm_format_modifier_blob head{
+            .version = FORMAT_BLOB_CURRENT,
+            .count_formats = 1,
+            .formats_offset = sizeof(drm_format_modifier_blob),
+            .count_modifiers = 1,
+            .modifiers_offset = sizeof(drm_format_modifier_blob) + 2 * sizeof(uint32_t),
+        };
+        uint32_t formats[2]{DRM_FORMAT_XRGB8888, 0};
+        drm_format_modifier modifier;
+    } blob{.modifier = {.formats = 1, .modifier = modifier}};
+    plane->gpu->propertyBlobs.push_back(std::make_unique<MockPropertyBlob>(plane->gpu, &blob, sizeof(blob)));
+    plane->props << MockProperty(plane, property, plane->gpu->propertyBlobs.back()->id, DRM_MODE_PROP_BLOB | DRM_MODE_PROP_IMMUTABLE);
+}
+
+void DrmTest::testTearingFormats()
+{
+    // what is drawn has the format that was tested, also if the driver doesn't want to tear in the end
+    const auto mockGpu = findPrimaryDevice(1);
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    mockGpu->deviceCaps[0x15 /* DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP */] = 1;
+    addFormats(mockGpu->planes[0].get(), QStringLiteral("IN_FORMATS"), I915_FORMAT_MOD_Y_TILED);
+    addFormats(mockGpu->planes[0].get(), QStringLiteral("IN_FORMATS_ASYNC"), I915_FORMAT_MOD_X_TILED);
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        DrmOutput *const output = screens.outputs[0];
+        BlankLayer *const layer = screens.layer(0);
+        const FormatModifierMap normal{{DRM_FORMAT_XRGB8888, {I915_FORMAT_MOD_Y_TILED}}};
+        const FormatModifierMap tearing{{DRM_FORMAT_XRGB8888, {I915_FORMAT_MOD_X_TILED}}};
+        QCOMPARE(layer->supportedDrmFormats(), normal);
+        QCOMPARE(layer->supportedAsyncDrmFormats(), tearing);
+
+        const auto show = [&](PresentationMode mode) {
+            return layer->preparePresentationTest() && output->testPresentation(screens.frame(mode));
+        };
+        QVERIFY(show(PresentationMode::VSync));
+        QCOMPARE(layer->testedFormats(), normal);
+        // the buffer on the screen can't be used for tearing, so the driver says no
+        QVERIFY(show(PresentationMode::Async));
+        QCOMPARE(output->pipeline()->presentationMode(), PresentationMode::VSync);
+        QCOMPARE(layer->testedFormats(), normal);
+        // the next one can
+        QVERIFY(show(PresentationMode::Async));
+        QCOMPARE(output->pipeline()->presentationMode(), PresentationMode::VSync);
+        QCOMPARE(layer->testedFormats(), tearing);
+        // modesets don't tear
+        screens.gpu->startOver();
+        QVERIFY(show(PresentationMode::Async));
+        QCOMPARE(layer->testedFormats(), normal);
+        output->pipeline()->maybeModeset(screens.frame(PresentationMode::VSync));
+        QTRY_VERIFY(!screens.gpu->needsModeset());
+        QVERIFY(show(PresentationMode::VSync));
+        QCOMPARE(layer->testedFormats(), tearing);
+        QVERIFY(show(PresentationMode::VSync));
+        QCOMPARE(layer->testedFormats(), normal);
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testRefusedPictures()
+{
+    // the driver refuses pictures whose test has worked, until it may do a modeset. The pointer always works
+    const auto mockGpu = findPrimaryDevice(1);
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    mockGpu->planes.push_back(std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Cursor, 0));
+    mockGpu->reportsFlips = true;
+    std::atomic<bool> isMoody = false;
+    std::atomic<int> modesets = 0;
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        mockGpu->refuses = [&, primary = mockGpu->planes[0]->id](uint32_t flags, const QList<Prop> &props) {
+            if (flags & DRM_MODE_ATOMIC_TEST_ONLY) {
+                return false;
+            }
+            if (flags & DRM_MODE_ATOMIC_ALLOW_MODESET) {
+                ++modesets;
+                return false;
+            }
+            return isMoody && std::ranges::contains(props, primary, &Prop::obj);
+        };
+        DrmPipeline *const panel = screens.outputs[0]->pipeline();
+        BlankLayer *const layer = screens.layer(0);
+        QCOMPARE(panel->layers().size(), 2);
+        DrmPipelineLayer *const pointer = panel->layers()[1];
+        pointer->setTargetRect(Rect(0, 0, 64, 64));
+        pointer->setSourceRect(RectF(0, 0, 64, 64));
+        pointer->setEnabled(true);
+        QVERIFY(pointer->preparePresentationTest());
+        const auto isShown = [&]() {
+            return QTest::qWaitFor([&]() {
+                screens.gpu->dispatchEvents();
+                return screens.gpu->isIdle();
+            });
+        };
+        const auto &waiting = RenderLoopPrivate::get(screens.outputs[0]->renderLoop())->loop.pending;
+        const auto isRefused = [&]() {
+            layer->resetRepaints();
+            const auto sent = panel->present({layer}, screens.frame(PresentationMode::VSync));
+            return sent && QTest::qWaitFor([&]() {
+                return waiting == 0;
+            });
+        };
+
+        isMoody = true;
+        int asked = 0;
+        for (int i = 0; i < 6; ++i) {
+            QVERIFY(panel->presentAsync(pointer, std::nullopt));
+            QVERIFY(isShown());
+            QVERIFY(isRefused());
+            // everything is painted again, and shown with a modeset
+            QCOMPARE(layer->needsRepaint(), screens.gpu->needsModeset());
+            if (screens.gpu->needsModeset()) {
+                ++asked;
+                panel->maybeModeset(screens.frame(PresentationMode::VSync));
+                QTRY_VERIFY(!screens.gpu->needsModeset());
+            }
+            QCOMPARE(modesets, asked);
+        }
+        // but not forever
+        QCOMPARE(asked, 3);
+
+        isMoody = false;
+        QVERIFY(panel->present({layer}, screens.frame(PresentationMode::VSync)));
+        QVERIFY(isShown());
+        isMoody = true;
+        QVERIFY(isRefused());
+        QVERIFY(screens.gpu->needsModeset());
+        screens.gpu.reset(); // while the thread uses what is above
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testRefusedBeforeModeset()
+{
+    // a screen that gets switched off has a picture on its way, and the modeset for that waits for it
+    const auto mockGpu = findPrimaryDevice(2);
+    for (int i = 0; i < 2; ++i) {
+        mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    }
+    mockGpu->connectors[0]->modes[0].clock /= 30; // two pictures in a second
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        DrmPipeline *const first = screens.outputs[0]->pipeline();
+        DrmPipeline *const second = screens.outputs[1]->pipeline();
+        const auto setUp = [&]() {
+            const bool works = screens.gpu->testPendingConfiguration().has_value();
+            first->applyPendingChanges();
+            second->applyPendingChanges();
+            return works && screens.gpu->needsModeset();
+        };
+        second->setEnable(true);
+        QVERIFY(setUp());
+        first->maybeModeset(screens.frame(PresentationMode::VSync));
+        second->maybeModeset(screens.frame(PresentationMode::VSync, 1));
+        QTRY_VERIFY(!screens.gpu->needsModeset());
+
+        mockGpu->refuses = [](uint32_t flags, const auto &) {
+            return !(flags & (DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET));
+        };
+        QVERIFY(first->present({screens.layer(0)}, screens.frame(PresentationMode::VSync)));
+        first->setEnable(false);
+        first->setActive(false);
+        QVERIFY(setUp());
+        second->maybeModeset(screens.frame(PresentationMode::VSync, 1));
+        QVERIFY(!screens.gpu->isIdle());
+        QTRY_VERIFY(!screens.gpu->needsModeset());
+        QVERIFY(!mockGpu->connectors[0]->getProp(QStringLiteral("CRTC_ID")));
+        QVERIFY(mockGpu->connectors[1]->getProp(QStringLiteral("CRTC_ID")));
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testSlowMode()
+{
+    // nobody waits for a picture that is only due in minutes
+    const auto mockGpu = findPrimaryDevice(1);
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    mockGpu->connectors[0]->modes = {{.clock = 1, .hdisplay = 100, .htotal = 625, .vdisplay = 799, .vtotal = 800}};
+    std::atomic<int> sent = 0;
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        QCOMPARE(screens.outputs[0]->pipeline()->mode()->refreshRate(), 2u);
+        mockGpu->refuses = [&sent](uint32_t flags, const auto &) {
+            sent += !(flags & DRM_MODE_ATOMIC_TEST_ONLY);
+            return false;
+        };
+        QTRY_COMPARE_LT(std::chrono::steady_clock::now().time_since_epoch() % 500s, 497s); // when the next one is due
+        QVERIFY(screens.outputs[0]->pipeline()->present({screens.layer(0)}, screens.frame(PresentationMode::VSync)));
+        QTest::qWait(100);
+        QElapsedTimer timer;
+        timer.start();
+        screens.gpu.reset();
+        QCOMPARE_LT(timer.elapsed(), 5000);
+        QCOMPARE(sent, 0);
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testLegacyRollback_data()
+{
+    QTest::addColumn<bool>("isLease");
+    QTest::newRow("another card says no") << false;
+    QTest::newRow("a lease") << true;
+}
+
+void DrmTest::testLegacyRollback()
+{
+    // without atomic modesetting, a test already changes what is on the screens
+    QFETCH(bool, isLease);
+    const auto mockGpu = findPrimaryDevice(2);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 0;
+    const auto panelConnector = std::make_shared<MockConnector>(mockGpu.get());
+    const auto otherConnector = std::make_shared<MockConnector>(mockGpu.get(), isLease);
+    mockGpu->connectors = {panelConnector, otherConnector};
+    panelConnector->addMode(1280, 1024, 60);
+    otherConnector->encoder->possible_crtcs = 1; // the one of the panel
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        QVERIFY(!screens.gpu->atomicModeSetting());
+        DrmPipeline *const panel = screens.outputs[0]->pipeline();
+        DrmPipeline *const other = screens.outputs[1]->pipeline();
+        DrmCrtc *const crtc = panel->crtc();
+        const auto mode = panel->mode();
+        const auto shownBy = [](const auto &connector) {
+            return connector->getProp(QStringLiteral("CRTC_ID"));
+        };
+        const auto isAsBefore = [&]() {
+            return shownBy(panelConnector) == mockGpu->crtcs[0]->id && mockGpu->crtcs[0]->mode.hdisplay == 1920 && !shownBy(otherConnector)
+                && !mockGpu->crtcs[1]->getProp(QStringLiteral("ACTIVE")) && panel->crtc() == crtc && panel->mode() == mode && !other->enabled() && !other->crtc();
+        };
+        QVERIFY(isAsBefore());
+
+        if (isLease) {
+            mockGpu->refusesLeases = true;
+            QVERIFY(!screens.gpu->leaseOutputs({screens.outputs[1]}));
+        } else {
+            panel->setMode(std::static_pointer_cast<DrmConnectorMode>(screens.outputs[0]->modes()[1]));
+            other->setEnable(true);
+            QVERIFY(screens.gpu->testPendingConfiguration());
+            QVERIFY(shownBy(panelConnector) == mockGpu->crtcs[1]->id && mockGpu->crtcs[1]->mode.hdisplay == 1280);
+            QVERIFY(shownBy(otherConnector) == mockGpu->crtcs[0]->id);
+            screens.gpu->revertPendingConfiguration();
+        }
+        QVERIFY(isAsBefore());
+        QVERIFY(panel->present({screens.layer(0)}, screens.frame(PresentationMode::VSync)));
+        QVERIFY(isAsBefore());
+
+        if (isLease) {
+            mockGpu->refusesLeases = false;
+            QVERIFY(screens.gpu->leaseOutputs({screens.outputs[1]}));
+            QVERIFY(shownBy(panelConnector) == mockGpu->crtcs[1]->id);
+        }
+    }
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testLegacyHdr()
+{
+    // a display that doesn't know of it would show HDR as a normal picture
+    const auto mockGpu = findPrimaryDevice(1);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 0;
+    const auto conn = std::make_shared<MockConnector>(mockGpu.get());
+    conn->setEdid(makeEdid(1));
+    const auto metadata = QStringLiteral("HDR_OUTPUT_METADATA"), colorspace = QStringLiteral("Colorspace");
+    conn->props << MockProperty(conn.get(), metadata, 0, DRM_MODE_PROP_BLOB);
+    conn->props << MockProperty(conn.get(), colorspace, 0, DRM_MODE_PROP_ENUM, {QByteArrayLiteral("Default"), QByteArrayLiteral("BT2020_RGB")});
+    mockGpu->connectors.push_back(conn);
+    {
+        BlankScreens screens(mockGpu.get());
+        QVERIFY(screens.works);
+        QVERIFY(conn->getProp(QStringLiteral("CRTC_ID")));
+        const auto works = [&]() {
+            screens.outputs[0]->pipeline()->setHighDynamicRange(true);
+            screens.outputs[0]->pipeline()->setWideColorGamut(true);
+            return screens.gpu->testPendingConfiguration().has_value();
+        };
+        const auto refuse = [&](const QString &property) {
+            mockGpu->refuses = [id = conn->getPropId(property)](uint32_t, const QList<Prop> &props) {
+                return std::ranges::any_of(props, [id](const Prop &prop) {
+                    return prop.prop == id && prop.value;
+                });
+            };
+        };
+        const auto isNormal = [&]() {
+            screens.gpu->revertPendingConfiguration();
+            return !conn->getProp(metadata) && !conn->getProp(colorspace);
+        };
+        mockGpu->refusedBlobs = sizeof(hdr_output_metadata);
+        QVERIFY(!works());
+        QVERIFY(isNormal());
+        mockGpu->refusedBlobs = 0;
+        refuse(metadata);
+        QVERIFY(!works());
+        QVERIFY(isNormal());
+        refuse(colorspace);
+        QVERIFY(!works());
+        QVERIFY(isNormal());
+        mockGpu->refuses = nullptr;
+        QVERIFY(works());
+        QVERIFY(conn->getProp(metadata) && conn->getProp(colorspace) == 1);
+        QVERIFY(isNormal());
+    }
     verifyCleanup(mockGpu.get());
 }
 

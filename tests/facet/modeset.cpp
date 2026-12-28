@@ -11,7 +11,11 @@
 //   display and sends HDR pictures all the same. The driver here only does that where ours is checked.
 // - When a card without atomic modesetting refuses a test, the screen gets its last settings again, but the next test is
 //   still about the wanted ones. The original goes on with the last ones, and ends with a screen that has a CRTC and no
-//   layers. compare.sh corrects that in the original too.
+//   layers.
+// - When such a card says yes, the test alone doesn't make the wanted settings the last ones, so that everything can still
+//   go back. Whether the CRTC has to be set is asked of what is really on the screen.
+// - When such a card can't switch the display to HDR or to its colors, the settings are refused. The original goes on.
+//   compare.sh corrects these three in the original too.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <drm_mode.h>
@@ -360,7 +364,10 @@ static void check(const char *what, bool right)
 }
 static void checkOurs()
 {
-    const Card card = invent(true);
+    Card card;
+    do {
+        card = invent(true);
+    } while (card.planes < 2);
     Wish wish = want(card);
     wish.crtc = wish.active = true, wish.accurate = wish.hdr = wish.wide = false;
     for (auto &layer : wish.layers) {
@@ -394,16 +401,36 @@ static void checkOurs()
         life.want(wish);
         check("and it works without HDR", life.happen({0, false, 0}));
 
-        auto &layer = *life.layers[0];
-        for (const int more : {1, 1, 1, 0, 0}) {
-            const int before = layer.claimed;
-            life.pipeline->m_pending.needsModesetProperties = false;
-            life.pipeline->commitFailed();
-            check("everything goes out again after a refused commit, three times", layer.claimed == before + more && life.pipeline->m_pending.needsModesetProperties == (more != 0));
-        }
-        life.pipeline->pageFlipped(1ns);
-        life.pipeline->commitFailed();
-        check("and again after one that worked", life.pipeline->m_pending.needsModesetProperties);
+        After::DrmPlane *const picture = life.planes[0].get(), *const pointer = life.planes[1].get();
+        life.layers[0]->enabled = life.layers[1]->enabled = true;
+        const auto refused = [&](std::initializer_list<int> all, bool isPicture = true) {
+            return std::ranges::all_of(all, [&](int more) {
+                const int before = life.gpu.startedOver;
+                life.pipeline->commitFailed({isPicture ? picture : pointer});
+                life.pipeline->commitWorked({isPicture ? pointer : picture});
+                life.pipeline->pageFlipped(1ns);
+                return life.gpu.startedOver == before + more;
+            });
+        };
+        check("everything starts over after a refused commit, three times, also while the pointer works", refused({1, 1, 1, 0, 0}));
+        check("then the connectors are looked at once", life.output.repaired == 1);
+        life.pipeline->commitWorked({picture});
+        check("it starts over again after a picture that worked", refused({1, 1, 1, 0}));
+        life.pipeline->commitWorked({picture});
+        check("the same with a refused pointer", refused({1, 1, 1, 0}, false));
+        life.layers[1]->enabled = false;
+        life.pipeline->commitWorked({picture});
+        check("until it's gone", refused({1, 1, 1, 0}));
+        life.layers[1]->enabled = true;
+        check("a modeset works", life.happen({1, false, 0}));
+        check("a modeset alone says nothing", refused({0}));
+        life.pipeline->m_pending.needsModeset = true;
+        check("one for new settings works", life.happen({1, false, 0}));
+        check("and they may work", refused({1, 1, 1, 0}));
+        check("nobody else waits", life.gpu.askedForModesets == 0);
+        life.gpu.wantsModeset = true;
+        life.pipeline->commitFailed({picture});
+        check("or they are told", life.gpu.askedForModesets == 1);
     }
     {
         Card old = card;

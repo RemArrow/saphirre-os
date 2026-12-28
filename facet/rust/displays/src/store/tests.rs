@@ -63,6 +63,22 @@ fn a_display_is_known_at_every_port() {
 }
 
 #[test]
+fn which_ones_will_be_on() {
+    let modes = [mode(1920, 1080)];
+    let headset = Display { is_relevant: false, ..display("H", "DP-7", &modes) };
+    let all = [display("A", "eDP-1", &modes), headset, display("B", "DP-2", &modes)];
+    let mut store = Store::default();
+    assert_eq!(store.expected(&all, false), None);
+    let (_, mut now) = connect(&mut store, &[all[0].clone(), all[2].clone()], false);
+    now[0].1.is_enabled = false;
+    store.remember(&[all[0].clone(), all[2].clone()], now, false, &names());
+    assert_eq!(store.expected(&all, false), Some(vec![false, false, true]));
+    // Never with these, or not with a closed lid
+    assert_eq!((store.expected(&all[..1], false), store.expected(&all, true), store.expected(&[], false)), (None, None, None));
+    assert_eq!(connect(&mut store, &all, false).0, Answer::Known);
+}
+
+#[test]
 fn two_that_look_alike_are_told_apart_by_the_port() {
     let modes = [mode(1920, 1080)];
     let both = [display("A", "DP-1", &modes), display("A", "DP-2", &modes)];

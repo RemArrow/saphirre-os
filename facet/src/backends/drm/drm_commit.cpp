@@ -242,6 +242,11 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
     for (const auto &frame : frames) {
         frame->presented(timestamp, m_mode.value_or(PresentationMode::VSync));
     }
+    if (!m_modeset) {
+        for (DrmPipeline *pipeline : m_pipelines) {
+            pipeline->commitWorked(m_planes);
+        }
+    }
     m_frames.clear();
     // Iterate a copy: pageFlipped() can reset DrmCommitThread::m_committed, which
     // destroys this commit - and with it m_pipelines - mid-loop.
@@ -251,11 +256,17 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
     }
 }
 
-void DrmAtomicCommit::failed()
+void DrmAtomicCommit::failed(const std::unordered_set<DrmPlane *> &planes)
 {
     for (DrmPipeline *pipeline : m_pipelines) {
-        pipeline->commitFailed();
+        pipeline->commitFailed(planes);
     }
+}
+
+void DrmAtomicCommit::lost()
+{
+    setDefunct();
+    m_frames.clear();
 }
 
 bool DrmAtomicCommit::areBuffersReadable() const

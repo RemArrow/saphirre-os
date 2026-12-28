@@ -5,6 +5,8 @@
 //! When the kernel gets the next commit: as late as possible, but early enough for the picture that it is meant for.
 
 const MILLISECOND: i64 = 1_000_000;
+/// The kernel itself waits 10 seconds for a page flip. Before that, a modeset would have to wait too, and everything with it.
+const PATIENCE: i64 = 12_000 * MILLISECOND;
 
 /// All times are nanoseconds of the monotonic clock.
 #[repr(C)]
@@ -22,6 +24,10 @@ pub struct Pace {
     /// What the last commit was like.
     pub vrr: bool,
     pub tearing: bool,
+    /// When the commit was sent that isn't on the screen yet, or 0.
+    pub underway: i64,
+    /// How many in a row never got there.
+    pub lost: u32,
 }
 
 impl Pace {
@@ -47,6 +53,10 @@ impl Pace {
 
     pub fn flipped(&mut self, at: i64, waiting: bool, now: i64) {
         self.last_flip = at;
+        // After a modeset, nothing was underway. That it worked doesn't mean that page flips do.
+        if std::mem::take(&mut self.underway) != 0 {
+            self.lost = 0;
+        }
         if waiting {
             self.target = self.next_vblank(now);
         }
@@ -59,6 +69,7 @@ impl Pace {
     pub fn sent(&mut self, now: i64, vrr: Option<bool>, tearing: bool) {
         self.vrr = vrr.unwrap_or(self.vrr);
         self.tearing = tearing;
+        self.underway = now;
         let early = self.target - self.fixed_margin - now;
         // Too late once is too often, so all of that gets added at once. Being too early only costs a bit of latency, so the
         // way back is slow.
@@ -67,6 +78,19 @@ impl Pace {
         self.extra_margin = self.extra_margin.min(most).max(0);
         self.margin = self.fixed_margin + self.extra_margin;
     }
+
+    /// Nobody will say anymore that the last commit is on the screen. A modeset can help, but it may also stop everything for
+    /// a while. With a driver that never says anything, that isn't tried forever.
+    pub fn is_lost(&self, now: i64) -> bool { self.underway != 0 && now - self.underway >= PATIENCE && self.lost < 3 }
+
+    pub fn give_up(&mut self, now: i64) -> bool {
+        let is_lost = self.is_lost(now);
+        if is_lost {
+            self.underway = 0;
+            self.lost += 1;
+        }
+        is_lost
+    }
 }
 
 #[cfg(test)]
@@ -74,7 +98,7 @@ mod tests {
     use super::*;
 
     fn pace() -> Pace {
-        let mut pace = Pace { last_flip: 0, target: 0, interval: 0, margin: 0, fixed_margin: 0, extra_margin: MILLISECOND, vrr: false, tearing: false };
+        let mut pace = Pace { last_flip: 0, target: 0, interval: 0, margin: 0, fixed_margin: 0, extra_margin: MILLISECOND, vrr: false, tearing: false, underway: 0, lost: 0 };
         pace.set_mode(100_000, 500_000, MILLISECOND);
         pace
     }
@@ -108,6 +132,24 @@ mod tests {
         assert_eq!(pace.target, 33 * MILLISECOND);
         pace.postpone();
         assert_eq!(pace.target, 33 * MILLISECOND + 50_000);
+    }
+
+    #[test]
+    fn commits_that_never_arrive() {
+        let mut pace = pace();
+        assert!(!pace.give_up(PATIENCE));
+        for _ in 0..3 {
+            pace.sent(5, None, false);
+            assert!(!pace.give_up(PATIENCE + 4) && pace.is_lost(PATIENCE + 5) && pace.give_up(PATIENCE + 5) && !pace.is_lost(PATIENCE + 5));
+            // The modeset works.
+            pace.flipped(PATIENCE + 6, false, PATIENCE + 6);
+        }
+        pace.sent(5, None, false);
+        assert!(!pace.is_lost(PATIENCE * 9));
+        // It came after all.
+        pace.flipped(PATIENCE * 9, false, PATIENCE * 9);
+        pace.sent(5, None, false);
+        assert!(pace.is_lost(PATIENCE + 5));
     }
 
     #[test]

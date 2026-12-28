@@ -26,6 +26,8 @@ struct Pace
     // What the last commit was like.
     bool vrr = false;
     bool tearing = false;
+    int64_t underway = 0; // when the commit was sent that isn't on the screen yet, or 0
+    uint32_t lost = 0; // how many in a row never got there
 };
 
 struct Waiting
@@ -45,6 +47,9 @@ void facet_pace_flipped(Pace &pace, int64_t at, bool waiting, int64_t now);
 void facet_pace_postpone(Pace &pace);
 // The kernel has taken a commit. Below 0, vrr is not known.
 void facet_pace_sent(Pace &pace, int64_t now, int vrr, bool tearing);
+// The kernel will not say anymore that the last commit is on the screen. The second one also stops waiting for it.
+bool facet_pace_is_lost(const Pace &pace, int64_t now);
+bool facet_pace_give_up(Pace &pace, int64_t now);
 
 // Says for each commit whether it becomes one with those before it.
 void facet_queue_join(const Waiting *waiting, size_t len, bool *joined);

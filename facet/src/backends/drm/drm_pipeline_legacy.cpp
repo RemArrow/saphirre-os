@@ -98,7 +98,19 @@ std::expected<void, OutputError> DrmPipeline::legacyModeset()
         qCWarning(KWIN_DRM) << "Modeset failed!" << strerror(errno);
         return DrmCommit::errnoToError();
     }
+    // the kernel has taken the CRTC away from whoever had it
+    forgetLegacyCrtc(gpu(), m_pending.crtc);
+    m_legacyCrtc = m_pending.crtc;
     return {};
+}
+
+void DrmPipeline::forgetLegacyCrtc(DrmGpu *gpu, const DrmCrtc *crtc)
+{
+    for (DrmPipeline *pipeline : gpu->pipelines()) {
+        if (pipeline->m_legacyCrtc == crtc) {
+            pipeline->m_legacyCrtc = nullptr;
+        }
+    }
 }
 
 std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(const QList<DrmPipeline *> &pipelines, DrmGpu *gpu, CommitMode mode, const QList<DrmObject *> &unusedObjects)
@@ -122,15 +134,18 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(const QList<
             }
         }
     } else {
-        for (DrmPipeline *pipeline : pipelines) {
-            pipeline->applyPendingChanges();
-            if (mode == CommitMode::CommitModeset && pipeline->activePending()) {
-                pipeline->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
+        if (mode == CommitMode::CommitModeset) { // after a test, somebody may still want the old state back
+            for (DrmPipeline *pipeline : pipelines) {
+                pipeline->applyPendingChanges();
+                if (pipeline->activePending()) {
+                    pipeline->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
+                }
             }
         }
         for (DrmObject *obj : unusedObjects) {
             if (auto crtc = dynamic_cast<DrmCrtc *>(obj)) {
                 drmModeSetCrtc(gpu->fd(), crtc->id(), 0, 0, 0, nullptr, 0, nullptr);
+                forgetLegacyCrtc(gpu, crtc);
             }
         }
     }
@@ -175,15 +190,21 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
         }
         if (m_connector->hdrMetadata.isValid()) {
             const auto blob = createHdrMetadata();
-            m_connector->hdrMetadata.setPropertyLegacy(blob ? blob->blobId() : 0);
+            const bool isMissing = !blob && m_pending.hdr && m_connector->edid()->supportsPQ();
+            if (isMissing || (!m_connector->hdrMetadata.setPropertyLegacy(blob ? blob->blobId() : 0) && m_pending.hdr)) {
+                // without it, the display would show the HDR picture as a normal one
+                return DrmCommit::errnoToError();
+            }
         } else if (m_pending.hdr) {
             return std::unexpected(OutputError{
                 .code = OutputErrorCode::InvalidApiUsage,
                 .message = QStringLiteral("Can't enable HDR without driver support"),
             });
         }
-        if (m_connector->colorspace.isValid()) {
-            m_connector->colorspace.setEnumLegacy(m_pending.wcg ? DrmConnector::Colorspace::BT2020_RGB : DrmConnector::Colorspace::Default);
+        if (m_connector->colorspace.isValid() && (!m_pending.wcg || m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB))) {
+            if (!m_connector->colorspace.setEnumLegacy(m_pending.wcg ? DrmConnector::Colorspace::BT2020_RGB : DrmConnector::Colorspace::Default) && m_pending.wcg) {
+                return DrmCommit::errnoToError();
+            }
         } else if (m_pending.wcg) {
             return std::unexpected(OutputError{
                 .code = OutputErrorCode::InvalidApiUsage,
@@ -191,7 +212,7 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
             });
         }
         const auto currentModeContent = m_pending.crtc->queryCurrentMode();
-        if (m_pending.crtc != m_next.crtc || *m_pending.mode != currentModeContent) {
+        if (m_pending.crtc != m_legacyCrtc || *m_pending.mode != currentModeContent) {
             qCDebug(KWIN_DRM) << "Using legacy path to set mode" << m_pending.mode->nativeMode()->name;
             const auto ret = legacyModeset();
             if (!ret) {

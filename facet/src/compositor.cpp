@@ -34,6 +34,7 @@
 #include "ftrace.h"
 #include "opengl/eglbackend.h"
 #include "opengl/glplatform.h"
+#include "outputconfigurationstore.h"
 #include "renderloopdrivenqanimationdriver.h"
 #include "scene/cursoritem.h"
 #include "scene/itemrenderer_opengl.h"
@@ -210,14 +211,21 @@ static RenderDevice *selectRenderDevice()
     if (devices.empty()) {
         return nullptr;
     }
-    const auto outputs = kwinApp()->outputBackend()->outputs();
-    // A display that is off needs no pictures. When KWin starts, all of them are.
-    const bool isSomeOn = std::ranges::any_of(outputs, &BackendOutput::isEnabled);
+    const auto all = kwinApp()->outputBackend()->outputs();
+    // A display that is off needs no pictures. When KWin starts, all of them are, but it may know already which ones it will
+    // switch on. Their first test needs a graphics card, so this can't wait for that.
+    auto outputs = all | std::views::filter(&BackendOutput::isEnabled) | std::ranges::to<QList>();
+    if (outputs.isEmpty()) {
+        outputs = OutputConfigurationStore::expectedOutputs(all);
+    }
+    if (outputs.isEmpty()) {
+        outputs = all;
+    }
     QVarLengthArray<Facet::Card, 4> cards;
     for (const auto &device : devices) {
         Facet::Card card{.software = device->eglDisplay()->isSoftwareRenderer()};
         for (BackendOutput *output : outputs) {
-            if (output->isEnabled() == isSomeOn && output->scanoutDevice() && GpuManager::self()->compatibleRenderDevice(&*output->scanoutDevice()) == device.get()) {
+            if (output->scanoutDevice() && GpuManager::self()->compatibleRenderDevice(&*output->scanoutDevice()) == device.get()) {
                 card.internal += output->isInternal();
                 card.desktop += !output->isNonDesktop();
                 card.displays++;

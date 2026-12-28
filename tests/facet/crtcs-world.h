@@ -227,6 +227,7 @@ public:
     void setEnable(bool on) { m_pending.enabled = on; }
     void setActive(bool on) { m_pending.active = on; }
     bool activePending() const { return m_pending.crtc && m_pending.mode && m_pending.active; }
+    bool isActiveOn(const DrmCrtc *crtc) const { return m_next.crtc == crtc && m_next.enabled && m_next.active; }
     void setMode(const std::shared_ptr<DrmConnectorMode> &mode) { m_pending.mode = mode; }
     std::shared_ptr<DrmConnectorMode> mode() const { return m_pending.mode; }
     QList<DrmPipelineLayer *> layers() const { return m_pending.layers; }
@@ -392,6 +393,10 @@ public:
     std::expected<void, OutputError> checkCrtcAssignment(QList<DrmConnector *> connectors, const QList<DrmCrtc *> &crtcs, std::chrono::steady_clock::time_point deadline);
     std::expected<void, OutputError> testPendingConfiguration();
     void revertPendingConfiguration();
+    void keepPendingConfiguration();
+    QList<DrmPipeline *> unleasedPipelines() const;
+    bool leavesFor(const QList<DrmOutput *> &outputs);
+    void startOver();
     std::expected<void, OutputError> testPipelines();
     std::unique_ptr<DrmLease> leaseOutputs(const QList<DrmOutput *> &outputs);
     void releaseUnusedBuffers();
@@ -470,6 +475,33 @@ std::expected<void, OutputError> DrmPipeline::commitPipelines(const QList<DrmPip
 }
 
 #ifdef ORIGINAL
+// What the original doesn't do: a screen that is on gives up its CRTC before the lease, and not with it.
+bool DrmGpu::leavesFor(const QList<DrmOutput *> &outputs)
+{
+    bool inUse = false;
+    for (DrmOutput *output : outputs) {
+        for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
+            const auto &last = pipeline->m_next;
+            inUse |= last.crtc && last.crtc == output->pipeline()->crtc() && last.enabled && last.active && !pipeline->output()->lease();
+        }
+    }
+    if (!m_atomicModeSetting || !inUse) {
+        return false;
+    }
+    for (DrmOutput *output : outputs) {
+        output->pipeline()->m_pending.enabled = false;
+        output->pipeline()->m_pending.crtc = nullptr;
+    }
+    assignOutputLayers();
+    for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
+        if (!pipeline->output()->lease()) {
+            pipeline->m_next = pipeline->m_pending;
+        }
+    }
+    m_forceModeset = true;
+    maybeModeset(nullptr, nullptr);
+    return true;
+}
 #include "crtcs-old.inc"
 #else
 #include "crtcs-new.inc"

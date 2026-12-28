@@ -1,20 +1,33 @@
 use crate::Out;
+use facet_timing::waiting::{Loop, Moment};
 use facet_timing::{Display, Schedule};
 
-/// Returns whether the plan changed, and writes when to start drawing.
-#[unsafe(no_mangle)]
-extern "C" fn facet_schedule_plan(schedule: &mut Schedule, display: &Display, now: i64, after: i64, not_before: i64, planned: bool, start: &mut Out<i64>) -> bool {
-    match schedule.plan(display, now, after, not_before, planned) {
-        Some(time) => {
-            start.write(time);
-            true
-        }
-        None => false,
-    }
-}
+/// Writes when to start drawing, if there is something to start.
+fn start(time: Option<i64>, out: &mut Out<i64>) -> bool { time.map(|time| out.write(time)).is_some() }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_schedule_is_earlier(schedule: &Schedule, not_before: i64) -> bool { schedule.is_earlier(not_before) }
+extern "C" fn facet_loop_new(display: &Display) -> Loop { Loop::new(*display) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_ask(one: &mut Loop, not_before: i64, moment: &Moment, time: &mut Out<i64>) -> bool { start(one.ask(not_before, *moment), time) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_dropped(one: &mut Loop, moment: &Moment, time: &mut Out<i64>) -> bool { start(one.dropped(*moment), time) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_completed(one: &mut Loop, moment: &Moment, time: &mut Out<i64>) -> bool { start(one.completed(*moment), time) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_set_refresh_rate(one: &mut Loop, rate: i32) -> bool { one.set_refresh_rate(rate) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_again(one: &mut Loop, moment: &Moment, time: &mut Out<i64>) -> bool { start(one.again(*moment), time) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_inhibit(one: &mut Loop) -> bool { one.inhibit() }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_loop_uninhibit(one: &mut Loop, moment: &Moment, time: &mut Out<i64>) -> bool { start(one.uninhibit(*moment), time) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_schedule_presented(schedule: &mut Schedule, time: i64, now: i64) -> bool { schedule.presented(time, now) }

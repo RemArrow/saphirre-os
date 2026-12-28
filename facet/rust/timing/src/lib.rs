@@ -7,6 +7,7 @@
 pub mod light;
 #[cfg(test)]
 mod tests;
+pub mod waiting;
 
 const MICROSECOND: i64 = 1000;
 const MILLISECOND: i64 = 1000 * MICROSECOND;
@@ -98,6 +99,9 @@ impl Schedule {
 
     /// Whether a frame that is already planned comes too late for this request.
     pub fn is_earlier(&self, not_before: i64) -> bool { not_before < self.not_before }
+
+    /// Whether that time has come for the frame that is planned.
+    pub fn is_past(&self, now: i64) -> bool { now > self.not_before }
 
     /// A frame was presented. Returns whether the time makes sense: some drivers report nonsense.
     pub fn presented(&mut self, time: i64, now: i64) -> bool {

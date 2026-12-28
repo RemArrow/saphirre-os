@@ -371,6 +371,13 @@ impl Store {
         Answer::New
     }
 
+    /// Which displays will be on after `query`, if they have been together before.
+    pub fn expected(&self, displays: &[Display], is_lid_closed: bool) -> Option<Vec<bool>> {
+        let (setup, numbers) = self.find_setup(displays, &Self::relevant(displays), is_lid_closed)?;
+        let is_on = |i| numbers.iter().any(|(display, n)| *display == i && self.setups[setup].spot(*n).is_some_and(|spot| spot.is_enabled));
+        Some((0..displays.len()).map(is_on).collect())
+    }
+
     /// For displays that were never together. `hints` has one for each display. A computer without a lid is something that
     /// people hold in their hands.
     pub fn invent(&mut self, displays: &[Display], hints: &[Hint], is_lid_closed: bool, has_lid: bool) {

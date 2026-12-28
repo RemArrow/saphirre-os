@@ -14,6 +14,7 @@
 #include <QThread>
 #include <condition_variable>
 #include <mutex>
+#include <unordered_set>
 #include <vector>
 
 namespace KWin
@@ -23,6 +24,7 @@ class DrmGpu;
 class DrmCommit;
 class DrmAtomicCommit;
 class DrmLegacyCommit;
+class DrmPlane;
 
 using TimePoint = std::chrono::steady_clock::time_point;
 
@@ -52,6 +54,7 @@ private:
     void optimizeCommits(TimePoint pageflipTarget);
     void submit();
     void handlePing();
+    void giveUp();
 
     DrmGpu *const m_gpu;
     std::unique_ptr<DrmCommit> m_committed;
@@ -61,9 +64,8 @@ private:
     std::condition_variable m_commitPending;
     std::condition_variable m_pong;
     Facet::Pace m_pace;
-    TimePoint m_lastCommitTime;
     std::vector<std::unique_ptr<DrmAtomicCommit>> m_commitsToDelete;
-    bool m_failed = false; // the main thread hasn't heard of a refused commit yet
+    std::unordered_set<DrmPlane *> m_refused; // what was in refused commits that the main thread hasn't heard of yet
     bool m_ping = false;
     bool m_pageflipTimeoutDetected = false;
 };

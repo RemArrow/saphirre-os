@@ -14,6 +14,7 @@
 #include <QSize>
 
 #include <chrono>
+#include <unordered_set>
 #include <xf86drmMode.h>
 
 #include "core/backendoutput.h"
@@ -51,6 +52,10 @@ public:
     void forceLegacyModeset();
 
     bool needsModeset() const;
+    /**
+     * Whether the output is on this CRTC until the next modeset
+     */
+    bool isActiveOn(const DrmCrtc *crtc) const;
     void applyPendingChanges();
     void revertPendingChanges();
 
@@ -60,7 +65,18 @@ public:
     DrmGpu *gpu() const;
 
     void pageFlipped(std::chrono::nanoseconds timestamp);
-    void commitFailed();
+    /**
+     * What was on these planes is on the screen now, without a modeset
+     */
+    void commitWorked(const std::unordered_set<DrmPlane *> &planes);
+    /**
+     * The driver has refused these, although it had said that they would work
+     */
+    void commitFailed(const std::unordered_set<DrmPlane *> &planes);
+    /**
+     * Makes the layers belong to the output of this pipeline, which has them painted again
+     */
+    void claimLayers();
     bool modesetPresentPending() const;
     void resetModesetPresentPending();
     DrmCommitThread *commitThread() const;
@@ -106,12 +122,12 @@ public:
     static std::expected<void, OutputError> commitPipelines(const QList<DrmPipeline *> &pipelines, DrmGpu *gpu, CommitMode mode, const QList<DrmObject *> &unusedObjects = {});
 
 private:
-    void claimLayers();
     std::shared_ptr<DrmBlob> createHdrMetadata() const;
 
     // legacy only
     std::expected<void, OutputError> presentLegacy(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame);
     std::expected<void, OutputError> legacyModeset();
+    static void forgetLegacyCrtc(DrmGpu *gpu, const DrmCrtc *crtc);
     std::expected<void, OutputError> setLegacyGamma();
     std::expected<void, OutputError> applyPendingChangesLegacy();
     std::expected<void, OutputError> setCursorLegacy(DrmPipelineLayer *layer);
@@ -129,7 +145,9 @@ private:
     DrmConnector *m_connector = nullptr;
 
     bool m_modesetPresentPending = false;
-    int m_failedCommits = 0; // since the last page flip
+    int m_failedCommits = 0; // since everything in them was on the screen
+    std::unordered_set<DrmPlane *> m_refused; // what wasn't on it since
+    DrmCrtc *m_legacyCrtc = nullptr; // the one that shows this screen. With legacy modesetting, tests change that, too
     ColorPipeline m_currentLegacyGamma;
 
     struct State

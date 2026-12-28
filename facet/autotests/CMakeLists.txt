@@ -220,6 +220,18 @@ add_test(NAME kwin-testUtils COMMAND testUtils)
 ecm_mark_as_test(testUtils)
 
 ########################################################
+# Test the session of logind
+########################################################
+add_executable(testLogindSession test_logind_session.cpp)
+target_link_libraries(testLogindSession
+    Qt::DBus
+    Qt::Test
+    kwin
+)
+add_test(NAME kwin-testLogindSession COMMAND testLogindSession)
+ecm_mark_as_test(testLogindSession)
+
+########################################################
 # Test OutputTransform
 ########################################################
 add_executable(testOutputTransform output_transform_test.cpp)

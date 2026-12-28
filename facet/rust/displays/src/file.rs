@@ -35,7 +35,7 @@ fn read_custom(from: &Value, outside: &Outside) -> Option<Modeline> {
     let from = from.object()?;
     Modeline::read(from).or_else(|| {
         let old = Modeline::read_old(from)?;
-        Some(Modeline::exact((outside.timings)(old.width, old.height, old.refresh, old.flags & REDUCED_BLANKING != 0), old.flags))
+        Modeline::exact((outside.timings)(old.width, old.height, old.refresh, old.flags & REDUCED_BLANKING != 0), old.flags)
     })
 }
 
@@ -104,12 +104,12 @@ fn read_display(from: &Object, outside: &Outside) -> Known {
     }
 }
 
-/// Nothing if something is wrong with it. Then it's best to forget the whole setup.
-fn read_spot(from: &Value, displays: &[Option<Known>], outside: &Outside) -> Option<(usize, Spot)> {
+/// Nothing if something is wrong with it, or if its display has a place already. Then it's best to forget the whole setup.
+fn read_spot(from: &Value, setup: &Setup, displays: &[Option<Known>], outside: &Outside) -> Option<(usize, Spot)> {
     let from = from.object()?;
     let is_enabled = from.get("enabled")?.bool()?;
     let number = usize::try_from(from.get("outputIndex")?.int()?).ok()?;
-    let known = displays.get(number)?.as_ref()?;
+    let known = displays.get(number)?.as_ref().filter(|_| setup.spot(number).is_none())?;
     let place = from.object("position")?;
     let [x, y] = ["x", "y"].map(|name| place.get(name).filter(|v| v.number().is_some()).map(|v| v.int().unwrap_or(0)));
     let position = (x?, y?);
@@ -128,11 +128,8 @@ fn read_setup(from: &Value, displays: &[Option<Known>], outside: &Outside) -> Op
     let from = from.object()?;
     let mut setup = Setup { is_lid_closed: from.get("lidClosed").and_then(Value::bool).unwrap_or(false), spots: Vec::new() };
     for one in from.get("outputs")?.list()? {
-        let (number, spot) = read_spot(one, displays, outside)?;
-        if setup.spot(number).is_some() {
-            return None;
-        }
-        setup.spots.push((number, spot));
+        let spot = read_spot(one, &setup, displays, outside)?;
+        setup.spots.push(spot);
     }
     setup.spots.iter().any(|(_, s)| s.is_enabled).then_some(setup)
 }

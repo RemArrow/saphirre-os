@@ -40,6 +40,7 @@ name = "facet-card"
 version = "0.1.0"
 dependencies = [
  "facet-color",
+ "facet-displays",
 ]
 
 [[package]]
@@ -57,6 +58,9 @@ version = "0.1.0"
 [[package]]
 name = "facet-cursor"
 version = "0.1.0"
+dependencies = [
+ "facet-displays",
+]
 
 [[package]]
 name = "facet-devices"

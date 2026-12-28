@@ -36,7 +36,6 @@ public:
     uint32_t propId() const;
     bool isImmutable() const;
     bool isBitmask() const;
-    bool hasAllEnums() const;
     uint64_t value() const;
     drmModePropertyBlobRes *immutableBlob() const;
     uint64_t minValue() const;
@@ -62,7 +61,7 @@ public:
      */
     uint64_t valueFor(uint64_t ours) const;
 
-protected:
+private:
     DrmObject *const m_obj;
     const QByteArray m_propName;
     const QList<QByteArray> m_enumNames;
@@ -75,11 +74,11 @@ protected:
     uint64_t m_minValue = -1;
     uint64_t m_maxValue = -1;
 
-    QMap<uint64_t, uint64_t> m_enumToPropertyMap;
-    QMap<uint64_t, uint64_t> m_propertyToEnumMap;
     QList<uint64_t> m_enumValues;
     uint32_t m_flags = 0;
-    uint64_t m_names = 0; // of our names for values, those that the driver knows
+
+protected:
+    Facet::PropertyNames m_names{}; // of our names for values, those that the driver knows
 };
 
 template<typename Enum>
@@ -98,37 +97,19 @@ public:
 
     bool hasEnum(Enum value) const
     {
-        const uint64_t integerValue = static_cast<uint64_t>(value);
-        if (isBitmask()) {
-            for (uint64_t mask = 1; integerValue >= mask && mask != 0; mask <<= 1) {
-                if ((integerValue & mask) && !m_enumToPropertyMap.contains(mask)) {
-                    return false;
-                }
-            }
-            return true;
-        } else {
-            return m_enumToPropertyMap.contains(integerValue);
-        }
+        return Facet::facet_property_has(m_names, uint64_t(value));
     }
 
     bool hasEnumForValue(uint64_t value) const
     {
-        return m_propertyToEnumMap.contains(value);
+        uint64_t ours;
+        return Facet::facet_property_from_driver(m_names, value, ours);
     }
 
     Enum enumForValue(uint64_t value) const
     {
-        if (isBitmask()) {
-            uint64_t ret = 0;
-            for (uint64_t mask = 1; value >= mask && mask != 0; mask <<= 1) {
-                if (value & mask) {
-                    ret |= m_propertyToEnumMap[mask];
-                }
-            }
-            return static_cast<Enum>(ret);
-        } else {
-            return static_cast<Enum>(m_propertyToEnumMap[value]);
-        }
+        uint64_t ours;
+        return Enum(Facet::facet_property_from_driver(m_names, value, ours) ? ours : 0);
     }
 
     uint64_t valueForEnum(Enum enumValue) const

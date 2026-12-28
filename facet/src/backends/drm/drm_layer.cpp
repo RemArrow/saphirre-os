@@ -12,6 +12,7 @@
 #include "drm_gpu.h"
 #include "drm_output.h"
 #include "drm_pipeline.h"
+#include "facet/crtcs.h"
 
 #include <QMatrix4x4>
 #include <drm_fourcc.h>
@@ -31,66 +32,21 @@ DrmOutputLayer::DrmOutputLayer(BackendOutput *output, OutputLayerType type, int 
 
 DrmOutputLayer::~DrmOutputLayer() = default;
 
-static OutputLayerType planeToLayerType(DrmPlane *plane, DrmPlane::TypeIndex type)
-{
-    switch (type) {
-    case DrmPlane::TypeIndex::Overlay:
-        return OutputLayerType::GenericLayer;
-    case DrmPlane::TypeIndex::Primary:
-        return OutputLayerType::Primary;
-    case DrmPlane::TypeIndex::Cursor:
-        if (!plane || plane->gpu()->drmDevice()->isVirtualMachine()) {
-            return OutputLayerType::CursorOnly;
-        } else {
-            return OutputLayerType::EfficientOverlay;
-        }
-    }
-    Q_UNREACHABLE();
-}
+static_assert(int(OutputLayerType::Primary) == 0 && int(OutputLayerType::CursorOnly) == 1 && int(OutputLayerType::EfficientOverlay) == 2 && int(OutputLayerType::GenericLayer) == 3);
 
-static int determineZpos(DrmPlane *plane)
+static int heightOf(DrmPlane *plane, uint64_t (DrmProperty::*which)() const)
 {
-    if (plane->zpos.isValid()) {
-        return plane->zpos.value();
-    } else {
-        switch (plane->type.enumValue()) {
-        case DrmPlane::TypeIndex::Primary:
-            return 0;
-        case DrmPlane::TypeIndex::Overlay:
-            return 1;
-        case DrmPlane::TypeIndex::Cursor:
-            return 255;
-        }
-        return 0;
-    }
-}
-
-static int determineMinZpos(DrmPlane *plane)
-{
-    if (plane->zpos.isValid()) {
-        return plane->zpos.minValue();
-    } else {
-        return determineZpos(plane);
-    }
-}
-
-static int determineMaxZpos(DrmPlane *plane)
-{
-    if (plane->zpos.isValid()) {
-        return plane->zpos.maxValue();
-    } else {
-        return determineZpos(plane);
-    }
+    return plane->zpos.isValid() ? (plane->zpos.*which)() : Facet::facet_plane_usual_height(uint32_t(plane->type.enumValue()));
 }
 
 DrmPipelineLayer::DrmPipelineLayer(DrmPlane *plane)
-    : DrmOutputLayer(nullptr, planeToLayerType(plane, plane->type.enumValue()), determineZpos(plane), determineMinZpos(plane), determineMaxZpos(plane))
+    : DrmOutputLayer(nullptr, Facet::facet_plane_role(uint32_t(plane->type.enumValue()), plane->gpu()->drmDevice()->isVirtualMachine()), heightOf(plane, &DrmProperty::value), heightOf(plane, &DrmProperty::minValue), heightOf(plane, &DrmProperty::maxValue))
     , m_plane(plane)
 {
 }
 
 DrmPipelineLayer::DrmPipelineLayer(DrmPlane::TypeIndex type)
-    : DrmOutputLayer(nullptr, planeToLayerType(nullptr, type))
+    : DrmOutputLayer(nullptr, Facet::facet_plane_role(uint32_t(type), true))
 {
 }
 
@@ -117,10 +73,15 @@ DrmOutput *DrmPipelineLayer::drmOutput() const
 static const FormatModifierMap s_legacyFormats = {{DRM_FORMAT_XRGB8888, {DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR}}};
 static const FormatModifierMap s_legacyCursorFormats = {{DRM_FORMAT_ARGB8888, {DRM_FORMAT_MOD_LINEAR}}};
 
+bool DrmPipelineLayer::needsLowBandwidth() const
+{
+    return m_plane->gpu()->forceLowBandwidthMode() && m_type == OutputLayerType::Primary;
+}
+
 FormatModifierMap DrmPipelineLayer::supportedDrmFormats() const
 {
     if (m_plane) {
-        if (m_plane->gpu()->forceLowBandwidthMode() && m_type == OutputLayerType::Primary) {
+        if (needsLowBandwidth()) {
             return m_plane->lowBandwidthFormats();
         } else {
             return m_plane->formats();
@@ -135,10 +96,21 @@ FormatModifierMap DrmPipelineLayer::supportedDrmFormats() const
 FormatModifierMap DrmPipelineLayer::supportedAsyncDrmFormats() const
 {
     if (m_plane) {
-        return m_plane->tearingFormats();
+        // tearing isn't worth a dark display
+        return needsLowBandwidth() ? m_plane->lowBandwidthFormats() : m_plane->tearingFormats();
     } else {
         return {};
     }
+}
+
+const FormatModifierMap &DrmPipelineLayer::chooseDrawnFormats()
+{
+    // Modesets don't tear. Whether a picture does is only known after its test, so it's too late for the first one.
+    m_drawnFormats = drmOutput()->shouldDisableNonPrimaryPlanes() && !gpu()->needsModeset() ? supportedAsyncDrmFormats() : FormatModifierMap();
+    if (m_drawnFormats.isEmpty()) {
+        m_drawnFormats = supportedDrmFormats();
+    }
+    return m_drawnFormats;
 }
 
 QList<QSize> DrmPipelineLayer::recommendedSizes() const

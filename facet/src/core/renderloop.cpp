@@ -34,45 +34,31 @@ RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
     });
 }
 
-void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
+static int64_t currentTime()
 {
-    if (kwinApp()->isTerminating() || preparingNewFrame) {
-        return;
-    }
-    const std::chrono::nanoseconds presentNotBeforeTime = presentNotBefore.value_or(std::chrono::steady_clock::now()).time_since_epoch();
-    if (compositeTimer.isActive() && !Facet::facet_schedule_is_earlier(schedule, presentNotBeforeTime.count())) {
-        // this would present later than what we already scheduled for,
-        // so we can ignore it
-        return;
-    }
-    scheduleRepaint(schedule.nextPresentation, presentNotBeforeTime);
+    return std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimestamp, std::chrono::nanoseconds presentNotBefore)
+/**
+ * Lets Rust decide about the next frame, and starts the timer if it wants that.
+ */
+static void plan(RenderLoopPrivate *d, auto decide, auto... args)
 {
-    pendingReschedule.reset();
-
-    const Facet::Display display{
-        .refreshRate = refreshRate,
-        .maxPendingFrames = maxPendingFrameCount,
-        .safetyMargin = safetyMargin,
-        .mode = presentationMode,
+    const Facet::Moment moment{
+        .now = currentTime(),
+        .planned = d->compositeTimer.isActive(),
+        .ending = kwinApp()->isTerminating(),
     };
-    const std::chrono::nanoseconds currentTime(std::chrono::steady_clock::now().time_since_epoch());
-    int64_t nextRenderTimestamp;
-    if (Facet::facet_schedule_plan(schedule, display, currentTime.count(), lastTargetTimestamp.count(), presentNotBefore.count(), compositeTimer.isActive(), nextRenderTimestamp)) {
-        compositeTimer.start(std::chrono::nanoseconds(nextRenderTimestamp));
+    int64_t start;
+    if (decide(d->loop, args..., moment, start)) {
+        d->compositeTimer.start(std::chrono::nanoseconds(start));
     }
 }
 
 void RenderLoopPrivate::notifyFrameDropped()
 {
-    Q_ASSERT(pendingFrameCount > 0);
-    pendingFrameCount--;
-
-    if (!inhibitCount && pendingReschedule) {
-        scheduleNextRepaint(pendingReschedule);
-    }
+    Q_ASSERT(loop.pending > 0);
+    plan(this, Facet::facet_loop_dropped);
 }
 
 void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp, std::optional<RenderTimeSpan> renderTime, PresentationMode mode, OutputFrame *frame)
@@ -86,33 +72,23 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
         const bool vrr = mode == PresentationMode::AdaptiveSync || mode == PresentationMode::AdaptiveAsync;
         const bool tearing = mode == PresentationMode::Async || mode == PresentationMode::AdaptiveAsync;
         *m_debugOutput << frame->targetPageflipTime().time_since_epoch().count() << "," << timestamp.count() << "," << times.start.time_since_epoch().count() << "," << times.end.time_since_epoch().count()
-                       << "," << safetyMargin.count() << "," << frame->refreshDuration().count() << "," << (vrr ? 1 : 0) << "," << (tearing ? 1 : 0) << "," << frame->predictedRenderTime().count() << "\n";
+                       << "," << loop.display.safetyMargin.count() << "," << frame->refreshDuration().count() << "," << (vrr ? 1 : 0) << "," << (tearing ? 1 : 0) << "," << frame->predictedRenderTime().count() << "\n";
     }
 
-    Q_ASSERT(pendingFrameCount > 0);
-    pendingFrameCount--;
-
+    Q_ASSERT(loop.pending > 0);
     notifyVblank(timestamp);
-
     if (renderTime) {
-        Facet::facet_schedule_rendered(schedule, std::chrono::nanoseconds(renderTime->end - renderTime->start).count(), timestamp.count());
+        Facet::facet_schedule_rendered(loop.schedule, std::chrono::nanoseconds(renderTime->end - renderTime->start).count(), timestamp.count());
     }
-    const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    if (compositeTimer.isActive() && now > schedule.notBefore) {
-        // reschedule to match the new timestamp and render time
-        scheduleRepaint(schedule.lastPresentation, now);
-    }
-    if (!inhibitCount && pendingReschedule) {
-        scheduleNextRepaint(pendingReschedule);
-    }
+    plan(this, Facet::facet_loop_completed);
 
     Q_EMIT q->framePresented(q, timestamp, mode);
 }
 
 void RenderLoopPrivate::notifyVblank(std::chrono::nanoseconds timestamp)
 {
-    const auto previous = schedule.lastPresentation;
-    if (!Facet::facet_schedule_presented(schedule, timestamp.count(), std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count())) {
+    const auto previous = loop.schedule.lastPresentation;
+    if (!Facet::facet_schedule_presented(loop.schedule, timestamp.count(), currentTime())) {
         qCDebug(KWIN_CORE,
                 "Got invalid presentation timestamp: %lld (current %lld)",
                 static_cast<long long>(timestamp.count()),
@@ -146,60 +122,49 @@ RenderLoop::~RenderLoop()
 
 void RenderLoop::inhibit()
 {
-    d->inhibitCount++;
-
-    if (d->inhibitCount == 1) {
+    if (Facet::facet_loop_inhibit(d->loop)) {
         d->compositeTimer.stop();
     }
 }
 
 void RenderLoop::uninhibit()
 {
-    Q_ASSERT(d->inhibitCount > 0);
-    d->inhibitCount--;
-
-    if (d->inhibitCount == 0) {
-        d->scheduleNextRepaint(std::nullopt);
-    }
+    Q_ASSERT(d->loop.inhibited > 0);
+    plan(d.get(), Facet::facet_loop_uninhibit);
 }
 
 void RenderLoop::prepareNewFrame()
 {
-    d->pendingFrameCount++;
-    d->preparingNewFrame = true;
+    d->loop.pending++;
+    d->loop.preparing = true;
 }
 
 void RenderLoop::newFramePrepared()
 {
-    d->preparingNewFrame = false;
+    d->loop.preparing = false;
 }
 
 int RenderLoop::refreshRate() const
 {
-    return d->refreshRate;
+    return d->loop.display.refreshRate;
 }
 
 void RenderLoop::setRefreshRate(int refreshRate)
 {
-    if (d->refreshRate == refreshRate) {
-        return;
-    }
-    d->refreshRate = refreshRate;
-    Q_EMIT refreshRateChanged();
-
-    if (d->compositeTimer.isActive()) {
-        d->scheduleRepaint(d->schedule.lastPresentation, std::chrono::steady_clock::now().time_since_epoch());
+    if (Facet::facet_loop_set_refresh_rate(d->loop, refreshRate)) {
+        Q_EMIT refreshRateChanged();
+        plan(d.get(), Facet::facet_loop_again);
     }
 }
 
 void RenderLoop::setPresentationSafetyMargin(std::chrono::nanoseconds safetyMargin)
 {
-    d->safetyMargin = safetyMargin;
+    d->loop.display.safetyMargin = safetyMargin;
 }
 
 void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
 {
-    if (d->preparingNewFrame) {
+    if (d->loop.preparing) {
         return;
     }
     const auto surfaceItem = repaintDriver();
@@ -210,27 +175,13 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
     }
     d->delayedVrrTimer.stop();
 
-    const bool vrr = d->presentationMode == PresentationMode::AdaptiveSync || d->presentationMode == PresentationMode::AdaptiveAsync;
-    const bool tearing = d->presentationMode == PresentationMode::Async || d->presentationMode == PresentationMode::AdaptiveAsync;
-    const int effectiveMaxPendingFrameCount = (vrr || tearing) ? 1 : d->maxPendingFrameCount;
-    if (d->pendingFrameCount < effectiveMaxPendingFrameCount && !d->inhibitCount) {
-        d->scheduleNextRepaint(presentNotBefore);
-    } else if (d->pendingReschedule) {
-        d->pendingReschedule = std::min(*d->pendingReschedule, presentNotBefore.value_or(std::chrono::steady_clock::now()));
-    } else {
-        d->pendingReschedule = presentNotBefore.value_or(std::chrono::steady_clock::now());
-    }
+    const std::chrono::nanoseconds notBefore = presentNotBefore.value_or(std::chrono::steady_clock::now()).time_since_epoch();
+    plan(d.get(), Facet::facet_loop_ask, notBefore.count());
 }
 
 Item *RenderLoop::repaintDriver() const
 {
-    if (Q_UNLIKELY(!workspace())) {
-        return nullptr;
-    }
-
-    const bool vrr = d->presentationMode == PresentationMode::AdaptiveSync || d->presentationMode == PresentationMode::AdaptiveAsync;
-    const bool tearing = d->presentationMode == PresentationMode::Async || d->presentationMode == PresentationMode::AdaptiveAsync;
-    if (!vrr && !tearing) {
+    if (Q_UNLIKELY(!workspace()) || d->loop.display.mode == PresentationMode::VSync) {
         return nullptr;
     }
 
@@ -255,30 +206,30 @@ Item *RenderLoop::repaintDriver() const
 
 std::chrono::nanoseconds RenderLoop::lastPresentationTimestamp() const
 {
-    return d->schedule.lastPresentation;
+    return d->loop.schedule.lastPresentation;
 }
 
 std::chrono::nanoseconds RenderLoop::nextPresentationTimestamp() const
 {
-    return d->schedule.nextPresentation;
+    return d->loop.schedule.nextPresentation;
 }
 
 void RenderLoop::setPresentationMode(PresentationMode mode)
 {
-    if (mode != d->presentationMode) {
+    if (mode != d->loop.display.mode) {
         qCDebug(KWIN_CORE) << "Changed presentation mode to" << mode;
     }
-    d->presentationMode = mode;
+    d->loop.display.mode = mode;
 }
 
 void RenderLoop::setMaxPendingFrameCount(uint32_t maxCount)
 {
-    d->maxPendingFrameCount = maxCount;
+    d->loop.display.maxPendingFrames = maxCount;
 }
 
 std::chrono::nanoseconds RenderLoop::predictedRenderTime() const
 {
-    return std::chrono::nanoseconds(Facet::facet_schedule_predicted_render_time(d->schedule));
+    return std::chrono::nanoseconds(Facet::facet_schedule_predicted_render_time(d->loop.schedule));
 }
 
 } // namespace KWin

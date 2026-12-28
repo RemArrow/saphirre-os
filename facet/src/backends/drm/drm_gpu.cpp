@@ -463,12 +463,34 @@ std::expected<void, OutputError> DrmGpu::testPendingConfiguration()
 void DrmGpu::revertPendingConfiguration()
 {
     // The test gave CRTCs and layers to all of them, not only to those that were to change
-    for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
-        if (!pipeline->output()->lease()) {
-            pipeline->revertPendingChanges();
-        }
+    const auto pipelines = unleasedPipelines();
+    for (DrmPipeline *pipeline : pipelines) {
+        pipeline->revertPendingChanges();
     }
     m_forceLowBandwidthMode = m_lastLowBandwidthMode;
+    if (!m_atomicModeSetting) {
+        // here, a test already changes what is on the screens
+        if (const auto ret = testPipelines(); !ret) {
+            qCWarning(KWIN_DRM, "Going back to the old output configuration failed: %s", qPrintable(ret.error().message));
+        }
+    }
+}
+
+void DrmGpu::keepPendingConfiguration()
+{
+    const auto pipelines = unleasedPipelines();
+    for (DrmPipeline *pipeline : pipelines) {
+        pipeline->applyPendingChanges();
+    }
+}
+
+QList<DrmPipeline *> DrmGpu::unleasedPipelines() const
+{
+    QList<DrmPipeline *> ret;
+    std::ranges::copy_if(m_pipelines, std::back_inserter(ret), [](const DrmPipeline *pipeline) {
+        return !pipeline->output()->lease();
+    });
+    return ret;
 }
 
 void DrmGpu::releaseUnusedBuffers()
@@ -497,13 +519,14 @@ void DrmGpu::releaseUnusedBuffers()
 
 std::expected<void, OutputError> DrmGpu::testPipelines()
 {
-    if (m_pipelines.empty()) {
+    const auto pipelines = unleasedPipelines();
+    if (pipelines.empty()) {
         // nothing to do
         return {};
     }
     assignOutputLayers();
-    for (DrmPipeline *pipeline : m_pipelines) {
-        if (pipeline->output()->lease() || !pipeline->enabled()) {
+    for (DrmPipeline *pipeline : pipelines) {
+        if (!pipeline->enabled()) {
             continue;
         }
         // reset all outputs to their most basic configuration (primary plane without scaling)
@@ -530,7 +553,7 @@ std::expected<void, OutputError> DrmGpu::testPipelines()
             }
         }
     }
-    return DrmPipeline::commitPipelines(m_pipelines, this, DrmPipeline::CommitMode::TestAllowModeset, unusedModesetObjects());
+    return DrmPipeline::commitPipelines(pipelines, this, DrmPipeline::CommitMode::TestAllowModeset, unusedModesetObjects());
 }
 
 DrmOutput *DrmGpu::findOutput(quint32 connector)
@@ -620,6 +643,18 @@ void DrmGpu::dispatchEvents()
     drmHandleEvent(m_fd, &context);
 }
 
+void DrmGpu::startOver()
+{
+    m_forceModeset = true;
+    const auto pipelines = unleasedPipelines();
+    for (DrmPipeline *pipeline : pipelines) {
+        if (pipeline->activePending()) {
+            pipeline->claimLayers();
+        }
+    }
+    maybeModeset(nullptr, nullptr);
+}
+
 void DrmGpu::addDefunctCommit(std::unique_ptr<DrmCommit> &&commit)
 {
     Q_ASSERT(QThread::currentThread() == QCoreApplication::instance()->thread());
@@ -678,6 +713,27 @@ std::unique_ptr<DrmLease> DrmGpu::leaseOutputs(const QList<DrmOutput *> &outputs
         return nullptr;
     }
 
+    const auto pipelines = unleasedPipelines();
+    const bool isInUse = std::ranges::any_of(pipelines, [&outputs](const DrmPipeline *pipeline) {
+        return std::ranges::any_of(outputs, [pipeline](const DrmOutput *output) {
+            return output->pipeline()->crtc() && pipeline->isActiveOn(output->pipeline()->crtc());
+        });
+    });
+    if (m_atomicModeSetting && isInUse) { // without it, the test has already moved the desktop
+        // The kernel wouldn't let the program use a CRTC with a screen of the desktop, and after the lease, it wouldn't let
+        // that screen leave it either. So the desktop moves now, and the next request can work.
+        qCWarning(KWIN_DRM, "The desktop still uses what a drm lease needs. It works with the next request");
+        revert.dismiss();
+        for (DrmOutput *output : outputs) {
+            output->pipeline()->setEnable(false);
+            output->pipeline()->setCrtc(nullptr);
+        }
+        assignOutputLayers();
+        keepPendingConfiguration();
+        startOver();
+        return nullptr;
+    }
+
     QList<uint32_t> objects;
     for (DrmOutput *output : outputs) {
         if (!output->addLeaseObjects(objects)) {
@@ -700,7 +756,11 @@ std::unique_ptr<DrmLease> DrmGpu::leaseOutputs(const QList<DrmOutput *> &outputs
             qCDebug(KWIN_DRM) << res;
         }
         revert.dismiss();
-        return std::make_unique<DrmLease>(this, std::move(fd), lesseeId, outputs);
+        auto lease = std::make_unique<DrmLease>(this, std::move(fd), lesseeId, outputs);
+        // Screens that are off may have other CRTCs now. If a later change doesn't work, they have to get those back, and not
+        // the ones that are in the lease.
+        keepPendingConfiguration();
+        return lease;
     }
 }
 
@@ -778,12 +838,7 @@ void DrmGpu::maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFra
     if (pipeline && frame) {
         m_pendingModesetFrames.emplace(pipeline, frame);
     }
-    auto pipelines = m_pipelines;
-    for (const DrmOutput *output : std::as_const(m_drmOutputs)) {
-        if (output->lease()) {
-            pipelines.removeOne(output->pipeline());
-        }
-    }
+    const auto pipelines = unleasedPipelines();
     const bool presentPendingForAll = std::ranges::all_of(pipelines, [](const DrmPipeline *pipeline) {
         return pipeline->modesetPresentPending() || !pipeline->activePending();
     });
@@ -806,12 +861,7 @@ void DrmGpu::maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFra
 
 void DrmGpu::doModeset()
 {
-    auto pipelines = m_pipelines;
-    for (const DrmOutput *output : std::as_const(m_drmOutputs)) {
-        if (output->lease()) {
-            pipelines.removeOne(output->pipeline());
-        }
-    }
+    const auto pipelines = unleasedPipelines();
     if (pipelines.empty()) {
         m_pendingModesetFrames.clear();
         if (m_forceModeset) {
@@ -912,7 +962,8 @@ void DrmGpu::assignOutputLayers()
     std::vector<int> screens;
     for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
         DrmCrtc *crtc = pipeline->enabled() ? pipeline->crtc() : nullptr;
-        screens.push_back(crtc ? crtc->pipeIndex() : pipeline->enabled() ? -1 : -2);
+        // Programs get only the primary plane with a lease. The other ones are for the desktop.
+        screens.push_back(crtc && !pipeline->output()->lease() ? crtc->pipeIndex() : pipeline->enabled() ? -1 : -2);
         auto &list = layers.ofPipelines.emplace_back();
         if (crtc && m_atomicModeSetting) {
             list = {m_planeLayerMap[crtc->primaryPlane()].get()};

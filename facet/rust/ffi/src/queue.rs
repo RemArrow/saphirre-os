@@ -22,6 +22,12 @@ extern "C" fn facet_pace_postpone(pace: &mut Pace) { pace.postpone(); }
 #[unsafe(no_mangle)]
 extern "C" fn facet_pace_sent(pace: &mut Pace, now: i64, vrr: i32, tearing: bool) { pace.sent(now, (vrr >= 0).then_some(vrr != 0), tearing); }
 
+#[unsafe(no_mangle)]
+extern "C" fn facet_pace_is_lost(pace: &Pace, now: i64) -> bool { pace.is_lost(now) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_pace_give_up(pace: &mut Pace, now: i64) -> bool { pace.give_up(now) }
+
 /// Says for each commit whether it becomes one with those before it.
 ///
 /// # Safety

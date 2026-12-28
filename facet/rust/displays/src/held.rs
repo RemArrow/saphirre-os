@@ -36,6 +36,9 @@ pub enum Turn {
     Quarters(u8),
 }
 
+/// What the kernel's helper calls the side of the screen that is up, as the numbers that `turn` takes. 0 if nobody knows.
+pub fn side(name: &[u16]) -> i32 { ["normal", "bottom-up", "left-up", "right-up"].iter().position(|side| side.encode_utf16().eq(name.iter().copied())).map_or(0, |i| i as i32 + 1) }
+
 /// `side` is what the sensor says: 1 if the top of the screen is up, 2 the bottom, 3 the left and 4 the right side. With 5 and 6
 /// the screen itself looks up or down, and with 0 nobody knows. The kernel's helpers already count from the screen, not from
 /// the case it is built into.
@@ -73,5 +76,6 @@ mod tests {
         assert_eq!([1, 3, 2, 4].map(|side| turn(true, side)), [0, 1, 2, 3].map(Turn::Quarters));
         assert_eq!([0, 5, 6].map(|side| turn(true, side)), [Turn::Chosen, Turn::Stay, Turn::Stay]);
         assert_eq!([0, 1, 5].map(|side| turn(false, side)), [Turn::Chosen; 3]);
+        assert_eq!(["normal", "bottom-up", "left-up", "right-up", "undefined", "", "Normal"].map(|name| side(&name.encode_utf16().collect::<Vec<_>>())), [1, 2, 3, 4, 0, 0, 0]);
     }
 }

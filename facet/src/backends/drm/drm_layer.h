@@ -49,8 +49,17 @@ protected:
     DrmPipeline *pipeline() const;
     DrmGpu *gpu() const;
     DrmOutput *drmOutput() const;
+    /**
+     * Decides which formats the next picture that we draw can have. To be called for the test of it: what gets drawn
+     * after that has to be the same, because nobody has asked the driver about anything else.
+     */
+    const FormatModifierMap &chooseDrawnFormats();
 
     DrmPlane *m_plane = nullptr;
+    FormatModifierMap m_drawnFormats;
+
+private:
+    bool needsLowBandwidth() const;
 };
 
 }

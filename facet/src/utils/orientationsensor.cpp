@@ -7,6 +7,7 @@
 
 #include "utils/orientationsensor.h"
 #include "dbusproperties_interface.h"
+#include "facet/displays.h"
 #include "sensorproxy_interface.h"
 #include "utils/common.h"
 #include "utils/dbus.h"
@@ -99,16 +100,8 @@ AccelerometerOrientation OrientationSensorSubscription::reading() const
 
 void OrientationSensorSubscription::setReading(const QString &reading)
 {
-    AccelerometerOrientation orientation = AccelerometerOrientation::Undefined;
-    if (reading == QLatin1StringView("normal")) {
-        orientation = AccelerometerOrientation::TopUp;
-    } else if (reading == QLatin1StringView("bottom-up")) {
-        orientation = AccelerometerOrientation::TopDown;
-    } else if (reading == QLatin1StringView("left-up")) {
-        orientation = AccelerometerOrientation::LeftUp;
-    } else if (reading == QLatin1StringView("right-up")) {
-        orientation = AccelerometerOrientation::RightUp;
-    } else {
+    const auto orientation = AccelerometerOrientation(Facet::facet_display_side(reinterpret_cast<const char16_t *>(reading.utf16()), reading.size()));
+    if (orientation == AccelerometerOrientation::Undefined) {
         qCWarning(KWIN_CORE) << "Unknown orientation sensor reading:" << reading;
     }
 

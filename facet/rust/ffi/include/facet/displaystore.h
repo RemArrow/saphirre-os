@@ -175,6 +175,8 @@ void facet_displays_save(const DisplayStore *store, void *context, void (*write)
 using NewUuid = void (*)(char16_t *);
 // New means that somebody has to call facet_displays_invent. After that, facet_displays_wanted has all answers.
 DisplayAnswer facet_displays_query(DisplayStore *store, const ConnectedDisplay *displays, size_t len, bool lidClosed, NewUuid newUuid);
+// Says for each display whether it will be on when the computer starts. Knows nothing about displays that were never together.
+bool facet_displays_expected(const DisplayStore *store, const ConnectedDisplay *displays, size_t len, bool *enabled);
 void facet_displays_invent(DisplayStore *store, const ConnectedDisplay *displays, size_t len, const DisplayHint *hints, bool lidClosed, bool hasLid);
 // What wanted points to stays until the next question.
 bool facet_displays_wanted(const DisplayStore *store, size_t number, WantedDisplay &wanted);

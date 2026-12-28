@@ -4,8 +4,8 @@
 // Ours does this on purpose:
 // - The time between two pictures is 0 for a mode without a clock. The original divides by it and crashes.
 // - Modes without a size or a rate, or that show more than they have, are left out. compare.sh does that in the original too.
-// - When a screen goes away, its modes go too. In the original, the next one there has them until the kernel knows its own.
-//   compare.sh corrects that.
+// - When a screen goes away, or another one says who it is, the old modes go too. In the original, the next one there has them
+//   until the kernel knows its own. compare.sh corrects that.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <drm_mode.h>
@@ -24,6 +24,7 @@
 #include "facet/modes.h"
 #include "facet/modeset.h"
 #include "facet/transform.h"
+#include "timings.h"
 
 #undef qCDebug
 #define qCDebug(category, ...) QNoDebug()
@@ -53,12 +54,6 @@ struct Card
     QSize size;
     QByteArray edid, path;
 };
-
-static bool isReal(const drmModeModeInfo &mode)
-{
-    const double pixels = double(mode.htotal) * mode.vtotal * std::max<int>(mode.vscan, 1);
-    return mode.hdisplay && mode.vdisplay && mode.hdisplay <= mode.htotal && mode.vdisplay <= mode.vtotal && mode.clock * 1e6 >= 2 * pixels;
-}
 
 namespace Before
 {
@@ -97,6 +92,9 @@ static drmModeModeInfo someMode()
     };
     if (rarely(30)) {
         mode.vtotal = roll(5000); // less than what is shown
+    }
+    if (rarely(30)) {
+        mode.clock = roll(2) ? dice() : (uint64_t(mode.htotal) * mode.vtotal << 32) / 1'000'000; // too fast for 32 bits
     }
     snprintf(mode.name, sizeof mode.name, "mode %d", roll(1000));
     return mode;
@@ -138,7 +136,7 @@ static void describe(Card &card)
         offer(card, "scaling mode", DRM_MODE_PROP_ENUM, 0, {"None", "Full", "Center", "Full aspect"});
     }
     if (roll(3)) {
-        offer(card, "EDID", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, roll(4) != 0);
+        offer(card, "EDID", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, roll(4) ? 1 + 2 * roll(1000) : 0);
     }
     if (roll(2)) {
         offer(card, "PATH", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, roll(4) ? 2 : 0);
@@ -228,9 +226,72 @@ static void checkOurs()
     screen(1280);
     life.look(card, false);
     width("of the other one", 1280);
+    offer(card, "EDID", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 1);
+    card.edid = "Screen/12/600/340";
+    card.modes.clear();
+    life.look(card, false);
+    width("of one that says who it is", 1280);
+    offer(card, "EDID", DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_BLOB, 3);
+    card.edid = "Screen/13/600/340";
+    life.look(card, false);
+    width("of another one", 0);
+    screen(1920);
+    card.connection = DRM_MODE_DISCONNECTED;
+    life.look(card, false);
+    width("that are offered without a screen", 0);
+    card.connection = DRM_MODE_CONNECTED;
+    card.modes.clear();
+    life.look(card, false);
+    width("of a screen that has none yet", 0);
+    screen(1280);
     card.modes[0].clock = 0;
     life.look(card, false);
     width("without a clock", 0);
+}
+
+enum class Named : uint64_t {};
+
+// Properties whose values have names, as numbers or as bits, that come, change and go
+static void compareNames(int rounds)
+{
+    static const std::vector<const char *> all{"one", "two", "three", "four", "five", "six", "seven", "eight", "nobody knows", "this one neither"};
+    int differ = 0;
+    Card card = invent();
+    Before::Life before(card);
+    After::Life after(card);
+    for (int round = 0; round < rounds; ++round) {
+        const QList<QByteArray> ours(all.begin(), all.begin() + 1 + roll(8));
+        Before::DrmEnumProperty<Named> old(&before.connector, "names", ours);
+        After::DrmEnumProperty<Named> now(&after.connector, "names", ours);
+        Before::asked = After::asked = &card;
+        for (int step = 0; step < 3; ++step) {
+            card.properties.clear();
+            const bool bits = roll(2);
+            if (step == 0 || roll(4)) { // before the first time, the original has read memory that nobody had written
+                offer(card, "names", bits ? DRM_MODE_PROP_BITMASK : DRM_MODE_PROP_ENUM, roll(4096), all);
+                for (auto &name : card.properties["names"].names) {
+                    if (!bits && rarely()) {
+                        name.value |= uint64_t(dice()) << 32;
+                    }
+                }
+            }
+            Before::DrmPropertyList list;
+            After::DrmPropertyList same;
+            old.update(list);
+            now.update(same);
+            bool good = old.enumValue() == now.enumValue() && old.possibleEnumValues() == now.possibleEnumValues() && old.isBitmask() == now.isBitmask();
+            for (int i = 0; i < 20; ++i) {
+                const auto &names = card.properties["names"].names;
+                const uint64_t number = rarely() ? uint64_t(dice()) << 32 | dice() : roll(3) && !names.empty() ? names[roll(int(names.size()))].value : roll(4096);
+                const auto name = Named(number);
+                good &= old.enumForValue(number) == now.enumForValue(number) && old.hasEnum(name) == now.hasEnum(name) && old.valueForEnum(name) == now.valueForEnum(name);
+                good &= old.isBitmask() || old.hasEnumForValue(number) == now.hasEnumForValue(number); // nobody asks this for bits
+            }
+            differ += !good;
+        }
+    }
+    printf("%d properties with names, %d differ\n", rounds, differ);
+    differences += differ;
 }
 
 int main(int argc, char **argv)
@@ -265,6 +326,7 @@ int main(int argc, char **argv)
             }
         }
     }
+    compareNames(rounds);
     printf("%ld looks at %d screens with %ld modes, %ld of them made up for %ld panels, %ld times the same as before\n%d differ\n\n", looks, rounds, modes, generated, internals, kept, differences);
     checkOurs();
 

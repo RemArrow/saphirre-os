@@ -1,20 +1,56 @@
-use crate::{Out, slice};
+use crate::text::Utf16;
+use crate::{room, slice};
 use facet_displays::comeback::{self, State};
 use facet_displays::held::{self, Turn};
 use facet_displays::neighbors::{self, Direction};
-use facet_displays as displays;
+use facet_displays::{self as displays, Shown};
 use facet_geometry::Rect;
 
-/// Returns the scale, and writes how far to move the picture to `x` and `y`.
-#[unsafe(no_mangle)]
-extern "C" fn facet_display_mirror(
-    source_width: i32, source_height: i32, source_scale: f64, target_width: i32, target_height: i32, x: &mut Out<i32>, y: &mut Out<i32>,
-) -> f64 {
-    let (scale, offset) = displays::mirror((source_width, source_height), source_scale, (target_width, target_height));
-    x.write(offset.0);
-    y.write(offset.1);
-    scale
+/// A display that may show the picture of another one. The size is in pixels, as people see it.
+#[repr(C)]
+pub struct Mirroring {
+    uuid: Utf16,
+    source: Utf16,
+    scale: f64,
+    width: i32,
+    height: i32,
+    enabled: bool,
 }
+
+#[repr(C)]
+pub struct Mirrored {
+    scale: f64,
+    x: i32,
+    y: i32,
+}
+
+/// Writes for all displays that are switched on how large everything is, and how far to move the picture.
+///
+/// # Safety
+/// `displays` must point to `len` of them, whose texts are there, and `mirrored` needs room for as many answers.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_display_mirrors(displays: *const Mirroring, len: usize, mirrored: *mut Mirrored) {
+    let shown = |display: &Mirroring| Shown {
+        uuid: unsafe { display.uuid.letters() },
+        source: unsafe { display.source.letters() },
+        scale: display.scale,
+        size: (display.width, display.height),
+        enabled: display.enabled,
+    };
+    let displays: Vec<_> = unsafe { slice(displays, len) }.iter().map(shown).collect();
+    for (place, answer) in unsafe { room(mirrored, len) }.iter_mut().zip(displays::mirrors(&displays)) {
+        if let Some((scale, (x, y))) = answer {
+            place.write(Mirrored { scale, x, y });
+        }
+    }
+}
+
+/// The number of the side that is up, 0 if nobody knows.
+///
+/// # Safety
+/// `name` must point to `len` numbers.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_display_side(name: *const u16, len: usize) -> i32 { held::side(unsafe { slice(name, len) }) }
 
 #[repr(C)]
 pub struct HeldScreen {

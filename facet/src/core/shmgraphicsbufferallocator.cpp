@@ -9,6 +9,7 @@
 #include "config-kwin.h"
 
 #include "core/graphicsbuffer.h"
+#include "facet/buffer.h"
 #include "utils/memorymap.h"
 
 #include <drm_fourcc.h>
@@ -104,16 +105,10 @@ GraphicsBuffer *ShmGraphicsBufferAllocator::allocate(const GraphicsBufferOptions
         return nullptr;
     }
 
-    switch (options.format) {
-    case DRM_FORMAT_ARGB8888:
-    case DRM_FORMAT_XRGB8888:
-        break;
-    default:
+    Facet::BufferLayout layout;
+    if (!Facet::facet_buffer_shared(options.format, options.size.width(), options.size.height(), layout)) {
         return nullptr;
     }
-
-    const int stride = options.size.width() * 4;
-    const int bufferSize = options.size.height() * stride;
 
 #if HAVE_MEMFD
     FileDescriptor fd = FileDescriptor(memfd_create("shm", MFD_CLOEXEC | MFD_ALLOW_SEALING));
@@ -121,7 +116,7 @@ GraphicsBuffer *ShmGraphicsBufferAllocator::allocate(const GraphicsBufferOptions
         return nullptr;
     }
 
-    if (ftruncate(fd.get(), bufferSize) < 0) {
+    if (ftruncate(fd.get(), layout.size) < 0) {
         return nullptr;
     }
 
@@ -139,20 +134,20 @@ GraphicsBuffer *ShmGraphicsBufferAllocator::allocate(const GraphicsBufferOptions
         return nullptr;
     }
 
-    if (ftruncate(fd.get(), bufferSize) < 0) {
+    if (ftruncate(fd.get(), layout.size) < 0) {
         return nullptr;
     }
 #endif
 
     ShmAttributes attributes{
         .fd = std::move(fd),
-        .stride = stride,
+        .stride = int(layout.stride),
         .offset = 0,
         .size = options.size,
         .format = options.format,
     };
 
-    MemoryMap memoryMap(attributes.stride * attributes.size.height(), PROT_READ | PROT_WRITE, MAP_SHARED, attributes.fd.get(), attributes.offset);
+    MemoryMap memoryMap(layout.size, PROT_READ | PROT_WRITE, MAP_SHARED, attributes.fd.get(), attributes.offset);
     if (!memoryMap.isValid()) {
         return nullptr;
     }

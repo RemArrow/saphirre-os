@@ -269,6 +269,7 @@ bool DrmConnector::updateProperties()
     }
 
     // parse edid
+    const QByteArray oldEdid = m_edid.isValid() ? m_edid.raw() : QByteArray();
     if (edidProp.immutableBlob()) {
         m_edid = Edid(edidProp.immutableBlob()->data, edidProp.immutableBlob()->length);
         if (!m_edid.isValid()) {
@@ -288,18 +289,18 @@ bool DrmConnector::updateProperties()
         m_physicalSize = m_edid.physicalSize();
     }
 
-    // The next display may be another one, and can be there before its modes are
-    if (m_conn->connection != DRM_MODE_CONNECTED) {
-        m_driverModes.clear();
-        m_modes.clear();
-    }
-
     // update modes
     const std::span modes(m_conn->modes, m_conn->count_modes);
+    const bool isAnother = !oldEdid.isEmpty() && m_edid.isValid() && m_edid.raw() != oldEdid;
     const bool equal = std::ranges::equal(std::as_const(m_driverModes), modes, [](const auto &mode, const drmModeModeInfo &info) {
         return *mode == info;
     });
-    if (!equal && !modes.empty()) {
+    if (m_conn->connection != DRM_MODE_CONNECTED || (modes.empty() && isAnother)) {
+        // The next display may be another one, and can be there before its modes are. If the same one has none for a moment,
+        // it keeps the old ones.
+        m_driverModes.clear();
+        m_modes.clear();
+    } else if (!equal && !modes.empty()) {
         // reload modes
         m_driverModes.clear();
         std::vector<size_t> chosen(modes.size());

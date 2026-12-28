@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which modes a screen gets, and how it is built in.
+use facet_displays::modes::Timings;
 
 /// A mode as the kernel describes it.
 #[repr(C)]
@@ -45,12 +46,9 @@ impl Mode {
         dots.wrapping_mul(1_000_000).checked_div(self.clock.into()).unwrap_or(0) as i64
     }
 
-    /// Whether there is a picture at all, and at least one in 500 seconds. Everybody who plans pictures divides by how often
-    /// they come.
     fn is_real(&self) -> bool {
-        let pixels = u64::from(self.htotal) * u64::from(self.vtotal) * u64::from(self.vscan.max(1));
-        let all_are_shown = (1..=self.htotal).contains(&self.hdisplay) && (1..=self.vtotal).contains(&self.vdisplay);
-        all_are_shown && u64::from(self.clock) * 1_000_000 >= 2 * pixels
+        let &Self { clock, hdisplay, htotal, vdisplay, vtotal, vscan, flags, .. } = self;
+        Timings { clock, hdisplay, htotal, vdisplay, vtotal, vscan, flags, ..Timings::default() }.is_real()
     }
 
     fn is_usable(&self) -> bool { self.kind & PREFERRED != 0 || self.hdisplay >= 640 && self.vdisplay >= 480 }
@@ -191,6 +189,8 @@ mod tests {
             EMPTY,
             Mode { clock: 0, ..FULL_HD },
             Mode { clock: 1, vscan: 500, ..FULL_HD },
+            // 4294967296 mHz, which would become 0
+            Mode { clock: 1 << 26, hdisplay: 100, htotal: 125, vdisplay: 100, vtotal: 125, kind: PREFERRED, ..EMPTY },
             Mode { hdisplay: 0, ..FULL_HD },
             Mode { vdisplay: 0, kind: PREFERRED, ..FULL_HD },
             Mode { htotal: 0, ..FULL_HD },

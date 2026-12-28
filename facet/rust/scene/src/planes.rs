@@ -137,11 +137,13 @@ fn fit(attempt: Attempt, parts: &[Part], slots: &mut [Slot], sizes: &[Pixels], v
     let uses = &mut out[..count];
     uses.reverse();
     if uses.iter().all(|used| slots[used.slot as usize].kind != Kind::Primary) {
-        // It takes over from the lowest layer whose neighbours leave room for it.
+        // It takes over from the lowest layer whose neighbours leave room for it. With two layers at the same height, the
+        // driver decides which one is on top. The scene has to fit: the last attempt has nothing else.
         let Some(primary) = slots.iter().position(|slot| slot.kind == Kind::Primary) else { return 0 };
         let Slot { lowest, highest, .. } = slots[primary];
         let place = |used: &Use| slots[used.slot as usize].place;
-        let fits = |i: usize| (i == 0 || highest >= place(&uses[i - 1])) && uses.get(i + 1).is_none_or(|next| lowest <= place(next));
+        let takes = |used: &Use| used.role == Role::Scene || slots[primary].takes(&parts[used.part as usize], sizes, view);
+        let fits = |i: usize| (i == 0 || highest > place(&uses[i - 1])) && uses.get(i + 1).is_none_or(|next| lowest < place(next)) && takes(&uses[i]);
         let Some(i) = (0..count).find(|&i| fits(i)) else { return 0 };
         let wish = place(&uses[i]);
         slots[primary].place = if wish < lowest { lowest } else { wish.min(highest) };
@@ -316,6 +318,41 @@ mod tests {
         assert_eq!(slots[2].place, 2);
         // Without one, nothing works.
         assert!(try_all(Attempt::Everything, &[part(Scene), part(Scene)], &mut slots[..2], &[]).is_empty());
+    }
+
+    #[test]
+    fn no_two_at_the_same_height() {
+        use Role::*;
+        // At the height of the surface, the primary layer can't have the scene.
+        let mut slots = [slot(Kind::Generic, 0, 4), slot(Kind::Generic, 0, 4), slot(Kind::Primary, 3, 3), slot(Kind::Generic, 0, 2)];
+        let parts = [part(Cursor), part(Surface), part(Scene), part(Scene)];
+        (slots[2].first_size, slots[2].sizes) = (0, 1);
+        assert_eq!(try_all(Attempt::Everything, &parts, &mut slots, &[Pixels { width: 64, height: 64 }]), [(3, 2), (2, 1), (0, 0)]);
+        assert_eq!(slots.map(|slot| slot.place), [4, 3, 3, 2]);
+        // Nor can it have the surface if that has the wrong size, but the scene always.
+        assert_eq!(try_all(Attempt::Everything, &parts, &mut slots, &[Pixels { width: 65, height: 64 }]), [(2, 3), (0, 0)]);
+
+        let mut dice = 1_u32;
+        let mut roll = |sides: u32| {
+            dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (dice >> 16) % sides
+        };
+        for _ in 0..20_000 {
+            let count = 1 + roll(5);
+            let primary = roll(count);
+            let mut slots = (0..count).map(|i| {
+                let kind = if i == primary { Kind::Primary } else { [Kind::CursorOnly, Kind::Efficient, Kind::Generic][roll(3) as usize] };
+                let lowest = roll(5) as i32;
+                Slot { index: i, first_size: roll(2), sizes: if i == primary { 0 } else { roll(4) / 3 }, ..slot(kind, lowest, lowest + roll(4) as i32) }
+            }).collect::<Vec<_>>();
+            sort(&mut slots, true, true);
+            let parts = [part(Cursor), part(Surface), part(Surface), part(Scene), part(Surface), part(Scene)];
+            let sizes = [Pixels { width: 64, height: 64 }, Pixels { width: 500, height: 64 }];
+            let used = try_all(Attempt::Everything, &parts[roll(4) as usize..], &mut slots, &sizes);
+            let used = used.iter().map(|&(slot, _)| slots[slot as usize]).collect::<Vec<_>>();
+            assert_eq!(used.iter().filter(|slot| slot.kind == Kind::Primary).count(), 1);
+            assert!(used.windows(2).all(|two| two[0].place < two[1].place) && used.iter().all(|slot| (slot.lowest..=slot.highest).contains(&slot.place)), "{used:?}");
+        }
     }
 
     #[test]

@@ -77,6 +77,7 @@ public:
 
     void addMode(uint32_t width, uint32_t height, float refreshRate, bool preferred = false);
     void setVrrCapable(bool cap);
+    void setEdid(const QByteArray &edid);
 
     drmModeConnection connection;
     uint32_t type;
@@ -105,7 +106,7 @@ public:
 
     int pipeIndex;
     int gamma_size;
-    drmModeModeInfo mode;
+    drmModeModeInfo mode{};
     bool modeValid = true;
     MockFb *currentFb = nullptr;
     MockFb *nextFb = nullptr;
@@ -207,8 +208,12 @@ public:
     QList<drmModeObjectPropertiesPtr> drmObjectProperties;
     QList<drmModePlaneResPtr> drmPlaneRes;
     QList<MockLease> leases;
-    // for drivers with moods: says no to an atomic commit with these flags, and to every lease
-    std::function<bool(uint32_t flags)> refuses;
+    // for drivers with moods: says no to a commit with these flags and properties, to every lease, and to blobs of this size
+    std::function<bool(uint32_t flags, const QList<Prop> &props)> refuses;
     bool refusesLeases = false;
-    std::mutex m_mutex;
+    size_t refusedBlobs = 0;
+    // whether it says that pictures are on the screen, and which ones it hasn't said it of yet
+    bool reportsFlips = false;
+    QList<void *> flips;
+    std::recursive_mutex m_mutex; // legacy calls make atomic ones
 };

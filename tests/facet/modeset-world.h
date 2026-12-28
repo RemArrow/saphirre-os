@@ -17,6 +17,9 @@ struct OutputFrame
 };
 
 static Driver driver; // what it has been asked on this side
+#ifdef ORIGINAL
+static const DrmCrtc *shownCrtc = nullptr; // where the only screen really is
+#endif
 static int answer(int result)
 {
     if (result != 0) {
@@ -75,8 +78,17 @@ public:
     bool atomicModeSetting() const { return device.card->atomic; }
     const DrmDevice *drmDevice() const { return &device; }
     QSize cursorSize() const { return QSize(64, 64); }
-    bool needsModeset() const { return false; }
-    void maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFrame> &) { note("maybe modeset", {pipeline != nullptr}); }
+    QList<DrmPipeline *> all;
+    bool wantsModeset = false;
+    int startedOver = 0, askedForModesets = 0;
+    QList<DrmPipeline *> pipelines() const { return all; }
+    bool needsModeset() const { return wantsModeset; }
+    void startOver() { ++startedOver; }
+    void maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFrame> &)
+    {
+        ++askedForModesets;
+        note("maybe modeset", {pipeline != nullptr});
+    }
 };
 
 // Which properties an object has
@@ -369,8 +381,7 @@ public:
     Rect targetRect() const { return target; }
     const ColorPipeline &colorPipeline() const { return pipeline; }
     const std::shared_ptr<ColorDescription> &colorDescription() const { return color; }
-    int claimed = 0;
-    void setOutput(DrmOutput *) { ++claimed; }
+    void setOutput(DrmOutput *) { }
 };
 class DrmPipelineLayer : public OutputLayer
 {
@@ -408,7 +419,9 @@ public:
     uint32_t abmLevel() const { return saving; }
     BackendOutput::ColorPowerTradeoff colorPowerTradeoff() const { return tradeoff; }
     const State &nextState() const { return next; }
+    int repaired = 0;
     void maybeUpdateDpmsState() { }
+    void repairPresentation() { ++repaired; }
 };
 
 #ifdef ORIGINAL
@@ -433,6 +446,9 @@ struct Life
         : gpu{{&card}}
     {
         driver = {card.seed, card.moody};
+#ifdef ORIGINAL
+        shownCrtc = nullptr;
+#endif
         connector = std::make_unique<DrmConnector>(&gpu, 1);
         crtc = std::make_unique<DrmCrtc>(&gpu, 2);
         connector->update();
@@ -449,6 +465,7 @@ struct Life
         }
         pipeline = std::make_unique<DrmPipeline>(connector.get());
         pipeline->setOutput(&output);
+        gpu.all = {pipeline.get()};
     }
 
     void want(const Wish &wish)

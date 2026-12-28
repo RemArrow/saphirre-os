@@ -15,7 +15,6 @@
 
 #include <KConfigGroup>
 #include <KSharedConfig>
-#include <QJsonArray>
 
 namespace KWin
 {
@@ -25,11 +24,12 @@ AutoBrightnessCurve::AutoBrightnessCurve()
 {
 }
 
-AutoBrightnessCurve::AutoBrightnessCurve(Qt::Initialization)
+AutoBrightnessCurve::AutoBrightnessCurve(std::map<double, double> &&luxToBrightness)
+    : m_luxToBrightness(std::move(luxToBrightness))
 {
 }
 
-static std::vector<Facet::CurvePoint> points(const std::map<double, double> &luxToBrightness)
+static std::vector<Facet::CurvePoint> toRust(const std::map<double, double> &luxToBrightness)
 {
     std::vector<Facet::CurvePoint> ret;
     ret.reserve(luxToBrightness.size());
@@ -42,13 +42,13 @@ static std::vector<Facet::CurvePoint> points(const std::map<double, double> &lux
 double AutoBrightnessCurve::sample(double lux) const
 {
     Q_ASSERT(!m_luxToBrightness.empty());
-    const auto all = points(m_luxToBrightness);
+    const auto all = toRust(m_luxToBrightness);
     return Facet::facet_curve_sample(all.data(), all.size(), lux);
 }
 
 void AutoBrightnessCurve::adjust(double brightness, double lux)
 {
-    const auto all = points(m_luxToBrightness);
+    const auto all = toRust(m_luxToBrightness);
     size_t first, last;
     const bool added = Facet::facet_curve_adjust(all.data(), all.size(), {lux, brightness}, first, last);
     const auto begin = m_luxToBrightness.begin();
@@ -58,43 +58,9 @@ void AutoBrightnessCurve::adjust(double brightness, double lux)
     }
 }
 
-QJsonArray AutoBrightnessCurve::toArray() const
+const std::map<double, double> &AutoBrightnessCurve::points() const
 {
-    QJsonArray ret;
-    for (const auto &[lux, brightness] : m_luxToBrightness) {
-        ret.push_back(QJsonArray{lux, brightness});
-    }
-    return ret;
-}
-
-std::optional<AutoBrightnessCurve> AutoBrightnessCurve::fromArray(const QJsonArray &array)
-{
-    if (array.empty()) {
-        return std::nullopt;
-    }
-    AutoBrightnessCurve ret(Qt::Uninitialized);
-    qsizetype index = 0;
-    for (const auto &value : array) {
-        double lux;
-        double brightness;
-        if (value.isArray()) {
-            const auto &point = value.toArray();
-            if (point.size() != 2 || !point[0].isDouble() || !point[1].isDouble()) {
-                return std::nullopt;
-            }
-            lux = value[0].toDouble();
-            brightness = value[1].toDouble();
-        } else if (value.isDouble()) { // import from obsolete format
-            lux = value.toDouble();
-            brightness = double(index) / (array.size() - 1);
-        } else {
-            return std::nullopt;
-        }
-        ret.adjust(brightness, lux);
-        index++;
-    }
-
-    return ret;
+    return m_luxToBrightness;
 }
 
 BackendOutput::BackendOutput(DrmDevice *scanoutDevice)

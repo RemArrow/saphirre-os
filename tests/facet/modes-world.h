@@ -44,7 +44,7 @@ static drmModeConnector *drmModeGetConnector(int, uint32_t)
 static const char *drmModeGetConnectorTypeName(uint32_t type) { return type == 77 ? nullptr : type == DRM_MODE_CONNECTOR_eDP ? "eDP" : "other"; }
 static drmModePropertyBlobRes *drmModeGetPropertyBlob(int, uint32_t id)
 {
-    const QByteArray &data = id == 1 ? asked->edid : asked->path;
+    const QByteArray &data = id % 2 ? asked->edid : asked->path; // another EDID has another number
     return new drmModePropertyBlobRes{id, uint32_t(data.size()), const_cast<char *>(data.data())};
 }
 static int drmModeObjectSetProperty(int, uint32_t, uint32_t, uint32_t, uint64_t) { return 0; }
@@ -102,6 +102,7 @@ public:
     Edid() = default;
     Edid(const void *data, uint32_t size) : parts(QByteArray(static_cast<const char *>(data), size).split('/')) { }
     bool isValid() const { return parts.size() == 4; }
+    QByteArray raw() const { return parts.join('/'); }
     QByteArray monitorName() const { return parts.value(0); }
     QByteArray serialNumber() const { return parts.value(1); }
     QString nameString() const { return QString::fromUtf8(parts.value(0) + '+' + parts.value(1)); }

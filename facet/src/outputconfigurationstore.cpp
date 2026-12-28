@@ -23,7 +23,6 @@
 
 #include <QDir>
 #include <QFile>
-#include <QJsonArray>
 #include <QUuid>
 #include <ranges>
 #include <span>
@@ -62,11 +61,6 @@ static Facet::Maybe<Facet::Modeline> toRust(const std::optional<OutputModeline> 
 static Facet::Many<char16_t> toRust(const QString &text)
 {
     return {reinterpret_cast<const char16_t *>(text.constData()), size_t(text.size()), true};
-}
-
-static Facet::Many<char16_t> toRust(const std::optional<QString> &text)
-{
-    return text ? toRust(*text) : Facet::Many<char16_t>{};
 }
 
 template<typename T>
@@ -151,7 +145,7 @@ private:
 OutputConfigurationStore::OutputConfigurationStore()
     : m_store(Facet::facet_displays_new(), Facet::facet_displays_free)
 {
-    load();
+    load(m_store.get());
 }
 
 OutputConfigurationStore::~OutputConfigurationStore()
@@ -238,11 +232,11 @@ static OutputChangeSet toChangeSet(const Facet::WantedDisplay &wanted)
         changeset.customModes = std::span(state.customModes.data, state.customModes.len) | std::views::transform(toMode) | std::ranges::to<QList>();
     }
     if (state.curve.known) {
-        QJsonArray points;
+        std::map<double, double> points;
         for (const auto &[light, brightness] : std::span(state.curve.data, state.curve.len)) {
-            points.append(QJsonArray{light, brightness});
+            points.emplace(light, brightness);
         }
-        changeset.autoBrightnessCurve = AutoBrightnessCurve::fromArray(points);
+        changeset.autoBrightnessCurve = AutoBrightnessCurve(std::move(points));
     }
     if (!isNew) {
         const auto profile = [](const std::optional<QString> &path) {
@@ -303,48 +297,50 @@ void OutputConfigurationStore::applyOrientationReading(OutputConfiguration &conf
     }
 }
 
-static QSize calculatePixelSize(OutputChangeSet *change, BackendOutput *output)
+QList<BackendOutput *> OutputConfigurationStore::expectedOutputs(const QList<BackendOutput *> &outputs)
 {
-    const QSize modeSize = change->currentMode.transform([](const auto &modeline) {
-        return modeline.size();
-    }).value_or(output->modeSize());
-    const auto transform = change->transform.value_or(output->transform());
-    return transform.map(modeSize);
+    const std::unique_ptr<Facet::DisplayStore, void (*)(Facet::DisplayStore *)> store(Facet::facet_displays_new(), Facet::facet_displays_free);
+    load(store.get());
+    const ConnectedDisplays displays(outputs);
+    const auto enabled = std::make_unique<bool[]>(outputs.size());
+    Facet::facet_displays_expected(store.get(), displays.data(), displays.size(), enabled.get());
+    QList<BackendOutput *> expected;
+    for (qsizetype i = 0; i < outputs.size(); ++i) {
+        if (enabled[i]) {
+            expected.append(outputs[i]);
+        }
+    }
+    return expected;
 }
 
 void OutputConfigurationStore::applyMirroring(OutputConfiguration &config, const QList<BackendOutput *> &outputs)
 {
-    const auto enabledOutputs = outputs | std::views::filter([&config](BackendOutput *output) {
-        return config.changeSet(output)->enabled.value_or(output->isEnabled());
-    }) | std::ranges::to<QList>();
-    for (BackendOutput *output : enabledOutputs) {
-        auto cfg = config.changeSet(output);
-        const auto srcIt = std::ranges::find_if(enabledOutputs, [&cfg, &config, output](BackendOutput *other) {
-            if (output == other) {
-                return false;
-            }
-            const QString source = cfg->replicationSource.value_or(output->replicationSource());
-            if (source.isEmpty()) {
-                return false;
-            }
-            const QString uuid = config.changeSet(other)->uuid.value_or(other->uuid());
-            return source == uuid;
+    std::vector<std::pair<QString, QString>> names;
+    names.reserve(outputs.size());
+    std::vector<Facet::Mirroring> displays;
+    for (BackendOutput *output : outputs) {
+        const auto change = config.changeSet(output);
+        const auto &[uuid, source] = names.emplace_back(change->uuid.value_or(output->uuid()), change->replicationSource.value_or(output->replicationSource()));
+        const QSize size = change->transform.value_or(output->transform()).map(change->currentMode ? change->currentMode->size() : output->modeSize());
+        displays.push_back({
+            .uuid = reinterpret_cast<const char16_t *>(uuid.constData()),
+            .uuidLen = size_t(uuid.size()),
+            .source = reinterpret_cast<const char16_t *>(source.constData()),
+            .sourceLen = size_t(source.size()),
+            .scale = change->scaleSetting.value_or(output->scaleSetting()),
+            .width = size.width(),
+            .height = size.height(),
+            .enabled = change->enabled.value_or(output->isEnabled()),
         });
-        if (srcIt == enabledOutputs.end()) {
-            // not mirroring anything
-            cfg->scale = cfg->scaleSetting.value_or(output->scaleSetting());
-            cfg->deviceOffset = QPoint();
-            continue;
+    }
+    std::vector<Facet::Mirrored> mirrored(outputs.size());
+    Facet::facet_display_mirrors(displays.data(), displays.size(), mirrored.data());
+    for (size_t i = 0; i < displays.size(); ++i) {
+        if (displays[i].enabled) {
+            const auto change = config.changeSet(outputs[i]);
+            change->scale = mirrored[i].scale;
+            change->deviceOffset = QPoint(mirrored[i].x, mirrored[i].y);
         }
-        // mirroring -> adjust scale and offset
-        BackendOutput *source = *srcIt;
-        const auto srcConfig = config.changeSet(source);
-        const QSize srcPixelSize = calculatePixelSize(srcConfig.get(), source);
-        const double srcScale = config.changeSet(source)->scaleSetting.value_or(source->scaleSetting());
-        const QSize dstPixelSize = calculatePixelSize(cfg.get(), output);
-        int x, y;
-        cfg->scale = Facet::facet_display_mirror(srcPixelSize.width(), srcPixelSize.height(), srcScale, dstPixelSize.width(), dstPixelSize.height(), x, y);
-        cfg->deviceOffset = QPoint(x, y);
     }
 }
 
@@ -371,8 +367,8 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
         for (const OutputModeline &mode : output->customModes()) {
             kept.customModes.append(toRust(mode));
         }
-        for (const auto &point : output->autoBrightnessCurve().toArray()) {
-            kept.curve.append({point[0].toDouble(), point[1].toDouble()});
+        for (const auto &[light, brightness] : output->autoBrightnessCurve().points()) {
+            kept.curve.append({light, brightness});
         }
         OutputModeline modeline = output->desiredMode();
         if (modeline.isEmpty()) {
@@ -423,7 +419,7 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
     }
 }
 
-void OutputConfigurationStore::load()
+void OutputConfigurationStore::load(Facet::DisplayStore *store)
 {
     const QString jsonPath = QStandardPaths::locate(QStandardPaths::ConfigLocation, QStringLiteral("kwinoutputconfig.json"));
     if (jsonPath.isEmpty()) {
@@ -442,7 +438,7 @@ void OutputConfigurationStore::load()
     const auto complain = [](const char *text, size_t len) {
         qCWarning(KWIN_OUTPUT_CONFIG, "%.*s", int(len), text);
     };
-    if (!Facet::facet_displays_load(m_store.get(), data.constData(), data.size(), timings, complain)) {
+    if (!Facet::facet_displays_load(store, data.constData(), data.size(), timings, complain)) {
         qCWarning(KWIN_OUTPUT_CONFIG) << "Failed to parse" << jsonPath;
     }
 }

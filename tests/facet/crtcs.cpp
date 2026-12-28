@@ -11,6 +11,12 @@
 // - std::sort leaves connectors that are equal in any order if there are more than 16. In ours they keep theirs.
 // - a lease that doesn't work leaves its screens on, with CRTCs that others need, and the others with planes and with less
 //   bandwidth as in the test. Ours takes everything back, as for screens that can't be set up like that.
+// - a lease can move the other screens to other CRTCs. When something can't be set up after that, they get their old ones back,
+//   which are in the lease now. In ours, they keep the new ones.
+// - a lease can take the CRTC of a screen that is on. Neither the program nor that screen can use anything of it then. In
+//   ours, the screen moves first, and the lease works when the program asks again.
+// - what is in a lease is tested with the other screens and gets planes that aren't in the lease. In ours, only the
+//   program uses it, and it gets nothing but its main plane.
 // - the picture that a pulled out screen was waiting for stays, and screens that only waited for this one wait forever. In
 //   ours it goes with its screen, and the others go on.
 // - the test uses the main plane with the rotation and the colors of whatever was on it last, and can fail just because of
@@ -45,7 +51,10 @@
 
 using namespace KWin;
 using namespace std::chrono_literals;
+namespace KWin
+{
 #include "crtcs-types.inc"
+}
 enum class OutputTransform { Normal };
 enum class RenderingIntent { AbsoluteColorimetricNoAdaptation };
 struct ColorPipeline { };
@@ -263,6 +272,21 @@ static void checkOurs()
     After::kernel.moody = 0, After::kernel.refusesLeases = true;
     check("no lease", !life2.gpu->leaseOutputs({life2.gpu->m_drmOutputs[1]}));
     check("its screen doesn't keep a CRTC", !both[1]->crtc() && !both[1]->enabled() && ownLayers());
+
+    // The second one can only use the CRTC that the first one has
+    After::Life life3(narrow(), true);
+    const auto &movedAway = life3.gpu->m_pipelines;
+    check("the first one alone", life3.configure({0, 0, 007, false, false}) && movedAway[0]->crtc()->number == 30);
+    check("no lease of a CRTC that is in use", !life3.gpu->leaseOutputs({life3.gpu->m_drmOutputs[1]}));
+    check("but it moves", movedAway[0]->crtc()->number == 31 && !movedAway[1]->crtc() && !movedAway[1]->enabled() && life3.gpu->needsModeset());
+    life3.happen({6, 0, 0xffff | 1 << 20, false, false});
+    check("with a modeset", !life3.gpu->needsModeset() && After::kernel.connectors[0].crtc == 31);
+    const auto lease = life3.gpu->leaseOutputs({life3.gpu->m_drmOutputs[1]});
+    check("then the lease works", lease && movedAway[0]->crtc()->number == 31 && movedAway[1]->crtc()->number == 30 && movedAway[1]->layers().size() == 1);
+    After::kernel.moody = 100;
+    check("it stays there when something else goes wrong", !life3.configure({0, 0, 007, false, false}) && movedAway[0]->crtc()->number == 31);
+    life3.gpu->releaseBuffers(); // the lease ends before the card
+    After::kernel = shared;
 
     // One screen waits for the other one, which goes away
     After::kernel.refusesLeases = false;

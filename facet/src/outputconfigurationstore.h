@@ -35,6 +35,11 @@ public:
 
     void clear();
 
+    /**
+     * Which of these outputs the user has switched on, before anything is on. Empty if nobody knows.
+     */
+    static QList<BackendOutput *> expectedOutputs(const QList<BackendOutput *> &outputs);
+
     enum class ConfigType {
         Preexisting,
         Generated,
@@ -48,7 +53,7 @@ public:
 
 private:
     void applyOrientationReading(OutputConfiguration &config, const QList<BackendOutput *> &outputs, AccelerometerOrientation orientation, bool isTabletMode);
-    void load();
+    static void load(Facet::DisplayStore *store);
     void save();
 
     const std::unique_ptr<Facet::DisplayStore, void (*)(Facet::DisplayStore *)> m_store;

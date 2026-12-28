@@ -5,8 +5,9 @@
 // The original is not asked where it stops with an error or where its answer is a matter of luck:
 // - a display that has layers for everything, but none for the scene and the mouse pointer alone. When it refuses the first
 //   try, the original uses an answer that isn't there. Ours goes on with the scene only. The same is done here to the original.
-// - two layers at the same height. The original keeps layers sorted by their address in memory, so which one counts as the
-//   lower one changes from start to start. Ours keeps the order of the windows. Those frames are only counted.
+// - two layers at the same height. The original does that when the primary layer takes over from another one. It keeps layers
+//   sorted by their address in memory, so which one counts as the lower one changes from start to start, and the driver may
+//   see it the other way round. Ours looks for another layer, or for a simpler picture. Those frames are only counted.
 // - a display that can be made less bright than normal at most. std::clamp stops the program then.
 //
 // compare.sh corrects two things in the original:
@@ -14,8 +15,9 @@
 //   steps end after the first one. Ours asks whether it is as dark as it should be.
 // - it stops up to 0.001 away from the wanted light, which is a lot in the dark. In ours, the last step goes all the way.
 //
-// When it chooses a graphics card, the original counts displays that are off like all others. If any is on, compareCards()
-// only shows it those.
+// When it chooses a graphics card, the original counts displays that are off like all others. compareCards() only shows it
+// those that are on. If there are none, as when KWin starts, it sees those that the user has switched on with these displays
+// the last time, or all of them if nobody knows.
 #include "planes-world.h"
 
 #include "facet/choice.h"
@@ -322,11 +324,20 @@ static void compareCards(int rounds)
             output.device = roll(6) ? &drmDevices[roll(drmDevices.size())] : nullptr;
             allOutputs.push_back(&output);
         }
+        rememberedOutputs.clear();
+        if (roll(2)) {
+            for (BackendOutput &output : outputs) {
+                output.enabled = false;
+            }
+            std::ranges::copy_if(allOutputs, std::back_inserter(rememberedOutputs), [](auto) { return roll(3) == 0; });
+        }
         const RenderDevice *ours = Ours::selectRenderDevice();
         if (std::ranges::any_of(outputs, &BackendOutput::enabled)) {
             erase_if(allOutputs, [](const BackendOutput *output) {
                 return !output->enabled;
             });
+        } else if (!rememberedOutputs.isEmpty()) {
+            allOutputs = rememberedOutputs;
         }
         wrong += Original::selectRenderDevice() != ours;
     }

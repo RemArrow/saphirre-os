@@ -170,6 +170,11 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
             return ret;
         }
         for (const auto pipeline : pipelines) {
+            if (pipeline->m_pending.needsModeset) {
+                // what didn't work before may work now
+                pipeline->m_failedCommits = 0;
+                pipeline->m_refused.clear();
+            }
             pipeline->m_next.needsModeset = pipeline->m_pending.needsModeset = false;
         }
         commit->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
@@ -449,7 +454,6 @@ DrmGpu *DrmPipeline::gpu() const
 
 void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp)
 {
-    m_failedCommits = 0;
     RenderLoopPrivate::get(m_output->renderLoop())->notifyVblank(timestamp);
     const auto safetyMargin = m_commitThread->pageFlipped(timestamp);
     // the commit thread adjusts the safety margin on every commit
@@ -460,15 +464,38 @@ void DrmPipeline::pageFlipped(std::chrono::nanoseconds timestamp)
     }
 }
 
-void DrmPipeline::commitFailed()
+void DrmPipeline::commitWorked(const std::unordered_set<DrmPlane *> &planes)
+{
+    // The pointer still moving says nothing about the picture below it. But with a new picture, nobody waits for planes that
+    // aren't in use anymore.
+    const bool isPicture = !m_pending.layers.isEmpty() && planes.contains(m_pending.layers.front()->plane());
+    std::erase_if(m_refused, [&](DrmPlane *plane) {
+        return planes.contains(plane) || (isPicture && std::ranges::none_of(m_pending.layers, [plane](const DrmPipelineLayer *layer) {
+            return layer->plane() == plane && layer->isEnabled();
+        }));
+    });
+    if (m_refused.empty()) {
+        m_failedCommits = 0;
+    }
+}
+
+void DrmPipeline::commitFailed(const std::unordered_set<DrmPlane *> &planes)
 {
     // The test of it had worked, so nobody else knows. What was in the commit is lost, and without another one, the old
-    // picture stays until something changes. A driver that keeps refusing isn't asked forever.
-    if (++m_failedCommits > 3) {
+    // picture stays until something changes. The driver may have changed its mind because it needs a modeset, and it only
+    // does one if it's allowed to. If it keeps refusing, it isn't asked forever.
+    m_refused.insert(planes.begin(), planes.end());
+    if (++m_failedCommits <= 3) {
+        gpu()->startOver();
         return;
     }
-    m_next.needsModesetProperties = m_pending.needsModesetProperties = true;
-    claimLayers();
+    if (m_failedCommits == 4) {
+        m_output->repairPresentation();
+    }
+    if (gpu()->needsModeset()) {
+        // the others may have waited only for this commit
+        gpu()->maybeModeset(nullptr, nullptr);
+    }
 }
 
 // Also has all of them painted again.
@@ -493,6 +520,11 @@ DrmOutput *DrmPipeline::output() const
 bool DrmPipeline::needsModeset() const
 {
     return m_pending.needsModeset;
+}
+
+bool DrmPipeline::isActiveOn(const DrmCrtc *crtc) const
+{
+    return m_next.crtc == crtc && m_next.enabled && m_next.active;
 }
 
 bool DrmPipeline::activePending() const

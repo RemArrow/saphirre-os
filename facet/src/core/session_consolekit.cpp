@@ -73,7 +73,7 @@ static QString findProcessSessionPath()
         return QString();
     }
 
-    return reply.arguments().constFirst().value<QDBusObjectPath>().path();
+    return reply.arguments().value(0).value<QDBusObjectPath>().path();
 }
 
 static bool takeControl(const QString &sessionPath)
@@ -167,7 +167,7 @@ std::expected<int, Session::Error> ConsoleKitSession::openRestricted(const QStri
         }
     }
 
-    const QDBusUnixFileDescriptor descriptor = reply.arguments().constFirst().value<QDBusUnixFileDescriptor>();
+    const QDBusUnixFileDescriptor descriptor = reply.arguments().value(0).value<QDBusUnixFileDescriptor>();
     if (!descriptor.isValid()) {
         return std::unexpected(Error::Other);
     }
@@ -224,7 +224,7 @@ std::shared_ptr<FileDescriptor> ConsoleKitSession::delaySleep(const QString &rea
         qCWarning(KWIN_CORE, "Failed to delay sleep: %s", qPrintable(reply.errorMessage()));
         return nullptr;
     }
-    auto ret = std::make_shared<FileDescriptor>(reply.arguments().constFirst().value<QDBusUnixFileDescriptor>().takeFileDescriptor());
+    auto ret = std::make_shared<FileDescriptor>(reply.arguments().value(0).value<QDBusUnixFileDescriptor>().takeFileDescriptor());
     m_suspendLock = ret;
     return ret;
 }
