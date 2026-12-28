@@ -44,6 +44,7 @@ case $name in
   locker) . "$ROOT/tests/facet/locker.sh" ;;
   method) . "$ROOT/tests/facet/method.sh" ;;
   scripts) . "$ROOT/tests/facet/scripts.sh" ;;
+  asks) . "$ROOT/tests/facet/asks.sh" ;;
   crtcs)
     new=core/rect.cpp
     git -C "$ROOT" show "$original:facet/src/backends/drm/drm_gpu.cpp" > "$out/original/drm_gpu.cpp"
@@ -191,7 +192,7 @@ case $name in
     { printf '#pragma once\n#include <QtCore>\nnamespace KWin {\n'
       sed -n '/^class KWIN_EXPORT FPx2/,/^};/{s/KWIN_EXPORT//p;t;p}' "$ours/effect/animationeffect.h"
       echo 'struct Types {'
-      sed -n '/^    enum \(Anchor\|Attribute\|MetaType\) {/,/^    };/p' "$ours/effect/animationeffect.h"
+      sed -n '/^    enum \(Anchor\|Attribute\|MetaType\) [:{]/,/^    };/p' "$ours/effect/animationeffect.h"
       printf '};\n}\n'; } > "$out/effect/animationeffect.h"
     git -C "$ROOT" show "$original:facet/src/effect/animationeffect.cpp" > "$out/original/animationeffect.cpp"
     functions='/^#define RELATIVE_XY/,/^ .*meta))}/p; /^static [a-zA-Z0-9_: ]* \(known\|change\|running\|xCoord\|yCoord\|fixOvershoot\)(/,/^}/p; /^static inline float geometryCompensation(/,/^}/p
@@ -660,7 +661,8 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     # The class is the same on both sides. Signals write down that they were sent.
     sed -n '/^enum XwaylandEavesdropsMode/,/^class Settings;/{/^class/!p}; /^class KWIN_EXPORT Options : public QObject/,/^};/p' "$out/original/options.h" |
       sed '/^Q_SIGNALS:/,/^private:/s/^    void \([a-zA-Z0-9]*\)(\(.*\));$/    void \1(\2) { say(this, "\1"); }/
-        s/KWIN_EXPORT //; s/^\(private\|Q_SIGNALS\):/public:/; /Q_OBJECT\|QML_[A-Z]*\|Q_ENUM/d' > "$out/options-class.inc"
+        s/KWIN_EXPORT //; s/^\(private\|Q_SIGNALS\):/public:/; /Q_OBJECT\|QML_[A-Z]*\|Q_ENUM/d
+        s/^    void setPictureInPictureHomeCorner(.*/&\n    using HomeCorner = Qt::Corner;\n    static constexpr HomeCorner BottomRightCorner = Qt::BottomRightCorner;/' > "$out/options-class.inc"
     for side in old new; do
       from="$ours"; [[ $side == new ]] || from="$out/original"
       { sed -n '/^Options::Options(/,/^{/p' "$from/options.cpp"; echo '}'; sed -n '/^Options::~Options()/,/^}/p' "$from/options.cpp"
@@ -755,7 +757,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       from="$ours/decorations"; [[ $side == new ]] || from="$out/original/decorations"
       { sed -n '/^static QHash<KDecoration3::DecorationButtonType, QChar> s_buttonNames;$/p; /^static \(void initButtons\|QString buttonsToString\|KDecoration3::BorderSize stringToSize\|QList<KDecoration3::DecorationButtonType> readButtons\)(/,/^}/p
           /^\(QList<KDecoration3::DecorationButtonType>\|void\) SettingsImpl::read/,/^}/p' "$from/settings.cpp"
-        sed -n '/^static const QString s_/p; /^static \(bool readNoPlugin\|void recreateDecorations\)(/,/^}/p
+        sed -n '/^static const QString s_/p; /^static \(bool readNoPlugin\|void recreateDecorations\|QString settingsProperty\)(/,/^}/p
           /^[a-zA-Z]* DecorationBridge::\(read[A-Za-z]*\|init\|initPlugin\|reconfigure\|loadMetaData\|findTheme\)(/,/^}/p' "$from/decorationbridge.cpp"
         sed -n '/^QColor DecorationPalette::color(/,/^}/p; /^void DecorationPalette::update(/,/^}/p' "$from/decorationpalette.cpp"; } > "$out/decorations-$side.inc"
       sed -n '/^    \(struct LegacyColors\|KSharedConfig::Ptr m_colorSchemeConfig;\)$/,/^};/{/^};/!p}' "$from/decorationpalette.h" > "$out/palette-$side.inc"
@@ -802,19 +804,18 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     git -C "$ROOT" archive "$original:facet/src/tiles" | tar -x -C "$out/original"
     for side in old new; do
       from="$ours/tiles"; [[ $side == new ]] || from="$out/original"
-      { for function in 'bool Tile::supportsResizeGravity' 'void Tile::set\(GeometryFrom\|RelativeGeometry\)' 'RectF Tile::\(absolute\|window\)Geometry' 'Qt::Edges Tile::anchors' 'void Tile::resize'; do
-          sed -n "/^$function/,/^}/p" "$from/tile.cpp"
-        done
-        for function in 'static Facet::TileLayout' 'void CustomTile::setRelativeGeometry' 'bool CustomTile::supports' 'QList<CustomTile \*> CustomTile::split' 'void CustomTile::moveByPixels' \
-          'CustomTile \*CustomTile::nextTileAt' 'Tile \*RootTile::pick(const' 'void CustomTile::remove'; do
+      { sed -n '/^Tile::~Tile/,/^} .. namespace/{/^} .. /!p}' "$from/tile.cpp" | sed 's/^Tile::~Tile/void Tile::goAway/; /^VirtualDesktop \*Tile::desktop(/,/^}/d; /^bool Tile::isActive(/,/^}/d'
+        for function in 'static Facet::TileLayout' 'static TileModel \*modelOf' 'void CustomTile::setRelativeGeometry' 'bool CustomTile::supports' 'QList<CustomTile \*> CustomTile::split' 'void CustomTile::moveByPixels' \
+          'CustomTile \*CustomTile::nextTileAt' 'Tile \*RootTile::\(pick(const\|tileForWindow\)' 'void CustomTile::remove'; do
           sed -n "/^$function/,/^}/p" "$from/customtile.cpp"
         done
         [[ $name == layouts ]] || sed -n '/^QuickRootTile::QuickRootTile/,/^} .. namespace/{/^} .. /!p}' "$from/quicktile.cpp"; } |
-        sed 's/KWin::Tile/Tile/g; s/LogicalOutput/Output/g; s/(TileManager \*tiling, VirtualDesktop \*desktop)/(TileManager *tiling)/; /^    \(m_desktop = desktop\|setParent(tiling)\);/d; /^QuickRootTile::~/,/^}/d' > "$out/tiles-$side.inc"
+        sed 's/KWin::\(Tile\|Window\)/\1/g; s/LogicalOutput/Output/g; s/(TileManager \*tiling, VirtualDesktop \*desktop)/(TileManager *tiling)/; /^    \(m_desktop = desktop\|setParent(tiling)\);/d; /^QuickRootTile::~/,/^}/d' > "$out/tiles-$side.inc"
+      sed -n '/^[A-Za-z]* \*\?TileManager::\(tileForWindow\|forgetWindow\)(/,/^}/p' "$from/tilemanager.cpp" | sed 's/TileManager::/Desktops::/' > "$out/desktops-$side.inc"
       # What is in the settings, for a desktop that is always the same
       sed -n '/^Tile::LayoutDirection strToLayoutDirection(/,/^}/p; /^static [A-Za-z]* \(restoreTiles\|describeTiles\|generateOutputId\)(/,/^}/p
         /^[A-Za-z]* \*\?TileManager::\(parseTilingJSon\|tileToJSon\|readSettings\|saveSettings\)(/,/^}/p' "$from/tilemanager.cpp" |
-        sed 's/LogicalOutput/Output/g; s/TileManager::/Settings::/; s/rootTile->desktop()/\&theDesktop/' > "$out/layouts-$side.inc"
+        sed 's/LogicalOutput/Output/g; s/TileManager::/Settings::/; s/rootTile->desktop()/(\&theDesktop)/' > "$out/layouts-$side.inc"
     done
     # What we have repaired
     sed -i '/^ *cg.deleteEntry("padding");/d; s/auto createDefaultSetup = \[\]/auto createDefaultSetup = [\&padding]/
@@ -822,6 +823,14 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       s/^ *QJsonDocument doc = QJsonDocument::fromJson(tiles, &error);/    padding = cg.readEntry("padding", padding);\n&/
       s/^ *geom.setRight(parentTile->relativeGeometry().right());/if (parentTile->layoutDirection() == Tile::LayoutDirection::Vertical) { geom.setBottom(parentTile->relativeGeometry().bottom()); } else\n&/' "$out/layouts-old.inc"
     sed -n '/^    void relayoutToFit/,/^};/{/^};/!p}' "$ours/tiles/quicktile.h" > "$out/quick-members.inc" ;;
+  platform)
+    new=utils/filedescriptor.cpp
+    git -C "$ROOT" archive "$original:facet/src/plugins/qpa" clipboard.cpp eglplatformcontext.cpp | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins/qpa"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^static \(void writeData\|QVariant readData\)(/,/^}/p' "$from/clipboard.cpp"
+        sed -n '/^void EGLPlatformContext::updateFormatFromContext(/,/^}/p' "$from/eglplatformcontext.cpp"; } > "$out/platform-$side.inc"
+    done ;;
   accesskeys)
     git -C "$ROOT" archive "$original:facet/src/plugins" bouncekeys slowkeys stickykeys mousekeys | tar -x -C "$out/original"
     for side in old new; do

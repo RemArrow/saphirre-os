@@ -6,6 +6,9 @@
 // - The space between tiles that older versions kept for all desktops went away with the first desktop that was read. Now it
 //   stays for the others, it also counts where there is no layout, and a layout under the old name of the screen has its own.
 // - The last tile of a column didn't get what the others leave.
+//
+// The three columns that everybody starts with come in one go now, not by splitting tiles. So these say less often that they
+// change, which nobody can hear yet.
 #include <QtCore>
 #include <span>
 
@@ -13,14 +16,10 @@
 #include "effect/globals.h"
 #include "facet/savedtiles.h"
 #include "facet/tiles.h"
+#include "tilewindow.h"
 
 using namespace KWin;
 
-struct Window
-{
-    RectF moveResizeGeometry() const { return RectF(); }
-    void moveResize(const RectF &) { }
-};
 struct Output
 {
     RectF geometryF() const { return RectF(0, 0, 1920, 1080); }
@@ -33,15 +32,7 @@ struct Output
     QString eisaId() const { return QStringLiteral("ABC"); }
 };
 static Output screen;
-struct Everything
-{
-    RectF clientArea(int, Output *output) const { return output->geometryF(); }
-};
-static Everything *workspace()
-{
-    static Everything everything;
-    return &everything;
-}
+static RectF workArea(const Output *output) { return output->geometryF(); }
 struct VirtualDesktop
 {
     QString id() const { return QStringLiteral("this-desktop"); }
@@ -166,21 +157,23 @@ static bool check(const char *what, bool same, const QByteArray &file)
 }
 
 template<typename A, typename B, typename CustomA, typename CustomB>
-static bool sameTrees(A *a, B *b)
+static bool sameTrees(A *a, B *b, bool isStart)
 {
     const RectF one = a->relativeGeometry(), other = b->relativeGeometry();
-    if (memcmp(&one, &other, sizeof(one)) != 0 || a->changes != b->changes || a->layouts != b->layouts || a->childCount() != b->childCount() || a->padding() != b->padding()
-        || int(static_cast<CustomA *>(a)->layoutDirection()) != int(static_cast<CustomB *>(b)->layoutDirection())) {
+    const auto customA = static_cast<CustomA *>(a);
+    const auto customB = static_cast<CustomB *>(b);
+    if (memcmp(&one, &other, sizeof(one)) != 0 || a->childCount() != b->childCount() || a->padding() != b->padding() || int(customA->layoutDirection()) != int(customB->layoutDirection())
+        || customA->m_geometryLock != customB->m_geometryLock || (isStart ? (a->layouts != 0) != (b->layouts != 0) : a->changes != b->changes || a->layouts != b->layouts || a->heard != b->heard)) {
         return false;
     }
     for (int i = 0; i < a->childCount(); ++i) {
-        if (!sameTrees<A, B, CustomA, CustomB>(a->childTile(i), b->childTile(i))) {
+        if (!sameTrees<A, B, CustomA, CustomB>(a->childTile(i), b->childTile(i), isStart)) {
             return false;
         }
     }
     return true;
 }
-static bool sameTrees(Before &a, After &b) { return sameTrees<Original::Tile, Ours::Tile, Original::CustomTile, Ours::CustomTile>(&a.root, &b.root); }
+static bool sameTrees(Before &a, After &b, bool isStart) { return sameTrees<Original::Tile, Ours::Tile, Original::CustomTile, Ours::CustomTile>(&a.root, &b.root, isStart); }
 
 static QByteArray someNumber()
 {
@@ -264,16 +257,17 @@ static void files()
         if (roll(2)) {
             config.entries[QStringLiteral("Tiling/padding")] = QByteArray::number(roll(30));
         }
+        QJsonParseError error;
+        QJsonDocument::fromJson(file, &error);
+        const bool isBroken = error.error != QJsonParseError::NoError;
         Before a(config);
         After b(config);
-        if (!check("what is read", sameTrees(a, b), file)) {
+        if (!check("what is read", sameTrees(a, b, isBroken), file)) {
             continue; // the same tile can't be split in both
         }
         tiles += b.root.descendants().size();
         withoutTiles += b.root.childCount() == 0;
-        QJsonParseError error;
-        QJsonDocument::fromJson(file, &error);
-        broken += error.error != QJsonParseError::NoError;
+        broken += isBroken;
         if (roll(2)) {
             const int which = roll(b.root.descendants().size() + 1) - 1, direction = roll(3);
             (which < 0 ? static_cast<Original::CustomTile *>(&a.root) : static_cast<Original::CustomTile *>(a.root.descendants()[which]))->split(Original::Tile::LayoutDirection(direction));
@@ -282,7 +276,7 @@ static void files()
         a.save();
         b.save();
         check("what is written", a.config.entries == b.config.entries, file);
-        check("what is read again", [&] { Before c(a.config); After d(b.config); return sameTrees(c, d); }(), file);
+        check("what is read again", [&] { Before c(a.config); After d(b.config); return sameTrees(c, d, false); }(), file);
     }
     printf("300000 files with %lld tiles, %d broken, %d without any tile\n", tiles, broken, withoutTiles);
     for (const auto &[what, times] : found.asKeyValueRange()) {

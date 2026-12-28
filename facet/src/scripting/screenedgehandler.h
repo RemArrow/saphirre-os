@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2013 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -75,7 +76,7 @@ public:
      * \omitvalue EDGE_COUNT
      * \value NoEdge No edge.
      */
-    enum Edge {
+    enum Edge : uint {
         TopEdge,
         TopRightEdge,
         RightEdge,
@@ -133,8 +134,9 @@ private Q_SLOTS:
     bool borderActivated(ElectricBorder edge);
 
 private:
-    void enableEdge();
-    void disableEdge();
+    void hold(bool on);
+    template<typename T>
+    bool change(T &what, T to);
     bool m_enabled;
     Edge m_edge;
     Mode m_mode = Mode::Pointer;

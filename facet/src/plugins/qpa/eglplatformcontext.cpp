@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -153,7 +154,8 @@ void EGLPlatformContext::swapBuffers(QPlatformSurface *surface)
     if (surface->surface()->surfaceClass() == QSurface::Window) {
         Window *window = static_cast<Window *>(surface);
         InternalWindow *internalWindow = window->internalWindow();
-        if (!internalWindow || !m_currentSlot) {
+        // There is no target if its picture couldn't be made in makeCurrent().
+        if (!internalWindow || !m_currentSlot || !m_current) {
             return;
         }
 
@@ -201,32 +203,19 @@ void EGLPlatformContext::updateFormatFromContext()
         qCWarning(KWIN_QPA) << "Unrecognized OpenGL version:" << version;
     }
 
-    GLint value;
-
+    // Older ones can't be asked, and have all the old functions.
+    GLint flags = 0, profile = 0;
     if (m_format.version() >= qMakePair(3, 0)) {
-        glGetIntegerv(GL_CONTEXT_FLAGS, &value);
-        if (!(value & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT)) {
-            m_format.setOption(QSurfaceFormat::DeprecatedFunctions);
-        }
-        if (value & GL_CONTEXT_FLAG_DEBUG_BIT) {
-            m_format.setOption(QSurfaceFormat::DebugContext);
-        }
-    } else {
-        m_format.setOption(QSurfaceFormat::DeprecatedFunctions);
+        glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
     }
-
     if (m_format.version() >= qMakePair(3, 2)) {
-        glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &value);
-        if (value & GL_CONTEXT_CORE_PROFILE_BIT) {
-            m_format.setProfile(QSurfaceFormat::CoreProfile);
-        } else if (value & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) {
-            m_format.setProfile(QSurfaceFormat::CompatibilityProfile);
-        } else {
-            m_format.setProfile(QSurfaceFormat::NoProfile);
-        }
-    } else {
-        m_format.setProfile(QSurfaceFormat::NoProfile);
+        glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
     }
+    m_format.setOption(QSurfaceFormat::DeprecatedFunctions, !(flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT));
+    m_format.setOption(QSurfaceFormat::DebugContext, flags & GL_CONTEXT_FLAG_DEBUG_BIT);
+    m_format.setProfile(profile & GL_CONTEXT_CORE_PROFILE_BIT ? QSurfaceFormat::CoreProfile
+                            : profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT ? QSurfaceFormat::CompatibilityProfile
+                                                                             : QSurfaceFormat::NoProfile);
 }
 
 EGLContext EGLPlatformContext::nativeContext() const

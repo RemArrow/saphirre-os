@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -173,7 +174,11 @@ Q_SIGNALS:
     void minimizedWindowsChanged();
 
 private:
-    WindowModel *m_windowModel = nullptr;
+    template<typename T>
+    void change(T &what, const auto &to, void (WindowFilterModel::*changed)());
+
+    // A script can destroy it and ask for it afterwards.
+    QPointer<WindowModel> m_windowModel;
     std::optional<QString> m_activity;
     QPointer<LogicalOutput> m_output;
     QPointer<VirtualDesktop> m_desktop;

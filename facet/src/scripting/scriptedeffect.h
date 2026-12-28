@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2012 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2018 David Edmundson <davidedmundson@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -11,14 +12,13 @@
 #pragma once
 
 #include "effect/animationeffect.h"
+#include "scripthooks.h"
 
 #include <QJSEngine>
 #include <QJSValue>
 
 class KConfigLoader;
 class KPluginMetaData;
-
-class QAction;
 
 namespace KWin
 {
@@ -168,16 +168,6 @@ public:
 
     Q_SCRIPTABLE void setUniform(uint shaderId, const QString &name, const QJSValue &value);
 
-    QHash<int, QJSValueList> &screenEdgeCallbacks()
-    {
-        return m_screenEdgeCallbacks;
-    }
-
-    QHash<int, QJSValueList> &realtimeScreenEdgeCallbacks()
-    {
-        return m_realtimeScreenEdgeCallbacks;
-    }
-
     QString pluginId() const;
     bool isActiveFullScreenEffect() const;
 
@@ -206,17 +196,17 @@ private:
 
     QJSValue animate_helper(const QJSValue &object, AnimationType animationType);
 
+    bool isThere(EffectWindow *window) const;
+
     GLShader *findShader(uint shaderId) const;
 
     QJSEngine *m_engine;
+    ScriptHooks m_hooks;
     QString m_effectName;
     QString m_scriptFile;
     QString m_exclusiveCategory;
-    QHash<int, QJSValueList> m_screenEdgeCallbacks;
-    QHash<int, QJSValueList> m_realtimeScreenEdgeCallbacks;
     KConfigLoader *m_config;
     int m_chainPosition;
-    QHash<int, QAction *> m_touchScreenEdgeCallbacks;
     Effect *m_activeFullScreenEffect = nullptr;
     std::map<uint, std::unique_ptr<GLShader>> m_shaders;
     uint m_nextShaderId{1u};

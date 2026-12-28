@@ -10,3 +10,6 @@ extern "C" fn facet_clipboard_fills(reserve: bool, taken: bool, owner: bool) -> 
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_clipboard_purpose(actions: u32, version: u32, window: bool) -> Purpose { clipboard::purpose(actions, version, window) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_paste_patience(bytes: i64, spent: i64) -> i32 { clipboard::patience(bytes, spent) }

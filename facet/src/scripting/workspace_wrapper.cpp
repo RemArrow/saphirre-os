@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2010 Rohan Prabhu <rohan@rohanprabhu.com>
     SPDX-FileCopyrightText: 2011, 2012 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -28,8 +29,29 @@
 
 #include <QJSEngine>
 
+#include <ranges>
+
 namespace KWin
 {
+
+// A script can still have desktops and screens that have gone, and it can hand over none.
+static bool isUsable(bool usable, const char *what, const char *call)
+{
+    if (!usable) {
+        qCWarning(KWIN_SCRIPTING) << "Invalid" << what << "passed to" << call;
+    }
+    return usable;
+}
+
+static bool isHere(VirtualDesktop *desktop)
+{
+    return VirtualDesktopManager::self()->desktops().contains(desktop);
+}
+
+static bool isHere(LogicalOutput *output)
+{
+    return workspace()->outputs().contains(output);
+}
 
 WorkspaceWrapper::WorkspaceWrapper(QObject *parent)
     : QObject(parent)
@@ -73,11 +95,9 @@ QList<VirtualDesktop *> WorkspaceWrapper::desktops() const
 
 void WorkspaceWrapper::setCurrentDesktop(VirtualDesktop *desktop)
 {
-    if (!desktop) {
-        qCWarning(KWIN_SCRIPTING) << "Invalid desktop passed to setCurrentDesktop";
-        return;
+    if (isUsable(isHere(desktop), "desktop", "setCurrentDesktop")) {
+        VirtualDesktopManager::self()->setCurrent(desktop);
     }
-    VirtualDesktopManager::self()->setCurrent(desktop);
 }
 
 bool WorkspaceWrapper::virtualDesktopNavigationWrapsAround() const
@@ -87,24 +107,14 @@ bool WorkspaceWrapper::virtualDesktopNavigationWrapsAround() const
 
 KWin::VirtualDesktop *WorkspaceWrapper::currentDesktopForScreen(KWin::LogicalOutput *output) const
 {
-    if (!output) {
-        qCWarning(KWIN_SCRIPTING) << "Invalid output passed to currentDesktopForScreen";
-        return nullptr;
-    }
-    return VirtualDesktopManager::self()->currentDesktop(output);
+    return isUsable(output, "output", "currentDesktopForScreen") ? VirtualDesktopManager::self()->currentDesktop(output) : nullptr;
 }
 
 void WorkspaceWrapper::setCurrentDesktopForScreen(KWin::VirtualDesktop *desktop, KWin::LogicalOutput *output)
 {
-    if (!desktop) {
-        qCWarning(KWIN_SCRIPTING) << "Invalid desktop passed to setCurrentDesktopForScreen";
-        return;
+    if (isUsable(isHere(desktop), "desktop", "setCurrentDesktopForScreen") && isUsable(isHere(output), "output", "setCurrentDesktopForScreen")) {
+        VirtualDesktopManager::self()->setCurrent(desktop, output);
     }
-    if (!output) {
-        qCWarning(KWIN_SCRIPTING) << "Invalid output passed to setCurrentDesktopForScreen";
-        return;
-    }
-    VirtualDesktopManager::self()->setCurrent(desktop, output);
 }
 
 Window *WorkspaceWrapper::activeWindow() const
@@ -269,25 +279,19 @@ QSize WorkspaceWrapper::workspaceSize() const
 
 RectF WorkspaceWrapper::clientArea(ClientAreaOption option, const KWin::Window *c) const
 {
-    if (!c) {
-        return RectF();
-    }
-    return Workspace::self()->clientArea(static_cast<clientAreaOption>(option), c);
+    return c ? clientArea(option, c->output(), nullptr) : RectF();
 }
 
 RectF WorkspaceWrapper::clientArea(ClientAreaOption option, KWin::Window *c) const
 {
-    if (!c) {
-        return RectF();
-    }
-    return Workspace::self()->clientArea(static_cast<clientAreaOption>(option), c);
+    return clientArea(option, static_cast<const Window *>(c));
 }
 
 RectF WorkspaceWrapper::clientArea(ClientAreaOption option, LogicalOutput *output, VirtualDesktop *desktop) const
 {
-    if (!output) {
-        qCWarning(KWIN_SCRIPTING) << "clientArea needs a valid output:" << output << "argument";
-        return QRect();
+    // An area can be any number, and KWin's original doesn't get along with others than its own.
+    if (!isUsable(output, "output", "clientArea") || !isUsable(uint(option) <= ScreenArea, "option", "clientArea")) {
+        return RectF();
     }
     return workspace()->clientArea(static_cast<clientAreaOption>(option), output);
 }
@@ -299,20 +303,16 @@ void WorkspaceWrapper::createDesktop(int position, const QString &name) const
 
 void WorkspaceWrapper::removeDesktop(VirtualDesktop *desktop) const
 {
-    if (!desktop) {
-        qCWarning(KWIN_SCRIPTING) << "Invalid desktop passed to removeDesktop";
-        return;
+    if (isUsable(desktop, "desktop", "removeDesktop")) {
+        VirtualDesktopManager::self()->removeVirtualDesktop(desktop->id());
     }
-    VirtualDesktopManager::self()->removeVirtualDesktop(desktop->id());
 }
 
 void WorkspaceWrapper::moveDesktop(VirtualDesktop *desktop, int position)
 {
-    if (!desktop) {
-        qCWarning(KWIN_SCRIPTING) << "Invalid desktop passed to moveDesktop";
-        return;
+    if (isUsable(desktop, "desktop", "moveDesktop")) {
+        VirtualDesktopManager::self()->moveVirtualDesktop(desktop, position);
     }
-    VirtualDesktopManager::self()->moveVirtualDesktop(desktop, position);
 }
 
 QString WorkspaceWrapper::supportInformation() const
@@ -369,29 +369,15 @@ Window *WorkspaceWrapper::getClient(qulonglong windowId)
 QList<KWin::Window *> WorkspaceWrapper::windowAt(const QPointF &pos, int count) const
 {
     QList<KWin::Window *> result;
-    int found = 0;
-    const QList<Window *> &stacking = workspace()->stackingOrder();
-    if (stacking.isEmpty()) {
-        return result;
-    }
-    auto it = stacking.end();
-    do {
-        if (found == count) {
-            return result;
+    // Less than none is as many as there are.
+    for (Window *window : workspace()->stackingOrder() | std::views::reverse) {
+        if (result.size() == count) {
+            break;
         }
-        --it;
-        Window *window = (*it);
-        if (window->isDeleted()) {
-            continue;
-        }
-        if (!window->isOnCurrentActivity() || !window->isOnCurrentDesktop() || window->isMinimized() || window->isHidden() || window->isHiddenByShowDesktop()) {
-            continue;
-        }
-        if (window->hitTest(pos)) {
+        if (!window->isDeleted() && window->isOnCurrentActivity() && window->isOnCurrentDesktop() && !window->isMinimized() && !window->isHidden() && !window->isHiddenByShowDesktop() && window->hitTest(pos)) {
             result.append(window);
-            found++;
         }
-    } while (it != stacking.begin());
+    }
     return result;
 }
 
@@ -467,18 +453,17 @@ QSize WorkspaceWrapper::virtualScreenSize() const
 
 void WorkspaceWrapper::sendClientToScreen(Window *client, LogicalOutput *output)
 {
-    client->sendToOutput(output);
+    if (isUsable(client, "window", "sendClientToScreen") && isUsable(isHere(output), "output", "sendClientToScreen")) {
+        client->sendToOutput(output);
+    }
 }
 
 KWin::TileManager *WorkspaceWrapper::tilingForScreen(const QString &screenName) const
 {
     qCWarning(KWIN_CORE) << "workspace.tilingForScreen() is deprecated: use workspace.rootTile() instead";
 
-    LogicalOutput *output = workspace()->findOutput(screenName);
-    if (output) {
-        return workspace()->tileManager(output);
-    }
-    return nullptr;
+    // No screen has no tiles either.
+    return workspace()->tileManager(workspace()->findOutput(screenName));
 }
 
 KWin::TileManager *WorkspaceWrapper::tilingForScreen(LogicalOutput *output) const

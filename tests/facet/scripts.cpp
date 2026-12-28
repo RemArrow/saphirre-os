@@ -2,8 +2,10 @@
 // picture of a window goes, and what a scripted effect animates. Everything is cut out of the files in scripting and gets
 // simple windows and settings, but real objects of a script. See tests/facet/compare.sh and scripts.sh.
 //
-// Two things differ on purpose, and scripts.sh repairs them in the original too:
+// Four things differ on purpose, and scripts.sh repairs them in the original too:
 // - An animation that leaves its type to the object around it got none at all, and nobody saw anything of it.
+// - The object around the animations was one more animation if it said a type but no time, and that one took none.
+// - An animation that takes no time, or less, divided by it. Now it takes a millisecond.
 // - The picture of a window without a width or a height went to infinity. Now it is empty.
 #include <QtCore>
 #include <QtGui>
@@ -150,6 +152,7 @@ struct AnimationEffect : Animations
             Set,                                                                                                                 \
         };                                                                                                                       \
         QJSEngine *m_engine;                                                                                                     \
+        bool isThere(EffectWindow *window) const;                                                                                \
         GLShader shaders[2] = {{1}, {2}};                                                                                        \
         GLShader *findShader(uint id) const { return id == 1 || id == 2 ? const_cast<GLShader *>(&shaders[id - 1]) : nullptr; }  \
         bool freezeInTime(quint64 id, qint64 time) { return did(QStringLiteral("freeze %1 at %2").arg(id).arg(time)), true; }    \

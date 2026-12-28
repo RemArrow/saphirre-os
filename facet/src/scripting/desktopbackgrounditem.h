@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -7,6 +8,8 @@
 #pragma once
 
 #include "windowthumbnailitem.h"
+
+#include <QPointer>
 
 namespace KWin
 {
@@ -84,8 +87,9 @@ Q_SIGNALS:
 private:
     void updateWindow();
 
-    LogicalOutput *m_output = nullptr;
-    VirtualDesktop *m_desktop = nullptr;
+    // Both can go while the item is still there.
+    QPointer<LogicalOutput> m_output;
+    QPointer<VirtualDesktop> m_desktop;
     QString m_activity;
 };
 

@@ -179,7 +179,7 @@ SETTING(CompositingMode, int, m_compositingMode, wish, compositingModeChanged())
 SETTING(AllowTearing, bool, m_allowTearing, wish, allowTearingChanged())
 SETTING(InteractiveWindowMoveEnabled, bool, m_interactiveWindowMoveEnabled, wish, interactiveWindowMoveEnabledChanged())
 // The file may have any number, but Rust only takes those there are.
-SETTING(PictureInPictureHomeCorner, Qt::Corner, m_pictureInPictureHomeCorner, uint(wish) <= Qt::BottomRightCorner ? wish : Qt::BottomRightCorner, pictureInPictureHomeCornerChanged())
+SETTING(PictureInPictureHomeCorner, HomeCorner, m_pictureInPictureHomeCorner, std::min(wish, BottomRightCorner), pictureInPictureHomeCornerChanged())
 SETTING(PictureInPictureMargin, int, m_pictureInPictureMargin, wish, pictureInPictureMarginChanged())
 SETTING(OverlayVirtualKeyboardOnWindows, bool, m_overlayVirtualKeyboardOnWindows, wish, overlayVirtualKeyboardOnWindowsChanged())
 
@@ -237,7 +237,7 @@ bool Options::interactiveWindowMoveEnabled() const
     return m_interactiveWindowMoveEnabled;
 }
 
-Qt::Corner Options::pictureInPictureHomeCorner() const
+Options::HomeCorner Options::pictureInPictureHomeCorner() const
 {
     return m_pictureInPictureHomeCorner;
 }

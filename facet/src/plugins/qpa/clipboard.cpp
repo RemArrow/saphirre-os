@@ -1,5 +1,6 @@
 /*
     SPDX-FileCopyrightText: 2022 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -7,12 +8,15 @@
 #include "plugins/qpa/clipboard.h"
 #include "utils/filedescriptor.h"
 #include "utils/pipe.h"
+#include "facet/clipboard.h"
 #include "wayland/display.h"
 #include "wayland/seat.h"
 #include "wayland_server.h"
 
+#include <QElapsedTimer>
 #include <QThreadPool>
 
+#include <climits>
 #include <fcntl.h>
 #include <poll.h>
 
@@ -32,37 +36,21 @@ QMimeData *ClipboardDataSource::mimeData() const
 
 static void writeData(FileDescriptor fd, const QByteArray &buffer)
 {
-    size_t remainingSize = buffer.size();
-
-    pollfd pfds[1];
-    pfds[0].fd = fd.get();
-    pfds[0].events = POLLOUT;
-
-    while (true) {
-        const int ready = poll(pfds, 1, 5000);
-        if (ready < 0) {
-            if (errno != EINTR) {
-                return;
-            }
-        } else if (ready == 0) {
-            return;
-        } else if (!(pfds[0].revents & POLLOUT)) {
-            return;
-        } else {
-            const char *chunk = buffer.constData() + (buffer.size() - remainingSize);
-            const ssize_t n = write(fd.get(), chunk, remainingSize);
-
-            if (n < 0) {
-                return;
-            } else if (n == 0) {
-                return;
-            } else {
-                remainingSize -= n;
-                if (remainingSize == 0) {
-                    return;
-                }
-            }
+    pollfd pfd{.fd = fd.get(), .events = POLLOUT, .revents = 0};
+    for (qsizetype written = 0; written < buffer.size();) {
+        const int ready = poll(&pfd, 1, 5000);
+        if (ready < 0 && errno == EINTR) {
+            continue;
         }
+        if (ready <= 0 || !(pfd.revents & POLLOUT)) {
+            return;
+        }
+        // There is room for this much. With more, a program that doesn't read would hold the thread for good.
+        const ssize_t n = write(fd.get(), buffer.constData() + written, std::min<qsizetype>(buffer.size() - written, PIPE_BUF));
+        if (n <= 0) {
+            return;
+        }
+        written += n;
     }
 }
 
@@ -90,32 +78,24 @@ ClipboardMimeData::ClipboardMimeData(AbstractDataSource *dataSource)
 
 static QVariant readData(FileDescriptor fd)
 {
-    pollfd pfd;
-    pfd.fd = fd.get();
-    pfd.events = POLLIN;
-
+    pollfd pfd{.fd = fd.get(), .events = POLLIN, .revents = 0};
     QByteArray buffer;
-    while (true) {
-        const int ready = poll(&pfd, 1, 1000);
-        if (ready < 0) {
-            if (errno != EINTR) {
-                return QVariant();
-            }
-        } else if (ready == 0) {
-            return QVariant();
-        } else {
-            char chunk[4096];
-            const ssize_t n = read(fd.get(), chunk, sizeof chunk);
-
-            if (n < 0) {
-                return QVariant();
-            } else if (n == 0) {
-                return buffer;
-            } else if (n > 0) {
-                buffer.append(chunk, n);
-            }
+    QElapsedTimer timer;
+    timer.start();
+    // Everything stands still meanwhile, so that no program may take as long as it likes.
+    while (const int patience = Facet::facet_paste_patience(buffer.size(), timer.elapsed())) {
+        const int ready = poll(&pfd, 1, patience);
+        if (ready < 0 && errno == EINTR) {
+            continue;
         }
+        char chunk[4096];
+        const ssize_t n = ready > 0 ? read(fd.get(), chunk, sizeof chunk) : -1;
+        if (n <= 0) {
+            return n == 0 ? QVariant(buffer) : QVariant();
+        }
+        buffer.append(chunk, n);
     }
+    return QVariant();
 }
 
 QVariant ClipboardMimeData::retrieveData(const QString &mimeType, QMetaType preferredType) const
@@ -149,17 +129,10 @@ void Clipboard::initialize()
 
 QMimeData *Clipboard::mimeData(QClipboard::Mode mode)
 {
-    switch (mode) {
-    case QClipboard::Clipboard:
-        if (m_ownSelection) {
-            if (waylandServer()->seat()->selection() == m_ownSelection.get()) {
-                return m_ownSelection->mimeData();
-            }
-        }
-        return m_externalMimeData ? m_externalMimeData.get() : &m_emptyData;
-    default:
-        return &m_emptyData;
+    if (ownsMode(mode)) {
+        return m_ownSelection->mimeData();
     }
+    return supportsMode(mode) && m_externalMimeData ? m_externalMimeData.get() : &m_emptyData;
 }
 
 void Clipboard::setMimeData(QMimeData *data, QClipboard::Mode mode)
@@ -171,21 +144,18 @@ void Clipboard::setMimeData(QMimeData *data, QClipboard::Mode mode)
         data->setData(utf8, data->data(plain));
     }
 
-    switch (mode) {
-    case QClipboard::Clipboard:
-        if (data) {
-            auto oldSelection = std::move(m_ownSelection);
-            m_ownSelection = std::make_unique<ClipboardDataSource>(data);
-            waylandServer()->seat()->setSelection(m_ownSelection.get(), waylandServer()->display()->nextSerial());
-        } else {
-            if (waylandServer()->seat()->selection() == m_ownSelection.get()) {
-                waylandServer()->seat()->setSelection(nullptr, waylandServer()->display()->nextSerial());
-            }
-            m_ownSelection.reset();
+    if (!supportsMode(mode)) {
+        return;
+    }
+    if (data) {
+        auto oldSelection = std::move(m_ownSelection);
+        m_ownSelection = std::make_unique<ClipboardDataSource>(data);
+        waylandServer()->seat()->setSelection(m_ownSelection.get(), waylandServer()->display()->nextSerial());
+    } else {
+        if (waylandServer()->seat()->selection() == m_ownSelection.get()) {
+            waylandServer()->seat()->setSelection(nullptr, waylandServer()->display()->nextSerial());
         }
-        break;
-    default:
-        break;
+        m_ownSelection.reset();
     }
 }
 
@@ -196,12 +166,7 @@ bool Clipboard::supportsMode(QClipboard::Mode mode) const
 
 bool Clipboard::ownsMode(QClipboard::Mode mode) const
 {
-    switch (mode) {
-    case QClipboard::Clipboard:
-        return m_ownSelection && waylandServer()->seat()->selection() == m_ownSelection.get();
-    default:
-        return false;
-    }
+    return supportsMode(mode) && m_ownSelection && waylandServer()->seat()->selection() == m_ownSelection.get();
 }
 
 }

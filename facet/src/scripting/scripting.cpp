@@ -31,7 +31,6 @@
 #include "facet/scripting.h"
 #include "input.h"
 #include "options.h"
-#include "screenedge.h"
 #include "tiles/tilemanager.h"
 #include "virtualdesktops.h"
 #include "window.h"
@@ -39,7 +38,6 @@
 // KDE
 #include <KConfigGroup>
 #include <KConfigPropertyMap>
-#include <KGlobalAccel>
 #include <KLocalizedContext>
 #include <KLocalizedQmlContext>
 #include <KPackage/PackageLoader>
@@ -61,45 +59,37 @@
 
 #include "scriptadaptor.h"
 
-static QRect scriptValueToQRect(const QJSValue &value)
+// Any object of a script that has such numbers does for a rectangle, a place or a size.
+template<typename T, typename Number>
+static void convertObjects(const auto &...names)
 {
-    return QRect(value.property(QStringLiteral("x")).toInt(),
-                 value.property(QStringLiteral("y")).toInt(),
-                 value.property(QStringLiteral("width")).toInt(),
-                 value.property(QStringLiteral("height")).toInt());
+    if (QMetaType::hasRegisteredConverterFunction<QJSValue, T>()) {
+        return;
+    }
+    QMetaType::registerConverter<QJSValue, T>([names...](const QJSValue &object) {
+        const auto number = [&](const QString &name) -> Number {
+            const QJSValue value = object.property(name);
+            if constexpr (std::is_same_v<Number, int>) {
+                return value.toInt();
+            } else {
+                return value.toNumber();
+            }
+        };
+        return T{number(names)...};
+    });
 }
 
-static QRectF scriptValueToQRectF(const QJSValue &value)
+template<typename From, typename To>
+static void convertRectangles()
 {
-    return QRectF(value.property(QStringLiteral("x")).toNumber(),
-                  value.property(QStringLiteral("y")).toNumber(),
-                  value.property(QStringLiteral("width")).toNumber(),
-                  value.property(QStringLiteral("height")).toNumber());
+    if (!QMetaType::hasRegisteredConverterFunction<From, To>()) {
+        QMetaType::registerConverter<From, To>([](const From &rect) {
+            return To(rect.x(), rect.y(), rect.width(), rect.height());
+        });
+    }
 }
 
-static QPoint scriptValueToPoint(const QJSValue &value)
-{
-    return QPoint(value.property(QStringLiteral("x")).toInt(),
-                  value.property(QStringLiteral("y")).toInt());
-}
-
-static QPointF scriptValueToPointF(const QJSValue &value)
-{
-    return QPointF(value.property(QStringLiteral("x")).toNumber(),
-                   value.property(QStringLiteral("y")).toNumber());
-}
-
-static QSize scriptValueToSize(const QJSValue &value)
-{
-    return QSize(value.property(QStringLiteral("width")).toInt(),
-                 value.property(QStringLiteral("height")).toInt());
-}
-
-static QSizeF scriptValueToSizeF(const QJSValue &value)
-{
-    return QSizeF(value.property(QStringLiteral("width")).toNumber(),
-                  value.property(QStringLiteral("height")).toNumber());
-}
+static const QString s_x = QStringLiteral("x"), s_y = QStringLiteral("y"), s_width = QStringLiteral("width"), s_height = QStringLiteral("height");
 
 KWin::AbstractScript::AbstractScript(int id, QString scriptName, QString pluginName, QObject *parent)
     : QObject(parent)
@@ -139,28 +129,15 @@ KWin::Script::Script(int id, QString scriptName, QString pluginName, QObject *pa
     : AbstractScript(id, scriptName, pluginName, parent)
     , m_engine(new QJSEngine(this))
     , m_starting(false)
+    , m_hooks(ScriptHooks::Kind::Script, this, m_engine, "slotBorderActivated")
 {
     // TODO: Remove in kwin 6. We have these converters only for compatibility reasons.
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, QRect>()) {
-        QMetaType::registerConverter<QJSValue, QRect>(scriptValueToQRect);
-    }
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, QRectF>()) {
-        QMetaType::registerConverter<QJSValue, QRectF>(scriptValueToQRectF);
-    }
-
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, QPoint>()) {
-        QMetaType::registerConverter<QJSValue, QPoint>(scriptValueToPoint);
-    }
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, QPointF>()) {
-        QMetaType::registerConverter<QJSValue, QPointF>(scriptValueToPointF);
-    }
-
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, QSize>()) {
-        QMetaType::registerConverter<QJSValue, QSize>(scriptValueToSize);
-    }
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, QSizeF>()) {
-        QMetaType::registerConverter<QJSValue, QSizeF>(scriptValueToSizeF);
-    }
+    convertObjects<QRect, int>(s_x, s_y, s_width, s_height);
+    convertObjects<QRectF, double>(s_x, s_y, s_width, s_height);
+    convertObjects<QPoint, int>(s_x, s_y);
+    convertObjects<QPointF, double>(s_x, s_y);
+    convertObjects<QSize, int>(s_width, s_height);
+    convertObjects<QSizeF, double>(s_width, s_height);
 }
 
 KWin::Script::~Script()
@@ -308,36 +285,10 @@ void KWin::Script::callDBus(const QString &service, const QString &path, const Q
                             const QJSValue &arg6, const QJSValue &arg7, const QJSValue &arg8,
                             const QJSValue &arg9)
 {
-    QJSValueList jsArguments;
-    jsArguments.reserve(9);
-
-    if (!arg1.isUndefined()) {
-        jsArguments << arg1;
-    }
-    if (!arg2.isUndefined()) {
-        jsArguments << arg2;
-    }
-    if (!arg3.isUndefined()) {
-        jsArguments << arg3;
-    }
-    if (!arg4.isUndefined()) {
-        jsArguments << arg4;
-    }
-    if (!arg5.isUndefined()) {
-        jsArguments << arg5;
-    }
-    if (!arg6.isUndefined()) {
-        jsArguments << arg6;
-    }
-    if (!arg7.isUndefined()) {
-        jsArguments << arg7;
-    }
-    if (!arg8.isUndefined()) {
-        jsArguments << arg8;
-    }
-    if (!arg9.isUndefined()) {
-        jsArguments << arg9;
-    }
+    QJSValueList jsArguments{arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9};
+    jsArguments.removeIf([](const QJSValue &argument) {
+        return argument.isUndefined();
+    });
 
     QJSValue callback;
     if (!jsArguments.isEmpty() && jsArguments.last().isCallable()) {
@@ -379,87 +330,27 @@ void KWin::Script::callDBus(const QString &service, const QString &path, const Q
 
 bool KWin::Script::registerShortcut(const QString &objectName, const QString &text, const QString &keySequence, const QJSValue &callback)
 {
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Shortcut handler must be callable"));
-        return false;
-    }
-
-    QAction *action = new QAction(this);
-    action->setObjectName(objectName);
-    action->setText(text);
-
-    const QKeySequence shortcut = keySequence;
-    KGlobalAccel::self()->setShortcut(action, {shortcut});
-
-    connect(action, &QAction::triggered, this, [this, action, callback]() {
-        QJSValue(callback).call({m_engine->toScriptValue(action)});
-    });
-
-    return true;
+    return m_hooks.addShortcut(objectName, text, keySequence, callback);
 }
 
 bool KWin::Script::registerScreenEdge(int edge, const QJSValue &callback)
 {
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Screen edge handler must be callable"));
-        return false;
-    }
-
-    QJSValueList &callbacks = m_screenEdgeCallbacks[edge];
-    if (callbacks.isEmpty()) {
-        workspace()->screenEdges()->reserve(static_cast<KWin::ElectricBorder>(edge), this, "slotBorderActivated");
-    }
-
-    callbacks << callback;
-
-    return true;
+    return m_hooks.addEdge(edge, callback);
 }
 
 bool KWin::Script::unregisterScreenEdge(int edge)
 {
-    auto it = m_screenEdgeCallbacks.find(edge);
-    if (it == m_screenEdgeCallbacks.end()) {
-        return false;
-    }
-
-    workspace()->screenEdges()->unreserve(static_cast<KWin::ElectricBorder>(edge), this);
-    m_screenEdgeCallbacks.erase(it);
-
-    return true;
+    return m_hooks.removeEdge(edge);
 }
 
 bool KWin::Script::registerTouchScreenEdge(int edge, const QJSValue &callback)
 {
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Touch screen edge handler must be callable"));
-        return false;
-    }
-    if (m_touchScreenEdgeCallbacks.contains(edge)) {
-        return false;
-    }
-
-    QAction *action = new QAction(this);
-    workspace()->screenEdges()->reserveTouch(KWin::ElectricBorder(edge), action);
-    m_touchScreenEdgeCallbacks.insert(edge, action);
-
-    connect(action, &QAction::triggered, this, [callback]() {
-        QJSValue(callback).call();
-    });
-
-    return true;
+    return m_hooks.addTouchEdge(edge, callback);
 }
 
 bool KWin::Script::unregisterTouchScreenEdge(int edge)
 {
-    auto it = m_touchScreenEdgeCallbacks.find(edge);
-    if (it == m_touchScreenEdgeCallbacks.end()) {
-        return false;
-    }
-
-    delete it.value();
-    m_touchScreenEdgeCallbacks.erase(it);
-
-    return true;
+    return m_hooks.removeTouchEdge(edge);
 }
 
 void KWin::Script::registerUserActionsMenu(const QJSValue &callback)
@@ -474,95 +365,67 @@ void KWin::Script::registerUserActionsMenu(const QJSValue &callback)
 QList<QAction *> KWin::Script::actionsForUserActionMenu(KWin::Window *client, QMenu *parent)
 {
     QList<QAction *> actions;
-    actions.reserve(m_userActionsMenuCallbacks.count());
-
-    for (QJSValue callback : std::as_const(m_userActionsMenuCallbacks)) {
-        const QJSValue result = callback.call({m_engine->toScriptValue(client)});
-        if (result.isError()) {
+    Facet::MenuReading reading;
+    // A copy, because what is called can register more.
+    const QJSValueList callbacks = m_userActionsMenuCallbacks;
+    for (const QJSValue &callback : callbacks) {
+        const QJSValue result = QJSValue(callback).call({m_engine->toScriptValue(client)});
+        if (result.isError() || !result.isObject()) {
             continue;
         }
-        if (!result.isObject()) {
-            continue;
-        }
-        if (QAction *action = scriptValueToAction(result, parent)) {
+        if (QAction *action = menuEntry(result, parent, 0, reading)) {
             actions << action;
         }
     }
-
+    if (reading.isOver) {
+        qCWarning(KWIN_SCRIPTING) << fileName() << "has a menu that never ends, or almost";
+    }
     return actions;
 }
 
 bool KWin::Script::slotBorderActivated(ElectricBorder border)
 {
-    const QJSValueList callbacks = m_screenEdgeCallbacks.value(border);
-    if (callbacks.isEmpty()) {
-        return false;
-    }
-    std::for_each(callbacks.begin(), callbacks.end(), [](QJSValue callback) {
-        callback.call();
-    });
-    return true;
+    return m_hooks.callEdge(border);
 }
 
-QAction *KWin::Script::scriptValueToAction(const QJSValue &value, QMenu *parent)
+QAction *KWin::Script::menuEntry(const QJSValue &entry, QMenu *parent, uint depth, Facet::MenuReading &reading)
 {
-    const QString title = value.property(QStringLiteral("text")).toString();
+    const QString title = entry.property(QStringLiteral("text")).toString();
     if (title.isEmpty()) {
         return nullptr;
     }
 
-    // Either a menu or a menu item.
-    const QJSValue itemsValue = value.property(QStringLiteral("items"));
-    if (!itemsValue.isUndefined()) {
-        return createMenu(title, itemsValue, parent);
+    const QJSValue items = entry.property(QStringLiteral("items"));
+    if (items.isUndefined()) {
+        const QJSValue callback = entry.property(QStringLiteral("triggered"));
+        if (!callback.isCallable()) {
+            return nullptr;
+        }
+        const bool checkable = entry.property(QStringLiteral("checkable")).toBool();
+        const bool checked = entry.property(QStringLiteral("checked")).toBool();
+        QAction *action = new QAction(title, parent);
+        action->setCheckable(checkable);
+        action->setChecked(checked);
+        connect(action, &QAction::triggered, this, [this, action, callback]() {
+            QJSValue(callback).call({m_engine->toScriptValue(action)});
+        });
+        return action;
     }
 
-    return createAction(title, value, parent);
-}
-
-QAction *KWin::Script::createAction(const QString &title, const QJSValue &item, QMenu *parent)
-{
-    const QJSValue callback = item.property(QStringLiteral("triggered"));
-    if (!callback.isCallable()) {
-        return nullptr;
-    }
-
-    const bool checkable = item.property(QStringLiteral("checkable")).toBool();
-    const bool checked = item.property(QStringLiteral("checked")).toBool();
-
-    QAction *action = new QAction(title, parent);
-    action->setCheckable(checkable);
-    action->setChecked(checked);
-
-    connect(action, &QAction::triggered, this, [this, action, callback]() {
-        QJSValue(callback).call({m_engine->toScriptValue(action)});
-    });
-
-    return action;
-}
-
-QAction *KWin::Script::createMenu(const QString &title, const QJSValue &items, QMenu *parent)
-{
-    if (!items.isArray()) {
-        return nullptr;
-    }
-
-    const int length = items.property(QStringLiteral("length")).toInt();
+    const int length = items.isArray() ? items.property(QStringLiteral("length")).toInt() : 0;
     if (!length) {
         return nullptr;
     }
-
     QMenu *menu = new QMenu(title, parent);
-    for (int i = 0; i < length; ++i) {
+    for (int i = 0; i < length && Facet::facet_script_reads_menu(reading, depth); ++i) {
         const QJSValue value = items.property(QString::number(i));
         if (!value.isObject()) {
             continue;
         }
-        if (QAction *action = scriptValueToAction(value, menu)) {
+        if (QAction *action = menuEntry(value, menu, depth + 1, reading)) {
             menu->addAction(action);
         }
     }
-
     return menu->menuAction();
 }
 
@@ -627,48 +490,14 @@ KWin::Scripting::Scripting()
 {
     // For plain JavaScript extensions. There's no Rect factory function, we accept any object
     // with x, y, width, and height properties as rects.
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, Rect>()) {
-        QMetaType::registerConverter<QJSValue, Rect>([](const QJSValue &value) {
-            return Rect(value.property(QStringLiteral("x")).toInt(),
-                        value.property(QStringLiteral("y")).toInt(),
-                        value.property(QStringLiteral("width")).toInt(),
-                        value.property(QStringLiteral("height")).toInt());
-        });
-    }
-
-    if (!QMetaType::hasRegisteredConverterFunction<QJSValue, RectF>()) {
-        QMetaType::registerConverter<QJSValue, RectF>([](const QJSValue &value) {
-            return RectF(value.property(QStringLiteral("x")).toNumber(),
-                         value.property(QStringLiteral("y")).toNumber(),
-                         value.property(QStringLiteral("width")).toNumber(),
-                         value.property(QStringLiteral("height")).toNumber());
-        });
-    }
+    convertObjects<Rect, int>(s_x, s_y, s_width, s_height);
+    convertObjects<RectF, double>(s_x, s_y, s_width, s_height);
 
     // For QML extensions.
-    if (!QMetaType::hasRegisteredConverterFunction<QRect, Rect>()) {
-        QMetaType::registerConverter<QRect, Rect>([](const QRect &rect) {
-            return Rect(rect.x(), rect.y(), rect.width(), rect.height());
-        });
-    }
-
-    if (!QMetaType::hasRegisteredConverterFunction<Rect, QRect>()) {
-        QMetaType::registerConverter<Rect, QRect>([](const Rect &rect) {
-            return QRect(rect.x(), rect.y(), rect.width(), rect.height());
-        });
-    }
-
-    if (!QMetaType::hasRegisteredConverterFunction<QRectF, RectF>()) {
-        QMetaType::registerConverter<QRectF, RectF>([](const QRectF &rect) {
-            return RectF(rect.x(), rect.y(), rect.width(), rect.height());
-        });
-    }
-
-    if (!QMetaType::hasRegisteredConverterFunction<RectF, QRectF>()) {
-        QMetaType::registerConverter<RectF, QRectF>([](const RectF &rect) {
-            return QRectF(rect.x(), rect.y(), rect.width(), rect.height());
-        });
-    }
+    convertRectangles<QRect, Rect>();
+    convertRectangles<Rect, QRect>();
+    convertRectangles<QRectF, RectF>();
+    convertRectangles<RectF, QRectF>();
 
     m_qmlEngine->setProperty("_kirigamiTheme", QStringLiteral("KirigamiPlasmaStyle"));
     m_qmlEngine->rootContext()->setContextObject(new KLocalizedQmlContext(m_qmlEngine));
@@ -679,15 +508,9 @@ KWin::Scripting::Scripting()
 
 void KWin::Scripting::start()
 {
-    LoadScriptList scriptsToLoad = queryScriptsToLoad();
-    for (LoadScriptList::const_iterator it = scriptsToLoad.constBegin();
-         it != scriptsToLoad.constEnd();
-         ++it) {
-        if (it->first) {
-            loadScript(it->second.first, it->second.second);
-        } else {
-            loadDeclarativeScript(it->second.first, it->second.second);
-        }
+    const LoadScriptList scriptsToLoad = queryScriptsToLoad();
+    for (const auto &[isJavaScript, script] : scriptsToLoad) {
+        isJavaScript ? loadScript(script.first, script.second) : loadDeclarativeScript(script.first, script.second);
     }
 
     runScripts();
@@ -750,13 +573,11 @@ KWin::AbstractScript *KWin::Scripting::findScript(const QString &pluginName) con
 bool KWin::Scripting::unloadScript(const QString &pluginName)
 {
     QMutexLocker locker(m_scriptsLock.get());
-    for (AbstractScript *script : std::as_const(scripts)) {
-        if (script->pluginName() == pluginName) {
-            script->deleteLater();
-            return true;
-        }
+    AbstractScript *script = findScript(pluginName);
+    if (script) {
+        script->deleteLater();
     }
-    return false;
+    return script;
 }
 
 void KWin::Scripting::runScripts()
@@ -765,12 +586,6 @@ void KWin::Scripting::runScripts()
     for (int i = 0; i < scripts.size(); i++) {
         scripts.at(i)->run();
     }
-}
-
-void KWin::Scripting::scriptDestroyed(QObject *object)
-{
-    QMutexLocker locker(m_scriptsLock.get());
-    scripts.removeAll(static_cast<KWin::Script *>(object));
 }
 
 // The number is also the name of the script on D-Bus. When others have gone, one that is still there can have the next one.
@@ -783,30 +598,32 @@ static int freeId(const QList<KWin::AbstractScript *> &scripts)
     return id;
 }
 
-int KWin::Scripting::loadScript(const QString &filePath, const QString &pluginName)
+template<typename AnyScript>
+int KWin::Scripting::load(const QString &filePath, const QString &pluginName)
 {
     QMutexLocker locker(m_scriptsLock.get());
     if (isScriptLoaded(pluginName)) {
         return -1;
     }
     const int id = freeId(scripts);
-    KWin::Script *script = new KWin::Script(id, filePath, pluginName, this);
-    connect(script, &QObject::destroyed, this, &Scripting::scriptDestroyed);
+    auto script = new AnyScript(id, filePath, pluginName, this);
+    // It isn't a script any more by then, only something to look for.
+    connect(script, &QObject::destroyed, this, [this, script] {
+        QMutexLocker locker(m_scriptsLock.get());
+        scripts.removeAll(script);
+    });
     scripts.append(script);
     return id;
 }
 
+int KWin::Scripting::loadScript(const QString &filePath, const QString &pluginName)
+{
+    return load<Script>(filePath, pluginName);
+}
+
 int KWin::Scripting::loadDeclarativeScript(const QString &filePath, const QString &pluginName)
 {
-    QMutexLocker locker(m_scriptsLock.get());
-    if (isScriptLoaded(pluginName)) {
-        return -1;
-    }
-    const int id = freeId(scripts);
-    KWin::DeclarativeScript *script = new KWin::DeclarativeScript(id, filePath, pluginName, this);
-    connect(script, &QObject::destroyed, this, &Scripting::scriptDestroyed);
-    scripts.append(script);
-    return id;
+    return load<DeclarativeScript>(filePath, pluginName);
 }
 
 KWin::Scripting::~Scripting()

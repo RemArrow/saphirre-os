@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -19,9 +20,10 @@ namespace KWin
 namespace QPA
 {
 
-static int forcedDpi()
+static QDpi dpiOfAll()
 {
-    return qEnvironmentVariableIsSet("QT_WAYLAND_FORCE_DPI") ? qEnvironmentVariableIntValue("QT_WAYLAND_FORCE_DPI") : -1;
+    const int forced = qEnvironmentVariableIntValue("QT_WAYLAND_FORCE_DPI");
+    return forced > 0 ? QDpi(forced, forced) : QDpi(96, 96);
 }
 
 Screen::Screen(LogicalOutput *output, Integration *integration)
@@ -36,16 +38,8 @@ Screen::~Screen() = default;
 
 QList<QPlatformScreen *> Screen::virtualSiblings() const
 {
-    const auto screens = m_integration->screens();
-
-    QList<QPlatformScreen *> siblings;
-    siblings.reserve(siblings.size());
-
-    for (Screen *screen : screens) {
-        siblings << screen;
-    }
-
-    return siblings;
+    const auto screens = m_integration->screens().values();
+    return QList<QPlatformScreen *>(screens.begin(), screens.end());
 }
 
 int Screen::depth() const
@@ -83,8 +77,7 @@ QPlatformCursor *Screen::cursor() const
 
 QDpi Screen::logicalDpi() const
 {
-    const int dpi = forcedDpi();
-    return dpi > 0 ? QDpi(dpi, dpi) : QDpi(96, 96);
+    return dpiOfAll();
 }
 
 qreal Screen::devicePixelRatio() const
@@ -112,8 +105,7 @@ void Screen::handleGeometryChanged()
 
 QDpi PlaceholderScreen::logicalDpi() const
 {
-    const int dpi = forcedDpi();
-    return dpi > 0 ? QDpi(dpi, dpi) : QDpi(96, 96);
+    return dpiOfAll();
 }
 
 }

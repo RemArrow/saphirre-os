@@ -6,13 +6,17 @@ use facet_tiles::Rect;
 use facet_tiles::saved::{self, Saved};
 use std::ffi::c_void;
 
-/// Hands over all tiles in the text at once, unless it's broken.
+/// Hands over all tiles in the text at once. If it's broken or empty, it says so and hands over what everybody starts with.
 ///
 /// # Safety
 /// `text` must point to `len` bytes, and `take` must take `context`.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn facet_saved_read(text: *const u8, len: usize, context: *mut c_void, take: extern "C" fn(*mut c_void, *const Saved, usize)) -> bool {
-    saved::read(unsafe { slice(text, len) }).map(|list| take(context, list.as_ptr(), list.len())).is_some()
+    let read = saved::read(unsafe { slice(text, len) });
+    let is_good = read.is_some();
+    let list = read.unwrap_or_else(saved::start);
+    take(context, list.as_ptr(), list.len());
+    is_good
 }
 
 /// # Safety
@@ -30,3 +34,6 @@ extern "C" fn facet_saved_place(tile: &Saved, direction: i32, free: &Rect, place
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_saved_left_over(free: &Rect, direction: i32, tile: &Rect) -> Rect { saved::left_over(*free, direction, *tile) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_saved_last(tile: &Rect, direction: i32, layout: &Rect) -> Rect { saved::last(*tile, direction, *layout) }

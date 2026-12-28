@@ -4,11 +4,13 @@
 
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #pragma once
 
+#include <QImage>
 #include <QPointer>
 
 #include <qpa/qplatformbackingstore.h>
@@ -37,6 +39,7 @@ public:
 private:
     GraphicsBufferRef m_buffer;
     std::unique_ptr<GraphicsBufferView> m_bufferView;
+    QImage m_nowhere = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
 };
 
 }

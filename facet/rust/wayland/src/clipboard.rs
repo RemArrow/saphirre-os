@@ -34,9 +34,24 @@ pub fn purpose(actions: u32, version: u32, window: bool) -> Purpose {
     }
 }
 
+/// The compositor's own windows wait for what is pasted into them, and everything stands still meanwhile.
+const LONGEST_PAUSE: i64 = 1000;
+const LONGEST_PASTE: i64 = 3000;
+const MOST_BYTES: i64 = 256 << 20;
+
+/// How many milliseconds to wait for the next piece, after so many bytes and milliseconds. 0 is to give up: a program can
+/// send one byte now and then, or never stop.
+pub fn patience(bytes: i64, spent: i64) -> i32 { if bytes > MOST_BYTES { 0 } else { (LONGEST_PASTE - spent).clamp(0, LONGEST_PAUSE) as i32 } }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_waits_for_good() {
+        assert_eq!([(0, 0), (4096, 2000), (9, 2999), (9, 3000), (9, i64::MAX)].map(|(bytes, spent)| patience(bytes, spent)), [1000, 1000, 1, 0, 0]);
+        assert_eq!([patience(MOST_BYTES, 5), patience(MOST_BYTES + 1, 5), patience(i64::MAX, 0)], [1000, 0, 0]);
+    }
 
     #[test]
     fn who_was_last() {

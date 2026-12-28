@@ -1,5 +1,5 @@
 // The classes around the functions in tiles.cpp, once for the original and once for ours. No Qt objects: signals are
-// plain functions that call what was connected.
+// plain functions that write down what they say and call what was connected.
 class CustomTile;
 class RootTile;
 class TileManager;
@@ -26,39 +26,52 @@ public:
             m_minimumSize = parent->m_minimumSize;
         }
     }
-    virtual ~Tile() { qDeleteAll(m_children); }
+    virtual ~Tile()
+    {
+        const auto children = m_children;
+        goAway();
+        qDeleteAll(children);
+    }
+    void goAway(); // what the real one does when it's destroyed
 
+    bool isActive() const;
     void setGeometryFromWindow(const RectF &geom);
     void setGeometryFromAbsolute(const RectF &geom);
     virtual void setRelativeGeometry(const RectF &geom);
-    RectF relativeGeometry() const { return m_relativeGeometry; }
+    RectF relativeGeometry() const;
     RectF absoluteGeometry() const;
     RectF absoluteGeometryInScreen() const;
     RectF windowGeometry() const;
+    RectF maximizedWindowGeometry() const;
     Qt::Edges anchors() const;
     virtual bool supportsResizeGravity(Gravity gravity);
     void resizeFromGravity(Gravity gravity, int x_root, int y_root);
     void resizeByPixels(qreal delta, Qt::Edge edge);
+    void resizeWindows();
+    void handWindowsOn();
 
-    bool isRoot() const { return !m_parentTile; }
-    bool isLayout() const { return m_children.count() > 0 || !m_parentTile; }
-    bool isActive() const { return true; }
-    QSizeF minimumSize() const { return m_minimumSize; }
-    void setMinimumSize(const QSizeF &size) { m_minimumSize = size; setRelativeGeometry(m_relativeGeometry); }
-    qreal padding() const { return m_padding; }
-    void setPadding(qreal padding) { m_padding = padding; for (Tile *t : std::as_const(m_children)) t->setPadding(padding); }
-    void setQuickTileMode(QuickTileMode mode) { m_quickTileMode = mode; }
-    Tile *parentTile() const { return m_parentTile; }
-    Tile *rootTile() { return m_parentTile ? m_parentTile->rootTile() : this; }
-    TileManager *manager() const { return m_tiling; }
-    QList<Tile *> childTiles() const { return m_children; }
-    Tile *childTile(int row) { return row < 0 || row >= m_children.count() ? nullptr : m_children[row]; }
-    int childCount() const { return m_children.count(); }
-    int row() const { return m_parentTile ? m_parentTile->m_children.indexOf(this) : -1; }
-    Tile *nextSibling() const { return !m_parentTile || row() == m_parentTile->childCount() - 1 ? nullptr : m_parentTile->m_children[row() + 1]; }
-    Tile *previousSibling() const { return !m_parentTile || row() == 0 ? nullptr : m_parentTile->m_children[row() - 1]; }
-    void insertChild(int position, Tile *item) { m_children.insert(std::clamp<qsizetype>(position, 0, m_children.length()), item); }
-    void removeChild(Tile *child) { m_children.removeOne(child); }
+    bool isRoot() const;
+    bool isLayout() const;
+    bool canBeRemoved() const;
+    QSizeF minimumSize() const;
+    void setMinimumSize(const QSizeF &size);
+    qreal padding() const;
+    void setPadding(qreal padding);
+    QuickTileMode quickTileMode() const;
+    void setQuickTileMode(QuickTileMode mode);
+    Tile *parentTile() const;
+    Tile *rootTile() const;
+    TileManager *manager() const;
+    QList<Tile *> childTiles() const;
+    Tile *childTile(int row);
+    int childCount() const;
+    int row() const;
+    Tile *nextSibling() const;
+    Tile *previousSibling() const;
+    void insertChild(int position, Tile *item);
+    void destroyChild(Tile *tile);
+    void removeChild(Tile *child);
+    void visitDescendants(std::function<void(Tile *child)> callback);
     template<typename T>
     T *createChildAt(const RectF &geometry, int position)
     {
@@ -67,23 +80,27 @@ public:
         insertChild(position, t);
         return t;
     }
-    QList<Tile *> descendants() const
-    {
-        QList<Tile *> all;
-        for (Tile *t : m_children) {
-            all << t << t->descendants();
-        }
-        return all;
-    }
-    QList<Window *> windows() const { return m_windows; }
-    bool manage(Window *window) { m_windows.append(window); return true; }
-    void remove(Window *window) { if (m_windows.removeOne(window)) windowRemoved(window); }
+    QList<Tile *> descendants() const;
+    QList<Window *> windows() const;
+    bool manage(Window *window);
+    bool unmanage(Window *window);
+    void forget(Window *window);
+    void add(Window *window);
+    bool remove(Window *window);
 
+    void setParent(Tile *) { }
     void relativeGeometryChanged() { ++changes; if (geometryConnection) geometryConnection(); }
     void absoluteGeometryChanged() { }
-    void windowGeometryChanged() { }
+    void windowGeometryChanged() { heard += 'g'; }
+    void paddingChanged(qreal) { heard += 'p'; }
+    void minimumSizeChanged(const QSizeF &) { heard += 'm'; }
+    void isLayoutChanged(bool now) { heard += now ? 'L' : 'l'; }
+    void childTilesChanged() { heard += 'c'; }
+    void rowChanged(int row) { heard += QByteArray::number(row); }
+    void windowsChanged() { heard += 'w'; }
+    void windowAdded(Window *window) { heard += '+' + QByteArray::number(window->number); }
+    void windowRemoved(Window *window) { heard += '-' + QByteArray::number(window->number); if (removedConnection) removedConnection(); }
     void layoutModified() { ++layouts; if (m_parentTile) m_parentTile->layoutModified(); }
-    void windowRemoved(Window *) { if (removedConnection) removedConnection(); }
     template<typename F>
     static void connect(Tile *tile, void (Tile::*)(), void *, F f) { tile->geometryConnection = f; }
     template<typename C>
@@ -91,11 +108,12 @@ public:
 
     std::function<void()> geometryConnection, removedConnection;
     int changes = 0, layouts = 0;
+    QByteArray heard;
     Tile *m_parentTile;
     TileManager *m_tiling;
     QList<Tile *> m_children;
     QList<Window *> m_windows;
-    RectF m_relativeGeometry = RectF(0, 0, 1, 1);
+    RectF m_relativeGeometry;
     qreal m_padding = 4.0;
     QSizeF m_minimumSize = QSizeF(0.15, 0.15);
     QuickTileMode m_quickTileMode;
@@ -108,6 +126,7 @@ public:
     CustomTile(TileManager *tiling, CustomTile *parent)
         : Tile(tiling, parent)
     {
+        setQuickTileMode(QuickTileFlag::Custom);
         m_geometryLock = true;
     }
     CustomTile *createChildAt(const RectF &geometry, LayoutDirection direction, int position)
@@ -123,6 +142,7 @@ public:
     QList<CustomTile *> split(LayoutDirection newDirection);
     void moveByPixels(const QPointF &delta);
     void remove();
+    using Tile::remove;
     CustomTile *nextTileAt(Qt::Edge edge) const;
     void setLayoutDirection(LayoutDirection direction) { m_layoutDirection = direction; }
     LayoutDirection layoutDirection() const { return m_layoutDirection; }
@@ -139,17 +159,43 @@ public:
     RootTile(TileManager *tiling)
         : CustomTile(tiling, nullptr)
     {
+        setRelativeGeometry({0, 0, 1, 1});
+        changes = 0;
     }
-    TileModel *model() { return &m_model; }
+    TileModel *model() const { return &m_model; }
     Tile *pick(const QPointF &point) const;
-    TileModel m_model;
+    Tile *tileForWindow(Window *window);
+    mutable TileModel m_model;
 };
 
 class TileManager
 {
 public:
+    TileManager() { current = this; }
     ::Output *output() const { return &screen; }
     RootTile *rootTile(int) const { return root; }
+    Tile *quickRootTile(int) const { return quick; }
     void tileRemoved(CustomTile *) { }
+    bool tearingDown() const { return over; }
+    static inline TileManager *current;
     RootTile *root = nullptr;
+    Tile *quick = nullptr;
+    bool active = true, over = false;
 };
+inline bool Tile::isActive() const { return m_tiling->active; }
+
+// The only screen has the tiles of this side.
+struct Workspace
+{
+    QList<::Output *> outputs() const { return {&screen}; }
+    TileManager *tileManager(::Output *) const { return TileManager::current; }
+    RectF clientArea(int, ::Output *output) const { return workArea(output); }
+};
+[[maybe_unused]] static Workspace *workspace()
+{
+    static Workspace one;
+    return &one;
+}
+// These tiles have no names for their classes.
+template<typename T>
+static T qobject_cast(Tile *tile) { return dynamic_cast<T>(tile); }

@@ -18,16 +18,13 @@
 #include "core/output.h"
 #include "effect/effecthandler.h"
 #include "facet/scripting.h"
-#include "input.h"
 #include "screenedge.h"
 #include "workspace.h"
 // KDE
 #include <KConfigGroup>
-#include <KGlobalAccel>
 #include <KPluginMetaData>
 #include <kconfigloader.h>
 // Qt
-#include <QAction>
 #include <QFile>
 #include <QJSEngine>
 #include <QList>
@@ -76,19 +73,18 @@ AnimationSettings animationSettingsFromObject(const QJSValue &object)
     number(QStringLiteral("frozenTime"), 0, settings.frozenTime);
     number(QStringLiteral("fragmentShader"), ScriptedAnimation::Shader, animation.shader);
 
-    typedef QMap<AnimationEffect::MetaType, QString> MetaTypeMap;
-    static MetaTypeMap metaTypes({{AnimationEffect::SourceAnchor, QStringLiteral("sourceAnchor")},
-                                  {AnimationEffect::TargetAnchor, QStringLiteral("targetAnchor")},
-                                  {AnimationEffect::RelativeSourceX, QStringLiteral("relativeSourceX")},
-                                  {AnimationEffect::RelativeSourceY, QStringLiteral("relativeSourceY")},
-                                  {AnimationEffect::RelativeTargetX, QStringLiteral("relativeTargetX")},
-                                  {AnimationEffect::RelativeTargetY, QStringLiteral("relativeTargetY")},
-                                  {AnimationEffect::Axis, QStringLiteral("axis")}});
-
-    for (auto it = metaTypes.constBegin(); it != metaTypes.constEnd(); ++it) {
-        QJSValue metaVal = object.property(*it);
-        if (metaVal.isNumber()) {
-            AnimationEffect::setMetaData(it.key(), metaVal.toInt(), settings.metaData);
+    static const std::pair<AnimationEffect::MetaType, QString> metaTypes[] = {
+        {AnimationEffect::SourceAnchor, QStringLiteral("sourceAnchor")},
+        {AnimationEffect::TargetAnchor, QStringLiteral("targetAnchor")},
+        {AnimationEffect::RelativeSourceX, QStringLiteral("relativeSourceX")},
+        {AnimationEffect::RelativeSourceY, QStringLiteral("relativeSourceY")},
+        {AnimationEffect::RelativeTargetX, QStringLiteral("relativeTargetX")},
+        {AnimationEffect::RelativeTargetY, QStringLiteral("relativeTargetY")},
+        {AnimationEffect::Axis, QStringLiteral("axis")},
+    };
+    for (const auto &[type, name] : metaTypes) {
+        if (const QJSValue given = object.property(name); given.isNumber()) {
+            AnimationEffect::setMetaData(type, given.toInt(), settings.metaData);
         }
     }
 
@@ -148,6 +144,7 @@ bool ScriptedEffect::supported()
 ScriptedEffect::ScriptedEffect()
     : AnimationEffect()
     , m_engine(new QJSEngine(this))
+    , m_hooks(ScriptHooks::Kind::Effect, this, m_engine, "borderActivated")
     , m_scriptFile(QString())
     , m_config(nullptr)
     , m_chainPosition(0)
@@ -165,7 +162,14 @@ ScriptedEffect::ScriptedEffect()
     });
 }
 
-ScriptedEffect::~ScriptedEffect() = default;
+ScriptedEffect::~ScriptedEffect()
+{
+    // The script itself can have unloaded the effect, and then the engine is still in the middle of that call. It doesn't
+    // get to do anything else.
+    m_engine->setInterrupted(true);
+    m_engine->setParent(nullptr);
+    m_engine->deleteLater();
+}
 
 bool ScriptedEffect::init(const QString &effectName, const QString &pathToScript)
 {
@@ -292,8 +296,7 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
     }
 
     EffectWindow *window = qobject_cast<EffectWindow *>(windowProperty.toQObject());
-    if (!window) {
-        m_engine->throwError(QStringLiteral("Window property references invalid window"));
+    if (!isThere(window)) {
         return QJSValue();
     }
 
@@ -350,10 +353,10 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
         }
     }
 
-    // Without a type it's only there to complete the others.
+    // If it isn't a whole animation, it's only there to complete the others.
     if (settings.isEmpty() && !complete(global, nullptr)) {
         return QJSValue();
-    } else if (global.animation.said & Facet::ScriptedAnimation::Attribute) {
+    } else if (Facet::facet_script_complete(global.animation, nullptr) == Facet::ScriptedLack::Nothing) {
         settings.prepend(global);
     }
 
@@ -374,10 +377,16 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
     return array;
 }
 
+// How far it is gets divided by the time it takes, so it always takes some.
+static std::chrono::milliseconds timeFor(int wish)
+{
+    return std::chrono::milliseconds(std::max(wish, 1));
+}
+
 static QEasingCurve easingCurve(int curve)
 {
     QEasingCurve qec;
-    if (curve < QEasingCurve::Custom) {
+    if (curve >= 0 && curve < QEasingCurve::Custom) {
         qec.setType(static_cast<QEasingCurve::Type>(curve));
     } else if (curve == ScriptedEffect::GaussianCurve) {
         qec.setCustomType(AnimationEffect::qecGaussian);
@@ -385,11 +394,23 @@ static QEasingCurve easingCurve(int curve)
     return qec;
 }
 
+// A script can hand over none, for example the active window when nothing is active.
+bool ScriptedEffect::isThere(EffectWindow *window) const
+{
+    if (!window) {
+        m_engine->throwError(QStringLiteral("Window property references invalid window"));
+    }
+    return window;
+}
+
 quint64 ScriptedEffect::animate(KWin::EffectWindow *window, KWin::AnimationEffect::Attribute attribute,
                                 int ms, const QJSValue &to, const QJSValue &from, uint metaData, int curve,
                                 int delay, bool fullScreen, bool keepAlive, uint shaderId)
 {
-    return AnimationEffect::animate(window, attribute, metaData, std::chrono::milliseconds(ms), fpx2FromScriptValue(to), easingCurve(curve),
+    if (!isThere(window)) {
+        return 0;
+    }
+    return AnimationEffect::animate(window, attribute, metaData, timeFor(ms), fpx2FromScriptValue(to), easingCurve(curve),
                                     delay, fpx2FromScriptValue(from), fullScreen, keepAlive, findShader(shaderId));
 }
 
@@ -402,7 +423,10 @@ quint64 ScriptedEffect::set(KWin::EffectWindow *window, KWin::AnimationEffect::A
                             int ms, const QJSValue &to, const QJSValue &from, uint metaData, int curve,
                             int delay, bool fullScreen, bool keepAlive, uint shaderId)
 {
-    return AnimationEffect::set(window, attribute, metaData, std::chrono::milliseconds(ms), fpx2FromScriptValue(to), easingCurve(curve),
+    if (!isThere(window)) {
+        return 0;
+    }
+    return AnimationEffect::set(window, attribute, metaData, timeFor(ms), fpx2FromScriptValue(to), easingCurve(curve),
                                 delay, fpx2FromScriptValue(from), fullScreen, keepAlive, findShader(shaderId));
 }
 
@@ -413,7 +437,7 @@ QJSValue ScriptedEffect::set(const QJSValue &object)
 
 bool ScriptedEffect::retarget(quint64 animationId, const QJSValue &newTarget, int newRemainingTime)
 {
-    return AnimationEffect::retarget(animationId, fpx2FromScriptValue(newTarget), newRemainingTime != -1 ? std::make_optional(std::chrono::milliseconds(newRemainingTime)) : std::nullopt);
+    return AnimationEffect::retarget(animationId, fpx2FromScriptValue(newTarget), newRemainingTime != -1 ? std::make_optional(timeFor(newRemainingTime)) : std::nullopt);
 }
 
 bool ScriptedEffect::retarget(const QList<quint64> &animationIds, const QJSValue &newTarget, int newRemainingTime)
@@ -473,47 +497,37 @@ bool ScriptedEffect::cancel(const QList<quint64> &animationIds)
     return ret;
 }
 
+// Whoever has grabbed the window, if there is one
+static void *grabber(EffectWindow *w, ScriptedEffect::DataRole role)
+{
+    return w ? w->data(role).value<void *>() : nullptr;
+}
+
 bool ScriptedEffect::isGrabbed(EffectWindow *w, ScriptedEffect::DataRole grabRole)
 {
-    void *e = w->data(static_cast<KWin::DataRole>(grabRole)).value<void *>();
-    if (e) {
-        return e != this;
-    } else {
-        return false;
-    }
+    void *holder = grabber(w, grabRole);
+    return holder && holder != this;
 }
 
 bool ScriptedEffect::grab(EffectWindow *w, DataRole grabRole, bool force)
 {
-    void *grabber = w->data(grabRole).value<void *>();
-
-    if (grabber == this) {
-        return true;
-    }
-
-    if (grabber != nullptr && grabber != this && !force) {
+    if (!w || (isGrabbed(w, grabRole) && !force)) {
         return false;
     }
-
-    w->setData(grabRole, QVariant::fromValue(static_cast<void *>(this)));
-
+    if (grabber(w, grabRole) != this) {
+        w->setData(grabRole, QVariant::fromValue(static_cast<void *>(this)));
+    }
     return true;
 }
 
 bool ScriptedEffect::ungrab(EffectWindow *w, DataRole grabRole)
 {
-    void *grabber = w->data(grabRole).value<void *>();
-
-    if (grabber == nullptr) {
-        return true;
-    }
-
-    if (grabber != this) {
+    if (isGrabbed(w, grabRole)) {
         return false;
     }
-
-    w->setData(grabRole, QVariant());
-
+    if (grabber(w, grabRole)) {
+        w->setData(grabRole, QVariant());
+    }
     return true;
 }
 
@@ -529,30 +543,12 @@ void ScriptedEffect::reconfigure(ReconfigureFlags flags)
 void ScriptedEffect::registerShortcut(const QString &objectName, const QString &text,
                                       const QString &keySequence, const QJSValue &callback)
 {
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Shortcut handler must be callable"));
-        return;
-    }
-    QAction *action = new QAction(this);
-    action->setObjectName(objectName);
-    action->setText(text);
-    const QKeySequence shortcut = QKeySequence(keySequence);
-    KGlobalAccel::self()->setShortcut(action, QList<QKeySequence>() << shortcut);
-    connect(action, &QAction::triggered, this, [this, action, callback]() {
-        QJSValue actionObject = m_engine->newQObject(action);
-        QJSEngine::setObjectOwnership(action, QJSEngine::CppOwnership);
-        QJSValue(callback).call(QJSValueList{actionObject});
-    });
+    m_hooks.addShortcut(objectName, text, keySequence, callback);
 }
 
 bool ScriptedEffect::borderActivated(ElectricBorder edge)
 {
-    auto it = screenEdgeCallbacks().constFind(edge);
-    if (it != screenEdgeCallbacks().constEnd()) {
-        for (const QJSValue &callback : it.value()) {
-            QJSValue(callback).call();
-        }
-    }
+    m_hooks.callEdge(edge);
     return true;
 }
 
@@ -581,97 +577,27 @@ int ScriptedEffect::animationTime(int defaultTime) const
 
 bool ScriptedEffect::registerScreenEdge(int edge, const QJSValue &callback)
 {
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Screen edge handler must be callable"));
-        return false;
-    }
-    auto it = screenEdgeCallbacks().find(edge);
-    if (it == screenEdgeCallbacks().end()) {
-        // not yet registered
-        workspace()->screenEdges()->reserve(static_cast<KWin::ElectricBorder>(edge), this, "borderActivated");
-        screenEdgeCallbacks().insert(edge, QJSValueList{callback});
-    } else {
-        it->append(callback);
-    }
-    return true;
+    return m_hooks.addEdge(edge, callback);
 }
 
 bool ScriptedEffect::registerRealtimeScreenEdge(int edge, const QJSValue &callback)
 {
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Screen edge handler must be callable"));
-        return false;
-    }
-    auto it = realtimeScreenEdgeCallbacks().find(edge);
-    if (it == realtimeScreenEdgeCallbacks().end()) {
-        // not yet registered
-        realtimeScreenEdgeCallbacks().insert(edge, QJSValueList{callback});
-        auto *triggerAction = new QAction(this);
-        connect(triggerAction, &QAction::triggered, this, [this, edge]() {
-            auto it = realtimeScreenEdgeCallbacks().constFind(edge);
-            if (it != realtimeScreenEdgeCallbacks().constEnd()) {
-                for (const QJSValue &callback : it.value()) {
-                    QJSValue(callback).call({edge});
-                }
-            }
-        });
-        effects->registerRealtimeTouchBorder(static_cast<KWin::ElectricBorder>(edge), triggerAction, [this](ElectricBorder border, const QPointF &deltaProgress, LogicalOutput *screen) {
-            auto it = realtimeScreenEdgeCallbacks().constFind(border);
-            if (it != realtimeScreenEdgeCallbacks().constEnd()) {
-                for (const QJSValue &callback : it.value()) {
-                    QJSValue delta = m_engine->newObject();
-                    delta.setProperty("width", deltaProgress.x());
-                    delta.setProperty("height", deltaProgress.y());
-
-                    QJSValue(callback).call({border, QJSValue(delta), m_engine->newQObject(screen)});
-                }
-            }
-        });
-    } else {
-        it->append(callback);
-    }
-    return true;
+    return m_hooks.addRealtimeEdge(edge, callback);
 }
 
 bool ScriptedEffect::unregisterScreenEdge(int edge)
 {
-    auto it = screenEdgeCallbacks().find(edge);
-    if (it == screenEdgeCallbacks().end()) {
-        // not previously registered
-        return false;
-    }
-    workspace()->screenEdges()->unreserve(static_cast<KWin::ElectricBorder>(edge), this);
-    screenEdgeCallbacks().erase(it);
-    return true;
+    return m_hooks.removeEdge(edge);
 }
 
 bool ScriptedEffect::registerTouchScreenEdge(int edge, const QJSValue &callback)
 {
-    if (m_touchScreenEdgeCallbacks.constFind(edge) != m_touchScreenEdgeCallbacks.constEnd()) {
-        return false;
-    }
-    if (!callback.isCallable()) {
-        m_engine->throwError(QStringLiteral("Touch screen edge handler must be callable"));
-        return false;
-    }
-    QAction *action = new QAction(this);
-    connect(action, &QAction::triggered, this, [callback]() {
-        QJSValue(callback).call();
-    });
-    workspace()->screenEdges()->reserveTouch(KWin::ElectricBorder(edge), action);
-    m_touchScreenEdgeCallbacks.insert(edge, action);
-    return true;
+    return m_hooks.addTouchEdge(edge, callback);
 }
 
 bool ScriptedEffect::unregisterTouchScreenEdge(int edge)
 {
-    auto it = m_touchScreenEdgeCallbacks.find(edge);
-    if (it == m_touchScreenEdgeCallbacks.end()) {
-        return false;
-    }
-    delete it.value();
-    m_touchScreenEdgeCallbacks.erase(it);
-    return true;
+    return m_hooks.removeTouchEdge(edge);
 }
 
 QJSEngine *ScriptedEffect::engine() const
@@ -731,41 +657,35 @@ void ScriptedEffect::setUniform(uint shaderId, const QString &name, const QJSVal
         m_engine->throwError(QStringLiteral("Failed to make OpenGL context current"));
         return;
     }
-    auto setColorUniform = [this, shader, name](const QColor &color) {
-        if (!color.isValid()) {
-            return;
-        }
-        if (!shader->setUniform(name.toUtf8().constData(), color)) {
+    const auto set = [&, place = name.toUtf8()](const auto &given) {
+        if (!shader->setUniform(place.constData(), given)) {
             m_engine->throwError(QStringLiteral("Failed to set uniform ") + name);
         }
     };
+    const auto at = [&](int i) {
+        return float(value.property(i).toNumber());
+    };
     ShaderBinder binder{shader};
-    if (value.isString()) {
-        setColorUniform(value.toString());
-    } else if (value.isNumber()) {
-        if (!shader->setUniform(name.toUtf8().constData(), float(value.toNumber()))) {
-            m_engine->throwError(QStringLiteral("Failed to set uniform ") + name);
-        }
+    if (value.isNumber()) {
+        set(float(value.toNumber()));
     } else if (value.isArray()) {
-        const auto length = value.property(QStringLiteral("length")).toInt();
-        if (length == 2) {
-            if (!shader->setUniform(name.toUtf8().constData(), QVector2D{float(value.property(0).toNumber()), float(value.property(1).toNumber())})) {
-                m_engine->throwError(QStringLiteral("Failed to set uniform ") + name);
-            }
-        } else if (length == 3) {
-            if (!shader->setUniform(name.toUtf8().constData(), QVector3D{float(value.property(0).toNumber()), float(value.property(1).toNumber()), float(value.property(2).toNumber())})) {
-                m_engine->throwError(QStringLiteral("Failed to set uniform ") + name);
-            }
-        } else if (length == 4) {
-            if (!shader->setUniform(name.toUtf8().constData(), QVector4D{float(value.property(0).toNumber()), float(value.property(1).toNumber()), float(value.property(2).toNumber()), float(value.property(3).toNumber())})) {
-                m_engine->throwError(QStringLiteral("Failed to set uniform ") + name);
-            }
-        } else {
+        switch (value.property(QStringLiteral("length")).toInt()) {
+        case 2:
+            set(QVector2D{at(0), at(1)});
+            break;
+        case 3:
+            set(QVector3D{at(0), at(1), at(2)});
+            break;
+        case 4:
+            set(QVector4D{at(0), at(1), at(2), at(3)});
+            break;
+        default:
             m_engine->throwError(QStringLiteral("Invalid number of elements in array"));
         }
-    } else if (value.isVariant()) {
-        const auto variant = value.toVariant();
-        setColorUniform(variant.value<QColor>());
+    } else if (value.isString() || value.isVariant()) {
+        if (const QColor color = value.isString() ? QColor(value.toString()) : value.toVariant().value<QColor>(); color.isValid()) {
+            set(color);
+        }
     } else {
         m_engine->throwError(QStringLiteral("Invalid value provided for uniform"));
     }

@@ -87,9 +87,13 @@ struct Fonts
     static QFont systemFont(int) { return around.title; }
 };
 
-struct Signals
+namespace KDecoration3
 {
-    static QString text(const auto &list)
+struct DecorationSettings
+{
+    DecorationSettings() = default;
+    DecorationSettings(void *) { did("settings"); }
+    static QString text(const QList<DecorationButtonType> &list)
     {
         QStringList all;
         for (auto one : list) {
@@ -97,22 +101,23 @@ struct Signals
         }
         return all.join(u' ');
     }
-    void decorationButtonsLeftChanged(const auto &list) { did("left " + text(list)); }
-    void decorationButtonsRightChanged(const auto &list) { did("right " + text(list)); }
+    void decorationButtonsLeftChanged(const QList<DecorationButtonType> &list) { did("left " + text(list)); }
+    void decorationButtonsRightChanged(const QList<DecorationButtonType> &list) { did("right " + text(list)); }
     void closeOnDoubleClickOnMenuChanged(bool on) { did(QStringLiteral("double click %1").arg(on)); }
     void alwaysShowExcludeFromCaptureChanged(bool on) { did(QStringLiteral("capture %1").arg(on)); }
     void borderSizeChanged(KDecoration3::BorderSize size) { did(QStringLiteral("borders %1").arg(int(size))); }
     void fontChanged(const QFont &font) { did("font " + font.toString()); }
     void reconfigured() { did("done"); }
 };
-static Signals theSignals;
+}
+static KDecoration3::DecorationSettings theSignals;
 
 // Which plugins there are, and whether they work
 struct KPluginMetaData
 {
     QString id;
     static KPluginMetaData findPluginById(const QString &place, const QString &id) { return did(place + " has " + id), KPluginMetaData{id}; }
-    bool isValid() const { return !id.contains("missing") && !id.isEmpty(); }
+    bool isValid() const { return !id.contains("missing") && !id.isEmpty() && !entries.contains("no " + id); }
     QString fileName() const { return id; }
     QJsonObject rawData() const { return entries.value("metadata " + id).toJsonObject(); }
 };
@@ -132,10 +137,6 @@ namespace KDecoration3
 enum class Style {
     Titled,
     Shadow,
-};
-struct DecorationSettings
-{
-    DecorationSettings(void *) { did("settings"); }
 };
 }
 
@@ -179,7 +180,7 @@ struct KColorScheme
         KDecoration3::BorderSize m_borderSize = KDecoration3::BorderSize::Normal;                                        \
         bool m_autoBorderSize = true, m_closeDoubleClickMenu = false, m_alwaysShowExcludeFromCapture = false;            \
         QFont m_font;                                                                                                    \
-        Signals *decorationSettings() { return &theSignals; }                                                            \
+        KDecoration3::DecorationSettings *decorationSettings() { return &theSignals; }                                   \
         void readSettings();                                                                                             \
         QList<KDecoration3::DecorationButtonType> readDecorationButtons(const KConfigGroup &config, const char *key,     \
                                                                         const QList<KDecoration3::DecorationButtonType> &defaultValue) const; \
@@ -306,6 +307,9 @@ static void plugins()
             if (roll(2)) {
                 about["styles"] = QJsonArray{one({"titled", "shadow", "round"}), one({"titled", "shadow"})};
             }
+            if (roll(6) == 0) {
+                entries["no " + QLatin1StringView(id)] = true; // it isn't installed
+            }
             entries["metadata " + QLatin1StringView(id)] = roll(6) ? QJsonObject{{"org.kde.kdecoration3", about}} : QJsonObject();
         }
         const auto change = [] {
@@ -332,6 +336,19 @@ static void plugins()
         }
     }
     printf("800000 times other frames: %d times new ones, %d times none at all\n", frames, off);
+}
+
+static void support()
+{
+    for (int round = 0; round < 20000; ++round) {
+        QList<KDecoration3::DecorationButtonType> buttons;
+        for (int i = roll(6); i > 0; --i) {
+            buttons << KDecoration3::DecorationButtonType(roll(13));
+        }
+        for (const QVariant &value : {QVariant::fromValue(buttons), QVariant::fromValue(KDecoration3::BorderSize(roll(9))), QVariant(roll(100)), QVariant(bool(roll(2))), QVariant(QStringLiteral("text"))}) {
+            compare("support information", Before::settingsProperty, After::settingsProperty, [&](auto &text) { did(text(value)); });
+        }
+    }
 }
 
 static void colors()
@@ -371,6 +388,7 @@ int main()
 {
     settings();
     plugins();
+    support();
     colors();
     for (const auto &[what, times] : found.asKeyValueRange()) {
         printf("%d %s differ\n", times, qPrintable(what));

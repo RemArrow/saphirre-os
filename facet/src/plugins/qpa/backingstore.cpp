@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2015 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2019 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -30,7 +31,8 @@ BackingStore::BackingStore(QWindow *window)
 
 QPaintDevice *BackingStore::paintDevice()
 {
-    return m_bufferView->image();
+    // Without a buffer Qt still paints, and nobody sees it.
+    return m_bufferView ? m_bufferView->image() : &m_nowhere;
 }
 
 void BackingStore::resize(const QSize &size, const QRegion &staticContents)
@@ -89,7 +91,7 @@ void BackingStore::flush(QWindow *window, const QRegion &region, const QPoint &o
 {
     Window *platformWindow = static_cast<Window *>(window->handle());
     InternalWindow *internalWindow = platformWindow->internalWindow();
-    if (!internalWindow) {
+    if (!internalWindow || !m_buffer) {
         return;
     }
 

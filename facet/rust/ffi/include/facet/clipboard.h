@@ -25,6 +25,9 @@ bool facet_clipboard_in_time(uint32_t serial, uint32_t last);
 bool facet_clipboard_fills(bool reserve, bool taken, bool owner);
 // The version is that of the source.
 SourcePurpose facet_clipboard_purpose(uint32_t actions, uint32_t version, bool window);
+// How many milliseconds one of our own windows waits for the next piece of what is pasted, after so many bytes and
+// milliseconds. 0 is to give up.
+int facet_paste_patience(int64_t bytes, int64_t spent);
 }
 
 }

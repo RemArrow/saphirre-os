@@ -3,13 +3,13 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2013 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "screenedgehandler.h"
 
-#include "config-kwin.h"
-
+#include "facet/scripting.h"
 #include "screenedge.h"
 #include "workspace.h"
 
@@ -31,59 +31,52 @@ ScreenEdgeHandler::~ScreenEdgeHandler()
 {
 }
 
+void ScreenEdgeHandler::hold(bool on)
+{
+    ScreenEdges *edges = workspace()->screenEdges();
+    const auto border = static_cast<ElectricBorder>(m_edge);
+    switch (Facet::facet_script_hold(m_enabled, m_edge, int(m_mode))) {
+    case Facet::EdgeHold::Nothing:
+        break;
+    case Facet::EdgeHold::Pointer:
+        on ? edges->reserve(border, this, "borderActivated") : edges->unreserve(border, this);
+        break;
+    case Facet::EdgeHold::Touch:
+        on ? edges->reserveTouch(border, m_action) : edges->unreserveTouch(border, m_action);
+        break;
+    }
+}
+
+template<typename T>
+bool ScreenEdgeHandler::change(T &what, T to)
+{
+    if (what == to) {
+        return false;
+    }
+    hold(false);
+    what = to;
+    hold(true);
+    return true;
+}
+
 void ScreenEdgeHandler::setEnabled(bool enabled)
 {
-    if (m_enabled == enabled) {
-        return;
+    if (change(m_enabled, enabled)) {
+        Q_EMIT enabledChanged();
     }
-    disableEdge();
-    m_enabled = enabled;
-    enableEdge();
-    Q_EMIT enabledChanged();
 }
 
 void ScreenEdgeHandler::setEdge(Edge edge)
 {
-    if (m_edge == edge) {
-        return;
-    }
-    disableEdge();
-    m_edge = edge;
-    enableEdge();
-    Q_EMIT edgeChanged();
-}
-
-void ScreenEdgeHandler::enableEdge()
-{
-    if (!m_enabled || m_edge == NoEdge) {
-        return;
-    }
-    switch (m_mode) {
-    case Mode::Pointer:
-        workspace()->screenEdges()->reserve(static_cast<ElectricBorder>(m_edge), this, "borderActivated");
-        break;
-    case Mode::Touch:
-        workspace()->screenEdges()->reserveTouch(static_cast<ElectricBorder>(m_edge), m_action);
-        break;
-    default:
-        Q_UNREACHABLE();
+    if (change(m_edge, edge)) {
+        Q_EMIT edgeChanged();
     }
 }
 
-void ScreenEdgeHandler::disableEdge()
+void ScreenEdgeHandler::setMode(Mode mode)
 {
-    if (!m_enabled || m_edge == NoEdge) {
-        return;
-    }
-    switch (m_mode) {
-    case Mode::Pointer:
-        workspace()->screenEdges()->unreserve(static_cast<ElectricBorder>(m_edge), this);
-        break;
-    case Mode::Touch:
-        workspace()->screenEdges()->unreserveTouch(static_cast<ElectricBorder>(m_edge), m_action);
-        break;
-    default:
-        Q_UNREACHABLE();
+    if (change(m_mode, mode)) {
+        Q_EMIT modeChanged();
     }
 }
 
@@ -94,17 +87,6 @@ bool ScreenEdgeHandler::borderActivated(ElectricBorder edge)
     }
     Q_EMIT activated();
     return true;
-}
-
-void ScreenEdgeHandler::setMode(Mode mode)
-{
-    if (m_mode == mode) {
-        return;
-    }
-    disableEdge();
-    m_mode = mode;
-    enableEdge();
-    Q_EMIT modeChanged();
 }
 
 } // namespace

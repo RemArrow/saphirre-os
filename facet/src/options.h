@@ -194,7 +194,7 @@ class KWIN_EXPORT Options : public QObject
      */
     Q_PROPERTY(bool allowTearing READ allowTearing WRITE setAllowTearing NOTIFY allowTearingChanged)
     Q_PROPERTY(bool interactiveWindowMoveEnabled READ interactiveWindowMoveEnabled WRITE setInteractiveWindowMoveEnabled NOTIFY interactiveWindowMoveEnabledChanged)
-    Q_PROPERTY(Qt::Corner pictureInPictureHomeCorner READ pictureInPictureHomeCorner WRITE setPictureInPictureHomeCorner NOTIFY pictureInPictureHomeCornerChanged)
+    Q_PROPERTY(HomeCorner pictureInPictureHomeCorner READ pictureInPictureHomeCorner WRITE setPictureInPictureHomeCorner NOTIFY pictureInPictureHomeCornerChanged)
     Q_PROPERTY(int pictureInPictureMargin READ pictureInPictureMargin WRITE setPictureInPictureMargin NOTIFY pictureInPictureMarginChanged)
     Q_PROPERTY(bool overlayVirtualKeyboardOnWindows READ overlayVirtualKeyboardOnWindows WRITE setOverlayVirtualKeyboardOnWindows NOTIFY overlayVirtualKeyboardOnWindowsChanged)
 
@@ -463,7 +463,8 @@ public:
         return m_doubleClickBorderToMaximize;
     }
 
-    enum MouseCommand {
+    // Scripts and the file can have any number for these. Without the type here, just holding an unknown one is undefined.
+    enum MouseCommand : uint {
         MouseRaise,
         MouseLower,
         MouseOperationsMenu,
@@ -495,6 +496,15 @@ public:
         MouseActivateRaiseOnReleaseAndPassClick,
     };
     Q_ENUM(MouseCommand)
+
+    // The same as Qt::Corner
+    enum HomeCorner : uint {
+        TopLeftCorner,
+        TopRightCorner,
+        BottomLeftCorner,
+        BottomRightCorner,
+    };
+    Q_ENUM(HomeCorner)
 
     enum MouseWheelCommand {
         MouseWheelRaiseLower,
@@ -659,8 +669,8 @@ public:
     bool interactiveWindowMoveEnabled() const;
     bool overlayVirtualKeyboardOnWindows() const;
 
-    Qt::Corner pictureInPictureHomeCorner() const;
-    void setPictureInPictureHomeCorner(Qt::Corner corner);
+    HomeCorner pictureInPictureHomeCorner() const;
+    void setPictureInPictureHomeCorner(HomeCorner corner);
 
     int pictureInPictureMargin() const;
     void setPictureInPictureMargin(int margin);
@@ -971,7 +981,7 @@ private:
     bool m_overlayVirtualKeyboardOnWindows = false;
     bool m_doubleClickBorderToMaximize = true;
 
-    Qt::Corner m_pictureInPictureHomeCorner = Qt::BottomRightCorner;
+    HomeCorner m_pictureInPictureHomeCorner = BottomRightCorner;
     int m_pictureInPictureMargin = 20;
 
     MouseCommand wheelToMouseCommand(MouseWheelCommand com, qreal delta) const;

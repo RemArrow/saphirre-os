@@ -224,13 +224,13 @@
             <default>true</default>
         </entry>
         <entry name="PictureInPictureHomeCorner" type="Enum">
-            <choices name="Qt::Corner">
+            <choices name="KWin::Options::HomeCorner">
                 <choice name="TopLeftCorner"/>
                 <choice name="TopRightCorner"/>
                 <choice name="BottomLeftCorner"/>
                 <choice name="BottomRightCorner"/>
             </choices>
-            <default>Qt::BottomRightCorner</default>
+            <default>Options::BottomRightCorner</default>
         </entry>
         <entry name="PictureInPictureMargin" type="Int">
             <default>20</default>

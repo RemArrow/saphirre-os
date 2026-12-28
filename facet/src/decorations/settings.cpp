@@ -79,43 +79,27 @@ static QList<KDecoration3::DecorationButtonType> readButtons(const KConfigGroup 
 void SettingsImpl::readSettings()
 {
     KConfigGroup config = kwinApp()->config()->group(QStringLiteral("org.kde.kdecoration2"));
+    using Settings = KDecoration3::DecorationSettings;
+    // Says so if it's something new.
+    const auto set = [this](auto &what, const auto &now, auto changed) {
+        if (what != now) {
+            what = now;
+            Q_EMIT (decorationSettings()->*changed)(what);
+        }
+    };
     const auto left = readButtons(config, "ButtonsOnLeft", QStringLiteral("MSE"));
-    if (left != m_leftButtons) {
-        m_leftButtons = left;
-        Q_EMIT decorationSettings()->decorationButtonsLeftChanged(m_leftButtons);
-    }
+    set(m_leftButtons, left, &Settings::decorationButtonsLeftChanged);
     const auto right = readButtons(config, "ButtonsOnRight", QStringLiteral("HIAX"));
-    if (right != m_rightButtons) {
-        m_rightButtons = right;
-        Q_EMIT decorationSettings()->decorationButtonsRightChanged(m_rightButtons);
-    }
-    Workspace::self()->applicationMenu()->setViewEnabled(left.contains(KDecoration3::DecorationButtonType::ApplicationMenu) || right.contains(KDecoration3::DecorationButtonType::ApplicationMenu));
-    const bool close = config.readEntry("CloseOnDoubleClickOnMenu", false);
-    if (close != m_closeDoubleClickMenu) {
-        m_closeDoubleClickMenu = close;
-        Q_EMIT decorationSettings()->closeOnDoubleClickOnMenuChanged(m_closeDoubleClickMenu);
-    }
-
-    const bool alwaysShowExcludeFromCapture = config.readEntry("AlwaysShowExcludeFromCapture", false);
-    if (alwaysShowExcludeFromCapture != m_alwaysShowExcludeFromCapture) {
-        m_alwaysShowExcludeFromCapture = alwaysShowExcludeFromCapture;
-        Q_EMIT decorationSettings()->alwaysShowExcludeFromCaptureChanged(m_alwaysShowExcludeFromCapture);
-    }
-
-    m_autoBorderSize = config.readEntry("BorderSizeAuto", true);
+    set(m_rightButtons, right, &Settings::decorationButtonsRightChanged);
+    Workspace::self()->applicationMenu()->setViewEnabled((left + right).contains(KDecoration3::DecorationButtonType::ApplicationMenu));
+    set(m_closeDoubleClickMenu, config.readEntry("CloseOnDoubleClickOnMenu", false), &Settings::closeOnDoubleClickOnMenuChanged);
+    set(m_alwaysShowExcludeFromCapture, config.readEntry("AlwaysShowExcludeFromCapture", false), &Settings::alwaysShowExcludeFromCaptureChanged);
 
     // A plugin that recommends nothing gets the normal size
+    m_autoBorderSize = config.readEntry("BorderSizeAuto", true);
     const QString name = m_autoBorderSize ? Workspace::self()->decorationBridge()->recommendedBorderSize() : config.readEntry("BorderSize", QStringLiteral("Normal"));
-    const auto size = KDecoration3::BorderSize(Facet::facet_decoration_borders(name));
-    if (size != m_borderSize) {
-        m_borderSize = size;
-        Q_EMIT decorationSettings()->borderSizeChanged(m_borderSize);
-    }
-    const QFont font = QFontDatabase::systemFont(QFontDatabase::TitleFont);
-    if (font != m_font) {
-        m_font = font;
-        Q_EMIT decorationSettings()->fontChanged(m_font);
-    }
+    set(m_borderSize, KDecoration3::BorderSize(Facet::facet_decoration_borders(name)), &Settings::borderSizeChanged);
+    set(m_font, QFontDatabase::systemFont(QFontDatabase::TitleFont), &Settings::fontChanged);
 
     Q_EMIT decorationSettings()->reconfigured();
 }

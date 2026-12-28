@@ -202,6 +202,7 @@ target_sources(kwin PRIVATE
     scripting/screenedgehandler.cpp
     scripting/scriptedeffect.cpp
     scripting/scriptedquicksceneeffect.cpp
+    scripting/scripthooks.cpp
     scripting/scripting.cpp
     scripting/scripting_logging.cpp
     scripting/scriptingutils.cpp

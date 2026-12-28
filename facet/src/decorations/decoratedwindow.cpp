@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -124,6 +125,16 @@ DELEGATE2(bool, isOnAllDesktops)
 DELEGATE2(QPalette, palette)
 DELEGATE2(QIcon, icon)
 
+DELEGATE(bool, isKeepAbove, keepAbove)
+DELEGATE(bool, isKeepBelow, keepBelow)
+DELEGATE(bool, isExcludedFromCapture, excludeFromCapture)
+DELEGATE2(bool, hasApplicationMenu)
+DELEGATE(bool, isApplicationMenuActive, applicationMenuActive)
+DELEGATE2(QString, applicationMenuServiceName)
+DELEGATE2(QString, applicationMenuObjectPath)
+DELEGATE(qreal, scale, targetScale)
+DELEGATE(qreal, nextScale, nextTargetScale)
+
 #undef DELEGATE2
 #undef DELEGATE
 
@@ -131,18 +142,6 @@ bool DecoratedWindowImpl::isShaded() const
 {
     return false;
 }
-
-#define DELEGATE(type, name, clientName)   \
-    type DecoratedWindowImpl::name() const \
-    {                                      \
-        return m_window->clientName();     \
-    }
-
-DELEGATE(bool, isKeepAbove, keepAbove)
-DELEGATE(bool, isKeepBelow, keepBelow)
-DELEGATE(bool, isExcludedFromCapture, excludeFromCapture)
-
-#undef DELEGATE
 
 void DecoratedWindowImpl::requestToggleShade()
 {
@@ -164,18 +163,12 @@ DELEGATE(requestToggleExcludeFromCapture, ExcludeFromCaptureOp)
 
 #undef DELEGATE
 
-#define DELEGATE(name, clientName)   \
-    void DecoratedWindowImpl::name() \
-    {                                \
-        if (m_window->isDeleted()) { \
-            return;                  \
-        }                            \
-        m_window->clientName();      \
+void DecoratedWindowImpl::requestContextHelp()
+{
+    if (!m_window->isDeleted()) {
+        m_window->showContextHelp();
     }
-
-DELEGATE(requestContextHelp, showContextHelp)
-
-#undef DELEGATE
+}
 
 void DecoratedWindowImpl::requestMinimize()
 {
@@ -304,39 +297,9 @@ Qt::Edges DecoratedWindowImpl::adjacentScreenEdges() const
     return Qt::Edges();
 }
 
-bool DecoratedWindowImpl::hasApplicationMenu() const
-{
-    return m_window->hasApplicationMenu();
-}
-
-bool DecoratedWindowImpl::isApplicationMenuActive() const
-{
-    return m_window->applicationMenuActive();
-}
-
 QString DecoratedWindowImpl::windowClass() const
 {
     return m_window->resourceName() + QLatin1Char(' ') + m_window->resourceClass();
-}
-
-qreal DecoratedWindowImpl::scale() const
-{
-    return m_window->targetScale();
-}
-
-qreal DecoratedWindowImpl::nextScale() const
-{
-    return m_window->nextTargetScale();
-}
-
-QString DecoratedWindowImpl::applicationMenuServiceName() const
-{
-    return m_window->applicationMenuServiceName();
-}
-
-QString DecoratedWindowImpl::applicationMenuObjectPath() const
-{
-    return m_window->applicationMenuObjectPath();
 }
 
 void DecoratedWindowImpl::popup(const KDecoration3::Positioner &positioner, QMenu *menu)

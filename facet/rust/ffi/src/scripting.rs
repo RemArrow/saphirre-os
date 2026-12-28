@@ -4,6 +4,7 @@
 use crate::text::Utf16;
 use facet_effects::scripted::{Lack, Wish};
 use facet_geometry::{Rect, thumbnail};
+use facet_policy::asks::{self, EdgeAnswer, EdgeWish, Hold, MenuReading};
 use facet_policy::scripts::{self, Candidate, Filter, Plan};
 
 /// `is_said` is no if the settings say nothing about the script.
@@ -23,3 +24,12 @@ extern "C" fn facet_script_thumbnail(frame: &Rect<f64>, visible: &Rect<f64>, ite
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_script_complete(wish: &mut Wish, all: Option<&Wish>) -> Lack { wish.complete(all) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_script_edge(wish: &EdgeWish) -> EdgeAnswer { asks::edge(wish) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_script_hold(enabled: bool, edge: i32, mode: i32) -> Hold { asks::hold(enabled, edge, mode) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_script_reads_menu(reading: &mut MenuReading, depth: u32) -> bool { reading.goes_on(depth) }

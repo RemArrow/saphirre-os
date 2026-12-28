@@ -61,6 +61,12 @@ fn text(tile: &Saved, inside: &[Saved], parent: i32) -> String {
     format!("{{{}}}", all.join(","))
 }
 
+/// What everybody starts with: three columns, and the one in the middle is as wide as the others together.
+pub fn start() -> Vec<Saved> {
+    let tile = |width, direction, inside| Saved { x: f64::NAN, y: f64::NAN, width, height: f64::NAN, direction, inside };
+    vec![tile(f64::NAN, HORIZONTAL, 3), tile(0.25, NONE, 0), tile(0.5, NONE, 0), tile(0.25, NONE, 0)]
+}
+
 /// The tiles in a text of the settings, first the one that is the whole screen. None at all if it has no layout, and
 /// nothing if the text is broken.
 pub fn read(text: &[u8]) -> Option<Vec<Saved>> {
@@ -114,6 +120,14 @@ pub fn left_over(free: Rect, direction: i32, tile: Rect) -> Rect {
     }
 }
 
+/// The last tile of a layout that isn't free, however wide or high the settings want it. It gets what is left.
+pub fn last(tile: Rect, direction: i32, layout: Rect) -> Rect {
+    match direction {
+        VERTICAL => Rect { bottom: layout.bottom, ..tile },
+        _ => Rect { right: layout.right, ..tile },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +148,11 @@ mod tests {
         let root = Saved { x: 0.0, y: 0.0, width: 1.0, height: 1.0, direction: FLOATING, inside: 0 };
         assert_eq!(write(&[root]), r#"{"layoutDirection":"floating","tiles":[]}"#);
         assert!(read(write(&[root]).as_bytes()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn everybody_starts_with_three_columns() {
+        assert_eq!(write(&start()), r#"{"layoutDirection":"horizontal","tiles":[{"width":0.25},{"width":0.5},{"width":0.25}]}"#);
     }
 
     #[test]
@@ -165,5 +184,7 @@ mod tests {
         assert_eq!(left_over(SCREEN, HORIZONTAL, rect(0.0, 0.0, 0.6, 1.0)).left, 0.6);
         assert_eq!(left_over(SCREEN, VERTICAL, rect(0.0, 0.0, 0.6, 0.5)).top, 0.5);
         assert_eq!(left_over(SCREEN, FLOATING, free), SCREEN);
+        assert_eq!(last(rect(0.5, 0.0, 0.1, 0.9), HORIZONTAL, SCREEN), rect(0.5, 0.0, 0.5, 0.9));
+        assert_eq!(last(rect(0.5, 0.0, 0.1, 0.9), VERTICAL, SCREEN), rect(0.5, 0.0, 0.1, 1.0));
     }
 }

@@ -5,6 +5,7 @@
     SPDX-FileCopyrightText: 2010 Rohan Prabhu <rohan@rohanprabhu.com>
     SPDX-FileCopyrightText: 2011 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2021 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -12,6 +13,7 @@
 #pragma once
 
 #include "effect/globals.h"
+#include "scripthooks.h"
 
 #include <QHash>
 #include <QJSEngine>
@@ -39,6 +41,10 @@ namespace KWin
 
 class Window;
 class QtScriptWorkspaceWrapper;
+namespace Facet
+{
+struct MenuReading;
+}
 
 class KWIN_EXPORT AbstractScript : public QObject
 {
@@ -210,45 +216,18 @@ private:
     QByteArray loadScriptFromFile(const QString &fileName);
 
     /**
-     * @brief Parses the @p value to either a QMenu or QAction.
+     * @brief Makes a QAction out of an entry that a script has given, or a QMenu if there are more in it.
      *
-     * @param value The ScriptValue describing either a menu or action
-     * @param parent The parent to use for the created menu or action
-     * @return QAction* The parsed action or menu action, if parsing fails returns @c null.
+     * @param depth How many menus the entry is in
+     * @param reading Ends menus that contain themselves
+     * @return The action or the menu's action, or @c null if the entry is no good.
      */
-    QAction *scriptValueToAction(const QJSValue &value, QMenu *parent);
-
-    /**
-     * @brief Creates a new QAction from the provided data and registers it for invoking the
-     * @p callback when the action is triggered.
-     *
-     * The created action is added to the map of actions and callbacks shared with the global
-     * shortcuts.
-     *
-     * @param title The title of the action
-     * @param checkable Whether the action is checkable
-     * @param checked Whether the checkable action is checked
-     * @param callback The callback to invoke when the action is triggered
-     * @param parent The parent to be used for the new created action
-     * @return QAction* The created action
-     */
-    QAction *createAction(const QString &title, const QJSValue &item, QMenu *parent);
-
-    /**
-     * @brief Parses the @p items and creates a QMenu from it.
-     *
-     * @param title The title of the Menu.
-     * @param items JavaScript Array containing Menu items.
-     * @param parent The parent to use for the new created menu
-     * @return QAction* The menu action for the new Menu
-     */
-    QAction *createMenu(const QString &title, const QJSValue &items, QMenu *parent);
+    QAction *menuEntry(const QJSValue &entry, QMenu *parent, uint depth, Facet::MenuReading &reading);
 
     QJSEngine *m_engine;
     QDBusMessage m_invocationContext;
     bool m_starting;
-    QHash<int, QJSValueList> m_screenEdgeCallbacks;
-    QHash<int, QAction *> m_touchScreenEdgeCallbacks;
+    ScriptHooks m_hooks;
     QJSValueList m_userActionsMenuCallbacks;
 };
 
@@ -279,7 +258,7 @@ public:
     //------------------------------------------------------------------
     // enums copy&pasted from kwinglobals.h for exporting
 
-    enum ClientAreaOption {
+    enum ClientAreaOption : uint {
         ///< geometry where a window will be initially placed after being mapped
         PlacementArea,
         ///< window movement snapping area?  ignore struts
@@ -343,11 +322,12 @@ public:
     AbstractScript *findScript(const QString &pluginName) const;
 
 public Q_SLOTS:
-    void scriptDestroyed(QObject *object);
     Q_SCRIPTABLE void start();
 
 private:
     LoadScriptList queryScriptsToLoad();
+    template<typename AnyScript>
+    int load(const QString &filePath, const QString &pluginName);
 
     // Preferably call ONLY at load time
     void runScripts();

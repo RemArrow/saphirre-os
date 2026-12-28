@@ -124,6 +124,16 @@ void WindowFilterModel::setWindowModel(WindowModel *windowModel)
     Q_EMIT windowModelChanged();
 }
 
+template<typename T>
+void WindowFilterModel::change(T &what, const auto &to, void (WindowFilterModel::*changed)())
+{
+    if (what != to) {
+        what = to;
+        Q_EMIT (this->*changed)();
+        invalidateFilter();
+    }
+}
+
 QString WindowFilterModel::activity() const
 {
     return m_activity.value_or(QString());
@@ -131,20 +141,12 @@ QString WindowFilterModel::activity() const
 
 void WindowFilterModel::setActivity(const QString &activity)
 {
-    if (m_activity != activity) {
-        m_activity = activity;
-        Q_EMIT activityChanged();
-        invalidateFilter();
-    }
+    change(m_activity, activity, &WindowFilterModel::activityChanged);
 }
 
 void WindowFilterModel::resetActivity()
 {
-    if (m_activity.has_value()) {
-        m_activity.reset();
-        Q_EMIT activityChanged();
-        invalidateFilter();
-    }
+    change(m_activity, std::nullopt, &WindowFilterModel::activityChanged);
 }
 
 VirtualDesktop *WindowFilterModel::desktop() const
@@ -154,11 +156,7 @@ VirtualDesktop *WindowFilterModel::desktop() const
 
 void WindowFilterModel::setDesktop(VirtualDesktop *desktop)
 {
-    if (m_desktop != desktop) {
-        m_desktop = desktop;
-        Q_EMIT desktopChanged();
-        invalidateFilter();
-    }
+    change(m_desktop, desktop, &WindowFilterModel::desktopChanged);
 }
 
 void WindowFilterModel::resetDesktop()
@@ -173,12 +171,7 @@ QString WindowFilterModel::filter() const
 
 void WindowFilterModel::setFilter(const QString &filter)
 {
-    if (filter == m_filter) {
-        return;
-    }
-    m_filter = filter;
-    Q_EMIT filterChanged();
-    invalidateFilter();
+    change(m_filter, filter, &WindowFilterModel::filterChanged);
 }
 
 QString WindowFilterModel::screenName() const
@@ -188,21 +181,12 @@ QString WindowFilterModel::screenName() const
 
 void WindowFilterModel::setScreenName(const QString &screen)
 {
-    LogicalOutput *output = workspace()->findOutput(screen);
-    if (m_output != output) {
-        m_output = output;
-        Q_EMIT screenNameChanged();
-        invalidateFilter();
-    }
+    change(m_output, workspace()->findOutput(screen), &WindowFilterModel::screenNameChanged);
 }
 
 void WindowFilterModel::resetScreenName()
 {
-    if (m_output) {
-        m_output = nullptr;
-        Q_EMIT screenNameChanged();
-        invalidateFilter();
-    }
+    change(m_output, nullptr, &WindowFilterModel::screenNameChanged);
 }
 
 WindowFilterModel::WindowTypes WindowFilterModel::windowType() const
@@ -212,20 +196,12 @@ WindowFilterModel::WindowTypes WindowFilterModel::windowType() const
 
 void WindowFilterModel::setWindowType(WindowTypes windowType)
 {
-    if (m_windowType != windowType) {
-        m_windowType = windowType;
-        Q_EMIT windowTypeChanged();
-        invalidateFilter();
-    }
+    change(m_windowType, windowType, &WindowFilterModel::windowTypeChanged);
 }
 
 void WindowFilterModel::resetWindowType()
 {
-    if (m_windowType.has_value()) {
-        m_windowType.reset();
-        Q_EMIT windowTypeChanged();
-        invalidateFilter();
-    }
+    change(m_windowType, std::nullopt, &WindowFilterModel::windowTypeChanged);
 }
 
 void WindowFilterModel::setMinimizedWindows(bool show)

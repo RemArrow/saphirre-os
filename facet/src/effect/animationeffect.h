@@ -206,7 +206,8 @@ public:
     };
     Q_ENUM(Anchor)
 
-    enum Attribute {
+    // Scripts can have any number for it. Without the type here, just holding an unknown one is undefined.
+    enum Attribute : uint {
         Opacity = 0,
         Brightness,
         Saturation,

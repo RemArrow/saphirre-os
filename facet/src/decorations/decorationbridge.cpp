@@ -114,16 +114,10 @@ void DecorationBridge::init()
     }
     m_settings = std::make_shared<KDecoration3::DecorationSettings>(this);
 
-    const QString pluginId = readPlugin();
-    if (!initPlugin(pluginId)) {
-        if (s_defaultPlugin != pluginId) {
-            initPlugin(s_defaultPlugin);
-        }
-        if (!m_factory) {
-            if (s_fallbackPlugin != pluginId) {
-                initPlugin(s_fallbackPlugin);
-            }
-        }
+    // One can still be there from before, because it also changes with the settings while decorations are off.
+    const QString wanted = readPlugin();
+    if (!initPlugin(wanted) && (wanted == s_defaultPlugin || !initPlugin(s_defaultPlugin)) && !m_factory && wanted != s_fallbackPlugin) {
+        initPlugin(s_fallbackPlugin);
     }
 
     waylandServer()->decorationManager()->setDefaultMode(m_factory ? ServerSideDecorationManagerInterface::Mode::Server : ServerSideDecorationManagerInterface::Mode::None);
@@ -202,18 +196,9 @@ void DecorationBridge::loadMetaData(const QJsonObject &object)
         return;
     }
     const QVariantMap decoSettingsMap = decoSettings.toObject().toVariantMap();
-    if (auto it = decoSettingsMap.find(QStringLiteral("recommendedBorderSize")); it != decoSettingsMap.end()) {
-        m_recommendedBorderSize = it.value().toString();
-    }
-    if (auto it = decoSettingsMap.find(QStringLiteral("styles")); it != decoSettingsMap.end()) {
-        const QStringList styles = it->toStringList();
-        for (const QString &style : styles) {
-            if (style == QLatin1StringView("titled")) {
-                m_supportedStyles.insert(KDecoration3::Style::Titled);
-            } else if (style == QLatin1StringView("shadow")) {
-                m_supportedStyles.insert(KDecoration3::Style::Shadow);
-            }
-        }
+    m_recommendedBorderSize = decoSettingsMap.value(QStringLiteral("recommendedBorderSize")).toString();
+    if (decoSettingsMap.value(QStringLiteral("styles")).toStringList().contains(QLatin1StringView("shadow"))) {
+        m_supportedStyles.insert(KDecoration3::Style::Shadow);
     }
     findTheme(decoSettingsMap);
 
@@ -222,16 +207,10 @@ void DecorationBridge::loadMetaData(const QJsonObject &object)
 
 void DecorationBridge::findTheme(const QVariantMap &map)
 {
-    auto it = map.find(QStringLiteral("themes"));
-    if (it == map.end()) {
-        return;
+    if (map.value(QStringLiteral("themes")).toBool()) {
+        m_defaultTheme = map.value(QStringLiteral("defaultTheme")).toString();
+        m_theme = readTheme();
     }
-    if (!it.value().toBool()) {
-        return;
-    }
-    it = map.find(QStringLiteral("defaultTheme"));
-    m_defaultTheme = it != map.end() ? it.value().toString() : QString();
-    m_theme = readTheme();
 }
 
 std::unique_ptr<KDecoration3::DecoratedWindowPrivate> DecorationBridge::createClient(KDecoration3::DecoratedWindow *client, KDecoration3::Decoration *decoration)
@@ -246,10 +225,7 @@ std::unique_ptr<KDecoration3::DecorationSettingsPrivate> DecorationBridge::setti
 
 KDecoration3::Decoration *DecorationBridge::createDecoration(Window *window, KDecoration3::Style style)
 {
-    if (m_noPlugin) {
-        return nullptr;
-    }
-    if (!m_factory) {
+    if (m_noPlugin || !m_factory) {
         return nullptr;
     }
     QVariantMap args({
@@ -261,6 +237,10 @@ KDecoration3::Decoration *DecorationBridge::createDecoration(Window *window, KDe
         args.insert(QStringLiteral("theme"), m_theme);
     }
     auto deco = m_factory->create<KDecoration3::Decoration>(window, QVariantList{args});
+    if (!deco) {
+        qCWarning(KWIN_DECORATIONS) << "There is no decoration in" << m_plugin;
+        return nullptr;
+    }
     deco->setSettings(m_settings);
     deco->create();
     if (!deco->init()) {
@@ -277,14 +257,11 @@ static QString settingsProperty(const QVariant &variant)
         return QString::number(variant.toInt());
     } else if (QLatin1StringView(variant.typeName()) == QLatin1StringView("QList<KDecoration3::DecorationButtonType>")) {
         const auto &b = variant.value<QList<KDecoration3::DecorationButtonType>>();
-        QString buffer;
-        for (auto it = b.begin(); it != b.end(); ++it) {
-            if (it != b.begin()) {
-                buffer.append(QStringLiteral(", "));
-            }
-            buffer.append(QString::number(int(*it)));
+        QStringList numbers;
+        for (KDecoration3::DecorationButtonType button : b) {
+            numbers << QString::number(int(button));
         }
-        return buffer;
+        return numbers.join(QStringLiteral(", "));
     }
     return variant.toString();
 }

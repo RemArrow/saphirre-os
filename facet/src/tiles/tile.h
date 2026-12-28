@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2022 Marco Martin <mart@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -237,6 +238,11 @@ protected:
 
     void add(Window *window);
     bool remove(Window *window);
+    /*!
+     * Each window goes to the tile that is now below its middle, if there is one
+     */
+    void handWindowsOn();
+    void resizeWindows();
 
     QList<Tile *> m_children;
     QList<Window *> m_windows;

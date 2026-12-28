@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2022 Marco Martin <mart@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -52,19 +53,33 @@ Tile::~Tile()
     }
 
     // TODO: Look for alternative designs to evacuate windows from removed tiles.
-    auto windows = m_windows;
-    for (auto *w : windows) {
-        if (m_quickTileMode != QuickTileFlag::Custom) {
-            unmanage(w);
-        } else {
-            Tile *tile = nullptr;
-            if (RootTile *root = m_tiling->rootTile(m_desktop)) {
-                tile = root->pick(w->moveResizeGeometry().center());
-            }
-            unmanage(w);
-            if (tile) {
-                tile->manage(w);
-            }
+    handWindowsOn();
+}
+
+void Tile::handWindowsOn()
+{
+    const auto windows = m_windows;
+    for (Window *window : windows) {
+        const RootTile *root = m_quickTileMode == QuickTileFlag::Custom ? m_tiling->rootTile(m_desktop) : nullptr;
+        Tile *tile = root ? root->pick(window->moveResizeGeometry().center()) : nullptr;
+        unmanage(window);
+        if (tile) {
+            tile->manage(window);
+        }
+    }
+}
+
+void Tile::resizeWindows()
+{
+    // Only if we are the currently managing tile for these windows
+    if (!isActive()) {
+        return;
+    }
+    // A copy, because a script that hears of it can take windows away.
+    const auto windows = m_windows;
+    for (Window *window : windows) {
+        if (m_windows.contains(window)) {
+            window->moveResize(windowGeometry());
         }
     }
 }
@@ -108,12 +123,7 @@ void Tile::setRelativeGeometry(const RectF &geom)
     Q_EMIT absoluteGeometryChanged();
     Q_EMIT windowGeometryChanged();
 
-    if (isActive()) {
-        for (auto *w : std::as_const(m_windows)) {
-            // Resize only if we are the currently managing tile for that window
-            w->moveResize(windowGeometry());
-        }
-    }
+    resizeWindows();
 }
 
 RectF Tile::relativeGeometry() const
@@ -180,15 +190,11 @@ void Tile::setPadding(qreal padding)
 
     m_padding = padding;
 
-    for (auto *t : std::as_const(m_children)) {
-        t->setPadding(padding);
+    const auto children = m_children;
+    for (Tile *child : children) {
+        child->setPadding(padding);
     }
-    if (isActive()) {
-        for (auto *w : std::as_const(m_windows)) {
-            // Resize only if we are the currently managing tile for that window
-            w->moveResize(windowGeometry());
-        }
-    }
+    resizeWindows();
 
     Q_EMIT paddingChanged(padding);
     Q_EMIT windowGeometryChanged();
@@ -201,10 +207,7 @@ QSizeF Tile::minimumSize() const
 
 void Tile::setMinimumSize(const QSizeF &size)
 {
-    QSizeF clampedSize = size;
-    clampedSize.setWidth(std::clamp(size.width(), 0.0, 1.0));
-    clampedSize.setHeight(std::clamp(size.height(), 0.0, 1.0));
-
+    const QSizeF clampedSize(std::clamp(size.width(), 0.0, 1.0), std::clamp(size.height(), 0.0, 1.0));
     if (m_minimumSize == clampedSize) {
         return;
     }
@@ -227,14 +230,11 @@ void Tile::setQuickTileMode(QuickTileMode mode)
 
 Tile *Tile::rootTile() const
 {
-    if (!m_parentTile) {
-        return const_cast<Tile *>(this);
+    const Tile *tile = this;
+    while (tile->m_parentTile) {
+        tile = tile->m_parentTile;
     }
-    Tile *candidate = m_parentTile;
-    while (candidate->parentTile()) {
-        candidate = candidate->parentTile();
-    }
-    return candidate;
+    return const_cast<Tile *>(tile);
 }
 
 void Tile::resizeFromGravity(Gravity gravity, int x_root, int y_root)
@@ -255,7 +255,8 @@ void Tile::resizeByPixels(qreal delta, Qt::Edge edge)
 
 bool Tile::manage(Window *window)
 {
-    if (!window->isResizable() || window->isAppletPopup()) {
+    // A script can still have a window that has gone. Nobody would tell the tile when that is freed.
+    if (!window || window->isDeleted() || !window->isResizable() || window->isAppletPopup()) {
         return false;
     }
 
@@ -281,11 +282,10 @@ bool Tile::manage(Window *window)
     const auto outputs = workspace()->outputs();
     for (LogicalOutput *output : outputs) {
         if (TileManager *manager = workspace()->tileManager(output)) {
-            if (Tile *rootTile = manager->rootTile(m_desktop)) {
-                rootTile->visitDescendants(evacuate);
-            }
-            if (Tile *rootTile = manager->quickRootTile(m_desktop)) {
-                rootTile->visitDescendants(evacuate);
+            for (Tile *root : {static_cast<Tile *>(manager->rootTile(m_desktop)), static_cast<Tile *>(manager->quickRootTile(m_desktop))}) {
+                if (root) {
+                    root->visitDescendants(evacuate);
+                }
             }
         }
     }
@@ -357,14 +357,7 @@ void Tile::insertChild(int position, Tile *item)
 
     if (wasEmpty) {
         Q_EMIT isLayoutChanged(true);
-        auto windows = m_windows;
-        for (auto *w : windows) {
-            Tile *tile = m_tiling->rootTile(m_desktop)->pick(w->moveResizeGeometry().center());
-            unmanage(w);
-            if (tile) {
-                tile->manage(w);
-            }
-        }
+        handWindowsOn();
     }
 
     Q_EMIT childTilesChanged();
@@ -399,9 +392,6 @@ QList<Tile *> Tile::childTiles() const
 
 Tile *Tile::childTile(int row)
 {
-    if (row < 0 || row >= m_children.size()) {
-        return nullptr;
-    }
     return m_children.value(row);
 }
 
@@ -427,7 +417,9 @@ Tile *Tile::parentTile() const
 void Tile::visitDescendants(std::function<void(Tile *child)> callback)
 {
     callback(this);
-    for (Tile *child : m_children) {
+    // A copy, because a script that hears of it can split or remove tiles.
+    const auto children = m_children;
+    for (Tile *child : children) {
         child->visitDescendants(callback);
     }
 }
@@ -439,31 +431,17 @@ TileManager *Tile::manager() const
 
 int Tile::row() const
 {
-    if (m_parentTile) {
-        return m_parentTile->m_children.indexOf(this);
-    }
-
-    return -1;
+    return m_parentTile ? m_parentTile->m_children.indexOf(this) : -1;
 }
 
 Tile *Tile::nextSibling() const
 {
-    const int r = row();
-    if (!m_parentTile || row() >= m_parentTile->childCount() - 1) {
-        return nullptr;
-    } else {
-        return m_parentTile->childTiles()[r + 1];
-    }
+    return m_parentTile ? m_parentTile->childTile(row() + 1) : nullptr;
 }
 
 Tile *Tile::previousSibling() const
 {
-    const int r = row();
-    if (r <= 0 || !m_parentTile) {
-        return nullptr;
-    } else {
-        return m_parentTile->childTiles().at(r - 1);
-    }
+    return m_parentTile ? m_parentTile->childTile(row() - 1) : nullptr;
 }
 
 } // namespace KWin

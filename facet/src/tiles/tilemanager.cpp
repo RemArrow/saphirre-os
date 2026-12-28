@@ -154,34 +154,15 @@ Tile *TileManager::tileForWindow(Window *window, VirtualDesktop *desktop)
     if (!window || !desktop) {
         return nullptr;
     }
-    Q_ASSERT(m_rootTiles.contains(desktop));
-    Q_ASSERT(m_quickRootTiles.contains(desktop));
-
     Tile *owner = m_quickRootTiles[desktop]->tileForWindow(window);
-    if (owner) {
-        return owner;
-    }
-    return m_rootTiles[desktop]->tileForWindow(window);
+    return owner ? owner : m_rootTiles[desktop]->tileForWindow(window);
 }
 
 void TileManager::forgetWindow(Window *window, VirtualDesktop *desktop)
 {
-    if (!window) {
-        return;
-    }
-
-    if (desktop) {
-        Tile *owner = tileForWindow(window, desktop);
-        if (owner) {
-            owner->forget(window);
-        }
-        return;
-    }
-
-    const QList<VirtualDesktop *> desktops = VirtualDesktopManager::self()->desktops();
-    for (VirtualDesktop *desk : desktops) {
-        Tile *owner = tileForWindow(window, desk);
-        if (owner) {
+    const auto desktops = desktop ? QList<VirtualDesktop *>{desktop} : VirtualDesktopManager::self()->desktops();
+    for (VirtualDesktop *one : desktops) {
+        if (Tile *owner = tileForWindow(window, one)) {
             owner->forget(window);
         }
     }
@@ -206,15 +187,8 @@ static void restoreTiles(CustomTile *layout, std::span<const Facet::SavedTile> t
         free = Facet::facet_saved_left_over(free, direction, tile->relativeGeometry());
     }
     // The last one gets what is left
-    if (layout->layoutDirection() != Tile::LayoutDirection::Floating && layout->childCount() > 0) {
-        Tile *last = layout->childTile(layout->childCount() - 1);
-        RectF geometry = last->relativeGeometry();
-        if (layout->layoutDirection() == Tile::LayoutDirection::Vertical) {
-            geometry.setBottom(layout->relativeGeometry().bottom());
-        } else {
-            geometry.setRight(layout->relativeGeometry().right());
-        }
-        last->setRelativeGeometry(geometry);
+    if (Tile *last = layout->childTile(layout->childCount() - 1); last && layout->layoutDirection() != Tile::LayoutDirection::Floating) {
+        last->setRelativeGeometry(Facet::facet_saved_last(last->relativeGeometry(), direction, layout->relativeGeometry()));
     }
 }
 
@@ -245,44 +219,24 @@ void TileManager::readSettings(RootTile *rootTile)
     KConfigGroup cg = kwinApp()->config()->group(QStringLiteral("Tiling"));
     // Fall back to the "global" padding set previously. It stays there: every other desktop and screen needs it too.
     qreal padding = cg.readEntry("padding", 4);
-    VirtualDesktop *desk = rootTile->desktop();
-    KConfigGroup desktopCg = KConfigGroup(&cg, desk->id());
+    KConfigGroup desktopCg = KConfigGroup(&cg, rootTile->desktop()->id());
     cg = KConfigGroup(&desktopCg, m_output->uuid());
     padding = cg.readEntry("padding", padding);
-
-    Q_ASSERT(m_rootTiles.contains(desk));
-
-    auto createDefaultSetup = [&padding](RootTile *rootTile) {
-        Q_ASSERT(rootTile->childCount() == 0);
-        // If empty create an horizontal 3 columns layout
-        rootTile->setLayoutDirection(Tile::LayoutDirection::Horizontal);
-        rootTile->split(Tile::LayoutDirection::Horizontal);
-        static_cast<CustomTile *>(rootTile->childTile(0))->split(Tile::LayoutDirection::Horizontal);
-        Q_ASSERT(rootTile->childCount() == 3);
-        // Resize middle column, the other two will be auto resized accordingly
-        rootTile->childTile(1)->setRelativeGeometry({0.25, 0.0, 0.5, 1.0});
-        rootTile->setPadding(padding);
-    };
 
     auto tiles = cg.readEntry("tiles", QByteArray());
     if (tiles.isEmpty()) {
         cg = KConfigGroup(&desktopCg, generateOutputId(m_output));
         tiles = cg.readEntry("tiles", QByteArray());
-        if (tiles.isEmpty()) {
-            qCDebug(KWIN_CORE) << "Empty tiles configuration for monitor" << m_output->uuid() << ":"
-                               << "Creating default setup";
-            createDefaultSetup(rootTile);
-            return;
+        if (!tiles.isEmpty()) {
+            padding = cg.readEntry("padding", padding);
         }
-        padding = cg.readEntry("padding", padding);
     }
     QList<Facet::SavedTile> saved;
-    if (!Facet::facet_saved_read(tiles.constData(), tiles.size(), &saved, [](void *saved, const Facet::SavedTile *list, size_t len) {
+    const bool known = Facet::facet_saved_read(tiles.constData(), tiles.size(), &saved, [](void *saved, const Facet::SavedTile *list, size_t len) {
         static_cast<QList<Facet::SavedTile> *>(saved)->assign(list, list + len);
-    })) {
+    });
+    if (!known && !tiles.isEmpty()) {
         qCWarning(KWIN_CORE) << "Parse error in tiles configuration for monitor" << m_output->uuid() << ": Creating default setup";
-        createDefaultSetup(rootTile);
-        return;
     }
     if (!saved.isEmpty()) {
         rootTile->setLayoutDirection(Tile::LayoutDirection(saved.first().direction));

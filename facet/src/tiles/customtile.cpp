@@ -3,6 +3,7 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2022 Marco Martin <mart@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -22,6 +23,13 @@ namespace KWin
 static Facet::TileLayout layoutOf(const CustomTile *tile)
 {
     return tile ? Facet::TileLayout{tile->relativeGeometry(), int(tile->layoutDirection()), tile->childCount()} : Facet::TileLayout{};
+}
+
+// None for a tile that has been removed. A script can still have it, but there is no root above it.
+static TileModel *modelOf(const CustomTile *tile)
+{
+    const auto *root = qobject_cast<RootTile *>(tile->rootTile());
+    return root ? root->model() : nullptr;
 }
 
 QDebug operator<<(QDebug debug, const CustomTile *tile)
@@ -51,7 +59,7 @@ CustomTile *CustomTile::createChildAt(const RectF &relativeGeometry, LayoutDirec
     connect(tile, &CustomTile::layoutModified, this, &CustomTile::layoutModified);
     tile->setRelativeGeometry(relativeGeometry);
     tile->setLayoutDirection(layoutDirection);
-    TileModel *model = static_cast<RootTile *>(rootTile())->model();
+    TileModel *model = modelOf(this);
     model->beginInsertTile(tile, position);
     insertChild(position, tile);
     model->endInsertTile();
@@ -116,6 +124,9 @@ bool CustomTile::supportsResizeGravity(KWin::Gravity gravity)
 
 QList<CustomTile *> CustomTile::split(KWin::Tile::LayoutDirection newDirection)
 {
+    if (!modelOf(this)) {
+        return {};
+    }
     auto *parentT = static_cast<CustomTile *>(parentTile());
     const RectF last = childTiles().isEmpty() ? relativeGeometry() : childTiles().last()->relativeGeometry();
     const auto plan = Facet::facet_tile_split(relativeGeometry(), layoutOf(parentT), last, int(newDirection));
@@ -150,14 +161,14 @@ void CustomTile::moveByPixels(const QPointF &delta)
 void CustomTile::remove()
 {
     auto *parentT = static_cast<CustomTile *>(parentTile());
-    if (!parentT) {
+    TileModel *model = modelOf(this);
+    if (!parentT || !model) {
         return;
     }
 
     auto *prev = previousSibling();
     auto *next = nextSibling();
 
-    TileModel *model = static_cast<RootTile *>(rootTile())->model();
     model->beginRemoveTile(this);
     parentT->removeChild(this);
     m_parentTile = nullptr;
@@ -243,16 +254,11 @@ RootTile::RootTile(TileManager *tiling, VirtualDesktop *desktop)
 
 Tile *RootTile::tileForWindow(Window *window)
 {
-    if (windows().contains(window)) {
-        return this;
-    }
-
-    for (Tile *tile : descendants()) {
+    for (Tile *tile : QList<Tile *>{this} + descendants()) {
         if (tile->windows().contains(window)) {
             return tile;
         }
     }
-
     return nullptr;
 }
 
