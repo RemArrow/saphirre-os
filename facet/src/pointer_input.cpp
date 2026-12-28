@@ -21,6 +21,7 @@
 #include "decorations/decoratedwindow.h"
 #include "effect/effecthandler.h"
 #include "facet/aim.h"
+#include "facet/look.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "mousebuttons.h"
@@ -361,184 +362,97 @@ void PointerInputRedirection::processAxis(PointerAxis axis, qreal delta, qint32 
     input()->processFilters(&InputEventFilter::pointerAxis, &event);
 }
 
+// Everybody who watches gets to know of a gesture, and then the filters, until one of them wants it.
+static void passOn(PointerInputRedirection *pointer, auto spy, auto filter, auto event)
+{
+    pointer->update();
+    input()->processSpies(spy, &event);
+    input()->processFilters(filter, &event);
+}
+
 void PointerInputRedirection::processSwipeGestureBegin(int fingerCount, std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::swipeGestureBegin, &InputEventFilter::swipeGestureBegin, PointerSwipeGestureBeginEvent{.fingerCount = fingerCount, .time = time});
     }
-    update();
-
-    PointerSwipeGestureBeginEvent event{
-        .fingerCount = fingerCount,
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::swipeGestureBegin, &event);
-    input()->processFilters(&InputEventFilter::swipeGestureBegin, &event);
 }
 
 void PointerInputRedirection::processSwipeGestureUpdate(const QPointF &delta, std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::swipeGestureUpdate, &InputEventFilter::swipeGestureUpdate, PointerSwipeGestureUpdateEvent{.delta = delta, .time = time});
     }
-    update();
-
-    PointerSwipeGestureUpdateEvent event{
-        .delta = delta,
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::swipeGestureUpdate, &event);
-    input()->processFilters(&InputEventFilter::swipeGestureUpdate, &event);
 }
 
 void PointerInputRedirection::processSwipeGestureEnd(std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::swipeGestureEnd, &InputEventFilter::swipeGestureEnd, PointerSwipeGestureEndEvent{.time = time});
     }
-    update();
-
-    PointerSwipeGestureEndEvent event{
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::swipeGestureEnd, &event);
-    input()->processFilters(&InputEventFilter::swipeGestureEnd, &event);
 }
 
 void PointerInputRedirection::processSwipeGestureCancelled(std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::swipeGestureCancelled, &InputEventFilter::swipeGestureCancelled, PointerSwipeGestureCancelEvent{.time = time});
     }
-    update();
-
-    PointerSwipeGestureCancelEvent event{
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::swipeGestureCancelled, &event);
-    input()->processFilters(&InputEventFilter::swipeGestureCancelled, &event);
 }
 
 void PointerInputRedirection::processPinchGestureBegin(int fingerCount, std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::pinchGestureBegin, &InputEventFilter::pinchGestureBegin, PointerPinchGestureBeginEvent{.fingerCount = fingerCount, .time = time});
     }
-    update();
-
-    PointerPinchGestureBeginEvent event{
-        .fingerCount = fingerCount,
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::pinchGestureBegin, &event);
-    input()->processFilters(&InputEventFilter::pinchGestureBegin, &event);
 }
 
 void PointerInputRedirection::processPinchGestureUpdate(qreal scale, qreal angleDelta, const QPointF &delta, std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::pinchGestureUpdate, &InputEventFilter::pinchGestureUpdate, PointerPinchGestureUpdateEvent{.scale = scale, .angleDelta = angleDelta, .delta = delta, .time = time});
     }
-    update();
-
-    PointerPinchGestureUpdateEvent event{
-        .scale = scale,
-        .angleDelta = angleDelta,
-        .delta = delta,
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::pinchGestureUpdate, &event);
-    input()->processFilters(&InputEventFilter::pinchGestureUpdate, &event);
 }
 
 void PointerInputRedirection::processPinchGestureEnd(std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::pinchGestureEnd, &InputEventFilter::pinchGestureEnd, PointerPinchGestureEndEvent{.time = time});
     }
-    update();
-
-    PointerPinchGestureEndEvent event{
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::pinchGestureEnd, &event);
-    input()->processFilters(&InputEventFilter::pinchGestureEnd, &event);
 }
 
 void PointerInputRedirection::processPinchGestureCancelled(std::chrono::microseconds time, KWin::InputDevice *device)
 {
     input()->setLastInputHandler(this);
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::pinchGestureCancelled, &InputEventFilter::pinchGestureCancelled, PointerPinchGestureCancelEvent{.time = time});
     }
-    update();
-
-    PointerPinchGestureCancelEvent event{
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::pinchGestureCancelled, &event);
-    input()->processFilters(&InputEventFilter::pinchGestureCancelled, &event);
 }
 
 void PointerInputRedirection::processHoldGestureBegin(int fingerCount, std::chrono::microseconds time, KWin::InputDevice *device)
 {
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::holdGestureBegin, &InputEventFilter::holdGestureBegin, PointerHoldGestureBeginEvent{.fingerCount = fingerCount, .time = time});
     }
-    update();
-
-    PointerHoldGestureBeginEvent event{
-        .fingerCount = fingerCount,
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::holdGestureBegin, &event);
-    input()->processFilters(&InputEventFilter::holdGestureBegin, &event);
 }
 
 void PointerInputRedirection::processHoldGestureEnd(std::chrono::microseconds time, KWin::InputDevice *device)
 {
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::holdGestureEnd, &InputEventFilter::holdGestureEnd, PointerHoldGestureEndEvent{.time = time});
     }
-    update();
-
-    PointerHoldGestureEndEvent event{
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::holdGestureEnd, &event);
-    input()->processFilters(&InputEventFilter::holdGestureEnd, &event);
 }
 
 void PointerInputRedirection::processHoldGestureCancelled(std::chrono::microseconds time, KWin::InputDevice *device)
 {
-    if (!inited()) {
-        return;
+    if (inited()) {
+        passOn(this, &InputEventSpy::holdGestureCancelled, &InputEventFilter::holdGestureCancelled, PointerHoldGestureCancelEvent{.time = time});
     }
-    update();
-
-    PointerHoldGestureCancelEvent event{
-        .time = time,
-    };
-
-    input()->processSpies(&InputEventSpy::holdGestureCancelled, &event);
-    input()->processFilters(&InputEventFilter::holdGestureCancelled, &event);
 }
 
 void PointerInputRedirection::processFrame(KWin::InputDevice *device)
@@ -552,12 +466,7 @@ void PointerInputRedirection::processFrame(KWin::InputDevice *device)
 
 bool PointerInputRedirection::areButtonsPressed() const
 {
-    for (auto state : m_buttons) {
-        if (state == PointerButtonState::Pressed) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::contains(m_buttons, PointerButtonState::Pressed);
 }
 
 bool PointerInputRedirection::focusUpdatesBlocked()
@@ -914,25 +823,14 @@ CursorImage::CursorImage(PointerInputRedirection *parent)
 
     m_fallbackCursor->setShape(Qt::ArrowCursor);
 
-    m_effectsCursor->setTheme(m_waylandImage.theme());
-    m_fallbackCursor->setTheme(m_waylandImage.theme());
-    m_moveResizeCursor->setTheme(m_waylandImage.theme());
-    m_windowSelectionCursor->setTheme(m_waylandImage.theme());
-    m_decoration.cursor->setTheme(m_waylandImage.theme());
-    m_serverCursor.shape->setTheme(m_waylandImage.theme());
-    m_dragCursor->setTheme(m_waylandImage.theme());
-    m_scrollCursor.shape->setTheme(m_waylandImage.theme());
-
-    connect(&m_waylandImage, &WaylandCursorImage::themeChanged, this, [this] {
-        m_effectsCursor->setTheme(m_waylandImage.theme());
-        m_fallbackCursor->setTheme(m_waylandImage.theme());
-        m_moveResizeCursor->setTheme(m_waylandImage.theme());
-        m_windowSelectionCursor->setTheme(m_waylandImage.theme());
-        m_decoration.cursor->setTheme(m_waylandImage.theme());
-        m_serverCursor.shape->setTheme(m_waylandImage.theme());
-        m_dragCursor->setTheme(m_waylandImage.theme());
-        m_scrollCursor.shape->setTheme(m_waylandImage.theme());
-    });
+    const auto updateTheme = [this] {
+        for (ShapeCursorSource *cursor : {m_effectsCursor.get(), m_fallbackCursor.get(), m_moveResizeCursor.get(), m_windowSelectionCursor.get(),
+                                          m_decoration.cursor.get(), m_serverCursor.shape.get(), m_dragCursor.get(), m_scrollCursor.shape.get()}) {
+            cursor->setTheme(m_waylandImage.theme());
+        }
+    };
+    updateTheme();
+    connect(&m_waylandImage, &WaylandCursorImage::themeChanged, this, updateTheme);
 
     connect(waylandServer()->seat(), &SeatInterface::dragStarted, this, [this]() {
         m_dragCursor->setShape(Qt::ForbiddenCursor);
@@ -1008,27 +906,9 @@ void CursorImage::updateMoveResize()
 
 void CursorImage::updateDragCursor()
 {
-    AbstractDataSource *dragSource = waylandServer()->seat()->dragSource();
-    if (dragSource && dragSource->isAccepted()) {
-        switch (dragSource->selectedDndAction()) {
-        case DnDAction::None:
-            m_dragCursor->setShape(Qt::ClosedHandCursor);
-            break;
-        case DnDAction::Copy:
-            m_dragCursor->setShape(Qt::DragCopyCursor);
-            break;
-        case DnDAction::Move:
-            m_dragCursor->setShape(Qt::DragMoveCursor);
-            break;
-        case DnDAction::Ask:
-            // Cursor themes don't have anything better in the themes yet
-            // a dnd-drag-ask is proposed
-            m_dragCursor->setShape(Qt::ClosedHandCursor);
-            break;
-        }
-    } else {
-        m_dragCursor->setShape(Qt::ForbiddenCursor);
-    }
+    const AbstractDataSource *dragSource = waylandServer()->seat()->dragSource();
+    const bool accepted = dragSource && dragSource->isAccepted();
+    m_dragCursor->setShape(Qt::CursorShape(Facet::facet_look_drag(accepted, accepted ? uint32_t(dragSource->selectedDndAction()) : 0)));
     reevaluteSource();
 }
 
@@ -1046,28 +926,10 @@ void CursorImage::updateServerCursor(const PointerCursor &cursor)
 
 void CursorImage::updateScrollCursor(PointerAxis axis, qreal delta)
 {
-    if (delta != 0) {
-        if (axis == PointerAxis::Horizontal) {
-            if (m_scrollCursor.lastVerticalDelta != 0) {
-                m_scrollCursor.shape->setShape(Qt::SizeAllCursor);
-            } else {
-                m_scrollCursor.shape->setShape(Qt::SizeHorCursor);
-            }
-            m_scrollCursor.lastHorizontalDelta = delta;
-        } else {
-            if (m_scrollCursor.lastHorizontalDelta != 0) {
-                m_scrollCursor.shape->setShape(Qt::SizeAllCursor);
-            } else {
-                m_scrollCursor.shape->setShape(Qt::SizeVerCursor);
-            }
-            m_scrollCursor.lastVerticalDelta = delta;
-        }
-    } else {
-        m_scrollCursor.lastHorizontalDelta = 0;
-        m_scrollCursor.lastVerticalDelta = 0;
-        m_scrollCursor.shape->setShape(Qt::SizeAllCursor);
-    }
-
+    Facet::PointerScroll scroll{m_scrollCursor.lastHorizontalDelta, m_scrollCursor.lastVerticalDelta};
+    m_scrollCursor.shape->setShape(Qt::CursorShape(Facet::facet_look_scroll(scroll, axis == PointerAxis::Horizontal, delta)));
+    m_scrollCursor.lastHorizontalDelta = scroll.horizontal;
+    m_scrollCursor.lastVerticalDelta = scroll.vertical;
     reevaluteSource();
 }
 
@@ -1116,12 +978,9 @@ void WaylandCursorImage::updateCursorTheme()
 {
     const Cursor *pointerCursor = Cursors::self()->mouse();
     qreal targetDevicePixelRatio = 1;
-
     const auto outputs = workspace()->outputs();
     for (const LogicalOutput *output : outputs) {
-        if (output->scale() > targetDevicePixelRatio) {
-            targetDevicePixelRatio = output->scale();
-        }
+        targetDevicePixelRatio = std::max(targetDevicePixelRatio, output->scale());
     }
 
     m_cursorTheme = CursorTheme(pointerCursor->themeName(), pointerCursor->themeSize(), targetDevicePixelRatio);
@@ -1144,40 +1003,20 @@ void WaylandCursorImage::updateCursorTheme()
 
 void CursorImage::reevaluteSource()
 {
-    if (waylandServer()->isScreenLocked()) {
-        setSource(m_serverCursor.cursor);
-        return;
-    }
-    if (waylandServer()->seat()->isDrag()) {
-        setSource(m_dragCursor.get());
-        return;
-    }
-    if (input()->isSelectingWindow()) {
-        setSource(m_windowSelectionCursor.get());
-        return;
-    }
-    if (effects && effects->isMouseInterception()) {
-        setSource(m_effectsCursor.get());
-        return;
-    }
-    if (workspace() && workspace()->moveResizeWindow()) {
-        setSource(m_moveResizeCursor.get());
-        return;
-    }
-    if (m_pointer->decoration()) {
-        setSource(m_decoration.cursor.get());
-        return;
-    }
-    if (m_pointer->isAutoScroll()) {
-        setSource(m_scrollCursor.shape.get());
-        return;
-    }
-    const PointerInterface *pointer = waylandServer()->seat()->pointer();
-    if (pointer && pointer->focusedSurface()) {
-        setSource(m_serverCursor.cursor);
-        return;
-    }
-    setSource(m_fallbackCursor.get());
+    const SeatInterface *seat = waylandServer()->seat();
+    // In the order of PointerSource.
+    CursorSource *const sources[]{m_serverCursor.cursor, m_dragCursor.get(), m_windowSelectionCursor.get(), m_effectsCursor.get(),
+                                  m_moveResizeCursor.get(), m_decoration.cursor.get(), m_scrollCursor.shape.get(), m_fallbackCursor.get()};
+    setSource(sources[int(Facet::facet_look_source({
+        .locked = waylandServer()->isScreenLocked(),
+        .dragging = seat->isDrag(),
+        .selecting = input()->isSelectingWindow(),
+        .effects = effects && effects->isMouseInterception(),
+        .pulling = workspace() && workspace()->moveResizeWindow(),
+        .frame = m_pointer->decoration() != nullptr,
+        .scrolling = m_pointer->isAutoScroll(),
+        .program = seat->pointer() && seat->pointer()->focusedSurface(),
+    }))]);
 }
 
 CursorSource *CursorImage::source() const

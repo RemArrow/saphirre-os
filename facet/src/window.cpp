@@ -1299,90 +1299,47 @@ void Window::setupWindowManagementInterface()
         return;
     }
     auto w = waylandServer()->windowManagement()->createWindow(this, internalId());
-    w->setTitle(caption());
-    w->setActive(isActive());
-    w->setFullscreen(isFullScreen());
-    w->setKeepAbove(keepAbove());
-    w->setKeepBelow(keepBelow());
-    w->setMaximized(maximizeMode() == KWin::MaximizeFull);
-    w->setMinimized(isMinimized());
-    w->setDemandsAttention(isDemandingAttention());
+    // Nobody can have asked for the new one yet, so it doesn't matter what is told first.
     w->setCloseable(isCloseable());
     w->setMaximizeable(isMaximizable());
     w->setMinimizeable(isMinimizable());
     w->setFullscreenable(isFullScreenable());
-    w->setApplicationMenuPaths(applicationMenuServiceName(), applicationMenuObjectPath());
-    w->setIcon(icon());
-    auto updateAppId = [this, w] {
-        w->setResourceName(resourceName());
-        w->setAppId(m_desktopFileName.isEmpty() ? resourceClass() : m_desktopFileName);
-    };
-    updateAppId();
-    w->setSkipTaskbar(skipTaskbar());
-    w->setSkipSwitcher(skipSwitcher());
     w->setPid(pid());
     w->setResizable(isResizable());
     w->setMovable(isMovable());
     w->setVirtualDesktopChangeable(true); // FIXME Matches X11Window::actionSupported(), but both should be implemented.
-    w->setNoBorder(noBorder());
     w->setCanSetNoBorder(userCanSetNoBorder());
-    w->setExcludeFromCapture(excludeFromCapture());
-    w->setParentWindow(transientFor() ? transientFor()->windowManagementInterface() : nullptr);
-    w->setGeometry(frameGeometry().toRect());
-    w->setClientGeometry(clientGeometry().toRect());
-    connect(this, &Window::skipTaskbarChanged, w, [w, this]() {
-        w->setSkipTaskbar(skipTaskbar());
-    });
-    connect(this, &Window::skipSwitcherChanged, w, [w, this]() {
-        w->setSkipSwitcher(skipSwitcher());
-    });
-    connect(this, &Window::captionChanged, w, [w, this] {
-        w->setTitle(caption());
-    });
 
-    connect(this, &Window::activeChanged, w, [w, this] {
-        w->setActive(isActive());
-    });
-    connect(this, &Window::fullScreenChanged, w, [w, this] {
-        w->setFullscreen(isFullScreen());
-    });
-    connect(this, &Window::keepAboveChanged, w, &PlasmaWindowInterface::setKeepAbove);
-    connect(this, &Window::keepBelowChanged, w, &PlasmaWindowInterface::setKeepBelow);
-    connect(this, &Window::minimizedChanged, w, [w, this] {
-        w->setMinimized(isMinimized());
-    });
-    connect(this, &Window::maximizedChanged, w, [w, this]() {
-        w->setMaximized(maximizeMode() == MaximizeFull);
-    });
-    connect(this, &Window::demandsAttentionChanged, w, [w, this] {
-        w->setDemandsAttention(isDemandingAttention());
-    });
-    connect(this, &Window::iconChanged, w, [w, this]() {
-        w->setIcon(icon());
-    });
-    connect(this, &Window::windowClassChanged, w, updateAppId);
+    // Told now, and again whenever it changes.
+    const auto follow = [this, w](auto changed, const auto &tell) {
+        tell();
+        connect(this, changed, w, tell);
+    };
+    const auto updateAppId = [this, w] {
+        w->setResourceName(resourceName());
+        w->setAppId(m_desktopFileName.isEmpty() ? resourceClass() : m_desktopFileName);
+    };
+    follow(&Window::windowClassChanged, updateAppId);
     connect(this, &Window::desktopFileNameChanged, w, updateAppId);
-    connect(this, &Window::decorationPolicyChanged, w, [w, this] {
-        w->setNoBorder(noBorder());
-    });
-    connect(this, &Window::excludeFromCaptureChanged, w, [w, this] {
-        w->setExcludeFromCapture(excludeFromCapture());
-    });
-    connect(this, &Window::transientChanged, w, [w, this]() {
-        w->setParentWindow(transientFor() ? transientFor()->windowManagementInterface() : nullptr);
-    });
-    connect(this, &Window::frameGeometryChanged, w, [w, this]() {
-        w->setGeometry(frameGeometry().toRect());
-    });
-    connect(this, &Window::clientGeometryChanged, w, [w, this]() {
-        w->setClientGeometry(clientGeometry().toRect());
-    });
-    connect(this, &Window::applicationMenuChanged, w, [w, this]() {
-        w->setApplicationMenuPaths(applicationMenuServiceName(), applicationMenuObjectPath());
-    });
-    connect(w, &PlasmaWindowInterface::closeRequested, this, [this] {
-        closeWindow();
-    });
+    follow(&Window::captionChanged, [this, w] { w->setTitle(caption()); });
+    follow(&Window::iconChanged, [this, w] { w->setIcon(icon()); });
+    follow(&Window::activeChanged, [this, w] { w->setActive(isActive()); });
+    follow(&Window::demandsAttentionChanged, [this, w] { w->setDemandsAttention(isDemandingAttention()); });
+    follow(&Window::fullScreenChanged, [this, w] { w->setFullscreen(isFullScreen()); });
+    follow(&Window::maximizedChanged, [this, w] { w->setMaximized(maximizeMode() == MaximizeFull); });
+    follow(&Window::minimizedChanged, [this, w] { w->setMinimized(isMinimized()); });
+    follow(&Window::keepAboveChanged, [this, w] { w->setKeepAbove(keepAbove()); });
+    follow(&Window::keepBelowChanged, [this, w] { w->setKeepBelow(keepBelow()); });
+    follow(&Window::skipTaskbarChanged, [this, w] { w->setSkipTaskbar(skipTaskbar()); });
+    follow(&Window::skipSwitcherChanged, [this, w] { w->setSkipSwitcher(skipSwitcher()); });
+    follow(&Window::decorationPolicyChanged, [this, w] { w->setNoBorder(noBorder()); });
+    follow(&Window::excludeFromCaptureChanged, [this, w] { w->setExcludeFromCapture(excludeFromCapture()); });
+    follow(&Window::transientChanged, [this, w] { w->setParentWindow(transientFor() ? transientFor()->windowManagementInterface() : nullptr); });
+    follow(&Window::frameGeometryChanged, [this, w] { w->setGeometry(frameGeometry().toRect()); });
+    follow(&Window::clientGeometryChanged, [this, w] { w->setClientGeometry(clientGeometry().toRect()); });
+    follow(&Window::applicationMenuChanged, [this, w] { w->setApplicationMenuPaths(applicationMenuServiceName(), applicationMenuObjectPath()); });
+
+    connect(w, &PlasmaWindowInterface::closeRequested, this, &Window::closeWindow);
     connect(w, &PlasmaWindowInterface::moveRequested, this, [this]() {
         input()->pointer()->warp(frameGeometry().center());
         performMousePressCommand(Options::MouseMove, Cursors::self()->mouse()->pos());
@@ -1391,35 +1348,19 @@ void Window::setupWindowManagementInterface()
         input()->pointer()->warp(frameGeometry().bottomRight());
         performMousePressCommand(Options::MouseResize, Cursors::self()->mouse()->pos());
     });
-    connect(w, &PlasmaWindowInterface::fullscreenRequested, this, [this](bool set) {
-        setFullScreen(set);
-    });
-    connect(w, &PlasmaWindowInterface::minimizedRequested, this, [this](bool set) {
-        setMinimized(set);
-    });
-    connect(w, &PlasmaWindowInterface::maximizedRequested, this, [this](bool set) {
-        maximize(set ? MaximizeFull : MaximizeRestore);
-    });
-    connect(w, &PlasmaWindowInterface::keepAboveRequested, this, [this](bool set) {
-        setKeepAbove(set);
-    });
-    connect(w, &PlasmaWindowInterface::keepBelowRequested, this, [this](bool set) {
-        setKeepBelow(set);
-    });
-    connect(w, &PlasmaWindowInterface::demandsAttentionRequested, this, [this](bool set) {
-        demandAttention(set);
-    });
+    connect(w, &PlasmaWindowInterface::fullscreenRequested, this, &Window::setFullScreen);
+    connect(w, &PlasmaWindowInterface::minimizedRequested, this, &Window::setMinimized);
+    connect(w, &PlasmaWindowInterface::maximizedRequested, this, [this](bool set) { maximize(set ? MaximizeFull : MaximizeRestore); });
+    connect(w, &PlasmaWindowInterface::keepAboveRequested, this, &Window::setKeepAbove);
+    connect(w, &PlasmaWindowInterface::keepBelowRequested, this, &Window::setKeepBelow);
+    connect(w, &PlasmaWindowInterface::demandsAttentionRequested, this, &Window::demandAttention);
     connect(w, &PlasmaWindowInterface::activeRequested, this, [this](bool set) {
         if (set) {
             workspace()->activateWindow(this, true);
         }
     });
-    connect(w, &PlasmaWindowInterface::noBorderRequested, this, [this](bool set) {
-        setNoBorder(set);
-    });
-    connect(w, &PlasmaWindowInterface::excludeFromCaptureRequested, this, [this](bool set) {
-        setExcludeFromCapture(set);
-    });
+    connect(w, &PlasmaWindowInterface::noBorderRequested, this, &Window::setNoBorder);
+    connect(w, &PlasmaWindowInterface::excludeFromCaptureRequested, this, &Window::setExcludeFromCapture);
 
     for (const auto vd : std::as_const(m_desktops)) {
         w->addPlasmaVirtualDesktop(vd->id());
@@ -1432,8 +1373,7 @@ void Window::setupWindowManagementInterface()
     // Plasma Virtual desktop management
     // show/hide when the window enters/exits from desktop
     connect(w, &PlasmaWindowInterface::enterPlasmaVirtualDesktopRequested, this, [this](const QString &desktopId) {
-        VirtualDesktop *vd = VirtualDesktopManager::self()->desktopForId(desktopId);
-        if (vd) {
+        if (VirtualDesktop *vd = VirtualDesktopManager::self()->desktopForId(desktopId)) {
             Workspace::self()->addWindowToDesktop(this, vd);
         }
     });
@@ -1443,8 +1383,7 @@ void Window::setupWindowManagementInterface()
         Workspace::self()->addWindowToDesktop(this, vd);
     });
     connect(w, &PlasmaWindowInterface::leavePlasmaVirtualDesktopRequested, this, [this](const QString &desktopId) {
-        VirtualDesktop *vd = VirtualDesktopManager::self()->desktopForId(desktopId);
-        if (vd) {
+        if (VirtualDesktop *vd = VirtualDesktopManager::self()->desktopForId(desktopId)) {
             Workspace::self()->removeWindowFromDesktop(this, vd);
         }
     });
@@ -1454,29 +1393,23 @@ void Window::setupWindowManagementInterface()
     }
 
     connect(this, &Window::activitiesChanged, w, [w, this] {
-        const auto newActivities = QSet<QString>(m_activityList.begin(), m_activityList.end());
-        const auto oldActivitiesList = w->plasmaActivities();
-        const auto oldActivities = QSet<QString>(oldActivitiesList.begin(), oldActivitiesList.end());
-
-        const auto activitiesToAdd = newActivities - oldActivities;
-        for (const auto &activity : activitiesToAdd) {
-            w->addPlasmaActivity(activity);
+        const auto known = w->plasmaActivities();
+        for (const auto &activity : std::as_const(m_activityList)) {
+            if (!known.contains(activity)) {
+                w->addPlasmaActivity(activity);
+            }
         }
-
-        const auto activitiesToRemove = oldActivities - newActivities;
-        for (const auto &activity : activitiesToRemove) {
-            w->removePlasmaActivity(activity);
+        for (const auto &activity : known) {
+            if (!m_activityList.contains(activity)) {
+                w->removePlasmaActivity(activity);
+            }
         }
     });
 
     // Plasma Activities management
     // show/hide when the window enters/exits activity
-    connect(w, &PlasmaWindowInterface::enterPlasmaActivityRequested, this, [this](const QString &activityId) {
-        setOnActivity(activityId, true);
-    });
-    connect(w, &PlasmaWindowInterface::leavePlasmaActivityRequested, this, [this](const QString &activityId) {
-        setOnActivity(activityId, false);
-    });
+    connect(w, &PlasmaWindowInterface::enterPlasmaActivityRequested, this, [this](const QString &activity) { setOnActivity(activity, true); });
+    connect(w, &PlasmaWindowInterface::leavePlasmaActivityRequested, this, [this](const QString &activity) { setOnActivity(activity, false); });
     connect(w, &PlasmaWindowInterface::sendToOutput, this, [this](OutputInterface *output) {
         sendToOutput(output->handle());
     });
@@ -1528,166 +1461,100 @@ bool Window::mousePressCommandConsumesEvent(Options::MouseCommand command) const
 
 bool Window::performMousePressCommand(Options::MouseCommand cmd, const QPointF &globalPos)
 {
-    // NOTE that this has to be checked before running the command
-    // as raising the window may change the return value
+    // Asked before, because raising the window may change the answer.
     const bool consumes = mousePressCommandConsumesEvent(cmd);
-    switch (cmd) {
-    case Options::MouseRaise:
-        workspace()->raiseWindow(this);
-        break;
-    case Options::MouseLower: {
-        workspace()->lowerWindow(this);
-        // used to be activateNextWindow(this), then topWindowOnDesktop
-        // since this is a mouseOp it's however safe to use the window under the mouse instead
-        if (isActive() && options->focusPolicyIsReasonable()) {
-            Window *next = workspace()->windowUnderMouse(output());
-            if (next && next != this) {
-                workspace()->requestFocus(next);
+    const auto plan = Facet::facet_click_plan(cmd, {keepAbove(), keepBelow(), isDesktop(), opacity()});
+    const auto pull = [&](bool resizes) {
+        if (isInteractiveMoveResize()) {
+            finishInteractiveMoveResize(false);
+        }
+        const QPointF inside(globalPos.x() - x(), globalPos.y() - y());
+        setInteractiveMoveResizeGravity(resizes ? Facet::facet_drag_grip(inside, size()) : Gravity::Center);
+        setInteractiveMoveResizePointerButtonDown(true);
+        setInteractiveMoveResizeAnchor(globalPos);
+        setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers());
+        setInteractiveMoveOffset(QPointF(inside.x() / width(), inside.y() / height()));
+        setUnrestrictedInteractiveMoveResize(plan.free);
+        if (!startInteractiveMoveResize()) {
+            setInteractiveMoveResizePointerButtonDown(false);
+        }
+        updateInteractiveMoveResizeCursor();
+    };
+    for (const auto step : plan.steps) {
+        using enum Facet::ClickStep;
+        switch (step) {
+        case Nothing:
+            break;
+        case Raise:
+            workspace()->raiseWindow(this);
+            break;
+        case RaiseLater:
+            m_delayedRaise = true;
+            break;
+        case Lower:
+            workspace()->lowerWindow(this);
+            break;
+        case RaiseOrLower:
+            workspace()->raiseOrLowerWindow(this);
+            break;
+        case Focus:
+            workspace()->requestFocus(this);
+            break;
+        case FocusBelow:
+            if (isActive() && options->focusPolicyIsReasonable()) {
+                if (Window *next = workspace()->windowUnderMouse(output()); next && next != this) {
+                    workspace()->requestFocus(next);
+                }
             }
-        }
-        break;
-    }
-    case Options::MouseOperationsMenu:
-        if (isActive() && options->isClickRaise()) {
-            autoRaise();
-        }
-        workspace()->showWindowMenu(Rect(globalPos.toPoint(), globalPos.toPoint()), this);
-        break;
-    case Options::MouseToggleRaiseAndLower:
-        workspace()->raiseOrLowerWindow(this);
-        break;
-    case Options::MouseActivateAndRaise: {
-        workspace()->raiseWindow(this);
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        break;
-    }
-    case Options::MouseActivateAndLower:
-        workspace()->requestFocus(this);
-        workspace()->lowerWindow(this);
-        workspace()->setActiveOutput(globalPos);
-        break;
-    case Options::MouseActivate:
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        break;
-    case Options::MouseActivateRaiseAndPassClick:
-        workspace()->raiseWindow(this);
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        break;
-    case Options::MouseActivateRaiseOnReleaseAndPassClick:
-        m_delayedRaise = true;
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        break;
-    case Options::MouseActivateAndPassClick:
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        break;
-    case Options::MouseMaximize:
-        maximize(MaximizeFull);
-        break;
-    case Options::MouseRestore:
-        maximize(MaximizeRestore);
-        break;
-    case Options::MouseMinimize:
-        setMinimized(true);
-        break;
-    case Options::MouseAbove: {
-        StackingUpdatesBlocker blocker(workspace());
-        if (keepBelow()) {
-            setKeepBelow(false);
-        } else {
-            setKeepAbove(true);
-        }
-        break;
-    }
-    case Options::MouseBelow: {
-        StackingUpdatesBlocker blocker(workspace());
-        if (keepAbove()) {
-            setKeepAbove(false);
-        } else {
-            setKeepBelow(true);
-        }
-        break;
-    }
-    case Options::MousePreviousDesktop:
-        workspace()->windowToPreviousDesktop(this);
-        break;
-    case Options::MouseNextDesktop:
-        workspace()->windowToNextDesktop(this);
-        break;
-    case Options::MouseOpacityMore:
-        if (!isDesktop()) { // No point in changing the opacity of the desktop
-            setOpacity(std::min(opacity() + 0.1, 1.0));
-        }
-        break;
-    case Options::MouseOpacityLess:
-        if (!isDesktop()) { // No point in changing the opacity of the desktop
-            setOpacity(std::max(opacity() - 0.1, 0.1));
-        }
-        break;
-    case Options::MouseClose:
-        closeWindow();
-        break;
-    case Options::MouseActivateRaiseAndMove:
-    case Options::MouseActivateRaiseAndUnrestrictedMove:
-        workspace()->raiseWindow(this);
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        [[fallthrough]];
-    case Options::MouseMove:
-    case Options::MouseUnrestrictedMove: {
-        if (!isMovableAcrossScreens()) {
+            break;
+        case Display:
+            workspace()->setActiveOutput(globalPos);
+            break;
+        case Menu:
+            if (isActive() && options->isClickRaise()) {
+                autoRaise();
+            }
+            workspace()->showWindowMenu(Rect(globalPos.toPoint(), globalPos.toPoint()), this);
+            break;
+        case Maximize:
+            maximize(plan.on ? MaximizeFull : MaximizeRestore);
+            break;
+        case Minimize:
+            setMinimized(true);
+            break;
+        case KeepAbove:
+        case KeepBelow: {
+            StackingUpdatesBlocker blocker(workspace());
+            if (step == KeepAbove) {
+                setKeepAbove(plan.on);
+            } else {
+                setKeepBelow(plan.on);
+            }
             break;
         }
-        if (isInteractiveMoveResize()) {
-            finishInteractiveMoveResize(false);
-        }
-        setInteractiveMoveResizeGravity(Gravity::Center);
-        setInteractiveMoveResizePointerButtonDown(true);
-        setInteractiveMoveResizeAnchor(globalPos);
-        setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers());
-        setInteractiveMoveOffset(QPointF(qreal(globalPos.x() - x()) / width(), qreal(globalPos.y() - y()) / height())); // map from global
-        setUnrestrictedInteractiveMoveResize((cmd == Options::MouseActivateRaiseAndUnrestrictedMove
-                                              || cmd == Options::MouseUnrestrictedMove));
-        if (!startInteractiveMoveResize()) {
-            setInteractiveMoveResizePointerButtonDown(false);
-        }
-        updateInteractiveMoveResizeCursor();
-        break;
-    }
-    case Options::MouseActivateRaiseAndResize:
-    case Options::MouseActivateRaiseAndUnrestrictedResize:
-        workspace()->raiseWindow(this);
-        workspace()->requestFocus(this);
-        workspace()->setActiveOutput(globalPos);
-        [[fallthrough]];
-    case Options::MouseResize:
-    case Options::MouseUnrestrictedResize: {
-        if (!isResizable()) {
+        case PreviousDesktop:
+            workspace()->windowToPreviousDesktop(this);
+            break;
+        case NextDesktop:
+            workspace()->windowToNextDesktop(this);
+            break;
+        case Opacity:
+            setOpacity(plan.opacity);
+            break;
+        case Close:
+            closeWindow();
+            break;
+        case Move:
+            if (isMovableAcrossScreens()) {
+                pull(false);
+            }
+            break;
+        case Resize:
+            if (isResizable()) {
+                pull(true);
+            }
             break;
         }
-        if (isInteractiveMoveResize()) {
-            finishInteractiveMoveResize(false);
-        }
-        setInteractiveMoveResizePointerButtonDown(true);
-        setInteractiveMoveResizeAnchor(globalPos);
-        setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers());
-        const QPointF moveOffset = QPointF(globalPos.x() - x(), globalPos.y() - y()); // map from global
-        setInteractiveMoveOffset(QPointF(moveOffset.x() / width(), moveOffset.y() / height()));
-        setInteractiveMoveResizeGravity(Facet::facet_drag_grip(moveOffset, size()));
-        // KWin's original forgets the first one, so windows kept to the screen although the setting says otherwise.
-        setUnrestrictedInteractiveMoveResize(cmd == Options::MouseActivateRaiseAndUnrestrictedResize || cmd == Options::MouseUnrestrictedResize);
-        if (!startInteractiveMoveResize()) {
-            setInteractiveMoveResizePointerButtonDown(false);
-        }
-        updateInteractiveMoveResizeCursor();
-        break;
-    }
-    case Options::MouseNothing:
-        break;
     }
     return consumes;
 }

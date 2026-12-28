@@ -16,7 +16,7 @@ mod tests;
 
 pub use attempt::{Attempt, Contact, Patience};
 pub use layout::{Part, Parts, Screen};
-pub use ready::Uses;
+pub use ready::{Settings, Use, Uses, action, purpose};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

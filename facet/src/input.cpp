@@ -1881,9 +1881,7 @@ public:
     }
     bool pointerMotion(PointerMotionEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->timestamp);
-
+        auto seat = seatAt(event->timestamp);
         if (event->warp) {
             seat->notifyPointerWarp(event->position);
         } else {
@@ -1896,30 +1894,23 @@ public:
     }
     bool pointerButton(PointerButtonEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->timestamp);
-        seat->notifyPointerButton(event->nativeButton, event->state);
+        seatAt(event->timestamp)->notifyPointerButton(event->nativeButton, event->state);
         return true;
     }
     bool pointerFrame() override
     {
-        auto seat = waylandServer()->seat();
-        seat->notifyPointerFrame();
+        waylandServer()->seat()->notifyPointerFrame();
         return true;
     }
     bool pointerAxis(PointerAxisEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->timestamp);
-        seat->notifyPointerAxis(event->orientation, event->delta, event->deltaV120, event->source, event->inverted);
+        seatAt(event->timestamp)->notifyPointerAxis(event->orientation, event->delta, event->deltaV120, event->source, event->inverted);
         return true;
     }
     bool keyboardKey(KeyboardKeyEvent *event) override
     {
         input()->keyboard()->update();
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->timestamp);
-        seat->notifyKeyboardKey(event->nativeScanCode, event->state, event->serial);
+        seatAt(event->timestamp)->notifyKeyboardKey(event->nativeScanCode, event->state, event->serial);
         return true;
     }
     bool touchDown(TouchDownEvent *event) override
@@ -1943,16 +1934,12 @@ public:
     }
     bool touchMotion(TouchMotionEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->notifyTouchMotion(event->id, event->pos);
+        seatAt(event->time)->notifyTouchMotion(event->id, event->pos);
         return true;
     }
     bool touchUp(TouchUpEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->notifyTouchUp(event->id);
+        seatAt(event->time)->notifyTouchUp(event->id);
         return true;
     }
     bool touchCancel() override
@@ -1967,80 +1954,58 @@ public:
     }
     bool pinchGestureBegin(PointerPinchGestureBeginEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->startPointerPinchGesture(event->fingerCount);
+        seatAt(event->time)->startPointerPinchGesture(event->fingerCount);
         return true;
     }
     bool pinchGestureUpdate(PointerPinchGestureUpdateEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->updatePointerPinchGesture(event->delta, event->scale, event->angleDelta);
+        seatAt(event->time)->updatePointerPinchGesture(event->delta, event->scale, event->angleDelta);
         return true;
     }
     bool pinchGestureEnd(PointerPinchGestureEndEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->endPointerPinchGesture();
+        seatAt(event->time)->endPointerPinchGesture();
         return true;
     }
     bool pinchGestureCancelled(PointerPinchGestureCancelEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->cancelPointerPinchGesture();
+        seatAt(event->time)->cancelPointerPinchGesture();
         return true;
     }
 
     bool swipeGestureBegin(PointerSwipeGestureBeginEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->startPointerSwipeGesture(event->fingerCount);
+        seatAt(event->time)->startPointerSwipeGesture(event->fingerCount);
         return true;
     }
     bool swipeGestureUpdate(PointerSwipeGestureUpdateEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->updatePointerSwipeGesture(event->delta);
+        seatAt(event->time)->updatePointerSwipeGesture(event->delta);
         return true;
     }
     bool swipeGestureEnd(PointerSwipeGestureEndEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->endPointerSwipeGesture();
+        seatAt(event->time)->endPointerSwipeGesture();
         return true;
     }
     bool swipeGestureCancelled(PointerSwipeGestureCancelEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->cancelPointerSwipeGesture();
+        seatAt(event->time)->cancelPointerSwipeGesture();
         return true;
     }
     bool holdGestureBegin(PointerHoldGestureBeginEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->startPointerHoldGesture(event->fingerCount);
+        seatAt(event->time)->startPointerHoldGesture(event->fingerCount);
         return true;
     }
     bool holdGestureEnd(PointerHoldGestureEndEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->endPointerHoldGesture();
+        seatAt(event->time)->endPointerHoldGesture();
         return true;
     }
     bool holdGestureCancelled(PointerHoldGestureCancelEvent *event) override
     {
-        auto seat = waylandServer()->seat();
-        seat->setTimestamp(event->time);
-        seat->cancelPointerHoldGesture();
+        seatAt(event->time)->cancelPointerHoldGesture();
         return true;
     }
 
@@ -2323,6 +2288,15 @@ public:
 
         dial->sendFrame(std::chrono::duration_cast<std::chrono::milliseconds>(event->time).count());
         return true;
+    }
+
+private:
+    // Whatever the program under the pointer hears next happened then.
+    static SeatInterface *seatAt(std::chrono::microseconds time)
+    {
+        SeatInterface *seat = waylandServer()->seat();
+        seat->setTimestamp(time);
+        return seat;
     }
 };
 
@@ -2766,189 +2740,88 @@ public:
             notifyActivity();
         }
     }
-    void pointerButton(PointerButtonEvent *event) override
-    {
-        notifyActivity();
-    }
-    void pointerAxis(PointerAxisEvent *event) override
-    {
-        notifyActivity();
-    }
-
-    void keyboardKey(KeyboardKeyEvent *event) override
-    {
-        notifyActivity();
-    }
-
-    void touchDown(TouchDownEvent *event) override
-    {
-        notifyActivity();
-    }
-    void touchMotion(TouchMotionEvent *event) override
-    {
-        notifyActivity();
-    }
-    void touchUp(TouchUpEvent *event) override
-    {
-        notifyActivity();
-    }
-
-    void pinchGestureBegin(PointerPinchGestureBeginEvent *event) override
-    {
-        notifyActivity();
-    }
-    void pinchGestureUpdate(PointerPinchGestureUpdateEvent *event) override
-    {
-        notifyActivity();
-    }
-    void pinchGestureEnd(PointerPinchGestureEndEvent *event) override
-    {
-        notifyActivity();
-    }
-    void pinchGestureCancelled(PointerPinchGestureCancelEvent *event) override
-    {
-        notifyActivity();
-    }
-
-    void swipeGestureBegin(PointerSwipeGestureBeginEvent *event) override
-    {
-        notifyActivity();
-    }
-    void swipeGestureUpdate(PointerSwipeGestureUpdateEvent *event) override
-    {
-        notifyActivity();
-    }
-    void swipeGestureEnd(PointerSwipeGestureEndEvent *event) override
-    {
-        notifyActivity();
-    }
-    void swipeGestureCancelled(PointerSwipeGestureCancelEvent *event) override
-    {
-        notifyActivity();
-    }
-
-    void holdGestureBegin(PointerHoldGestureBeginEvent *event) override
-    {
-        notifyActivity();
-    }
-    void holdGestureEnd(PointerHoldGestureEndEvent *event) override
-    {
-        notifyActivity();
-    }
-    void holdGestureCancelled(PointerHoldGestureCancelEvent *event) override
-    {
-        notifyActivity();
-    }
-
-    void tabletToolProximityEvent(TabletToolProximityEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletToolAxisEvent(TabletToolAxisEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletToolTipEvent(TabletToolTipEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletToolButtonEvent(TabletToolButtonEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletPadButtonEvent(TabletPadButtonEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletPadStripEvent(TabletPadStripEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletPadRingEvent(TabletPadRingEvent *event) override
-    {
-        notifyActivity();
-    }
-    void tabletPadDialEvent(TabletPadDialEvent *event) override
-    {
-        notifyActivity();
-    }
     void switchEvent(SwitchEvent *event) override
     {
         if (event->device->isLidSwitch() && event->state == SwitchState::Off) {
             notifyActivity();
         }
     }
+    void pointerButton(PointerButtonEvent *event) override { notifyActivity(); }
+    void pointerAxis(PointerAxisEvent *event) override { notifyActivity(); }
+    void keyboardKey(KeyboardKeyEvent *event) override { notifyActivity(); }
+    void touchDown(TouchDownEvent *event) override { notifyActivity(); }
+    void touchMotion(TouchMotionEvent *event) override { notifyActivity(); }
+    void touchUp(TouchUpEvent *event) override { notifyActivity(); }
+    void pinchGestureBegin(PointerPinchGestureBeginEvent *event) override { notifyActivity(); }
+    void pinchGestureUpdate(PointerPinchGestureUpdateEvent *event) override { notifyActivity(); }
+    void pinchGestureEnd(PointerPinchGestureEndEvent *event) override { notifyActivity(); }
+    void pinchGestureCancelled(PointerPinchGestureCancelEvent *event) override { notifyActivity(); }
+    void swipeGestureBegin(PointerSwipeGestureBeginEvent *event) override { notifyActivity(); }
+    void swipeGestureUpdate(PointerSwipeGestureUpdateEvent *event) override { notifyActivity(); }
+    void swipeGestureEnd(PointerSwipeGestureEndEvent *event) override { notifyActivity(); }
+    void swipeGestureCancelled(PointerSwipeGestureCancelEvent *event) override { notifyActivity(); }
+    void holdGestureBegin(PointerHoldGestureBeginEvent *event) override { notifyActivity(); }
+    void holdGestureEnd(PointerHoldGestureEndEvent *event) override { notifyActivity(); }
+    void holdGestureCancelled(PointerHoldGestureCancelEvent *event) override { notifyActivity(); }
+    void tabletToolProximityEvent(TabletToolProximityEvent *event) override { notifyActivity(); }
+    void tabletToolAxisEvent(TabletToolAxisEvent *event) override { notifyActivity(); }
+    void tabletToolTipEvent(TabletToolTipEvent *event) override { notifyActivity(); }
+    void tabletToolButtonEvent(TabletToolButtonEvent *event) override { notifyActivity(); }
+    void tabletPadButtonEvent(TabletPadButtonEvent *event) override { notifyActivity(); }
+    void tabletPadStripEvent(TabletPadStripEvent *event) override { notifyActivity(); }
+    void tabletPadRingEvent(TabletPadRingEvent *event) override { notifyActivity(); }
+    void tabletPadDialEvent(TabletPadDialEvent *event) override { notifyActivity(); }
 
 private:
-    void notifyActivity()
-    {
-        input()->simulateUserActivity();
-    }
+    static void notifyActivity() { input()->simulateUserActivity(); }
 };
 
 void InputRedirection::setupInputFilters()
 {
+    const auto install = [this](auto &place, auto filter) {
+        place = std::move(filter);
+        installInputEventFilter(place.get());
+    };
+    const auto installSpy = [this](auto &place, auto spy) {
+        place = std::move(spy);
+        installInputEventSpy(place.get());
+    };
+
     if (kwinApp()->session()->capabilities() & Session::Capability::SwitchTerminal) {
-        m_virtualTerminalFilter = std::make_unique<VirtualTerminalFilter>();
-        installInputEventFilter(m_virtualTerminalFilter.get());
+        install(m_virtualTerminalFilter, std::make_unique<VirtualTerminalFilter>());
     }
 
-    m_hideCursorSpy = std::make_unique<HideCursorSpy>();
-    installInputEventSpy(m_hideCursorSpy.get());
-
-    m_userActivitySpy = std::make_unique<UserActivitySpy>();
-    installInputEventSpy(m_userActivitySpy.get());
+    installSpy(m_hideCursorSpy, std::make_unique<HideCursorSpy>());
+    installSpy(m_userActivitySpy, std::make_unique<UserActivitySpy>());
 
 #if KWIN_BUILD_SCREENLOCKER
-    m_lockscreenFilter = std::make_unique<LockScreenFilter>();
-    installInputEventFilter(m_lockscreenFilter.get());
+    install(m_lockscreenFilter, std::make_unique<LockScreenFilter>());
 #endif
 
     if (kwinApp()->supportsGlobalShortcuts()) {
-        m_screenEdgeFilter = std::make_unique<ScreenEdgeInputFilter>();
-        installInputEventFilter(m_screenEdgeFilter.get());
+        install(m_screenEdgeFilter, std::make_unique<ScreenEdgeInputFilter>());
     }
 
-    m_dragAndDropFilter = std::make_unique<DragAndDropInputFilter>();
-    installInputEventFilter(m_dragAndDropFilter.get());
-
-    m_windowSelector = std::make_unique<WindowSelectorFilter>();
-    installInputEventFilter(m_windowSelector.get());
+    install(m_dragAndDropFilter, std::make_unique<DragAndDropInputFilter>());
+    install(m_windowSelector, std::make_unique<WindowSelectorFilter>());
 
 #if KWIN_BUILD_TABBOX
-    m_tabboxFilter = std::make_unique<TabBoxInputFilter>();
-    installInputEventFilter(m_tabboxFilter.get());
+    install(m_tabboxFilter, std::make_unique<TabBoxInputFilter>());
 #endif
 #if KWIN_BUILD_GLOBALSHORTCUTS
     if (kwinApp()->supportsGlobalShortcuts()) {
-        m_globalShortcutFilter = std::make_unique<GlobalShortcutFilter>();
-        installInputEventFilter(m_globalShortcutFilter.get());
+        install(m_globalShortcutFilter, std::make_unique<GlobalShortcutFilter>());
     }
 #endif
 
-    m_effectsFilter = std::make_unique<EffectsFilter>();
-    installInputEventFilter(m_effectsFilter.get());
-
-    m_interactiveMoveResizeFilter = std::make_unique<MoveResizeFilter>();
-    installInputEventFilter(m_interactiveMoveResizeFilter.get());
-
-    m_popupFilter = std::make_unique<PopupInputFilter>();
-    installInputEventFilter(m_popupFilter.get());
-
-    m_decorationFilter = std::make_unique<DecorationEventFilter>();
-    installInputEventFilter(m_decorationFilter.get());
-
-    m_windowActionFilter = std::make_unique<WindowActionInputFilter>();
-    installInputEventFilter(m_windowActionFilter.get());
-
-    m_internalWindowFilter = std::make_unique<InternalWindowEventFilter>();
-    installInputEventFilter(m_internalWindowFilter.get());
-
-    m_inputKeyboardFilter = std::make_unique<InputMethodEventFilter>();
-    installInputEventFilter(m_inputKeyboardFilter.get());
-
-    m_forwardFilter = std::make_unique<ForwardInputFilter>();
-    installInputEventFilter(m_forwardFilter.get());
+    install(m_effectsFilter, std::make_unique<EffectsFilter>());
+    install(m_interactiveMoveResizeFilter, std::make_unique<MoveResizeFilter>());
+    install(m_popupFilter, std::make_unique<PopupInputFilter>());
+    install(m_decorationFilter, std::make_unique<DecorationEventFilter>());
+    install(m_windowActionFilter, std::make_unique<WindowActionInputFilter>());
+    install(m_internalWindowFilter, std::make_unique<InternalWindowEventFilter>());
+    install(m_inputKeyboardFilter, std::make_unique<InputMethodEventFilter>());
+    install(m_forwardFilter, std::make_unique<ForwardInputFilter>());
 }
 
 void InputRedirection::handleInputConfigChanged(const KConfigGroup &group)
@@ -2976,38 +2849,22 @@ void InputRedirection::addInputDevice(InputDevice *device)
 {
     connect(device, &InputDevice::keyChanged, m_keyboard, &KeyboardInputRedirection::processKey);
 
-    connect(device, &InputDevice::pointerMotionAbsolute,
-            m_pointer, &PointerInputRedirection::processMotionAbsolute);
-    connect(device, &InputDevice::pointerMotion,
-            m_pointer, &PointerInputRedirection::processMotion);
-    connect(device, &InputDevice::pointerButtonChanged,
-            m_pointer, &PointerInputRedirection::processButton);
-    connect(device, &InputDevice::pointerAxisChanged,
-            m_pointer, &PointerInputRedirection::processAxis);
-    connect(device, &InputDevice::pointerFrame,
-            m_pointer, &PointerInputRedirection::processFrame);
-    connect(device, &InputDevice::pinchGestureBegin,
-            m_pointer, &PointerInputRedirection::processPinchGestureBegin);
-    connect(device, &InputDevice::pinchGestureUpdate,
-            m_pointer, &PointerInputRedirection::processPinchGestureUpdate);
-    connect(device, &InputDevice::pinchGestureEnd,
-            m_pointer, &PointerInputRedirection::processPinchGestureEnd);
-    connect(device, &InputDevice::pinchGestureCancelled,
-            m_pointer, &PointerInputRedirection::processPinchGestureCancelled);
-    connect(device, &InputDevice::swipeGestureBegin,
-            m_pointer, &PointerInputRedirection::processSwipeGestureBegin);
-    connect(device, &InputDevice::swipeGestureUpdate,
-            m_pointer, &PointerInputRedirection::processSwipeGestureUpdate);
-    connect(device, &InputDevice::swipeGestureEnd,
-            m_pointer, &PointerInputRedirection::processSwipeGestureEnd);
-    connect(device, &InputDevice::swipeGestureCancelled,
-            m_pointer, &PointerInputRedirection::processSwipeGestureCancelled);
-    connect(device, &InputDevice::holdGestureBegin,
-            m_pointer, &PointerInputRedirection::processHoldGestureBegin);
-    connect(device, &InputDevice::holdGestureEnd,
-            m_pointer, &PointerInputRedirection::processHoldGestureEnd);
-    connect(device, &InputDevice::holdGestureCancelled,
-            m_pointer, &PointerInputRedirection::processHoldGestureCancelled);
+    connect(device, &InputDevice::pointerMotionAbsolute, m_pointer, &PointerInputRedirection::processMotionAbsolute);
+    connect(device, &InputDevice::pointerMotion, m_pointer, &PointerInputRedirection::processMotion);
+    connect(device, &InputDevice::pointerButtonChanged, m_pointer, &PointerInputRedirection::processButton);
+    connect(device, &InputDevice::pointerAxisChanged, m_pointer, &PointerInputRedirection::processAxis);
+    connect(device, &InputDevice::pointerFrame, m_pointer, &PointerInputRedirection::processFrame);
+    connect(device, &InputDevice::pinchGestureBegin, m_pointer, &PointerInputRedirection::processPinchGestureBegin);
+    connect(device, &InputDevice::pinchGestureUpdate, m_pointer, &PointerInputRedirection::processPinchGestureUpdate);
+    connect(device, &InputDevice::pinchGestureEnd, m_pointer, &PointerInputRedirection::processPinchGestureEnd);
+    connect(device, &InputDevice::pinchGestureCancelled, m_pointer, &PointerInputRedirection::processPinchGestureCancelled);
+    connect(device, &InputDevice::swipeGestureBegin, m_pointer, &PointerInputRedirection::processSwipeGestureBegin);
+    connect(device, &InputDevice::swipeGestureUpdate, m_pointer, &PointerInputRedirection::processSwipeGestureUpdate);
+    connect(device, &InputDevice::swipeGestureEnd, m_pointer, &PointerInputRedirection::processSwipeGestureEnd);
+    connect(device, &InputDevice::swipeGestureCancelled, m_pointer, &PointerInputRedirection::processSwipeGestureCancelled);
+    connect(device, &InputDevice::holdGestureBegin, m_pointer, &PointerInputRedirection::processHoldGestureBegin);
+    connect(device, &InputDevice::holdGestureEnd, m_pointer, &PointerInputRedirection::processHoldGestureEnd);
+    connect(device, &InputDevice::holdGestureCancelled, m_pointer, &PointerInputRedirection::processHoldGestureCancelled);
 
     connect(device, &InputDevice::touchDown, m_touch, &TouchInputRedirection::processDown);
     connect(device, &InputDevice::touchUp, m_touch, &TouchInputRedirection::processUp);
@@ -3025,24 +2882,15 @@ void InputRedirection::addInputDevice(InputDevice *device)
         processFilters(&InputEventFilter::switchEvent, &event);
     });
 
-    connect(device, &InputDevice::tabletToolAxisEvent,
-            m_tablet, &TabletInputRedirection::tabletToolAxisEvent);
-    connect(device, &InputDevice::tabletToolProximityEvent,
-            m_tablet, &TabletInputRedirection::tabletToolProximityEvent);
-    connect(device, &InputDevice::tabletToolTipEvent,
-            m_tablet, &TabletInputRedirection::tabletToolTipEvent);
-    connect(device, &InputDevice::tabletToolAxisEventRelative,
-            m_tablet, &TabletInputRedirection::tabletToolAxisEventRelative);
-    connect(device, &InputDevice::tabletToolButtonEvent,
-            m_tablet, &TabletInputRedirection::tabletToolButtonEvent);
-    connect(device, &InputDevice::tabletPadButtonEvent,
-            m_tablet, &TabletInputRedirection::tabletPadButtonEvent);
-    connect(device, &InputDevice::tabletPadRingEvent,
-            m_tablet, &TabletInputRedirection::tabletPadRingEvent);
-    connect(device, &InputDevice::tabletPadStripEvent,
-            m_tablet, &TabletInputRedirection::tabletPadStripEvent);
-    connect(device, &InputDevice::tabletPadDialEvent,
-            m_tablet, &TabletInputRedirection::tabletPadDialEvent);
+    connect(device, &InputDevice::tabletToolAxisEvent, m_tablet, &TabletInputRedirection::tabletToolAxisEvent);
+    connect(device, &InputDevice::tabletToolProximityEvent, m_tablet, &TabletInputRedirection::tabletToolProximityEvent);
+    connect(device, &InputDevice::tabletToolTipEvent, m_tablet, &TabletInputRedirection::tabletToolTipEvent);
+    connect(device, &InputDevice::tabletToolAxisEventRelative, m_tablet, &TabletInputRedirection::tabletToolAxisEventRelative);
+    connect(device, &InputDevice::tabletToolButtonEvent, m_tablet, &TabletInputRedirection::tabletToolButtonEvent);
+    connect(device, &InputDevice::tabletPadButtonEvent, m_tablet, &TabletInputRedirection::tabletPadButtonEvent);
+    connect(device, &InputDevice::tabletPadRingEvent, m_tablet, &TabletInputRedirection::tabletPadRingEvent);
+    connect(device, &InputDevice::tabletPadStripEvent, m_tablet, &TabletInputRedirection::tabletPadStripEvent);
+    connect(device, &InputDevice::tabletPadDialEvent, m_tablet, &TabletInputRedirection::tabletPadDialEvent);
 
     device->setLeds(m_leds);
 
@@ -3062,37 +2910,16 @@ void InputRedirection::removeInputDevice(InputDevice *device)
 
 void InputRedirection::updateAvailableInputDevices()
 {
-    const bool hasKeyboard = std::any_of(m_inputDevices.constBegin(), m_inputDevices.constEnd(), [](InputDevice *device) {
-        return device->isKeyboard();
-    });
-    if (m_hasKeyboard != hasKeyboard) {
-        m_hasKeyboard = hasKeyboard;
-        Q_EMIT hasKeyboardChanged(hasKeyboard);
-    }
-
-    const bool hasPointer = std::any_of(m_inputDevices.constBegin(), m_inputDevices.constEnd(), [](InputDevice *device) {
-        return device->isPointer();
-    });
-    if (m_hasPointer != hasPointer) {
-        m_hasPointer = hasPointer;
-        Q_EMIT hasPointerChanged(hasPointer);
-    }
-
-    const bool hasTouch = std::any_of(m_inputDevices.constBegin(), m_inputDevices.constEnd(), [](InputDevice *device) {
-        return device->isTouch();
-    });
-    if (m_hasTouch != hasTouch) {
-        m_hasTouch = hasTouch;
-        Q_EMIT hasTouchChanged(hasTouch);
-    }
-
-    const bool hasTabletModeSwitch = std::any_of(m_inputDevices.constBegin(), m_inputDevices.constEnd(), [](InputDevice *device) {
-        return device->isTabletModeSwitch();
-    });
-    if (m_hasTabletModeSwitch != hasTabletModeSwitch) {
-        m_hasTabletModeSwitch = hasTabletModeSwitch;
-        Q_EMIT hasTabletModeSwitchChanged(hasTabletModeSwitch);
-    }
+    const auto update = [this](bool &known, auto kind, auto changed) {
+        const bool there = std::ranges::any_of(m_inputDevices, kind);
+        if (std::exchange(known, there) != there) {
+            Q_EMIT (this->*changed)(there);
+        }
+    };
+    update(m_hasKeyboard, &InputDevice::isKeyboard, &InputRedirection::hasKeyboardChanged);
+    update(m_hasPointer, &InputDevice::isPointer, &InputRedirection::hasPointerChanged);
+    update(m_hasTouch, &InputDevice::isTouch, &InputRedirection::hasTouchChanged);
+    update(m_hasTabletModeSwitch, &InputDevice::isTabletModeSwitch, &InputRedirection::hasTabletModeSwitchChanged);
 }
 
 void InputRedirection::addInputBackend(std::unique_ptr<InputBackend> &&inputBackend)

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
-use facet_input::click::{self, Command, Commands, Direction, FramePress};
+use facet_input::click::{self, Clicked, Command, Commands, Direction, FramePress, Plan};
 
 /// The number of a command, or -1.
 fn number(command: Option<Command>) -> i32 { command.map_or(-1, |command| command as i32) }
@@ -20,6 +20,9 @@ extern "C" fn facet_click_everywhere(held: u32, wanted: u32, shortcuts_off: bool
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_click_consumes(command: Command, active: bool, focusable: bool, movable: bool) -> bool { command.consumes(active, focusable, movable) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_click_plan(command: Command, window: Clicked) -> Plan { click::plan(command, window) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_click_frame(button: u32, commands: &Commands) -> FramePress { click::frame_press(button, commands) }

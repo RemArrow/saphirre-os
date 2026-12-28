@@ -50,6 +50,10 @@ struct Show {
 };
 enum class Focus { Leave, Ask, Attention };
 enum class Visibility { Hide, Keep, Show };
+// What the X server has to be told.
+struct MappingChange {
+    bool map, unmap, restack;
+};
 enum class Missing { Refuse, Unknown, Creation };
 enum class FocusEvent { Ignore, Record, Check };
 struct Identity {
@@ -103,6 +107,11 @@ Icon facet_x11_icon(bool minimized, bool parents, bool shown, bool saving, bool 
 Show facet_x11_show(bool mapped, bool session, bool active, bool occupied, bool stacked, bool allowed, bool saving);
 Focus facet_x11_focus(bool mapped, bool session, bool special, bool allow, bool current, bool wants);
 Visibility facet_x11_visibility(bool minimized, bool powered, bool desktop, bool locked, bool activity);
+
+// The numbers are those of X11Window::MappingState.
+MappingChange facet_x11_mapping(int from, int to);
+// Which number after the first four bytes of an event is the window that it is about, or -1.
+int facet_x11_window_place(uint8_t kind, uint8_t shapeKind);
 
 uint32_t facet_x11_update(uint32_t old, uint32_t time, uint32_t now);
 uint32_t facet_x11_startup(uint32_t old, uint32_t time, bool group);

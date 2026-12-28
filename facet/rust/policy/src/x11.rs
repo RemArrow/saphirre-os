@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a program can ask for through X11, and what it gets.
+pub mod event;
 pub mod group;
 pub mod manage;
 pub mod request;

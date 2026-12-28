@@ -59,6 +59,100 @@ pub fn frame_press(button: u32, commands: &Commands) -> FramePress {
     }
 }
 
+/// One thing that a command does with a window.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    #[default]
+    Nothing,
+    Raise,
+    /// When the button is let go.
+    RaiseLater,
+    Lower,
+    RaiseOrLower,
+    Focus,
+    /// The window under the pointer gets the keyboard, because this one has gone to the back.
+    FocusBelow,
+    /// New windows open on the display with the pointer from now on.
+    Display,
+    Menu,
+    Maximize,
+    Minimize,
+    KeepAbove,
+    KeepBelow,
+    PreviousDesktop,
+    NextDesktop,
+    Opacity,
+    Close,
+    Move,
+    Resize,
+}
+
+/// What a command has to know about the window.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clicked {
+    pub above: bool,
+    pub below: bool,
+    pub desktop: bool,
+    pub opacity: f64,
+}
+
+/// What to do, in this order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub steps: [Step; 4],
+    /// Whether it gets maximized or restored, or is kept above or below others from now on or not any more.
+    pub on: bool,
+    /// It may be pulled off the screen.
+    pub free: bool,
+    pub opacity: f64,
+}
+
+pub fn plan(command: Command, window: Clicked) -> Plan {
+    use Step::*;
+    let steps = |first: &[Step]| {
+        let mut plan = Plan::default();
+        plan.steps.iter_mut().zip(first).for_each(|(step, given)| *step = *given);
+        plan
+    };
+    let switch = |step, on| Plan { on, ..steps(&[step]) };
+    let pull = |first: &[Step], free| Plan { free, ..steps(first) };
+    // Nobody sees what would be behind the desktop. Written this way, because an opacity that is no number stays none.
+    let fade = |opacity| if window.desktop { Plan::default() } else { Plan { opacity, ..steps(&[Opacity]) } };
+    let (more, less) = (window.opacity + 0.1, window.opacity - 0.1);
+    match command {
+        Command::Raise => steps(&[Raise]),
+        Command::Lower => steps(&[Lower, FocusBelow]),
+        Command::OperationsMenu => steps(&[Menu]),
+        Command::ToggleRaiseAndLower => steps(&[RaiseOrLower]),
+        Command::ActivateAndRaise | Command::ActivateRaiseAndPassClick => steps(&[Raise, Focus, Display]),
+        Command::ActivateAndLower => steps(&[Focus, Lower, Display]),
+        Command::Activate | Command::ActivateAndPassClick => steps(&[Focus, Display]),
+        Command::ActivateRaiseOnReleaseAndPassClick => steps(&[RaiseLater, Focus, Display]),
+        Command::Move | Command::UnrestrictedMove => pull(&[Move], command == Command::UnrestrictedMove),
+        Command::ActivateRaiseAndMove | Command::ActivateRaiseAndUnrestrictedMove =>
+            pull(&[Raise, Focus, Display, Move], command == Command::ActivateRaiseAndUnrestrictedMove),
+        Command::Resize | Command::UnrestrictedResize => pull(&[Resize], command == Command::UnrestrictedResize),
+        // KWin's original forgets that this one is unrestricted, so windows kept to the screen although the setting says otherwise.
+        Command::ActivateRaiseAndResize | Command::ActivateRaiseAndUnrestrictedResize =>
+            pull(&[Raise, Focus, Display, Resize], command == Command::ActivateRaiseAndUnrestrictedResize),
+        Command::Maximize => switch(Maximize, true),
+        Command::Restore => switch(Maximize, false),
+        Command::Minimize => steps(&[Minimize]),
+        Command::NextDesktop => steps(&[NextDesktop]),
+        Command::PreviousDesktop => steps(&[PreviousDesktop]),
+        // The first turn only takes back the opposite.
+        Command::Above => if window.below { switch(KeepBelow, false) } else { switch(KeepAbove, true) },
+        Command::Below => if window.above { switch(KeepAbove, false) } else { switch(KeepBelow, true) },
+        Command::OpacityMore => fade(if 1.0 < more { 1.0 } else { more }),
+        Command::OpacityLess => fade(if less < 0.1 { 0.1 } else { less }),
+        Command::Close => steps(&[Close]),
+        Command::Nothing => Plan::default(),
+    }
+}
+
 /// The parts of a frame, as `Qt::WindowFrameSection` counts them.
 const LEFT_SIDE: u32 = 1;
 const TOP_LEFT: u32 = 2;
@@ -181,6 +275,31 @@ mod tests {
         assert!(Move.consumes(true, false, true));
         assert!(!Move.consumes(true, false, false));
         assert!(Resize.consumes(true, false, false));
+    }
+
+    #[test]
+    fn plans() {
+        let window = Clicked { opacity: 0.95, ..Clicked::default() };
+        let steps = |command| plan(command, window).steps;
+        assert_eq!(steps(ActivateAndLower), [Step::Focus, Step::Lower, Step::Display, Step::Nothing]);
+        assert_eq!(steps(ActivateRaiseAndMove), [Step::Raise, Step::Focus, Step::Display, Step::Move]);
+        assert_eq!(steps(Nothing), [Step::Nothing; 4]);
+        let free = [Move, UnrestrictedMove, ActivateRaiseAndMove, ActivateRaiseAndUnrestrictedMove, Resize, UnrestrictedResize, ActivateRaiseAndResize,
+            ActivateRaiseAndUnrestrictedResize].map(|command| plan(command, window).free);
+        assert_eq!(free, [false, true, false, true, false, true, false, true]);
+        assert_eq!([Maximize, Restore].map(|command| plan(command, window).on), [true, false]);
+    }
+
+    #[test]
+    fn turns() {
+        let plan = |command, above, below, desktop, opacity| plan(command, Clicked { above, below, desktop, opacity });
+        let layer = |command, above, below| { let plan = plan(command, above, below, false, 1.0); (plan.steps[0], plan.on) };
+        assert_eq!([layer(Above, false, false), layer(Above, false, true)], [(Step::KeepAbove, true), (Step::KeepBelow, false)]);
+        assert_eq!([layer(Below, false, false), layer(Below, true, false)], [(Step::KeepBelow, true), (Step::KeepAbove, false)]);
+        assert_eq!([0.5, 0.95, 1.0].map(|opacity| plan(OpacityMore, false, false, false, opacity).opacity), [0.6, 1.0, 1.0]);
+        assert_eq!([0.5, 0.15, 0.0].map(|opacity| plan(OpacityLess, false, false, false, opacity).opacity), [0.4, 0.1, 0.1]);
+        assert!(plan(OpacityMore, false, false, false, f64::NAN).opacity.is_nan());
+        assert_eq!(plan(OpacityLess, false, false, true, 0.5), Plan::default());
     }
 
     #[test]

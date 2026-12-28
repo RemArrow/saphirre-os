@@ -54,6 +54,7 @@ mod gestures;
 mod gpu;
 mod keys;
 mod locker;
+mod look;
 mod lamp;
 mod light;
 mod limits;

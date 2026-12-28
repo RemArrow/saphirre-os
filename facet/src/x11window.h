@@ -246,7 +246,6 @@ public Q_SLOTS:
 private:
     void mapRequestEvent(xcb_map_request_event_t *e);
     void unmapNotifyEvent(xcb_unmap_notify_event_t *e);
-    void destroyNotifyEvent(xcb_destroy_notify_event_t *e);
     void configureNotifyEvent(xcb_configure_notify_event_t *e);
     void configureRequestEvent(xcb_configure_request_event_t *e);
     void propertyNotifyEvent(xcb_property_notify_event_t *e);
@@ -320,9 +319,6 @@ private:
     void updateFrameExtents();
     void setClientFrameExtents(const NETStrut &strut);
 
-    void internalShow();
-    void internalHide();
-    void internalKeep();
     void map();
     void unmap();
 
@@ -361,6 +357,7 @@ private:
         Kept, ///< The frame should be unmapped, but is kept (For compositing)
     };
     MappingState mapping_state;
+    void setMappingState(MappingState state);
 
     Xcb::TransientFor fetchTransient() const;
     void readTransientProperty(Xcb::TransientFor &transientFor);

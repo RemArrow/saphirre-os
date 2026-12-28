@@ -6,6 +6,7 @@ use facet_geometry::{Point, Rect};
 use facet_placement::{Gravity, drag::Size, x11::{self as geometry, Drag, Frame, Resize}};
 use facet_policy::x11::{
     self, Decoration,
+    event::{self, Change, Mapping},
     group::{self, Application, Link, Match, Node, Transient},
     manage::{self, Focus, Home, Icon, Parent, Show, Start, Visibility},
     request::{self, Changes, Configure, Stack, Sync},
@@ -95,6 +96,13 @@ extern "C" fn facet_x11_focus(mapped: bool, session: bool, special: bool, allow:
 extern "C" fn facet_x11_visibility(minimized: bool, powered: bool, desktop: bool, locked: bool, activity: bool) -> Visibility {
     manage::visibility(minimized, powered, desktop, locked, activity)
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_x11_mapping(from: Mapping, to: Mapping) -> Change { event::change(from, to) }
+
+/// Or -1.
+#[unsafe(no_mangle)]
+extern "C" fn facet_x11_window_place(kind: u8, shape: u8) -> i32 { event::window_place(kind, shape).map_or(-1, |place| place as i32) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_x11_update(old: u32, time: u32, now: u32) -> u32 { time::update(old, time, now) }

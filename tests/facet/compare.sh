@@ -344,8 +344,9 @@ case $name in
   steps)
     new="core/rect.cpp utils/gravity.cpp"
     git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
-    { echo 'struct Options {'; sed -n '/^    enum MouseCommand/,/^    };/p' "$ours/options.h"; echo '    bool focusPolicyIsReasonable() const { return true; }
-    bool isClickRaise() const { return true; } };
+    { echo 'struct Options {'; sed -n '/^    enum MouseCommand/,/^    };/p' "$ours/options.h"; echo '    bool reasonable, raises;
+    bool focusPolicyIsReasonable() const { return reasonable; }
+    bool isClickRaise() const { return raises; } };
 static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.inc"
     functions='/^void Window::updateInteractiveMoveResize(/,/^}/p; /^bool Window::performMousePressCommand(/,/^}/p'
     sed -n "$functions" "$out/original/window.cpp" > "$out/steps-old.inc"
@@ -754,6 +755,23 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     done
     # Ours has what the timers do in its constructor.
     sed -i 's/^    void movePointer(bool repeat);/&\n    void delayTriggered() { m_repeatTimer.start(); movePointer(false); }\n    void repeatTriggered() { movePointer(true); }/' "$out/accesskeys-new.inc" ;;
+  look)
+    git -C "$ROOT" show "$original:facet/src/pointer_input.cpp" > "$out/original/pointer_input.cpp"
+    sed -n '/^struct Pointer[A-Za-z]*Gesture[A-Za-z]*Event$/,/^};/p; /^enum class DnDAction {/,/^};/p' "$ours/input_event.h" "$ours/wayland/abstract_data_source.h" > "$out/look-events.inc"
+    functions='/^static void passOn(/,/^}/p; /^void PointerInputRedirection::process[A-Za-z]*Gesture[A-Za-z]*(/,/^}/p; /^bool PointerInputRedirection::areButtonsPressed(/,/^}/p
+      /^void CursorImage::\(updateDragCursor\|updateScrollCursor\|reevaluteSource\|setSource\)(/,/^}/p'
+    sed -n "$functions" "$out/original/pointer_input.cpp" | sed 's/KWin:://g' > "$out/look-old.inc"
+    sed -n "$functions" "$ours/pointer_input.cpp" | sed 's/KWin:://g' > "$out/look-new.inc" ;;
+  edgelife)
+    new="core/rect.cpp core/region.cpp"
+    for file in cpp h; do git -C "$ROOT" show "$original:facet/src/screenedge.$file" > "$out/original/screenedge.$file"; done
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      sed -n '/^class \(TouchCallback\|KWIN_EXPORT [A-Za-z]*\)\( : public QObject\)*$/,/^};/p; /^inline /,/^}/p' "$from/screenedge.h" | sed 's/^class KWIN_EXPORT \(.*\) : public QObject/class \1 : public Teller/
+        /^    Q_\(OBJECT\|PROPERTY\)/d; s/^\(private\|protected\):/public:/; s/KWin:://g; 1i class Edge; class ScreenEdges;' > "$out/edgelife-class-$side.inc"
+      sed -n '/^static const int DISTANCE_RESET/p; /^TouchCallback::TouchCallback(/,/^} .. namespace/{/^} .. namespace/!p}' "$from/screenedge.cpp" |
+        sed 's/^ *QObject::connect(QCoreApplication::eventDispatcher.*unblockPush.*/unblock = unblockPush;/; s/KWin:://g' > "$out/edgelife-$side.inc"
+    done ;;
   edges)
     old="core/rect.cpp core/region.cpp" new="core/rect.cpp core/region.cpp"
     git -C "$ROOT" show "$original:facet/src/screenedge.cpp" > "$out/original/screenedge.cpp"
@@ -775,6 +793,29 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       /^void InputPanelV1Window::resetPosition/,/^}/p'
     sed -n "$functions" "$out"/original/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-old.inc"
     sed -n "$functions" "$ours"/{wayland/xdgshell,layershellv1integration,inputpanelv1window}.cpp > "$out/shell-new.inc" ;;
+  inputs)
+    git -C "$ROOT" show "$original:facet/src/input.cpp" > "$out/original/input.cpp"
+    { sed -n '/^enum class [A-Za-z]* {/,/^};/p' "$ours"/{core/inputdevice,globalshortcuts}.h; sed -n '/^struct [A-Za-z]*Event$/,/^};/p' "$ours/input_event.h"; } > "$out/inputs-events.inc"
+    # Tablets and the first touch need real windows, and nothing has changed there.
+    functions='/^class UserActivitySpy /,/^};/p; /^void InputRedirection::\(setupInputFilters\|addInputDevice\|updateAvailableInputDevices\)(/,/^}/p'
+    last='/^class ForwardInputFilter /,/^};/{ /^    bool \(touchDown\|tablet[A-Za-z]*\|emulateTabletEvent\)(/,/^    }$/d; /^    TabletPadV2Interface/,/^    }$/d; p }'
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n "$last" "$from/input.cpp"; sed -n "$functions" "$from/input.cpp"; } > "$out/inputs-$side.inc"
+    done ;;
+  taskbar)
+    git -C "$ROOT" show "$original:facet/src/window.cpp" > "$out/original/window.cpp"
+    functions='/^void Window::setupWindowManagementInterface()/,/^}/p'
+    sed -n "$functions" "$out/original/window.cpp" > "$out/taskbar-old.inc"
+    sed -n "$functions" "$ours/window.cpp" > "$out/taskbar-new.inc" ;;
+  events)
+    echo '#define KWINDOWSYSTEM_EXPORT' > "$out/kwindowsystem_export.h"
+    for file in events x11window; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      sed -n '/^static xcb_window_t findEventWindow(/,/^}/p; /^bool X11Window::windowEvent(/,/^}/p; /^void X11Window::destroyNotifyEvent(/,/^}/p; /^void X11Window::readActivities(/,/^}/p' \
+        "$from"/{events,x11window}.cpp > "$out/events-$side.inc"
+    done ;;
   x11)
     new="core/rect.cpp utils/gravity.cpp"
     for file in x11window events netinfo group window workspace; do git -C "$ROOT" show "$original:facet/src/$file.cpp" > "$out/original/$file.cpp"; done
@@ -786,7 +827,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       from="$ours"; [[ $side == new ]] || from="$out/original"
       { sed -n '/^const NET::WindowTypes SUPPORTED_/,/;$/p; /^struct TransientGraph$/,/^};/p; /^static \(Sync syncState\|Frame frameAround\)(/,/^}/p
           /^[A-Z_a-z].* X11Window::\(is\(Movable\|MovableAcrossScreens\|Resizable\|Maximizable\|FullScreenable\|Minimizable\|WaitingForInteractiveResizeSync\)\|windowType\|detectNoBorder\|preferredDecorationMode\)(/,/^}/p
-          /^[A-Z_a-z].* X11Window::\(update\(AllowedActions\|Visibility\|UserTime\)\|\(frame\|client\)\(Pos\|Size\)To[A-Za-z]*\|configure\|NETMoveResizeWindow\|restackWindow\|sendSyncRequest\|ackSync\|ackSyncTimeout\|finishSync\)(/,/^}/p
+          /^[A-Z_a-z].* X11Window::\(update\(AllowedActions\|Visibility\|UserTime\)\|internal\(Show\|Hide\|Keep\)\|setMappingState\|\(frame\|client\)\(Pos\|Size\)To[A-Za-z]*\|configure\|NETMoveResizeWindow\|restackWindow\|sendSyncRequest\|ackSync\|ackSyncTimeout\|finishSync\)(/,/^}/p
           /^[A-Z_a-z].* X11Window::\(readTransientProperty\|setTransient\|removeFromMainClients\|cleanGrouping\|checkGroupTransients\|verifyTransientFor\|addTransient\|checkTransient\|hasTransient\|hasTransientInternal\)(/,/^}/p
           /^[A-Z_a-z].* X11Window::\(mainWindows\|checkGroup\|changeClientLeaderGroup\|belongToSameApplication\|sameAppWindowRoleMatch\|userTime\|readUserTimeMapTimestamp\)(/,/^}/p' "$from/x11window.cpp"
         # What a new window gets, without the first part of the function, which only asks the X server

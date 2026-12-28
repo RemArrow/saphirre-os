@@ -195,7 +195,7 @@ struct X11Window : Window
     Client m_client;
     NativeGeometry windowGeometry;
     uint32_t m_transientForId = 0, m_originalTransientForId = 0;
-    enum { Withdrawn, Mapped } mapping_state = Mapped;
+    enum MappingState { Withdrawn, Mapped, Unmapped, Kept } mapping_state = MappingState(id % 4);
     int sm_stacking_order = -1, activitiesCookie = 0, colorSchemeCookie = 0, applicationMenuServiceNameCookie = 0, applicationMenuObjectPathCookie = 0;
     static inline bool check_active_modal = false;
 
@@ -223,9 +223,15 @@ struct X11Window : Window
         decorated = mode == DecorationMode::Server || mode == DecorationMode::Shadow;
     }
     void blockGeometryUpdates(bool block) { note("blocked", {double(block)}); }
-    void internalShow() { note("show"); }
-    void internalHide() { note("hide"); }
-    void internalKeep() { note("keep"); }
+    // The original has the first three, and ours the last one.
+    void internalShow();
+    void internalHide();
+    void internalKeep();
+    void setMappingState(MappingState state);
+    void map() { note("map"); }
+    void unmap() { note("unmap"); }
+    bool wantsFrameCallbackHeartbeat() const { return id % 3; }
+    void setFrameCallbackHeartbeat(bool set) { note("heartbeat", {double(id), double(set), double(mapping_state)}); }
     void checkActiveModal() { note("modal checked"); }
     void setAllowCommits(bool set) { note("may draw", {double(set)}); }
     void sendSyntheticConfigureNotify() { note("told where it is"); }
@@ -308,6 +314,8 @@ struct Workspace : Rooms
     }
     Group *findClientLeaderGroup(const X11Window *window) const;
     Window *activeWindow() const { return active; }
+    void focusToNull() { note("nobody has the keyboard"); }
+    void forceRestacking() { note("in front of whom"); }
     const QList<Window *> &stackingOrder() const { return m_windows; }
     DpmsState dpmsState() const { return desk.awake ? DpmsState::On : DpmsState::Off; }
     Workspace *sessionManager() { return this; }

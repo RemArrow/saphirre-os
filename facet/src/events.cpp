@@ -43,66 +43,8 @@ using namespace Facet::X11;
 
 static xcb_window_t findEventWindow(xcb_generic_event_t *event)
 {
-    const uint8_t eventType = event->response_type & ~0x80;
-    switch (eventType) {
-    case XCB_KEY_PRESS:
-    case XCB_KEY_RELEASE:
-        return reinterpret_cast<xcb_key_press_event_t *>(event)->event;
-    case XCB_BUTTON_PRESS:
-    case XCB_BUTTON_RELEASE:
-        return reinterpret_cast<xcb_button_press_event_t *>(event)->event;
-    case XCB_MOTION_NOTIFY:
-        return reinterpret_cast<xcb_motion_notify_event_t *>(event)->event;
-    case XCB_ENTER_NOTIFY:
-    case XCB_LEAVE_NOTIFY:
-        return reinterpret_cast<xcb_enter_notify_event_t *>(event)->event;
-    case XCB_FOCUS_IN:
-    case XCB_FOCUS_OUT:
-        return reinterpret_cast<xcb_focus_in_event_t *>(event)->event;
-    case XCB_EXPOSE:
-        return reinterpret_cast<xcb_expose_event_t *>(event)->window;
-    case XCB_GRAPHICS_EXPOSURE:
-        return reinterpret_cast<xcb_graphics_exposure_event_t *>(event)->drawable;
-    case XCB_NO_EXPOSURE:
-        return reinterpret_cast<xcb_no_exposure_event_t *>(event)->drawable;
-    case XCB_VISIBILITY_NOTIFY:
-        return reinterpret_cast<xcb_visibility_notify_event_t *>(event)->window;
-    case XCB_CREATE_NOTIFY:
-        return reinterpret_cast<xcb_create_notify_event_t *>(event)->window;
-    case XCB_DESTROY_NOTIFY:
-        return reinterpret_cast<xcb_destroy_notify_event_t *>(event)->window;
-    case XCB_UNMAP_NOTIFY:
-        return reinterpret_cast<xcb_unmap_notify_event_t *>(event)->window;
-    case XCB_MAP_NOTIFY:
-        return reinterpret_cast<xcb_map_notify_event_t *>(event)->window;
-    case XCB_MAP_REQUEST:
-        return reinterpret_cast<xcb_map_request_event_t *>(event)->window;
-    case XCB_REPARENT_NOTIFY:
-        return reinterpret_cast<xcb_reparent_notify_event_t *>(event)->window;
-    case XCB_CONFIGURE_NOTIFY:
-        return reinterpret_cast<xcb_configure_notify_event_t *>(event)->window;
-    case XCB_CONFIGURE_REQUEST:
-        return reinterpret_cast<xcb_configure_request_event_t *>(event)->window;
-    case XCB_GRAVITY_NOTIFY:
-        return reinterpret_cast<xcb_gravity_notify_event_t *>(event)->window;
-    case XCB_RESIZE_REQUEST:
-        return reinterpret_cast<xcb_resize_request_event_t *>(event)->window;
-    case XCB_CIRCULATE_NOTIFY:
-    case XCB_CIRCULATE_REQUEST:
-        return reinterpret_cast<xcb_circulate_notify_event_t *>(event)->window;
-    case XCB_PROPERTY_NOTIFY:
-        return reinterpret_cast<xcb_property_notify_event_t *>(event)->window;
-    case XCB_COLORMAP_NOTIFY:
-        return reinterpret_cast<xcb_colormap_notify_event_t *>(event)->window;
-    case XCB_CLIENT_MESSAGE:
-        return reinterpret_cast<xcb_client_message_event_t *>(event)->window;
-    default:
-        // extension handling
-        if (eventType == Xcb::Extensions::self()->shapeNotifyEvent()) {
-            return reinterpret_cast<xcb_shape_notify_event_t *>(event)->affected_window;
-        }
-        return XCB_WINDOW_NONE;
-    }
+    const int place = facet_x11_window_place(event->response_type & ~0x80, Xcb::Extensions::self()->shapeNotifyEvent());
+    return place < 0 ? xcb_window_t(XCB_WINDOW_NONE) : event->pad[place];
 }
 
 /**
@@ -201,132 +143,80 @@ void Workspace::workspaceEvent(xcb_generic_event_t *e)
  */
 bool X11Window::windowEvent(xcb_generic_event_t *e)
 {
-    if (isUnmanaged()) {
-        NET::Properties dirtyProperties;
-        NET::Properties2 dirtyProperties2;
-        info->event(e, &dirtyProperties, &dirtyProperties2); // pass through the NET stuff
-        if (dirtyProperties2 & NET::WM2Opacity) {
-            setOpacity(info->opacityF());
-        }
-        if (dirtyProperties2 & NET::WM2OpaqueRegion) {
-            getWmOpaqueRegion();
-        }
-        if (dirtyProperties2.testFlag(NET::WM2WindowRole)) {
-            Q_EMIT windowRoleChanged();
-        }
-        if (dirtyProperties2.testFlag(NET::WM2WindowClass)) {
-            getResourceClass();
-        }
-        const uint8_t eventType = e->response_type & ~0x80;
-        switch (eventType) {
-        case XCB_DESTROY_NOTIFY:
-            destroyWindow();
-            break;
-        case XCB_UNMAP_NOTIFY:
-            releaseWindow();
-            break;
-        case XCB_CONFIGURE_NOTIFY:
-            configureNotifyEvent(reinterpret_cast<xcb_configure_notify_event_t *>(e));
-            break;
-        case XCB_PROPERTY_NOTIFY:
-            propertyNotifyEvent(reinterpret_cast<xcb_property_notify_event_t *>(e));
-            break;
-        case XCB_CLIENT_MESSAGE:
-            clientMessageEvent(reinterpret_cast<xcb_client_message_event_t *>(e));
-            break;
-        default: {
-            if (eventType == Xcb::Extensions::self()->shapeNotifyEvent()) {
-                shapeNotifyEvent(reinterpret_cast<xcb_shape_notify_event_t *>(e));
-            }
-            break;
-        }
-        }
-        return false; // don't eat events, even our own unmanaged widgets are tracked
-    }
-
+    // Windows that look after themselves are only watched.
+    const bool managed = !isUnmanaged();
     NET::Properties dirtyProperties;
     NET::Properties2 dirtyProperties2;
     info->event(e, &dirtyProperties, &dirtyProperties2); // pass through the NET stuff
 
-    if ((dirtyProperties & NET::WMName) != 0) {
-        fetchName();
-    }
-    if ((dirtyProperties & NET::WMIconName) != 0) {
-        fetchIconicName();
-    }
-    if ((dirtyProperties & NET::WMIcon) != 0) {
-        getIcons();
-    }
-    if ((dirtyProperties2 & NET::WM2UserTime) != 0) {
-        updateUserTime(info->userTime());
-    }
-    if ((dirtyProperties2 & NET::WM2StartupId) != 0) {
-        startupIdChanged();
+    if (managed) {
+        if (dirtyProperties & NET::WMName) {
+            fetchName();
+        }
+        if (dirtyProperties & NET::WMIconName) {
+            fetchIconicName();
+        }
+        if (dirtyProperties & NET::WMIcon) {
+            getIcons();
+        }
+        if (dirtyProperties2 & NET::WM2UserTime) {
+            updateUserTime(info->userTime());
+        }
+        if (dirtyProperties2 & NET::WM2StartupId) {
+            startupIdChanged();
+        }
+        if (dirtyProperties2 & NET::WM2GroupLeader) {
+            checkGroup();
+            updateAllowedActions(); // Group affects isMinimizable()
+        }
+        if (dirtyProperties2 & NET::WM2Urgency) {
+            updateUrgency();
+        }
+        if (dirtyProperties2 & NET::WM2DesktopFileName) {
+            setDesktopFileName(QString::fromUtf8(info->desktopFileName()));
+        }
+        if (dirtyProperties2 & NET::WM2GTKFrameExtents) {
+            setClientFrameExtents(info->gtkFrameExtents());
+        }
     }
     if (dirtyProperties2 & NET::WM2Opacity) {
         setOpacity(info->opacityF());
     }
-    if (dirtyProperties2.testFlag(NET::WM2WindowRole)) {
+    if (dirtyProperties2 & NET::WM2WindowRole) {
         Q_EMIT windowRoleChanged();
     }
-    if (dirtyProperties2.testFlag(NET::WM2WindowClass)) {
+    if (dirtyProperties2 & NET::WM2WindowClass) {
         getResourceClass();
-    }
-    if (dirtyProperties2.testFlag(NET::WM2GroupLeader)) {
-        checkGroup();
-        updateAllowedActions(); // Group affects isMinimizable()
-    }
-    if (dirtyProperties2.testFlag(NET::WM2Urgency)) {
-        updateUrgency();
     }
     if (dirtyProperties2 & NET::WM2OpaqueRegion) {
         getWmOpaqueRegion();
     }
-    if (dirtyProperties2 & NET::WM2DesktopFileName) {
-        setDesktopFileName(QString::fromUtf8(info->desktopFileName()));
-    }
-    if (dirtyProperties2 & NET::WM2GTKFrameExtents) {
-        setClientFrameExtents(info->gtkFrameExtents());
-    }
 
     const uint8_t eventType = e->response_type & ~0x80;
-    switch (eventType) {
-    case XCB_UNMAP_NOTIFY:
-        unmapNotifyEvent(reinterpret_cast<xcb_unmap_notify_event_t *>(e));
-        break;
-    case XCB_DESTROY_NOTIFY:
-        destroyNotifyEvent(reinterpret_cast<xcb_destroy_notify_event_t *>(e));
-        break;
-    case XCB_MAP_REQUEST:
-        mapRequestEvent(reinterpret_cast<xcb_map_request_event_t *>(e));
-        break;
-    case XCB_CONFIGURE_REQUEST:
-        configureRequestEvent(reinterpret_cast<xcb_configure_request_event_t *>(e));
-        break;
-    case XCB_PROPERTY_NOTIFY:
+    if (eventType == XCB_DESTROY_NOTIFY) {
+        destroyWindow();
+    } else if (eventType == XCB_PROPERTY_NOTIFY) {
         propertyNotifyEvent(reinterpret_cast<xcb_property_notify_event_t *>(e));
-        break;
-    case XCB_FOCUS_IN:
-        focusInEvent(e);
-        break;
-    case XCB_FOCUS_OUT:
-        // Focus out events cause problems with some applications that use
-        // override redirect windows to implement popups.
-        // As they shouldn't be necessary with clients that behave sensibly
-        // (accept focus when given), ignore these events entirely
-        break;
-    case XCB_REPARENT_NOTIFY:
-        break;
-    case XCB_CLIENT_MESSAGE:
+    } else if (eventType == XCB_CLIENT_MESSAGE) {
         clientMessageEvent(reinterpret_cast<xcb_client_message_event_t *>(e));
-        break;
-    default:
-        if (eventType == Xcb::Extensions::self()->shapeNotifyEvent()) {
-            shapeNotifyEvent(reinterpret_cast<xcb_shape_notify_event_t *>(e));
-        }
-        break;
+    } else if (eventType == XCB_UNMAP_NOTIFY && managed) {
+        unmapNotifyEvent(reinterpret_cast<xcb_unmap_notify_event_t *>(e));
+    } else if (eventType == XCB_UNMAP_NOTIFY) {
+        releaseWindow();
+    } else if (eventType == XCB_CONFIGURE_NOTIFY && !managed) {
+        configureNotifyEvent(reinterpret_cast<xcb_configure_notify_event_t *>(e));
+    } else if (eventType == XCB_MAP_REQUEST && managed) {
+        mapRequestEvent(reinterpret_cast<xcb_map_request_event_t *>(e));
+    } else if (eventType == XCB_CONFIGURE_REQUEST && managed) {
+        configureRequestEvent(reinterpret_cast<xcb_configure_request_event_t *>(e));
+    } else if (eventType == XCB_FOCUS_IN && managed) {
+        // Losing the focus is ignored, because of programs with popups that look after themselves. A program that
+        // behaves doesn't need more than this.
+        focusInEvent(e);
+    } else if (eventType == Xcb::Extensions::self()->shapeNotifyEvent()) {
+        shapeNotifyEvent(reinterpret_cast<xcb_shape_notify_event_t *>(e));
     }
-    return true; // eat all events
+    return managed; // Nobody else gets events of managed windows, but even our own unmanaged widgets are watched.
 }
 
 /**
@@ -357,11 +247,6 @@ void X11Window::unmapNotifyEvent(xcb_unmap_notify_event_t *e)
     } else {
         m_inflightUnmaps--;
     }
-}
-
-void X11Window::destroyNotifyEvent(xcb_destroy_notify_event_t *e)
-{
-    destroyWindow();
 }
 
 /**

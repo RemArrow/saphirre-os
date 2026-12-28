@@ -5,6 +5,7 @@ pub mod wheel;
 pub mod target;
 pub mod click;
 pub mod aim;
+pub mod look;
 pub mod filter;
 pub mod method;
 pub mod tablet;

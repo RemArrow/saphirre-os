@@ -937,7 +937,7 @@ void X11Window::updateVisibility()
     if (isHidden()) {
         info->setState(NET::Hidden, NET::Hidden);
         setSkipTaskbar(true); // Also hide from taskbar
-        internalHide();
+        setMappingState(Unmapped);
         return;
     }
     if (isHiddenByShowDesktop()) {
@@ -947,17 +947,7 @@ void X11Window::updateVisibility()
     const auto how = facet_x11_visibility(isMinimized(), workspace()->dpmsState() == Workspace::DpmsState::On,
                                           isOnCurrentDesktop(), waylandServer()->isScreenLocked(), isOnCurrentActivity());
     info->setState(how == Visibility::Hide ? NET::Hidden : NET::States(), NET::Hidden);
-    switch (how) {
-    case Visibility::Hide:
-        internalHide();
-        break;
-    case Visibility::Keep:
-        internalKeep();
-        break;
-    case Visibility::Show:
-        internalShow();
-        break;
-    }
+    setMappingState(how == Visibility::Hide ? Unmapped : how == Visibility::Keep ? Kept : Mapped);
 }
 
 /**
@@ -980,53 +970,25 @@ void X11Window::exportMappingState(int s)
     m_client.changeProperty(atoms->wm_state, atoms->wm_state, 32, 2, data);
 }
 
-void X11Window::internalShow()
+void X11Window::setMappingState(MappingState state)
 {
-    if (mapping_state == Mapped) {
+    if (mapping_state == state) {
         return;
     }
-    MappingState old = mapping_state;
-    mapping_state = Mapped;
-    setFrameCallbackHeartbeat(false);
-    if (old == Unmapped || old == Withdrawn) {
+    const auto change = facet_x11_mapping(std::exchange(mapping_state, state), state);
+    setFrameCallbackHeartbeat(state == Kept && wantsFrameCallbackHeartbeat());
+    if (change.map) {
         map();
     }
-    if (old == Kept) {
-        workspace()->forceRestacking();
-    }
-}
-
-void X11Window::internalHide()
-{
-    if (mapping_state == Unmapped) {
-        return;
-    }
-    MappingState old = mapping_state;
-    mapping_state = Unmapped;
-    setFrameCallbackHeartbeat(false);
-    if (old == Mapped || old == Kept) {
+    if (change.unmap) {
         unmap();
     }
-    if (old == Kept) {
-        workspace()->forceRestacking();
-    }
-}
-
-void X11Window::internalKeep()
-{
-    if (mapping_state == Kept) {
-        return;
-    }
-    MappingState old = mapping_state;
-    mapping_state = Kept;
-    setFrameCallbackHeartbeat(wantsFrameCallbackHeartbeat());
-    if (old == Unmapped || old == Withdrawn) {
-        map();
-    }
-    if (isActive()) {
+    if (state == Kept && isActive()) {
         workspace()->focusToNull(); // get rid of input focus, bug #317484
     }
-    workspace()->forceRestacking();
+    if (change.restack) {
+        workspace()->forceRestacking();
+    }
 }
 
 void X11Window::map()
@@ -1670,25 +1632,21 @@ void X11Window::updateAllowedActions(bool force)
     if (!isManaged() && !force) {
         return;
     }
-    const NET::Actions old_allowed_actions = allowed_actions;
-    allowed_actions = NET::Actions::fromInt(facet_x11_actions(isMovable(), isResizable(), isMinimizable(), isMaximizable(), isFullScreenable(), isCloseable()));
-    if (old_allowed_actions == allowed_actions) {
+    const auto old = std::exchange(allowed_actions, NET::Actions::fromInt(facet_x11_actions(isMovable(), isResizable(), isMinimizable(), isMaximizable(), isFullScreenable(), isCloseable())));
+    const NET::Actions changed = old ^ allowed_actions;
+    if (!changed) {
         return;
     }
     // TODO: This could be delayed and compressed - It's only for pagers etc. anyway
     info->setAllowedActions(allowed_actions);
-    // ONLY if relevant features have changed (and the window didn't just get/loose moveresize for maximization state changes)
-    const NET::Actions relevant = ~(NET::ActionMove | NET::ActionResize);
-    if ((allowed_actions & relevant) != (old_allowed_actions & relevant)) {
-        if ((allowed_actions & NET::ActionMinimize) != (old_allowed_actions & NET::ActionMinimize)) {
-            Q_EMIT minimizeableChanged(allowed_actions & NET::ActionMinimize);
-        }
-        if ((allowed_actions & NET::ActionMax) != (old_allowed_actions & NET::ActionMax)) {
-            Q_EMIT maximizeableChanged(allowed_actions & NET::ActionMax);
-        }
-        if ((allowed_actions & NET::ActionClose) != (old_allowed_actions & NET::ActionClose)) {
-            Q_EMIT closeableChanged(allowed_actions & NET::ActionClose);
-        }
+    if (changed & NET::ActionMinimize) {
+        Q_EMIT minimizeableChanged(allowed_actions & NET::ActionMinimize);
+    }
+    if (changed & NET::ActionMax) {
+        Q_EMIT maximizeableChanged(allowed_actions & NET::ActionMax);
+    }
+    if (changed & NET::ActionClose) {
+        Q_EMIT closeableChanged(allowed_actions & NET::ActionClose);
     }
 }
 
@@ -1704,33 +1662,17 @@ Xcb::StringProperty X11Window::fetchActivities() const
 void X11Window::readActivities(Xcb::StringProperty &property)
 {
 #if KWIN_BUILD_ACTIVITIES
-    QString prop = QString::fromUtf8(property);
+    const QString prop = QString::fromUtf8(property);
     activitiesDefined = !prop.isEmpty();
-
-    if (prop == Activities::nullUuid()) {
-        // copied from setOnAllActivities to avoid a redundant XChangeProperty.
+    if (prop.isEmpty() || prop == Activities::nullUuid()) {
+        // On all activities. That is not written back, so that a window that says nothing doesn't say "all" from now on.
         if (!m_activityList.isEmpty()) {
             m_activityList.clear();
             updateActivities(true);
         }
-        return;
+    } else if (const QStringList activities = prop.split(u','); activities != m_activityList) { // otherwise it is our own change
+        setOnActivities(activities);
     }
-    if (prop.isEmpty()) {
-        // note: this makes it *act* like it's on all activities but doesn't set the property to 'ALL'
-        if (!m_activityList.isEmpty()) {
-            m_activityList.clear();
-            updateActivities(true);
-        }
-        return;
-    }
-
-    const QStringList newActivitiesList = prop.split(u',');
-
-    if (newActivitiesList == m_activityList) {
-        return; // expected change, it's ok.
-    }
-
-    setOnActivities(newActivitiesList);
 #endif
 }
 
@@ -2393,7 +2335,8 @@ void X11Window::readPid(xcb_res_query_client_ids_cookie_t cookie)
 
     if (auto clientIds = xcb_res_query_client_ids_reply(kwinApp()->x11Connection(), cookie, nullptr)) {
         xcb_res_client_id_value_iterator_t it = xcb_res_query_client_ids_ids_iterator(clientIds);
-        while (it.rem > 0) {
+        // KWin's original never goes on to the next one, and hangs if the first is of no use.
+        for (; it.rem > 0; xcb_res_client_id_value_next(&it)) {
             if ((it.data->spec.mask & XCB_RES_CLIENT_ID_MASK_LOCAL_CLIENT_PID) && xcb_res_client_id_value_value_length(it.data) > 0) {
                 m_pid = *xcb_res_client_id_value_value(it.data);
                 break;

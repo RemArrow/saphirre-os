@@ -136,6 +136,21 @@ Edge::~Edge()
     stopApproaching();
 }
 
+// Says so if fingers can use the edge after the change and couldn't before, or the other way around.
+static void changeForTouch(Edge *edge, const auto &change)
+{
+    const bool before = edge->activatesForTouchGesture();
+    change();
+    if (before != edge->activatesForTouchGesture()) {
+        Q_EMIT edge->activatesForTouchGestureChanged();
+    }
+}
+
+static bool hasAction(const QList<TouchCallback> &callbacks, QAction *action)
+{
+    return std::ranges::contains(callbacks, action, &TouchCallback::touchUpAction);
+}
+
 void Edge::reserve()
 {
     m_reserved++;
@@ -154,46 +169,33 @@ void Edge::reserve(QObject *object, const char *slot)
 
 void Edge::reserveTouchCallBack(QAction *action, TouchCallback::CallbackFunction callback)
 {
-    if (std::any_of(m_touchCallbacks.constBegin(), m_touchCallbacks.constEnd(), [action](const TouchCallback &c) {
-        return c.touchUpAction() == action;
-    })) {
-        return;
-    }
     reserveTouchCallBack(TouchCallback(action, callback));
 }
 
 void Edge::reserveTouchCallBack(const TouchCallback &callback)
 {
-    if (std::any_of(m_touchCallbacks.constBegin(), m_touchCallbacks.constEnd(), [callback](const TouchCallback &c) {
-        return c.touchUpAction() == callback.touchUpAction();
-    })) {
+    if (hasAction(m_touchCallbacks, callback.touchUpAction())) {
         return;
     }
-    const bool wasTouch = activatesForTouchGesture();
     connect(callback.touchUpAction(), &QAction::destroyed, this, [this, callback]() {
         unreserveTouchCallBack(callback.touchUpAction());
     });
-    m_touchCallbacks << callback;
-    if (wasTouch != activatesForTouchGesture()) {
-        Q_EMIT activatesForTouchGestureChanged();
-    }
+    changeForTouch(this, [&] {
+        m_touchCallbacks << callback;
+    });
     reserve();
 }
 
 void Edge::unreserveTouchCallBack(QAction *action)
 {
-    auto it = std::find_if(m_touchCallbacks.begin(), m_touchCallbacks.end(), [action](const TouchCallback &c) {
-        return c.touchUpAction() == action;
-    });
-    if (it == m_touchCallbacks.end()) {
+    if (!hasAction(m_touchCallbacks, action)) {
         return;
     }
-
-    const bool wasTouch = activatesForTouchGesture();
-    m_touchCallbacks.erase(it);
-    if (wasTouch != activatesForTouchGesture()) {
-        Q_EMIT activatesForTouchGestureChanged();
-    }
+    changeForTouch(this, [&] {
+        m_touchCallbacks.removeIf([action](const TouchCallback &callback) {
+            return callback.touchUpAction() == action;
+        });
+    });
     unreserve();
 }
 
@@ -242,7 +244,7 @@ bool Edge::activatesForPointer() const
 
 bool Edge::activatesForTouchGesture() const
 {
-    return isScreenEdge() && !m_blocked && (m_client || m_touchAction != ElectricActionNone || !m_touchCallbacks.isEmpty());
+    return Facet::facet_edge_touchable(m_border, m_blocked, m_client || !m_touchCallbacks.isEmpty(), m_touchAction);
 }
 
 bool Edge::triggersFor(const QPoint &cursorPos) const
@@ -287,46 +289,38 @@ void Edge::markAsTriggered(const QPoint &cursorPos, const std::chrono::microseco
 
 void Edge::handle(const QPoint &cursorPos)
 {
-    Window *movingClient = Workspace::self()->moveResizeWindow();
-    // When dragging a window, desktop switching takes unconditional priority.
-    if (edges()->isDesktopSwitchingMovingClients() && movingClient && !movingClient->isInteractiveResize()) {
-        switchDesktop(cursorPos);
-        return;
-    }
-
-    if (movingClient) {
-        // Holding a grab: don't trigger actions (Desktop Grid, screen locker, etc.)
-        return;
-    }
-
-    if (m_client) {
+    const Window *held = Workspace::self()->moveResizeWindow();
+    auto use = Facet::facet_edge_use(held, held && held->isInteractiveResize(), edges()->isDesktopSwitchingMovingClients(), m_client);
+    if (use == Facet::EdgeUse::Panel) {
         pushCursorBack(cursorPos);
         m_client->showOnScreenEdge();
         unreserve();
-        return;
+    } else if (use == Facet::EdgeUse::Action) {
+        // Whoever has reserved the edge, for example a panel that hides, comes before other desktops.
+        if (handlePointerAction() || handleByCallback()) {
+            pushCursorBack(cursorPos);
+        } else if (edges()->isDesktopSwitching()) {
+            use = Facet::EdgeUse::Desktop;
+        }
     }
-
-    // Registered consumers (e.g. auto-hide panels) take priority over desktop switching.
-    if (handlePointerAction() || handleByCallback()) {
-        pushCursorBack(cursorPos);
-        return;
-    }
-
-    // Desktop switching fires only if no registered consumer handled the event.
-    // Applies to all screen edges including corners.
-    if (edges()->isDesktopSwitching()) {
+    if (use == Facet::EdgeUse::Desktop) {
         switchDesktop(cursorPos);
     }
+}
+
+static bool callMethod(const QString &service, const QString &path, const QString &interface, const QString &method)
+{
+    QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall(service, path, interface, method));
+    return true;
 }
 
 bool Edge::handleAction(ElectricBorderAction action)
 {
     switch (action) {
-    case ElectricActionShowDesktop: {
+    case ElectricActionShowDesktop:
         Workspace::self()->setShowingDesktop(!Workspace::self()->showingDesktop());
         return true;
-    }
-    case ElectricActionLockScreen: { // Lock the screen
+    case ElectricActionLockScreen: {
 #if KWIN_BUILD_SCREENLOCKER
         OrgFreedesktopScreenSaverInterface interface(QStringLiteral("org.freedesktop.ScreenSaver"),
                                                      QStringLiteral("/ScreenSaver"),
@@ -339,30 +333,12 @@ bool Edge::handleAction(ElectricBorderAction action)
         return false;
 #endif
     }
-    case ElectricActionKRunner: { // open krunner
-        QDBusConnection::sessionBus().asyncCall(
-            QDBusMessage::createMethodCall(QStringLiteral("org.kde.krunner"),
-                                           QStringLiteral("/App"),
-                                           QStringLiteral("org.kde.krunner.App"),
-                                           QStringLiteral("display")));
-        return true;
-    }
-    case ElectricActionActivityManager: { // open activity manager
-        QDBusConnection::sessionBus().asyncCall(
-            QDBusMessage::createMethodCall(QStringLiteral("org.kde.plasmashell"),
-                                           QStringLiteral("/PlasmaShell"),
-                                           QStringLiteral("org.kde.PlasmaShell"),
-                                           QStringLiteral("toggleActivityManager")));
-        return true;
-    }
-    case ElectricActionApplicationLauncher: {
-        QDBusConnection::sessionBus().asyncCall(
-            QDBusMessage::createMethodCall(QStringLiteral("org.kde.plasmashell"),
-                                           QStringLiteral("/PlasmaShell"),
-                                           QStringLiteral("org.kde.PlasmaShell"),
-                                           QStringLiteral("activateLauncherMenu")));
-        return true;
-    }
+    case ElectricActionKRunner:
+        return callMethod(QStringLiteral("org.kde.krunner"), QStringLiteral("/App"), QStringLiteral("org.kde.krunner.App"), QStringLiteral("display"));
+    case ElectricActionActivityManager:
+        return callMethod(QStringLiteral("org.kde.plasmashell"), QStringLiteral("/PlasmaShell"), QStringLiteral("org.kde.PlasmaShell"), QStringLiteral("toggleActivityManager"));
+    case ElectricActionApplicationLauncher:
+        return callMethod(QStringLiteral("org.kde.plasmashell"), QStringLiteral("/PlasmaShell"), QStringLiteral("org.kde.PlasmaShell"), QStringLiteral("activateLauncherMenu"));
     default:
         return false;
     }
@@ -449,14 +425,12 @@ void Edge::checkBlocking()
     if (newValue == m_blocked) {
         return;
     }
-    const bool wasTouch = activatesForTouchGesture();
-    m_blocked = newValue;
-    if (m_blocked && m_approaching) {
-        stopApproaching();
-    }
-    if (wasTouch != activatesForTouchGesture()) {
-        Q_EMIT activatesForTouchGestureChanged();
-    }
+    changeForTouch(this, [&] {
+        m_blocked = newValue;
+        if (m_blocked) {
+            stopApproaching();
+        }
+    });
 }
 
 void Edge::activate()
@@ -505,40 +479,24 @@ void Edge::updateApproaching(const QPointF &point)
 void Edge::setBorder(ElectricBorder border)
 {
     m_border = border;
-    switch (m_border) {
-    case ElectricTop:
-        m_gesture->setDirection(SwipeDirection::Down);
-        break;
-    case ElectricRight:
-        m_gesture->setDirection(SwipeDirection::Left);
-        break;
-    case ElectricBottom:
-        m_gesture->setDirection(SwipeDirection::Up);
-        break;
-    case ElectricLeft:
-        m_gesture->setDirection(SwipeDirection::Right);
-        break;
-    default:
-        break;
+    // Fingers can't use corners.
+    if (const auto direction = SwipeDirection(Facet::facet_edge_swipe(border)); direction != SwipeDirection::Invalid) {
+        m_gesture->setDirection(direction);
     }
 }
 
 void Edge::setTouchAction(ElectricBorderAction action)
 {
-    const bool wasTouch = activatesForTouchGesture();
-    m_touchAction = action;
-    if (wasTouch != activatesForTouchGesture()) {
-        Q_EMIT activatesForTouchGestureChanged();
-    }
+    changeForTouch(this, [&] {
+        m_touchAction = action;
+    });
 }
 
 void Edge::setClient(Window *client)
 {
-    const bool wasTouch = activatesForTouchGesture();
-    m_client = client;
-    if (wasTouch != activatesForTouchGesture()) {
-        Q_EMIT activatesForTouchGestureChanged();
-    }
+    changeForTouch(this, [&] {
+        m_client = client;
+    });
 }
 
 void Edge::setOutput(LogicalOutput *output)
@@ -598,14 +556,7 @@ void ScreenEdges::init()
 
 static ElectricBorderAction electricBorderAction(const KConfigGroup &config, const char *border)
 {
-    static const QHash<QString, ElectricBorderAction> actions{
-        {QStringLiteral("showdesktop"), ElectricActionShowDesktop},
-        {QStringLiteral("lockscreen"), ElectricActionLockScreen},
-        {QStringLiteral("krunner"), ElectricActionKRunner},
-        {QStringLiteral("activitymanager"), ElectricActionActivityManager},
-        {QStringLiteral("applicationlauncher"), ElectricActionApplicationLauncher},
-    };
-    return actions.value(config.readEntry(border, "None").toLower(), ElectricActionNone);
+    return ElectricBorderAction(Facet::facet_edge_action(config.readEntry(border, "None")));
 }
 
 void ScreenEdges::reconfigure()
@@ -623,54 +574,54 @@ void ScreenEdges::reconfigure()
 
     // TODO: migrate settings to a group ScreenEdges
     KConfigGroup windowsConfig = m_config->group(QStringLiteral("Windows"));
-    setTimeThreshold(std::chrono::milliseconds(windowsConfig.readEntry("ElectricBorderDelay", 75)));
-    setReActivationThreshold(std::max(timeThreshold() + 50ms, std::chrono::milliseconds(windowsConfig.readEntry("ElectricBorderCooldown", 350))));
-    int desktopSwitching = windowsConfig.readEntry("ElectricBorders", static_cast<int>(ElectricDisabled));
-    if (desktopSwitching == ElectricDisabled) {
-        setDesktopSwitching(false);
-        setDesktopSwitchingMovingClients(false);
-    } else if (desktopSwitching == ElectricMoveOnly) {
-        setDesktopSwitching(false);
-        setDesktopSwitchingMovingClients(true);
-    } else if (desktopSwitching == ElectricAlways) {
-        setDesktopSwitching(true);
-        setDesktopSwitchingMovingClients(true);
-    }
+    Facet::EdgeSettings settings{.always = m_desktopSwitching, .withWindows = m_desktopSwitchingMovingClients};
+    Facet::facet_edge_settings(settings, windowsConfig.readEntry("ElectricBorderDelay", 75), windowsConfig.readEntry("ElectricBorderCooldown", 350), windowsConfig.readEntry("ElectricBorders", 0));
+    setTimeThreshold(std::chrono::milliseconds(settings.delay));
+    setReActivationThreshold(std::chrono::milliseconds(settings.cooldown));
+    setDesktopSwitching(settings.always);
+    setDesktopSwitchingMovingClients(settings.withWindows);
     const int pushBack = windowsConfig.readEntry("ElectricBorderPushbackPixels", 1);
     m_cursorPushBackDistance = QSize(pushBack, pushBack);
     setAllScreenCorners(windowsConfig.readEntry("ElectricBorderAllScreenCorner", true));
 
-    KConfigGroup borderConfig = m_config->group(QStringLiteral("ElectricBorders"));
-    setActionForBorder(ElectricTopLeft, &m_actionTopLeft, electricBorderAction(borderConfig, "TopLeft"));
-    setActionForBorder(ElectricTop, &m_actionTop, electricBorderAction(borderConfig, "Top"));
-    setActionForBorder(ElectricTopRight, &m_actionTopRight, electricBorderAction(borderConfig, "TopRight"));
-    setActionForBorder(ElectricRight, &m_actionRight, electricBorderAction(borderConfig, "Right"));
-    setActionForBorder(ElectricBottomRight, &m_actionBottomRight, electricBorderAction(borderConfig, "BottomRight"));
-    setActionForBorder(ElectricBottom, &m_actionBottom, electricBorderAction(borderConfig, "Bottom"));
-    setActionForBorder(ElectricBottomLeft, &m_actionBottomLeft, electricBorderAction(borderConfig, "BottomLeft"));
-    setActionForBorder(ElectricLeft, &m_actionLeft, electricBorderAction(borderConfig, "Left"));
-
-    borderConfig = m_config->group(QStringLiteral("TouchEdges"));
-    setActionForTouchBorder(ElectricTop, electricBorderAction(borderConfig, "Top"));
-    setActionForTouchBorder(ElectricRight, electricBorderAction(borderConfig, "Right"));
-    setActionForTouchBorder(ElectricBottom, electricBorderAction(borderConfig, "Bottom"));
-    setActionForTouchBorder(ElectricLeft, electricBorderAction(borderConfig, "Left"));
+    const std::tuple<ElectricBorder, const char *, ElectricBorderAction &> borders[]{
+        {ElectricTopLeft, "TopLeft", m_actionTopLeft},
+        {ElectricTop, "Top", m_actionTop},
+        {ElectricTopRight, "TopRight", m_actionTopRight},
+        {ElectricRight, "Right", m_actionRight},
+        {ElectricBottomRight, "BottomRight", m_actionBottomRight},
+        {ElectricBottom, "Bottom", m_actionBottom},
+        {ElectricBottomLeft, "BottomLeft", m_actionBottomLeft},
+        {ElectricLeft, "Left", m_actionLeft},
+    };
+    const KConfigGroup pointer = m_config->group(QStringLiteral("ElectricBorders")), touch = m_config->group(QStringLiteral("TouchEdges"));
+    for (const auto &[border, name, action] : borders) {
+        setActionForBorder(border, &action, electricBorderAction(pointer, name));
+    }
+    for (const auto &[border, name, action] : borders) {
+        if (Facet::facet_edge_swipe(border)) {
+            setActionForTouchBorder(border, electricBorderAction(touch, name));
+        }
+    }
 }
 
 // An edge with an action is reserved, one without isn't.
 static void changeAction(const std::vector<std::unique_ptr<Edge>> &edges, ElectricBorder border, ElectricBorderAction oldValue, ElectricBorderAction newValue, void (Edge::*setAction)(ElectricBorderAction))
 {
-    for (const auto &edge : edges) {
-        if (edge->border() != border) {
-            continue;
+    // First that is true for the edge of every screen, and only then they get their action.
+    for (const bool reserving : {true, false}) {
+        for (const auto &edge : edges) {
+            if (edge->border() != border) {
+                continue;
+            }
+            if (!reserving) {
+                (edge.get()->*setAction)(newValue);
+            } else if (oldValue == ElectricActionNone) {
+                edge->reserve();
+            } else if (newValue == ElectricActionNone) {
+                edge->unreserve();
+            }
         }
-        if (oldValue == ElectricActionNone) {
-            edge->reserve();
-        }
-        if (newValue == ElectricActionNone) {
-            edge->unreserve();
-        }
-        (edge.get()->*setAction)(newValue);
     }
 }
 
@@ -697,14 +648,8 @@ void ScreenEdges::setActionForTouchBorder(ElectricBorder border, ElectricBorderA
 
 void ScreenEdges::updateLayout()
 {
-    const QSize desktopMatrix = VirtualDesktopManager::self()->grid().size();
-    Qt::Orientations newLayout = {};
-    if (desktopMatrix.width() > 1) {
-        newLayout |= Qt::Horizontal;
-    }
-    if (desktopMatrix.height() > 1) {
-        newLayout |= Qt::Vertical;
-    }
+    const QSize grid = VirtualDesktopManager::self()->grid().size();
+    const auto newLayout = Qt::Orientations().setFlag(Qt::Horizontal, grid.width() > 1).setFlag(Qt::Vertical, grid.height() > 1);
     if (newLayout == m_virtualDesktopLayout) {
         return;
     }
@@ -817,28 +762,8 @@ std::unique_ptr<Edge> ScreenEdges::createEdge(ElectricBorder border, const Rect 
 
 ElectricBorderAction ScreenEdges::actionForEdge(Edge *edge) const
 {
-    switch (edge->border()) {
-    case ElectricTopLeft:
-        return m_actionTopLeft;
-    case ElectricTop:
-        return m_actionTop;
-    case ElectricTopRight:
-        return m_actionTopRight;
-    case ElectricRight:
-        return m_actionRight;
-    case ElectricBottomRight:
-        return m_actionBottomRight;
-    case ElectricBottom:
-        return m_actionBottom;
-    case ElectricBottomLeft:
-        return m_actionBottomLeft;
-    case ElectricLeft:
-        return m_actionLeft;
-    default:
-        // fall through
-        break;
-    }
-    return ElectricActionNone;
+    const ElectricBorderAction actions[]{m_actionTop, m_actionTopRight, m_actionRight, m_actionBottomRight, m_actionBottom, m_actionBottomLeft, m_actionLeft, m_actionTopLeft};
+    return edge->border() < ELECTRIC_COUNT ? actions[edge->border()] : ElectricActionNone;
 }
 
 ElectricBorderAction ScreenEdges::actionForTouchEdge(Edge *edge) const
@@ -962,7 +887,7 @@ void ScreenEdges::handlePointerMotion(const QPointF &pos, std::chrono::microseco
         if (!edge->isReserved() || edge->isBlocked()) {
             continue;
         }
-        if (!edge->activatesForPointer() || (edge->client() && effects->activeFullScreenEffect())) {
+        if (!edge->activatesForPointer() || (edge->client() && effects && effects->activeFullScreenEffect())) {
             edge->stopApproaching();
             continue;
         }

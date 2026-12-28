@@ -6,6 +6,7 @@
 #include "compare.h"
 #include "core/rect.h"
 #include "effect/globals.h"
+#include "facet/click.h"
 #include "facet/drag.h"
 #include "utils/gravity.h"
 
@@ -16,7 +17,7 @@ using namespace KWin;
 // Everything that a window does, in the order in which it happens.
 using Log = std::vector<double>;
 static Log theLog;
-enum Action { Tiled = 1, Restored, Untiled, Maximized, Moved, Resized, Stepped, Zones, Outline, NoOutline, ZonesReset, GravitySet, Unrestricted, Started, Other };
+enum Action { Tiled = 1, Restored, Untiled, Maximized, Moved, Resized, Stepped, Zones, Outline, NoOutline, ZonesReset, Unrestricted, Started, Other };
 static void note(Action what, std::initializer_list<double> values = {})
 {
     theLog.push_back(what);
@@ -39,22 +40,31 @@ struct OutlineWindow
     void show(const Rect &to, const Rect &from) { note(Outline, {double(to.left()), double(to.right()), double(from.left()), double(from.right())}); }
     void hide() { note(NoOutline); }
 };
-struct Window;
+// Another window. What it is doesn't matter.
+static char beside;
+// What is under the pointer: nothing, that window, or the one that is clicked, if it is the last one there.
+struct Found
+{
+    void *who;
+    template<typename Window>
+    operator Window *() const { return static_cast<Window *>(who); }
+};
 struct Workspace
 {
     OutlineWindow line;
     RectF screen;
+    Found below;
     OutlineWindow *outline() { return &line; }
     RectF clientArea(clientAreaOption, const void *, const QPointF &) const { return screen; }
     template<typename... T> void raiseWindow(T...) { note(Other, {1}); }
     template<typename... T> void lowerWindow(T...) { note(Other, {2}); }
-    template<typename... T> void requestFocus(T...) { note(Other, {3}); }
+    void requestFocus(const void *who) { note(Other, {3, double(who == &beside)}); }
     template<typename... T> void setActiveOutput(T...) { note(Other, {4}); }
     template<typename... T> void showWindowMenu(T...) { note(Other, {5}); }
     template<typename... T> void raiseOrLowerWindow(T...) { note(Other, {6}); }
     template<typename... T> void windowToPreviousDesktop(T...) { note(Other, {7}); }
     template<typename... T> void windowToNextDesktop(T...) { note(Other, {8}); }
-    template<typename T> std::nullptr_t windowUnderMouse(T) { return nullptr; }
+    template<typename T> Found windowUnderMouse(T) { return below; }
 };
 static Workspace theWorkspace;
 static Workspace *workspace() { return &theWorkspace; }
@@ -72,6 +82,8 @@ struct Facts
     MaximizeMode asked = MaximizeRestore, maximized = MaximizeRestore;
     QuickTileMode quick = QuickTileFlag::None;
     RectF custom;
+    bool active = false, movable = true, desktop = false, above = false, below = false;
+    double alpha = 1;
 
     double x() const { return frame.x(); }
     double y() const { return frame.y(); }
@@ -94,32 +106,42 @@ struct Facts
     bool isWaitingForInteractiveResizeSync() const { return waiting; }
     bool isRequestedFullScreen() const { return full; }
     bool isResizable() const { return resizable; }
-    bool isMovableAcrossScreens() const { return true; }
-    bool isActive() const { return false; }
-    bool isDesktop() const { return false; }
-    bool keepAbove() const { return false; }
-    bool keepBelow() const { return false; }
-    double opacity() const { return 1; }
+    bool isMovableAcrossScreens() const { return movable; }
+    bool isActive() const { return active; }
+    bool isDesktop() const { return desktop; }
+    bool keepAbove() const { return above; }
+    bool keepBelow() const { return below; }
+    double opacity() const { return alpha; }
     int output() const { return 0; }
-    bool mousePressCommandConsumesEvent(Options::MouseCommand command) const { return command & 1; }
+    bool mousePressCommandConsumesEvent(Options::MouseCommand command) const
+    {
+        note(Other, {22});
+        return command & 1;
+    }
 
     void setInteractiveMoveResizeAnchor(const QPointF &at) { note(Other, {10, at.x(), at.y()}); }
     void setInteractiveMoveResizeModifiers(Qt::KeyboardModifiers keys) { note(Other, {11, double(int(keys))}); }
     void setInteractiveMoveResizePointerButtonDown(bool down) { note(Other, {12, double(down)}); }
     void setInteractiveMoveOffset(const QPointF &at) { note(Other, {13, at.x(), at.y()}); }
     void updateInteractiveMoveResizeCursor() { note(Other, {14}); }
-    void finishInteractiveMoveResize(bool cancel) { note(Other, {15, double(cancel)}); }
+    void finishInteractiveMoveResize(bool cancel)
+    {
+        note(Other, {15, double(cancel)});
+        resizing = moving = false;
+        frame = next; // Then somebody has hold of another part of it.
+    }
     void autoRaise() { note(Other, {16}); }
-    void setMinimized(bool) { note(Other, {17}); }
-    void setKeepAbove(bool) { note(Other, {18}); }
-    void setKeepBelow(bool) { note(Other, {19}); }
+    void setMinimized(bool set) { note(Other, {17, double(set)}); }
+    void setKeepAbove(bool set) { note(Other, {18, double(set)}); }
+    void setKeepBelow(bool set) { note(Other, {19, double(set)}); }
     void setOpacity(double value) { note(Other, {20, value}); }
     void closeWindow() { note(Other, {21}); }
-    void setInteractiveMoveResizeGravity(Gravity gravity) { note(GravitySet, {double(int(gravity))}); }
+    // Nobody looks at it before the window is pulled, so it doesn't matter when it is set.
+    void setInteractiveMoveResizeGravity(Gravity gravity) { grabbed = int(gravity); }
     void setUnrestrictedInteractiveMoveResize(bool unrestricted) { note(Unrestricted, {double(unrestricted)}); }
     bool startInteractiveMoveResize()
     {
-        note(Started);
+        note(Started, {double(grabbed), double(m_delayedRaise)});
         return resizable;
     }
     void setGeometryRestore(const RectF &rect) { note(Restored, rect); }
@@ -205,9 +227,19 @@ int main()
         // What it did after noting the pointer and the keys, which are the first seven numbers
         seen[original.size() > 7 ? int(original[7]) : 0]++;
 
+        const bool active = roll(2), movable = roll(8), desktop = roll(8) == 0, above = roll(2), below = roll(2);
+        const double alpha = roll(3) ? roll(0.0, 1.0) : roll(11) / 10.0;
+        for (Facts *facts : {static_cast<Facts *>(&before), static_cast<Facts *>(&after)}) {
+            facts->active = active, facts->movable = movable, facts->desktop = desktop, facts->above = above, facts->below = below, facts->alpha = alpha;
+        }
+        const int under = roll(3);
+        theOptions.reasonable = roll(2), theOptions.raises = roll(2);
         const auto command = Options::MouseCommand(roll(Options::MouseActivateRaiseOnReleaseAndPassClick + 1));
         const QPointF inside(facts.frame.left() + roll(0.0, 1.0) * facts.frame.width(), facts.frame.top() + roll(0.0, 1.0) * facts.frame.height());
-        auto [asked, done] = both(before, after, [&](auto &window) { theLog.push_back(window.performMousePressCommand(command, inside)); });
+        auto [asked, done] = both(before, after, [&](auto &window) {
+            theWorkspace.below.who = under == 0 ? nullptr : under == 1 ? static_cast<void *>(&beside) : &window;
+            theLog.push_back(window.performMousePressCommand(command, inside));
+        });
         if (command == Options::MouseActivateRaiseAndUnrestrictedResize && facts.resizable) {
             // Here KWin's original forgets that the window may leave the screen.
             const auto at = std::ranges::search(asked, Log{Unrestricted, 0, Started});
@@ -217,7 +249,7 @@ int main()
                 unrestricted++;
             }
         }
-        count(asked == done, "clicked");
+        count(asked == done && before.m_delayedRaise == after.m_delayedRaise, "clicked");
     }
     printf("2000000 windows: %ld tiles resized, %ld left a tile while resized, %ld while moved, %ld came loose, %ld moved, %ld resized; %ld may leave the screen, unlike in KWin: %d differ\n\n",
            seen[Tiled], seen[Restored], seen[Untiled], seen[Maximized], seen[Moved], seen[Resized], unrestricted, differences);
@@ -238,5 +270,10 @@ int main()
         keep(theLog.size());
     };
     printTimes("edge pulled", nanoseconds([&] { pull(before); }), nanoseconds([&] { pull(after); }));
+    const auto click = [](auto &window) {
+        theLog.clear();
+        keep(window.performMousePressCommand(Options::MouseActivateRaiseAndPassClick, QPointF(110, 300)));
+    };
+    printTimes("clicked", nanoseconds([&] { click(before); }), nanoseconds([&] { click(after); }));
     return differences != 0;
 }
