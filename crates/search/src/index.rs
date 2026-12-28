@@ -129,6 +129,8 @@ pub trait Known {
 
     fn unread(&self) -> Result<usize> { self.table().count(Table::Unread) }
 
+    fn is_unread(&self, id: Id) -> Result<bool> { self.table().contains(Table::Unread, &key(id)) }
+
     /// The next ones that somebody has to look into
     fn next_unread(&self, count: usize) -> Result<Vec<Id>> {
         let mut all = Vec::new();
@@ -245,6 +247,17 @@ impl<'a> Edit<'a> {
     pub fn give_up(&mut self, id: Id) -> Result<()> {
         self.change.put(Table::Failed, &key(id), b"")?;
         self.change.remove(Table::Unread, &key(id))
+    }
+
+    /// Nobody has to look into it any more, for example because it's too large.
+    pub fn skip(&mut self, id: Id) -> Result<()> { self.change.remove(Table::Unread, &key(id)) }
+
+    /// Somebody has looked into it. These are all of its words, and what programs show about it.
+    pub fn set_content(&mut self, id: Id, words: &Words, about: &[u8]) -> Result<()> {
+        self.set_words(Table::Words, id, words)?;
+        self.change.put(Table::About, &key(id), about)?;
+        self.change.remove(Table::Failed, &key(id))?;
+        self.skip(id)
     }
 
     fn set_about(&mut self, file: &File) -> Result<()> {

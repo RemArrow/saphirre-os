@@ -54,6 +54,10 @@ impl Dictionary {
     }
 }
 
+/// Loads the dictionary now, for whoever can't open a file later.
+#[allow(dead_code, reason = "a test has this file on its own")]
+pub fn prepare() { _ = &*DICTIONARY; }
+
 /// Finds the words in a piece that is only Thai, and whatever is between it. There is one more place than there are letters.
 pub fn words(text: &[u16], places: &mut [Place]) {
     let Some(dictionary) = &*DICTIONARY else { return };

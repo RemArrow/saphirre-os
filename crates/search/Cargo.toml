@@ -12,9 +12,11 @@ async-channel = "2"
 async-io.workspace = true
 async-signal = "0.2"
 blocking.workspace = true
+flate2 = "1"
 futures-lite.workspace = true
 jiff.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "process", "thread"] }
+libc = "0.2"
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "thread"] }
 saphirre-kde = { workspace = true, features = ["idle"] }
 serde_json.workspace = true
 unicode-normalization = "0.1"

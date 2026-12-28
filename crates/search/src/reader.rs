@@ -3,8 +3,9 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The program that looks into files: KDE's baloo_file_extractor, with a library for each format. Files from anywhere can
-//! make it crash or never end, so it runs by itself. It writes what it finds into the index, and tells us how far it is.
+//! The program that looks into files: we once more, see `extractor`. Files from anywhere can make it crash or never end, so
+//! it runs by itself. It writes what it finds into the index, and tells us how far it is, all in the way of KDE's
+//! baloo_file_extractor.
 use crate::index::Id;
 use anyhow::{Context, Result, bail};
 use async_io::{Async, Timer};
@@ -17,7 +18,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-const PROGRAM: &str = "/usr/lib/kf6/baloo_file_extractor";
+const PROGRAM: &str = "/proc/self/exe";
 /// So often we look whether it still gets anywhere.
 const LOOK: Duration = Duration::from_secs(20);
 /// Whoever works so long on one file won't ever be done. In ticks of the processor's clock, which are hundredths of a second.
@@ -36,8 +37,8 @@ pub enum End {
     Done,
     /// It's gone, and nothing of this round is in the index. With the file that it was just reading.
     Crashed(Option<String>),
-    /// That isn't the fault of a file.
-    NoIndex(i32),
+    /// That isn't the fault of a file: there is no index, it's always busy, or nobody can read anything.
+    Unable(i32),
 }
 
 pub struct Reader {
@@ -50,7 +51,7 @@ pub struct Reader {
 }
 
 /// Takes one message from the beginning, if all of it is there. The outer `None` means that something is missing.
-fn message(bytes: &mut Vec<u8>) -> Option<(u8, String)> {
+pub fn message(bytes: &mut Vec<u8>) -> Option<(u8, String)> {
     let what = *bytes.first()?;
     if what == b'B' {
         bytes.remove(0);
@@ -85,10 +86,11 @@ impl Reader {
     /// It reads the settings itself, those of the user or others in `settings`.
     pub fn start(is_fast: bool, settings: Option<&Path>) -> Result<Self> {
         let mut command = Command::new(PROGRAM);
+        command.arg("extractor");
         if let Some(folder) = settings {
             command.env("XDG_CONFIG_HOME", folder);
         }
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context(PROGRAM)?;
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context("no reader")?;
         let orders = child.stdin.take();
         let news = Async::new(child.stdout.take().context("no output")?)?;
         let mut reader = Self { child, orders, news, bytes: Vec::new(), is_fast };
@@ -154,8 +156,7 @@ impl Reader {
         self.orders = None;
         let status = self.child.wait()?;
         Ok(match status.code() {
-            // It can't open the index, or can't look anything up in it.
-            Some(code @ (1 | 3)) => End::NoIndex(code),
+            Some(code @ (1 | 3 | 4)) => End::Unable(code),
             code => {
                 eprintln!("The reader has ended with {}.", code.or(status.signal()).unwrap_or_default());
                 End::Crashed(now)

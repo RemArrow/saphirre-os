@@ -170,8 +170,13 @@ impl Disk {
 
     /// Everything about one file. `path` is a whole one, without a slash at the end.
     pub fn file(&self, found: &Found, only_names: bool) -> File {
+        let kind = if is_folder(&found.stat) { FOLDER.to_owned() } else { self.kind(found.path) };
+        self.file_of(found, kind, only_names)
+    }
+
+    /// The same for somebody who has looked into it and knows better what it is
+    pub fn file_of(&self, found: &Found, kind: String, only_names: bool) -> File {
         let is_folder = is_folder(&found.stat);
-        let kind = if is_folder { FOLDER.to_owned() } else { self.kind(found.path) };
         // KDE calls new folders empty files, and it stays that way.
         let is_empty = !is_folder && found.stat.st_size == 0;
         let kind = if is_empty { EMPTY.to_owned() } else { kind };

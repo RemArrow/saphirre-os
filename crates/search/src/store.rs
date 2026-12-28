@@ -178,6 +178,12 @@ impl Store {
         Self::with(&file, 0)
     }
 
+    /// The same, but it has to be there already.
+    pub fn open_known(folder: &Path) -> Result<Self> {
+        ensure!(folder.join("index").try_exists()?, "there is no index");
+        Self::with(&folder.join("index"), 0)
+    }
+
     /// Only for looking. That works at once, whoever is writing. The file has to be there.
     pub fn open_to_look(folder: &Path) -> Result<Self> { Self::with(&folder.join("index"), READ_ONLY) }
 

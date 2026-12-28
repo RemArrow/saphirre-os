@@ -149,7 +149,7 @@ fn read(store: &Store, disk: &Disk, wishes: &Wishes, mut files: Vec<Id>) -> Resu
                 files.drain(..now.len());
                 has_failed = false;
             }
-            End::NoIndex(code) => bail!("the reader can't use the index ({code})"),
+            End::Unable(code) => bail!("the reader can't do its work ({code})"),
             End::Crashed(path) => {
                 reader = None;
                 if let Some(id) = path.and_then(|p| disk.id_of(p.as_bytes())).filter(|id| now.contains(id)) {

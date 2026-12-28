@@ -9,6 +9,7 @@ mod bus;
 mod codec;
 mod desk;
 mod disk;
+mod extractor;
 mod filters;
 mod find;
 mod folders;
@@ -59,7 +60,7 @@ const GONE: &str = "the bus is gone";
 
 const POWER: service::Place = ["org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement", "org.freedesktop.PowerManagement"];
 
-/// Where the index is. KDE's programs, also the one that reads files for us, look at the variable.
+/// Where the index is. KDE's programs look at the variable.
 fn data() -> Result<PathBuf> {
     let set = std::env::var_os("BALOO_DB_PATH").filter(|p| !p.is_empty());
     set.map_or_else(|| Ok(saphirre_kde::mime::data_folders().into_iter().next().context("no folder for data")?.join("baloo")), |p| Ok(p.into()))
@@ -142,7 +143,7 @@ impl Reading {
         }
         self.reader = None;
         match end? {
-            End::NoIndex(code) => bail!("the reader can't use the index ({code})"),
+            End::Unable(code) => bail!("the reader can't do its work ({code})"),
             _ if files.len() == 1 => {
                 let (all, one) = (jobs.clone(), files[0]);
                 unblock(move || all.give_up(one)).await?;
@@ -337,9 +338,14 @@ fn main() -> Result<ExitCode> {
     if let Some(code) = std::env::args_os().next().and_then(|name| tools::run(&name)) {
         return Ok(code);
     }
-    if std::env::args().nth(1).is_some_and(|a| a == "launcher") {
-        service::run(launcher::run())?;
-        return Ok(ExitCode::SUCCESS);
+    let mut words = std::env::args().skip(1);
+    match words.next().as_deref() {
+        Some("launcher") => {
+            service::run(launcher::run())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("extractor") => return Ok(extractor::run(words.next().as_deref())),
+        _ => {}
     }
     let settings = Settings::load();
     if !settings.is_on {

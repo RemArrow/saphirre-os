@@ -36,7 +36,9 @@ def bits(c):
     mark = category <= 2
     # Punctuation, spaces, and what can't be printed. Halves of a letter are neither.
     skip = 6 <= category <= 10 or 12 <= category <= 13 or 19 <= category <= 25
-    return word | picture << 5 | (1 if skip else 2 if mark else 0) << 6 | (0 if script <= 2 else 1 if script == thai else 2) << 8
+    # Marks, symbols, and what can't be printed. Texts don't have many of them.
+    odd = mark or 9 <= category <= 13 or 26 <= category <= 29
+    return word | picture << 5 | (1 if skip else 2 if mark else 0) << 6 | (0 if script <= 2 else 1 if script == thai else 2) << 8 | odd << 10
 
 
 rows, last = [], None

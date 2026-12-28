@@ -76,6 +76,10 @@ impl Letter {
     fn script(self) -> u32 { self.0 >> 8 & 3 }
 }
 
+/// Whether this looks like a text, by its first letters. Other files have many marks and symbols in them, and what can't
+/// be printed. Every end of a line also counts as one of those.
+pub fn is_text(start: &[u16]) -> bool { start.iter().filter(|c| Letter::of((**c).into()).0 & 1 << 10 != 0).count() < start.len() / 2 }
+
 /// What is at one place between two letters
 #[derive(Clone, Copy, Default)]
 pub struct Place {
@@ -240,11 +244,18 @@ fn together(all: &[u16]) -> Vec<u16> {
 
 /// All words of a text, in their order
 pub fn words(text: &str) -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    each_word(text, |word| all.push(word));
+    all
+}
+
+/// The same one by one, for long texts
+pub fn each_word(text: &str, mut each: impl FnMut(Vec<u8>)) {
     let text: Vec<u16> = text.encode_utf16().collect();
     let places = places(&text);
     let skipped = |at: usize| Letter::of(text[at].into()).is_skipped();
     let underscore = |from: usize| text.iter().skip(from).position(|&c| c == u16::from(b'_')).map_or(text.len(), |n| from + n);
-    let (mut all, mut start, mut end, mut next) = (Vec::new(), 0, 0, underscore(0));
+    let (mut start, mut end, mut next) = (0, 0, underscore(0));
     while end < text.len() {
         end += 1;
         while end < text.len() && !places[end].can_break {
@@ -268,17 +279,25 @@ pub fn words(text: &str) -> Vec<Vec<u8>> {
             let word = &word[..word.len().min(LONGEST)];
             if !word.is_empty() {
                 // Half a letter at the end is left out.
-                all.push(char::decode_utf16(word.iter().copied()).flatten().collect::<String>().into_bytes());
+                each(char::decode_utf16(word.iter().copied()).flatten().collect::<String>().into_bytes());
             }
             start = end;
         }
     }
-    all
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_or_not() {
+        let is_text = |text: &str| is_text(&text.encode_utf16().collect::<Vec<_>>());
+        assert!(is_text("ab") && is_text("a\nb\n12") && is_text("日本") && is_text("... ,,"));
+        // For KDE, the ends of lines aren't text, so short ones are too many.
+        assert!(!is_text("a\nb\n1"));
+        assert!(!is_text("") && !is_text("a") && !is_text("a\n") && !is_text("a\nb\n") && !is_text("+a") && !is_text("🐈cat") && is_text("🐈 cat"));
+    }
 
     fn all(text: &str) -> Vec<String> { words(text).into_iter().map(|w| String::from_utf8(w).unwrap()).collect() }
 

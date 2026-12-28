@@ -165,7 +165,7 @@ fn same_entries() -> Result<()> {
     odd_names(&home)?;
     fs::create_dir_all(outside.join(".hidden/deep"))?;
     for name in ["a cat.txt", ".hidden/dog.md", ".hidden/deep/code.py", "x.o", "empty", "ünï.txt", "new\nline.txt", "comma, dollar $HOME \\back.txt"] {
-        fs::write(outside.join(name), if name == "empty" { "" } else { "one cat, and two dogs" })?;
+        fs::write(outside.join(name), if name == "empty" { String::new() } else { format!("one cat, and two dogs{END}") })?;
     }
     fs::write(outside.join("song.mp3"), song("Outside", "Nobody"))?;
     fs::write(outside.join("picture.png"), picture(30, 40))?;
@@ -288,7 +288,7 @@ fn same_config() -> Result<()> {
         for file in ["a.txt", "b.o", "c.md", ".hidden/x.txt", "docs/one.md", "docs/two.o", "docs/old/three.txt", "Ünï/ß.txt", "node_modules/m.js", "x y/z.py", "po/de.po", "long name/x.txt"] {
             let file = home.join(file);
             fs::create_dir_all(file.parent().context("folder")?)?;
-            fs::write(&file, "some text\n")?;
+            fs::write(&file, format!("some text{END}\n"))?;
         }
         let start = ["", "[General]\nexclude filters=*.md,po\nexclude filters version=9\nindex hidden folders=true\n", "[General]\nfolders[$e]=$HOME/docs,$HOME/gone/\nexclude folders[$e]=$HOME/docs/old\nexclude mimetypes=text/plain\n", "[General]\nonly basic indexing=true\nexclude filters=\nexclude filters version=9\n[Basic Settings]\nIndexing-Enabled=true\n"][round];
         let mut sides = [Side::new(&home, start)?, Side::new(&home, start)?];

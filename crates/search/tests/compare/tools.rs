@@ -35,7 +35,7 @@ pub fn command(side: &Side, which: usize, name: &str) -> Command {
 fn ask(side: &Side, which: usize, name: &str, words: &[OsString], home: &Path) -> Result<Said> {
     let done = command(side, which, name).args(words).current_dir(home).output()?;
     let text = |bytes: &[u8]| bytes.escape_ascii().to_string().replace("\\n", "\n");
-    // KDE's libraries talk about their own problems, and how long something takes is different each time.
+    // The cell doesn't see the clock of these tests. KDE's libraries talk about their own problems, and how long something takes is different each time.
     let time = |line: &str| if ["Elapsed: ", "Verstrichen: "].iter().any(|t| line.starts_with(t)) {
         // Only so many digits count.
         let digits: String = line.chars().filter(char::is_ascii_digit).collect();
@@ -43,7 +43,7 @@ fn ask(side: &Side, which: usize, name: &str, words: &[OsString], home: &Path) -
     } else {
         line.to_owned()
     };
-    let more = text(&done.stderr).split('\n').filter(|l| !l.starts_with("kf.") && !l.starts_with("qt.")).map(time).collect::<Vec<_>>().join("\n");
+    let more = text(&done.stderr).split('\n').filter(|l| !["kf.", "qt.", r"ERROR: ld.so: object \'/tmp/clock.so"].iter().any(|t| l.starts_with(t))).map(time).collect::<Vec<_>>().join("\n");
     // KDE's forgets one page of the file.
     let mut answer = text(&done.stdout).split_inclusive('\n').map(|l| if l.starts_with("File Size: ") { "File Size\n" } else { l }).collect::<String>();
     // KDE's shows both in another order each time.
@@ -73,7 +73,7 @@ pub fn odd_names(home: &Path) -> Result<()> {
     for name in names {
         let file = home.join(name);
         fs::create_dir_all(file.parent().context("folder")?)?;
-        fs::write(&file, format!("one cat in {name}"))?;
+        fs::write(&file, format!("one cat in {name}{END}"))?;
     }
     symlink("..two dots.txt", home.join("link to cat"))?;
     symlink("nowhere", home.join("broken cat"))?;
@@ -118,10 +118,10 @@ pub fn change_some(home: &Path, random: &mut Random) -> Result<usize> {
     for file in everything(home)?.into_iter().filter(|f| f.is_file()) {
         match random.below(8) {
             0 => fs::remove_file(&file)?,
-            1 => fs::write(&file, "another dog, two old cats")?,
+            1 => fs::write(&file, format!("another dog, two old cats{END}"))?,
             // It's still what its name says.
             2 => fs::rename(&file, file.with_file_name(format!("renamed {count} dog.{}", file.extension().unwrap_or("txt".as_ref()).to_string_lossy())))?,
-            3 => fs::write(file.with_file_name(format!("new {count} one two.md")), "three new cats")?,
+            3 => fs::write(file.with_file_name(format!("new {count} one two.md")), format!("three new cats{END}"))?,
             _ => continue,
         }
         count += 1;

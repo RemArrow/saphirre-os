@@ -230,7 +230,8 @@ One program needs 1.6 MB instead of 16 MB for two, and a tenth of the time for w
 | `words.rs`, `letters.rs`, `thai.rs` | cuts texts into words the way that Qt and KDE do |
 | `watch.rs`, `queue.rs` | hears from the kernel what happens, and collects it |
 | `jobs.rs`, `index.rs`, `codec.rs`, `store.rs` | writes into the index |
-| `reader.rs` | drives KDE's `baloo_file_extractor`, which looks into files with a library for each format |
+| `reader.rs` | drives the program that looks into files, which is the next one |
+| `extractor.rs`, `extractor/` | reads what is in files, in place of `baloo_file_extractor`: see below |
 | `desk.rs`, `bus.rs`, `main.rs` | what comes next, and what others can ask |
 | `query.rs`, `properties.rs`, `find.rs` | what somebody has typed, such as `type:Audio AND rating>=8`, and the files that fit |
 | `launcher.rs` | gives them to the start menu, in place of KDE's `baloorunner` |
@@ -249,7 +250,7 @@ Different on purpose:
 - What takes the place of another file replaces it in the index, too, and a file that becomes empty loses its words.
 - Names come first: new files are found at once, also while thousands of others are still being read.
 - An encrypted folder or a USB stick that is opened inside of a watched folder stays out of the index, unless the folder is on the list.
-- A file that crashes the reader is tried once more alone, and then never again until it changes. One that keeps it busy for five minutes counts as such. KDE's waits for it forever.
+- If the whole program that reads files crashes, it's tried again with fewer files, and one that crashes it alone never comes again until it changes. One that keeps it busy for five minutes counts as such. KDE's waits for it forever.
 - If the reader can't open the index, that isn't the fault of the files, and they are tried again later.
 - When somebody switches on that the contents are searched, those of old files are read as well.
 - Many changes are written together. KDE's writes each removed file by itself and waits for the disk every time.
@@ -270,6 +271,45 @@ Different on purpose:
 - Searches with more than a thousand brackets or changes between AND and OR find nothing. Dates before 1970 and after 2106 don't count as one of the days at the ends of what the index can write.
 - `balooshow6` lists properties by their number, and `balooctl6 config` the kinds of files by name. With KDE's, the order is another one every time.
 - As with KDE's, `balooctl6 config` only writes the settings. The service reads them when it starts.
+
+## In place of baloo_file_extractor
+This program opens every file that somebody has, also what strangers have sent. It is part of `crates/search`, because it needs the index, the words, the settings and the filters that are there, and one program on the disk is enough: the indexer starts itself once more as `search extractor`. The orders on its input, the answers on its output and the codes at its end are those of KDE's, so either program could take the place of the other.
+
+Whoever reads a file may be taken over by it. So there are three of them, and the one that writes into the index never looks into a file:
+
+| Process | What it does | What it can do |
+|---|---|---|
+| `search extractor` | hears the orders, opens the files, checks every answer, writes into the index | everything the user can |
+| `search extractor inside` | says what kind a file is and reads it (`inside.rs`) | use the files that are handed to it, already open, and answer |
+| KDE's `baloo_file_extractor` | reads what needs a large library, a few files at a time (`theirs.rs`) | read `/usr`, `/etc` and just these files, and write into a folder in `/run/user` that is deleted afterwards |
+
+Neither of the lower two can open a socket, start a program, write a file of the user, look into another process or send it a signal (`sandbox.rs`). Landlock takes away the files, and seccomp the calls to the kernel. Our own reader may use 26 calls, none of which takes a name of a file, and it can't have memory for programs. KDE's program has to load its libraries, so it has a list of what is forbidden instead. Both rules stay until the process ends. On a kernel without one of the two, the other one still holds, and without both the files are read all the same; the journal says what is missing. What KDE's program writes is an index of its own. The front hands it, open, to our reader, which goes through its pages by itself (`pages.rs`), because LMDB believes what is in its files.
+
+| File | What it reads |
+|---|---|
+| `text.rs` | everything that is a text for the list of kinds: notes, source code, web pages, desktop files. UTF-8, and UTF-16 with a mark |
+| `csv.rs`, `po.rs`, `postscript.rs` | tables, translations of programs, the comments at the beginning of PostScript |
+| `xml.rs` | any other XML, and the reader that all documents below use |
+| `documents.rs`, `zip.rs` | documents of LibreOffice and of Office since 2007, FictionBook, drawings in SVG, pictures of Krita |
+| `png.rs` | the size of a picture and simple notes in it |
+| `dates.rs`, `found.rs` | dates as Qt reads them; words, properties and their JSON as KDE writes them |
+
+Ours only reads what is certainly in order, and stops as soon as something is odd. Then KDE's program reads the file in its cell. So whatever ours says is what KDE's would have said, and nobody has to copy how Qt deals with broken documents. KDE's reads by itself: PDF, music, films, photos, EPUB, MOBI, AppImages, documents of old versions of Office, texts in old encodings, and XML with entities of its own. Those need Poppler, TagLib, FFmpeg, Exiv2 and others, all large, and a cell holds them just as well. If somebody installs more readers for KDE, or some are missing, everything goes to KDE's program.
+
+Every loop has an end: texts up to 32 MB, 8 million words, documents up to 64 MB and 128 MB for a part that is packed, 256 elements within each other, a million elements. Ours has 1 GB of memory and one minute of the processor for each file, KDE's 2 GB and one to five minutes, by the size of the file. A file that takes longer, or crashes its reader, is marked as failed, and the others go on.
+
+`tests/compare/extractor.rs` gives both programs the same index and the same orders (`same_reader`), and compares everything they say and all twelve tables afterwards. `same_contents` does that with made-up documents of every kind, `damaged_files` with broken ones. In `locked_in`, the test takes over both readers with a debugger while they work, and tries 41 ways out. `other_kernels` takes Landlock and seccomp away, one at a time and both. `files_of_the_system` reads what is in the image, about 2300 files with 500 endings. `old_office` and `more_readers` make programs that KDE's starts for a file, because the image has none.
+
+All of this has a price, and it's in time. For 2000 texts, ours needs about a fifth more of the processor than KDE's; for 1000 documents, 2.6 seconds instead of 1.6, because each round with an odd one starts KDE's program in a cell; for photos, music and PDF two fifths more. At its most, it needs 29 MB instead of 32 to 47 with texts, 21 instead of 15 with documents, and 52 instead of 46 with photos and music. It runs with the lowest priority (`reading_cost`).
+
+Different on purpose:
+- Files that only KDE's program can read come last in a round of 40.
+- A file that crashes its reader or never comes to an end is given up at once. KDE's program ends with it, and the indexer has to find out whose fault it was.
+- KDE's guesses in which encoding a text is, even when it's good UTF-8 or has only plain letters. A note that just says `some words` is a handful of Chinese letters for it, so nobody finds it. That happens to about every fifth short note (`wrong_guesses`: 88 of 400). Ours reads all of those as UTF-8.
+- A table with a quote that is never closed is read to its end. KDE's goes round in circles there.
+- What isn't a text by its kind but has more than 32 MB of text in it is left out as too large, like texts of more than 10 MB.
+- When somebody has taken all endings off the list of files that nobody wants, KDE's leaves out every file with a dot at the end of its name.
+- KDE's makes a regular expression of that list. Ours knows `*`, `?` and `[a-z]`, and everything else is the letter that it is: `*.c++` doesn't leave out all files that end with `.c`.
 
 ## In front of xdg-desktop-portal-kde
 Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for files, printers and control from afar, and for "Open with" in KDE's own programs, and ends five minutes after the last window. Ours needs 0.8 MB instead of 7 to 14, and is ready after 0.05 seconds instead of 0.2 to 0.5. After its first window KDE's keeps 26 MB; ours has 17 while a window is open, and then nothing of them.

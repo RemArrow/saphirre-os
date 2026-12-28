@@ -19,8 +19,27 @@ use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedValue, Value};
 
+#[path = "compare/cells.rs"]
+mod cells;
+#[path = "../src/codec.rs"]
+mod codec;
+#[path = "compare/contents.rs"]
+mod contents;
+#[path = "../src/disk.rs"]
+#[allow(dead_code, reason = "only a part of it is needed here")]
+mod disk;
+#[path = "compare/extractor.rs"]
+mod extractor;
+#[path = "../src/filters.rs"]
+mod filters;
+#[path = "../src/folders.rs"]
+#[allow(dead_code, reason = "only a part of it is needed here")]
+mod folders;
 #[path = "compare/happen.rs"]
 mod happen;
+#[path = "../src/index.rs"]
+#[allow(dead_code, reason = "only a part of it is needed here")]
+mod index;
 #[path = "../src/letters.rs"]
 mod letters;
 #[path = "../src/store.rs"]
@@ -63,11 +82,17 @@ fn dump(folder: &Path) -> Result<Dump> {
     Ok(all)
 }
 
+/// KDE's takes about every fifth short text for UTF-16, and then finds Chinese in it. Ours doesn't (`wrong_guesses`).
+/// With a whole sentence, both are right.
+const END: &str = ". And this is all that somebody has written into the file.";
+
 /// What is different: KDE's, and then ours
-fn differences(all: &[Dump; 2]) -> Vec<String> {
+fn differences(all: &[Dump; 2]) -> Vec<String> { different([&all[0], &all[1]]) }
+
+fn different(all: [&Dump; 2]) -> Vec<String> {
     let show = |d: &Dump, key| d.get(key).map(|v| v.iter().map(|v| v.escape_ascii().to_string()).collect::<Vec<_>>());
     let keys: BTreeSet<_> = all[0].keys().chain(all[1].keys()).filter(|k| all[0].get(*k) != all[1].get(*k)).collect();
-    keys.into_iter().map(|k| format!("{} {}: {:?} and {:?}", k.0, k.1.escape_ascii(), show(&all[0], k), show(&all[1], k))).collect()
+    keys.into_iter().map(|k| format!("{} {}: {:?} and {:?}", k.0, k.1.escape_ascii(), show(all[0], k), show(all[1], k))).collect()
 }
 
 /// Takes out when the folder of this name has changed.
@@ -447,7 +472,7 @@ fn same_settings() -> Result<()> {
                 for file in TREE {
                     let file = home.join(file);
                     fs::create_dir_all(file.parent().context("folder")?)?;
-                    fs::write(&file, "some text\n")?;
+                    fs::write(&file, format!("some text{END}\n"))?;
                 }
                 let mut sides = [Side::new(&home, settings)?, Side::new(&home, settings)?];
                 both(&mut sides, |which, side| {
@@ -542,7 +567,7 @@ fn library(home: &Path, random: &mut Random) -> Result<()> {
         fs::write(&file, match ending {
             "mp3" => song(&text(random, 3), &text(random, 2)),
             "png" => picture(random.below(3000) as u32 + 1, random.below(3000) as u32 + 1),
-            _ => text(random, 12).into_bytes(),
+            _ => (text(random, 12) + END).into_bytes(),
         })?;
         let mut mark = |name: &str, value: String| if random.below(3) == 0 { rustix::fs::setxattr(&file, name, value.as_bytes(), rustix::fs::XattrFlags::empty()) } else { Ok(()) };
         mark("user.xdg.tags", (*["pets", "pets,old things", "Work"].get(all.len() % 3).context("tag")?).into())?;

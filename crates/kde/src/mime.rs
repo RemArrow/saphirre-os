@@ -415,6 +415,24 @@ impl Types {
     /// Only by what is in it
     pub fn of_content(&self, data: &[u8]) -> &str { self.by_data(data).0 }
 
+    /// By both, for somebody who wants to look into it: what is in the file counts, unless the name says the same more
+    /// exactly. As KFileMetaData's `strictMimeType`. Without `data`, nobody can read it.
+    pub fn strict(&self, name: &str, data: Option<&[u8]>) -> String {
+        let mut names = self.by_name(name).best;
+        names.sort_unstable();
+        let seen = data.map_or(UNKNOWN, |d| self.by_data(d).0);
+        let names: Vec<&str> = names.into_iter().map(|n| self.name(n)).collect();
+        let closer = names.iter().find(|n| **n == seen).or_else(|| names.iter().find(|n| self.is(n, seen)));
+        closer.map_or(seen, |n| *n).into()
+    }
+
+    /// Older names of a type
+    pub fn aliases(&self, kind: &str) -> Vec<&str> {
+        let mut all: Vec<&str> = self.aliases.iter().filter(|(_, name)| *name == kind).map(|(alias, _)| &**alias).collect();
+        all.sort_unstable();
+        all
+    }
+
     /// Of something that isn't there.
     pub fn of_name(&self, file: &Path) -> String {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -463,6 +481,11 @@ mod tests {
         assert_eq!(t.by_data(b"Z...AB"), ("text/plain", true));
         assert_eq!(t.by_data(if cfg!(target_endian = "little") { b"\x02\x01" } else { b"\x01\x02" }).0, "application/word");
         assert_eq!((t.by_data(b""), t.by_data(b"\0\0")), (("application/x-zerosize", true), (UNKNOWN, false)));
+        // The name wins where it only says it more exactly, or where nobody can read the file.
+        assert_eq!((&*t.strict("a.x", Some(b"some text")), &*t.strict("a.x", Some(b"X...AB"))), ("text/one", "text/two"));
+        assert_eq!((&*t.strict("a.x", Some(b"\x1f\x8b..")), &*t.strict("a.tar.gz", Some(b"\x1f\x8b.."))), ("application/gzip", "application/x-tar-gz"));
+        assert_eq!((&*t.strict("a.c", None), &*t.strict("a", None), &*t.strict("a.c", Some(b""))), ("text/x-csrc", UNKNOWN, "application/x-zerosize"));
+        assert_eq!((t.aliases("text/x-csrc"), t.aliases("text/c")), (vec!["text/c"], vec![]));
     }
 
     #[test]

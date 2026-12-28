@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which folders and files belong into the index. The settings page writes that into `baloofilerc`.
-use crate::filters::{FILTERS, VERSION};
+use crate::filters::{FILTERS, KINDS, VERSION};
 use saphirre_kde::config::Config;
 use saphirre_kde::mounts::{self, Mount};
 use std::collections::HashSet;
@@ -28,29 +28,76 @@ pub struct Settings {
     folders: Vec<String>,
     without: Vec<String>,
     filters: Filters,
+    /// Nobody looks into files of these kinds.
+    without_kinds: HashSet<String>,
     /// Also files whose name begins with a dot
     hidden: bool,
     /// Only names, not what is in the files
     pub only_names: bool,
 }
 
-/// `*` for anything and `?` for one letter
+/// `*` for anything, `?` for one letter, and `[a-z]` for one of these
 #[derive(Default)]
 struct Filters {
     whole: HashSet<String>,
     ends: Vec<String>,
-    patterns: Vec<Vec<char>>,
+    patterns: Vec<Vec<Part>>,
 }
 
-fn fits(pattern: &[char], text: &[char]) -> bool {
+/// A part of a pattern
+enum Part {
+    /// As many letters as there are, also none
+    Star,
+    /// One of these, from the first to the last of each pair, or one that isn't among them
+    Set(Vec<(char, char)>, bool),
+}
+
+impl Part {
+    fn one(from: char, to: char) -> Self { Self::Set(vec![(from, to)], true) }
+
+    fn fits(&self, letter: char) -> bool { matches!(self, Self::Set(all, is_in) if all.iter().any(|(from, to)| (*from..=*to).contains(&letter)) == *is_in) }
+
+    /// What is between two brackets, and what comes after them. KDE makes regular expressions of all patterns, so `*.[ch]`
+    /// means two endings. Nothing if nobody has closed them: then the bracket is a letter like others.
+    fn set(text: &[char]) -> Option<(Self, &[char])> {
+        let (is_in, text) = if let ['^', rest @ ..] = text { (false, rest) } else { (true, text) };
+        // One that comes first is in the set.
+        let end = 1 + text.iter().skip(1).position(|c| *c == ']')?;
+        let (mut inside, mut all) = (&text[..end], Vec::new());
+        while let [from, rest @ ..] = inside {
+            let (to, rest) = if let ['-', to, rest @ ..] = rest { (to, rest) } else { (from, rest) };
+            all.push((*from, *to));
+            inside = rest;
+        }
+        Some((Self::Set(all, is_in), &text[end + 1..]))
+    }
+
+    fn all(pattern: &str) -> Vec<Self> {
+        let letters: Vec<char> = pattern.chars().collect();
+        let (mut left, mut all) = (&letters[..], Vec::new());
+        while let [letter, rest @ ..] = left {
+            let (part, rest) = match letter {
+                '*' => (Self::Star, rest),
+                '?' => (Self::one('\0', char::MAX), rest),
+                '[' => Self::set(rest).unwrap_or((Self::one('[', '['), rest)),
+                letter => (Self::one(*letter, *letter), rest),
+            };
+            all.push(part);
+            left = rest;
+        }
+        all
+    }
+}
+
+fn fits(pattern: &[Part], text: &[char]) -> bool {
     let (mut p, mut t, mut star) = (0, 0, None);
     while t < text.len() {
         match pattern.get(p) {
-            Some('*') => {
+            Some(Part::Star) => {
                 star = Some((p, t));
                 p += 1;
             }
-            Some(c) if *c == '?' || *c == text[t] => {
+            Some(part) if part.fits(text[t]) => {
                 p += 1;
                 t += 1;
             }
@@ -64,7 +111,7 @@ fn fits(pattern: &[char], text: &[char]) -> bool {
             },
         }
     }
-    pattern[p..].iter().all(|c| *c == '*')
+    pattern[p..].iter().all(|part| matches!(part, Part::Star))
 }
 
 impl Filters {
@@ -72,8 +119,8 @@ impl Filters {
         let mut filters = Self::default();
         for one in all {
             match one.strip_prefix('*') {
-                Some(end) if !end.contains(['*', '?']) => filters.ends.push(end.into()),
-                _ if one.contains(['*', '?']) => filters.patterns.push(one.chars().collect()),
+                Some(end) if !end.contains(['*', '?', '[']) => filters.ends.push(end.into()),
+                _ if one.contains(['*', '?']) => filters.patterns.push(Part::all(one)),
                 _ => drop(filters.whole.insert(one.clone())),
             }
         }
@@ -118,6 +165,7 @@ impl Settings {
             folders: config.get(GENERAL, "folders", vec![home()]),
             without: config.get(GENERAL, "exclude folders", Vec::new()),
             filters: Filters::new(&filters(config)),
+            without_kinds: config.get(GENERAL, "exclude mimetypes", KINDS.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>()).into_iter().collect(),
             hidden: config.get(GENERAL, "index hidden folders", false),
             only_names: config.get(GENERAL, "only basic indexing", false),
         }
@@ -135,8 +183,12 @@ impl Settings {
     #[cfg(test)]
     pub fn only(folders: Vec<String>, without: Vec<String>, only_names: bool) -> Self {
         let filters = Filters::new(&FILTERS.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>());
-        Self { is_on: true, is_current: true, folders, without, filters, hidden: false, only_names }
+        Self { is_on: true, is_current: true, folders, without, filters, without_kinds: HashSet::new(), hidden: false, only_names }
     }
+
+    /// The same without the names that people usually don't want
+    #[cfg(test)]
+    pub fn with_all_names(self) -> Self { Self { filters: Filters::new(&[]), ..self } }
 
     /// Writes down which format the index has now.
     pub fn is_new() -> anyhow::Result<()> {
@@ -212,6 +264,9 @@ impl Folders {
 
     pub fn only_names(&self) -> bool { self.settings.only_names }
 
+    /// Whether somebody should look into files of this kind
+    pub fn wants_kind(&self, kind: &str) -> bool { !self.settings.without_kinds.contains(kind) }
+
     /// The folder on the list that this one is in. `path` ends with a slash.
     fn rule(&self, path: &str) -> Option<&(String, bool)> { self.all.iter().find(|(p, _)| path.starts_with(&**p)) }
 
@@ -259,6 +314,15 @@ mod tests {
         for (name, is) in [("x.c++", true), ("x.c", false), ("moc_x.cpp", true), ("moc_.cpp.x", false), ("moc_.cpp.cpp", true), ("x~", true), (".xsession-errors", true), ("aäc", true), ("ac", false), ("po", true), ("pot", false), ("a.vmdk", true)] {
             assert_eq!(filters.fits(name), is, "{name}");
         }
+        for (pattern, right, wrong) in [
+            ("[xy]*", &["x", "y.txt"][..], &["z", "[xy]", "ax"][..]), ("*.[ch]", &["a.c", "a.h", ".c"], &["a.", "a.o", "a.ch"]), ("*[z].txt", &["z.txt", "xz.txt"], &["x.txt"]), ("a[0-9b-]?*", &["a1x", "abxx", "a-x"], &["a1", "acx"]),
+            ("*[^a-c]", &["d", "ad", "é"], &["a", "", "db"]), ("[]a]*", &["]", "ab"], &["b"]), ("*[z", &["a[z", "[z"], &["z"]), ("*[", &["a["], &["a"]), ("*[]", &["a[]"], &["a"]), ("[^*", &["[^a"], &["a"]), ("[z-a]*", &[], &["a", "z", "-"]),
+            // Without a star, it's only a name.
+            ("[ab]", &["[ab]"], &["a"]),
+        ] {
+            let filters = Filters::new(&[pattern.to_owned()]);
+            assert!(right.iter().all(|n| filters.fits(n)) && !wrong.iter().any(|n| filters.fits(n)), "{pattern}");
+        }
     }
 
     #[test]
@@ -275,5 +339,7 @@ mod tests {
             assert_eq!(f.wants_inside(path, name), is, "{path}");
         }
         assert!(folders(&["/a"], &[], true, &[]).wants("/a/.b/.c"));
+        let all = Folders::with(Settings::only(vec!["/a".into()], Vec::new(), false).with_all_names(), &[], |_| false);
+        assert!(all.wants("/a/b.o") && all.wants("/a/b.") && !all.wants("/a/.b"));
     }
 }

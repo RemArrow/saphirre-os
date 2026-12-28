@@ -37,7 +37,7 @@ pub fn happen(root: &Path, random: &mut Random) -> String {
             format!("write {path}")
         }
         5 => some(random, &files).map(|path| {
-            _ = OpenOptions::new().append(true).open(&path).and_then(|mut f| f.write_all(b"more"));
+            _ = OpenOptions::new().append(true).open(&path).and_then(|mut f| f.write_all(b" and this is more of what somebody writes. "));
             format!("append {path}")
         }).unwrap_or_default(),
         6 => some(random, &files).map(|path| {
