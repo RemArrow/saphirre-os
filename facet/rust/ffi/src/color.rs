@@ -4,6 +4,10 @@ use facet_color::{self as color, Colorimetry, Description, Intent, Kind, Matrix,
 
 type Columns = [f32; 16];
 
+/// The same as a QVector2D.
+#[repr(C)]
+struct Pair([f32; 2]);
+
 #[unsafe(no_mangle)]
 extern "C" fn facet_curve_default_min(kind: Kind) -> f64 { kind.default_min() }
 
@@ -40,6 +44,12 @@ extern "C" fn facet_curve_bt1886(curve: &TransferFunction, scale: &mut Out<f64>,
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_curve_hlg_beta(curve: &TransferFunction) -> f64 { curve.hlg_beta() }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_curve_parameters(curve: &TransferFunction) -> Pair { Pair(curve.parameters().map(|value| value as f32)) }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_tone_limit(brightest: f64, target: f64, may_map: bool) -> f64 { color::pipeline::limit(brightest, target, may_map) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_xyy_to_xyz(color: XyY) -> Xyz { color.to_xyz() }

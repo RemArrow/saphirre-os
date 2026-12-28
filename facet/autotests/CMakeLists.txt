@@ -172,7 +172,7 @@ set(testOpenGLContextAttributeBuilder_SRCS
 )
 
 add_executable(testOpenGLContextAttributeBuilder ${testOpenGLContextAttributeBuilder_SRCS})
-target_link_libraries(testOpenGLContextAttributeBuilder epoxy::epoxy Qt::Test)
+target_link_libraries(testOpenGLContextAttributeBuilder epoxy::epoxy Qt::Test facet)
 add_test(NAME kwin-testOpenGLContextAttributeBuilder COMMAND testOpenGLContextAttributeBuilder)
 ecm_mark_as_test(testOpenGLContextAttributeBuilder)
 

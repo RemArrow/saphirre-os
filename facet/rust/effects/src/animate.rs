@@ -24,6 +24,12 @@ pub enum Attribute {
     ShaderUniform,
 }
 
+/// What people who look for a mistake get to see. Only those have a name that are as old as the first of them.
+pub fn name(attribute: u32) -> &'static str {
+    const NAMES: [&str; 9] = ["Opacity", "Brightness", "Saturation", "Scale", "Rotation", "Position", "Size", "Translation", "Clip"];
+    NAMES.get(attribute as usize).unwrap_or(&" ")
+}
+
 /// A value for each direction, as `KWin::FPx2`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]

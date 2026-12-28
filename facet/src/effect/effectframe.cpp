@@ -7,6 +7,7 @@
 
 #include "effect/effectframe.h"
 #include "effect/effecthandler.h"
+#include "facet/effectview.h"
 
 #include <QQuickItem>
 #include <QStandardPaths>
@@ -200,28 +201,8 @@ void EffectFrameQuickScene::reposition()
         size = QSizeF(rootItem()->implicitWidth(), rootItem()->implicitHeight());
     }
 
-    Rect geometry(QPoint(), size.toSize());
-
-    if (m_alignment & Qt::AlignLeft) {
-        geometry.moveLeft(m_point.x());
-    } else if (m_alignment & Qt::AlignRight) {
-        geometry.moveLeft(m_point.x() - geometry.width());
-    } else {
-        geometry.moveLeft(m_point.x() - geometry.width() / 2);
-    }
-    if (m_alignment & Qt::AlignTop) {
-        geometry.moveTop(m_point.y());
-    } else if (m_alignment & Qt::AlignBottom) {
-        geometry.moveTop(m_point.y() - geometry.height());
-    } else {
-        geometry.moveTop(m_point.y() - geometry.height() / 2);
-    }
-
-    if (geometry == this->geometry()) {
-        return;
-    }
-
-    setGeometry(geometry);
+    const QSize wholeSize = size.toSize();
+    setGeometry(Rect(Facet::facet_effect_beside(m_point, wholeSize, m_alignment.toInt()), wholeSize));
 }
 
 EffectFrame::EffectFrame(EffectFrameStyle style, bool staticSize, QPoint position, Qt::Alignment alignment)

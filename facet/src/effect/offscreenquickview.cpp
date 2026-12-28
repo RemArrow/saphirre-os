@@ -15,6 +15,7 @@
 #include "core/inputdevice.h"
 #include "core/renderbackend.h"
 #include "core/renderdevice.h"
+#include "facet/effectview.h"
 #include "input_event.h"
 #include "logging_p.h"
 #include "opengl/eglcontext.h"
@@ -77,11 +78,7 @@ public:
     bool m_surfaceNeedsReallocation = false;
 
     std::unique_ptr<QTimer> m_repaintTimer;
-    QImage m_image;
     std::unique_ptr<GLTexture> m_textureExport;
-    // if we should capture a QImage after rendering into our BO.
-    // Used for either software QtQuick rendering and nonGL kwin rendering
-    bool m_useBlit = false;
     bool m_visible = true;
     bool m_hasAlphaChannel = true;
     bool m_automaticRepaint = true;
@@ -96,10 +93,12 @@ public:
     QSet<uint32_t> acceptedTouchPoints;
     std::unique_ptr<QPointingDevice> touchDevice;
 
-    ulong lastMousePressTime = 0;
-    Qt::MouseButton lastMousePressButton = Qt::NoButton;
+    Facet::Clicks clicks;
 
     void releaseResources();
+    void wake(bool isNewPicture);
+    void sendMouse(QEvent::Type type, const auto &event, const QPointF &localPosition, Qt::MouseButton button, bool isAccepted = false);
+    bool sendTouch(QEvent::Type type, std::chrono::microseconds time);
 
     void updateTouchState(Qt::TouchPointState state, qint32 id, const QPointF &pos);
 };
@@ -162,15 +161,10 @@ OffscreenQuickView::OffscreenQuickView(ExportMode exportMode, bool alpha)
     d->m_view->setColor(Qt::transparent);
 
     d->m_hasAlphaChannel = alpha;
-    if (exportMode == ExportMode::Image) {
-        d->m_useBlit = true;
-    }
-
     const bool usingGl = d->m_view->rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
 
     if (!usingGl) {
         qCDebug(LIBKWINEFFECTS) << "QtQuick Software rendering mode detected";
-        d->m_useBlit = true;
         d->m_imageItem = std::make_unique<ImageItem>(effects->scene()->overlayItem());
         d->m_item = d->m_imageItem.get();
         // explicitly do not call QQuickRenderControl::initialize, see Qt docs
@@ -268,27 +262,29 @@ void OffscreenQuickView::setDevicePixelRatio(qreal dpr)
     d->m_explicitDpr = dpr;
 }
 
+void OffscreenQuickView::Private::wake(bool isNewPicture)
+{
+    switch (Facet::facet_effect_wake(m_visible, m_automaticRepaint, m_automaticFrame, isNewPicture)) {
+    case Facet::Wake::Sleeps:
+        break;
+    case Facet::Wake::Soon:
+        m_repaintTimer->start();
+        break;
+    case Facet::Wake::NextFrame:
+        m_item->scheduleFrame();
+        break;
+    }
+}
+
 void OffscreenQuickView::handleSceneChanged()
 {
-    if (d->m_visible) {
-        if (d->m_automaticRepaint) {
-            d->m_repaintTimer->start();
-        } else if (d->m_automaticFrame) {
-            d->m_item->scheduleFrame();
-        }
-    }
+    d->wake(false);
     Q_EMIT sceneChanged();
 }
 
 void OffscreenQuickView::handleRenderRequested()
 {
-    if (d->m_visible && d->m_automaticFrame) {
-        if (d->m_automaticRepaint) {
-            d->m_repaintTimer->start();
-        } else if (d->m_automaticFrame) {
-            d->m_item->scheduleFrame();
-        }
-    }
+    d->wake(true);
     Q_EMIT renderRequested();
 }
 
@@ -388,9 +384,8 @@ void OffscreenQuickView::update(OutputFrame *frame)
         QQuickOpenGLUtils::resetOpenGLState();
     }
 
-    if (d->m_useBlit) {
-        d->m_image = d->m_view->grabWindow();
-        d->m_imageItem->setImage(d->m_image);
+    if (d->m_imageItem) {
+        d->m_imageItem->setImage(d->m_view->grabWindow());
         d->m_imageItem->setSize(geometry().size());
     } else {
         EGLNativeFence fence(EglContext::currentContext()->displayObject());
@@ -423,52 +418,30 @@ void OffscreenQuickView::forwardKeyEvent(QKeyEvent *keyEvent)
     QCoreApplication::sendEvent(d->m_view.get(), keyEvent);
 }
 
+// An accepted event has no time either.
+void OffscreenQuickView::Private::sendMouse(QEvent::Type type, const auto &event, const QPointF &localPosition, Qt::MouseButton button, bool isAccepted)
+{
+    QMouseEvent mouseEvent(type, localPosition, event.position, button, event.buttons, event.modifiers, qtPointingDeviceForKWinDevice(event.device));
+    if (!isAccepted) {
+        mouseEvent.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(event.timestamp).count());
+        mouseEvent.setAccepted(false);
+    }
+    QCoreApplication::sendEvent(m_view.get(), &mouseEvent);
+}
+
 void OffscreenQuickView::forwardPointerMotionEvent(PointerMotionEvent *event)
 {
-    const QPointF localPosition = d->m_view->mapFromGlobal(event->position);
-    QMouseEvent mouseEvent(QEvent::MouseMove,
-                           localPosition,
-                           event->position,
-                           Qt::NoButton,
-                           event->buttons,
-                           event->modifiers,
-                           d->qtPointingDeviceForKWinDevice(event->device));
-    mouseEvent.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(event->timestamp).count());
-    mouseEvent.setAccepted(false);
-    QCoreApplication::sendEvent(d->m_view.get(), &mouseEvent);
+    d->sendMouse(QEvent::MouseMove, *event, d->m_view->mapFromGlobal(event->position), Qt::NoButton);
 }
 
 void OffscreenQuickView::forwardPointerButtonEvent(PointerButtonEvent *event)
 {
     const QPointF localPosition = d->m_view->mapFromGlobal(event->position);
-    QMouseEvent mouseEvent(event->state == PointerButtonState::Pressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
-                           localPosition,
-                           event->position,
-                           event->button,
-                           event->buttons,
-                           event->modifiers,
-                           d->qtPointingDeviceForKWinDevice(event->device));
+    const bool isPressed = event->state == PointerButtonState::Pressed;
+    d->sendMouse(isPressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, *event, localPosition, event->button);
     const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(event->timestamp).count();
-    mouseEvent.setTimestamp(timestamp);
-    mouseEvent.setAccepted(false);
-    QCoreApplication::sendEvent(d->m_view.get(), &mouseEvent);
-
-    if (event->state == PointerButtonState::Pressed) {
-        const ulong doubleClickInterval = static_cast<ulong>(QGuiApplication::styleHints()->mouseDoubleClickInterval());
-        const bool doubleClick = (timestamp - d->lastMousePressTime < doubleClickInterval) && event->button == d->lastMousePressButton;
-        d->lastMousePressTime = timestamp;
-        d->lastMousePressButton = event->button;
-        if (doubleClick) {
-            d->lastMousePressButton = Qt::NoButton;
-            QMouseEvent doubleClickEvent(QEvent::MouseButtonDblClick,
-                                         localPosition,
-                                         event->position,
-                                         event->button,
-                                         event->buttons,
-                                         event->modifiers,
-                                         d->qtPointingDeviceForKWinDevice(event->device));
-            QCoreApplication::sendEvent(d->m_view.get(), &doubleClickEvent);
-        }
+    if (isPressed && Facet::facet_clicks_press(d->clicks, timestamp, event->button, QGuiApplication::styleHints()->mouseDoubleClickInterval())) {
+        d->sendMouse(QEvent::MouseButtonDblClick, *event, localPosition, event->button, true);
     }
 }
 
@@ -491,16 +464,19 @@ void OffscreenQuickView::forwardPointerAxisEvent(PointerAxisEvent *event)
     QCoreApplication::sendEvent(d->m_view.get(), &wheelEvent);
 }
 
+bool OffscreenQuickView::Private::sendTouch(QEvent::Type type, std::chrono::microseconds time)
+{
+    QTouchEvent event(type, touchDevice.get(), Qt::NoModifier, touchPoints);
+    event.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
+    event.setAccepted(false);
+    QCoreApplication::sendEvent(m_view.get(), &event);
+    return event.isAccepted();
+}
+
 bool OffscreenQuickView::forwardTouchDown(qint32 id, const QPointF &pos, std::chrono::microseconds time)
 {
     d->updateTouchState(Qt::TouchPointPressed, id, pos);
-
-    QTouchEvent event(QEvent::TouchBegin, d->touchDevice.get(), Qt::NoModifier, d->touchPoints);
-    event.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
-    event.setAccepted(false);
-    QCoreApplication::sendEvent(d->m_view.get(), &event);
-
-    const bool ret = event.isAccepted();
+    const bool ret = d->sendTouch(QEvent::TouchBegin, time);
     if (ret) {
         d->acceptedTouchPoints.insert(id);
     }
@@ -510,45 +486,25 @@ bool OffscreenQuickView::forwardTouchDown(qint32 id, const QPointF &pos, std::ch
 bool OffscreenQuickView::forwardTouchMotion(qint32 id, const QPointF &pos, std::chrono::microseconds time)
 {
     d->updateTouchState(Qt::TouchPointMoved, id, pos);
-
-    if (!d->acceptedTouchPoints.contains(id)) {
-        return false;
-    }
-
-    QTouchEvent event(QEvent::TouchUpdate, d->touchDevice.get(), Qt::NoModifier, d->touchPoints);
-    event.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
-    event.setAccepted(false);
-    QCoreApplication::sendEvent(d->m_view.get(), &event);
-
-    return event.isAccepted();
+    return d->acceptedTouchPoints.contains(id) && d->sendTouch(QEvent::TouchUpdate, time);
 }
 
 bool OffscreenQuickView::forwardTouchUp(qint32 id, std::chrono::microseconds time)
 {
     d->updateTouchState(Qt::TouchPointReleased, id, QPointF{});
-
     if (!d->acceptedTouchPoints.contains(id)) {
         return false;
     }
-
-    QTouchEvent event(QEvent::TouchEnd, d->touchDevice.get(), Qt::NoModifier, d->touchPoints);
-    event.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
-    event.setAccepted(false);
-    QCoreApplication::sendEvent(d->m_view.get(), &event);
-
+    const bool ret = d->sendTouch(QEvent::TouchEnd, time);
     d->acceptedTouchPoints.remove(id);
-
-    return event.isAccepted();
+    return ret;
 }
 
 void OffscreenQuickView::forwardTouchCancel()
 {
     d->acceptedTouchPoints.clear();
     d->touchPoints.clear();
-    QTouchEvent event(QEvent::TouchCancel, d->touchDevice.get(), Qt::NoModifier, d->touchPoints);
-    event.setTimestamp(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    event.setAccepted(false);
-    QCoreApplication::sendEvent(d->m_view.get(), &event);
+    d->sendTouch(QEvent::TouchCancel, std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()));
 }
 
 Rect OffscreenQuickView::geometry() const
@@ -650,70 +606,34 @@ void OffscreenQuickView::Private::releaseResources()
 
 void OffscreenQuickView::Private::updateTouchState(Qt::TouchPointState state, qint32 id, const QPointF &pos)
 {
-    // Remove the points that were previously in a released state, since they
-    // are no longer relevant. Additionally, reset the state of all remaining
-    // points to Stationary so we only have one touch point with a different
-    // state.
-    touchPoints.erase(std::remove_if(touchPoints.begin(), touchPoints.end(), [](QTouchEvent::TouchPoint &point) {
-        if (point.state() == QEventPoint::Released) {
-            return true;
-        }
-        QMutableEventPoint::setState(point, QEventPoint::Stationary);
-        return false;
-    }),
-                      touchPoints.end());
-
-    // QtQuick Pointer Handlers incorrectly consider a touch point with ID 0
-    // to be an invalid touch point. This has been fixed in Qt 6 but could not
-    // be fixed for Qt 5. Instead, we offset kwin's internal IDs with this
-    // offset to trick QtQuick into treating them as valid points.
-    static const qint32 idOffset = 111;
-
-    // Find the touch point that has changed. This is separate from the above
-    // loop because removing the released touch points invalidates iterators.
-    auto changed = std::find_if(touchPoints.begin(), touchPoints.end(), [id](const QTouchEvent::TouchPoint &point) {
-        return point.id() == id + idOffset;
+    // Only one point has another state than the others that are still there.
+    touchPoints.removeIf([](const QEventPoint &point) {
+        return point.state() == QEventPoint::Released;
     });
-
-    switch (state) {
-    case Qt::TouchPointPressed: {
-        if (changed != touchPoints.end()) {
-            return;
-        }
-
-        QTouchEvent::TouchPoint point;
-        QMutableEventPoint::setState(point, QEventPoint::Pressed);
-        QMutableEventPoint::setId(point, id + idOffset);
-        QMutableEventPoint::setGlobalPosition(point, pos);
-        QMutableEventPoint::setScenePosition(point, m_view->mapFromGlobal(pos.toPoint()));
-        QMutableEventPoint::setPosition(point, m_view->mapFromGlobal(pos.toPoint()));
-
-        touchPoints.append(point);
-    } break;
-    case Qt::TouchPointMoved: {
-        if (changed == touchPoints.end()) {
-            return;
-        }
-
-        auto &point = *changed;
-        QMutableEventPoint::setGlobalLastPosition(point, point.globalPosition());
-        QMutableEventPoint::setState(point, QEventPoint::Updated);
-        QMutableEventPoint::setScenePosition(point, m_view->mapFromGlobal(pos.toPoint()));
-        QMutableEventPoint::setPosition(point, m_view->mapFromGlobal(pos.toPoint()));
-        QMutableEventPoint::setGlobalPosition(point, pos);
-    } break;
-    case Qt::TouchPointReleased: {
-        if (changed == touchPoints.end()) {
-            return;
-        }
-
-        auto &point = *changed;
-        QMutableEventPoint::setGlobalLastPosition(point, point.globalPosition());
-        QMutableEventPoint::setState(point, QEventPoint::Released);
-    } break;
-    default:
-        break;
+    for (QEventPoint &point : touchPoints) {
+        QMutableEventPoint::setState(point, QEventPoint::Stationary);
     }
+
+    // Qt Quick takes 0 for no point at all.
+    static const qint32 idOffset = 111;
+    auto changed = std::ranges::find(touchPoints, id + idOffset, &QEventPoint::id);
+    if ((changed == touchPoints.end()) != (state == Qt::TouchPointPressed)) {
+        return;
+    }
+    if (state == Qt::TouchPointPressed) {
+        changed = touchPoints.emplace(touchPoints.end());
+        QMutableEventPoint::setId(*changed, id + idOffset);
+    } else {
+        QMutableEventPoint::setGlobalLastPosition(*changed, changed->globalPosition());
+    }
+    if (state == Qt::TouchPointReleased) {
+        QMutableEventPoint::setState(*changed, QEventPoint::Released);
+        return;
+    }
+    QMutableEventPoint::setState(*changed, state == Qt::TouchPointPressed ? QEventPoint::Pressed : QEventPoint::Updated);
+    QMutableEventPoint::setScenePosition(*changed, m_view->mapFromGlobal(pos.toPoint()));
+    QMutableEventPoint::setPosition(*changed, m_view->mapFromGlobal(pos.toPoint()));
+    QMutableEventPoint::setGlobalPosition(*changed, pos);
 }
 
 OffscreenQuickScene::OffscreenQuickScene(OffscreenQuickView::ExportMode exportMode, bool alpha)

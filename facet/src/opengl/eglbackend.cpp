@@ -15,6 +15,7 @@
 #include "core/graphicsbuffer.h"
 #include "core/outputbackend.h"
 #include "core/renderdevice.h"
+#include "facet/import.h"
 #include "main.h"
 #include "opengl/eglimagetexture.h"
 #include "opengl/eglutils_p.h"
@@ -59,92 +60,47 @@ static const auto s_dmabufV6Env = environmentVariableBoolValue("KWIN_ALLOW_DMABU
 
 void EglBackend::updateDmabufTranches()
 {
-    auto filterFormats = [this](RenderDevice *device, VulkanDevice *vkDevice, std::optional<uint32_t> bpc) {
-        FormatModifierMap set;
+    m_tranches.clear();
+
+    // Devices with the same id share what programs know about them.
+    using Offered = std::unique_ptr<Facet::ImportOffered, decltype(&Facet::facet_import_offered_free)>;
+    std::map<dev_t, Offered> offered;
+    const auto addTranches = [&](RenderDevice *device, VulkanDevice *vkDevice) {
         auto allFormats = device->eglDisplay()->allSupportedDrmFormats();
         auto nonExternalOnly = device->eglDisplay()->nonExternalOnlySupportedDrmFormats();
         if (vkDevice && !vkDevice->isSoftwareRenderer()) {
             allFormats = allFormats.intersected(vkDevice->transferFormats());
             nonExternalOnly = nonExternalOnly.intersected(vkDevice->transferFormats());
         }
-        for (auto it = allFormats.constBegin(); it != allFormats.constEnd(); it++) {
-            const auto info = FormatInfo::get(it.key());
-            if (bpc && (!info || bpc != info->bitsPerColor)) {
-                continue;
-            }
-
-            ModifierList modifiers = *it;
-            // Work around Xwayland breaking with the Nvidia driver
-            // if linear is advertised by the compositor, since it uses
-            // all advertised modifiers (for 8 bpc rgb formats) for rendering
-            if (info && !info->yuv && !nonExternalOnly[it.key()].contains(DRM_FORMAT_MOD_LINEAR)) {
-                modifiers.removeOne(DRM_FORMAT_MOD_LINEAR);
-            }
-
-            for (const auto &tranche : std::as_const(m_tranches)) {
-                if (modifiers.empty()) {
-                    break;
-                }
-                if (tranche.device != device->deviceId()) {
-                    continue;
-                }
-                const auto trancheModifiers = tranche.formatTable.value(it.key());
-                for (auto trancheModifier : trancheModifiers) {
-                    modifiers.erase(trancheModifier);
-                }
-            }
-            if (modifiers.empty()) {
-                continue;
-            }
-            set.insert(it.key(), modifiers);
+        std::vector<Facet::ImportFormat> formats;
+        for (const auto &[format, modifiers] : std::as_const(allFormats).asKeyValueRange()) {
+            formats.push_back({modifiers.constData(), size_t(modifiers.size()), format, !nonExternalOnly.containsFormat(format, DRM_FORMAT_MOD_LINEAR)});
         }
-        return set;
+        const auto known = offered.try_emplace(device->deviceId(), Offered{Facet::facet_import_offered_new(), Facet::facet_import_offered_free}).first;
+        const qsizetype first = m_tranches.size();
+        for (int i = 0; i < 3; i++) {
+            m_tranches.append({
+                .device = device->deviceId(),
+                .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
+                .formatTable = {},
+            });
+        }
+        Facet::facet_import_offers(formats.data(), formats.size(), *known->second, &m_tranches[first], [](void *context, size_t group, uint32_t format, const uint64_t *modifiers, size_t len) {
+            static_cast<LinuxDmaBufV1Feedback::Tranche *>(context)[group].formatTable.insert(format, ModifierList(QList<uint64_t>(modifiers, modifiers + len)));
+        });
     };
 
-    m_tranches.clear();
-
     // put the "main" device first, with EGL format+modifiers
-    m_tranches.append({
-        .device = m_renderDevice->deviceId(),
-        .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
-        .formatTable = filterFormats(m_renderDevice, nullptr, 10),
-    });
-    m_tranches.append({
-        .device = m_renderDevice->deviceId(),
-        .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
-        .formatTable = filterFormats(m_renderDevice, nullptr, 8),
-    });
-    m_tranches.append({
-        .device = m_renderDevice->deviceId(),
-        .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
-        .formatTable = filterFormats(m_renderDevice, nullptr, std::nullopt),
-    });
+    addTranches(m_renderDevice, nullptr);
 
     // Other GPUs come afterwards, in no particular order.
     // Until the copy code can handle them, YUV formats are excluded from this
-    const auto &devices = GpuManager::s_self->renderDevices();
-    for (const auto &device : devices) {
-        if (device.get() == m_renderDevice) {
-            continue;
+    if (s_dmabufV6Env.value_or(true)) {
+        for (const auto &device : GpuManager::s_self->renderDevices()) {
+            if (device.get() != m_renderDevice) {
+                addTranches(device.get(), device->vulkanDevice());
+            }
         }
-        if (!s_dmabufV6Env.value_or(true)) {
-            continue;
-        }
-        m_tranches.append({
-            .device = device->deviceId(),
-            .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
-            .formatTable = filterFormats(device.get(), device->vulkanDevice(), 10),
-        });
-        m_tranches.append({
-            .device = device->deviceId(),
-            .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
-            .formatTable = filterFormats(device.get(), device->vulkanDevice(), 8),
-        });
-        m_tranches.push_back({
-            .device = device->deviceId(),
-            .flags = LinuxDmaBufV1Feedback::TrancheFlag::Sampling,
-            .formatTable = filterFormats(device.get(), device->vulkanDevice(), std::nullopt),
-        });
     }
 
     LinuxDmaBufV1ClientBufferIntegration *dmabuf = waylandServer()->linuxDmabuf();

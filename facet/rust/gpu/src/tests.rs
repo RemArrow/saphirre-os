@@ -110,4 +110,5 @@ fn texts_that_are_too_short() {
 fn names() {
     assert_eq!((names::driver(8), names::driver(22), names::driver(77)), ("NVIDIA", "Unknown", "Unknown"));
     assert_eq!((names::class(14), names::class(2012), names::class(999), names::class(99999)), ("Navi", "Kaby Lake", "Unknown", "Unknown"));
+    assert_eq!([0x500, 0x505, 0x8d56, 0x506].map(names::trouble), ["GL_INVALID_ENUM", "GL_OUT_OF_MEMORY", "GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE", ""]);
 }

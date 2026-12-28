@@ -12,7 +12,6 @@
 #include "kwin_export.h"
 
 #include <epoxy/gl.h>
-#include <vector>
 
 namespace KWin
 {
@@ -31,7 +30,6 @@ public:
 private:
     GLuint m_buffer;
     size_t m_count = 0;
-    std::vector<uint16_t> m_data;
     EglContext *const m_context;
 };
 

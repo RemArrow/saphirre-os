@@ -8,6 +8,7 @@
 
 #include "core/colorspace.h"
 
+#include <QVector2D>
 #include <type_traits>
 
 namespace KWin::Facet
@@ -47,6 +48,9 @@ void facet_curve_decode_color(const TransferFunction &curve, float *color);
 void facet_curve_encode_color(const TransferFunction &curve, float *color);
 void facet_curve_bt1886(const TransferFunction &curve, double &scale, double &offset);
 double facet_curve_hlg_beta(const TransferFunction &curve);
+// What the programs of the graphics card need to know about it
+QVector2D facet_curve_parameters(const TransferFunction &curve);
+double facet_tone_limit(double brightest, double target, bool mayMap);
 
 XYZ facet_xyy_to_xyz(xyY color);
 xyY facet_xyz_to_xyy(XYZ color);

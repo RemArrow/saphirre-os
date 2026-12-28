@@ -625,93 +625,44 @@ void QuickSceneEffect::grabbedKeyboardEvent(QKeyEvent *keyEvent)
     }
 }
 
+// The view that was under the pointer when the first button was pressed gets everything until none is pressed any more.
+QuickSceneView *QuickSceneEffect::pointerView(const QPointF &position, Qt::MouseButtons buttons)
+{
+    QuickSceneView *view = d->mouseImplicitGrab;
+    if (!view) {
+        view = viewAt(position.toPoint());
+    }
+    d->mouseImplicitGrab = buttons ? view : nullptr;
+    if (view && buttons) {
+        activateView(view);
+    }
+    return view;
+}
+
 void QuickSceneEffect::pointerMotion(PointerMotionEvent *event)
 {
-    const Qt::MouseButtons buttons = event->buttons;
-    const QPoint globalPosition = event->position.toPoint();
-
-    if (buttons) {
-        if (!d->mouseImplicitGrab) {
-            d->mouseImplicitGrab = viewAt(globalPosition);
-        }
-    }
-
-    QuickSceneView *target = d->mouseImplicitGrab;
-    if (!target) {
-        target = viewAt(globalPosition);
-    }
-
-    if (!buttons) {
-        d->mouseImplicitGrab = nullptr;
-    }
-
-    if (target) {
-        if (buttons) {
-            activateView(target);
-        }
-        target->forwardPointerMotionEvent(event);
+    if (QuickSceneView *view = pointerView(event->position, event->buttons)) {
+        view->forwardPointerMotionEvent(event);
     }
 }
 
 void QuickSceneEffect::pointerButton(PointerButtonEvent *event)
 {
-    const Qt::MouseButtons buttons = event->buttons;
-    const QPoint globalPosition = event->position.toPoint();
-
-    if (buttons) {
-        if (!d->mouseImplicitGrab) {
-            d->mouseImplicitGrab = viewAt(globalPosition);
-        }
-    }
-
-    QuickSceneView *target = d->mouseImplicitGrab;
-    if (!target) {
-        target = viewAt(globalPosition);
-    }
-
-    if (!buttons) {
-        d->mouseImplicitGrab = nullptr;
-    }
-
-    if (target) {
-        if (buttons) {
-            activateView(target);
-        }
-        target->forwardPointerButtonEvent(event);
+    if (QuickSceneView *view = pointerView(event->position, event->buttons)) {
+        view->forwardPointerButtonEvent(event);
     }
 }
 
 void QuickSceneEffect::pointerAxis(PointerAxisEvent *event)
 {
-    const QPoint globalPosition = event->position.toPoint();
-    const Qt::MouseButtons buttons = event->buttons;
-
-    if (buttons) {
-        if (!d->mouseImplicitGrab) {
-            d->mouseImplicitGrab = viewAt(globalPosition);
-        }
-    }
-
-    QuickSceneView *target = d->mouseImplicitGrab;
-    if (!target) {
-        target = viewAt(globalPosition);
-    }
-
-    if (!buttons) {
-        d->mouseImplicitGrab = nullptr;
-    }
-
-    if (target) {
-        if (buttons) {
-            activateView(target);
-        }
-        target->forwardPointerAxisEvent(event);
+    if (QuickSceneView *view = pointerView(event->position, event->buttons)) {
+        view->forwardPointerAxisEvent(event);
     }
 }
 
 bool QuickSceneEffect::tabletToolAxis(TabletToolAxisEvent *event)
 {
-    auto mouseEvent = new PointerMotionEvent{
+    PointerMotionEvent mouseEvent{
         .device = event->device,
         .position = event->position,
         .delta = {}, // not used
@@ -722,13 +673,13 @@ bool QuickSceneEffect::tabletToolAxis(TabletToolAxisEvent *event)
         .modifiersRelevantForShortcuts = Qt::NoModifier,
         .timestamp = event->timestamp,
     };
-    pointerMotion(mouseEvent);
+    pointerMotion(&mouseEvent);
     return false;
 }
 
 bool QuickSceneEffect::tabletToolTip(TabletToolTipEvent *event)
 {
-    auto mouseEvent = new KWin::PointerButtonEvent{
+    PointerButtonEvent mouseEvent{
         .device = event->device,
         .position = event->position,
         .state = event->type == TabletToolTipEvent::Press ? PointerButtonState::Pressed : PointerButtonState::Released,
@@ -739,7 +690,7 @@ bool QuickSceneEffect::tabletToolTip(TabletToolTipEvent *event)
         .modifiersRelevantForShortcuts = Qt::NoModifier,
         .timestamp = event->timestamp,
     };
-    pointerButton(mouseEvent);
+    pointerButton(&mouseEvent);
 
     return false;
 }

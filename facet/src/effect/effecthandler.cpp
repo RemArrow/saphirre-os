@@ -532,70 +532,58 @@ bool EffectsHandler::isMouseInterception() const
     return m_grabbedMouseEffects.count() > 0;
 }
 
+// Effects may take themselves out of the list, or others, when they are told something.
+static bool tellAll(const QList<Effect *> &grabbed, auto &&tell)
+{
+    const QList<Effect *> before = grabbed;
+    for (Effect *effect : before) {
+        if (grabbed.contains(effect)) {
+            tell(effect);
+        }
+    }
+    return !before.isEmpty();
+}
+
 bool EffectsHandler::pointerMotion(PointerMotionEvent *event)
 {
-    if (m_grabbedMouseEffects.isEmpty()) {
-        return false;
-    }
-    for (Effect *effect : std::as_const(m_grabbedMouseEffects)) {
-        effect->pointerMotion(event);
-    }
-    return true;
+    return tellAll(m_grabbedMouseEffects, [event](Effect *effect) { effect->pointerMotion(event); });
 }
 
 bool EffectsHandler::pointerButton(PointerButtonEvent *event)
 {
-    if (m_grabbedMouseEffects.isEmpty()) {
-        return false;
-    }
-    for (Effect *effect : std::as_const(m_grabbedMouseEffects)) {
-        effect->pointerButton(event);
-    }
-    return true;
+    return tellAll(m_grabbedMouseEffects, [event](Effect *effect) { effect->pointerButton(event); });
 }
 
 bool EffectsHandler::pointerAxis(PointerAxisEvent *event)
 {
-    if (m_grabbedMouseEffects.isEmpty()) {
-        return false;
+    return tellAll(m_grabbedMouseEffects, [event](Effect *effect) { effect->pointerAxis(event); });
+}
+
+// Until one says yes. The list may change while they are asked.
+// TODO: reverse call order?
+static bool askAll(const QList<EffectPair> &loaded, auto &&ask)
+{
+    for (qsizetype i = 0; i < loaded.size(); ++i) {
+        if (ask(loaded[i].second)) {
+            return true;
+        }
     }
-    for (Effect *effect : std::as_const(m_grabbedMouseEffects)) {
-        effect->pointerAxis(event);
-    }
-    return true;
+    return false;
 }
 
 bool EffectsHandler::touchDown(qint32 id, const QPointF &pos, std::chrono::microseconds time)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->touchDown(id, pos, time)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->touchDown(id, pos, time); });
 }
 
 bool EffectsHandler::touchMotion(qint32 id, const QPointF &pos, std::chrono::microseconds time)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->touchMotion(id, pos, time)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->touchMotion(id, pos, time); });
 }
 
 bool EffectsHandler::touchUp(qint32 id, std::chrono::microseconds time)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->touchUp(id, time)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->touchUp(id, time); });
 }
 
 void EffectsHandler::touchCancel()
@@ -607,90 +595,42 @@ void EffectsHandler::touchCancel()
 
 bool EffectsHandler::tabletToolProximityEvent(TabletToolProximityEvent *event)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletToolProximity(event)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletToolProximity(event); });
 }
 
 bool EffectsHandler::tabletToolAxisEvent(TabletToolAxisEvent *event)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletToolAxis(event)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletToolAxis(event); });
 }
 
 bool EffectsHandler::tabletToolTipEvent(TabletToolTipEvent *event)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletToolTip(event)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletToolTip(event); });
 }
 
 bool EffectsHandler::tabletToolButtonEvent(uint button, bool pressed, InputDeviceTabletTool *tool, std::chrono::microseconds time)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletToolButtonEvent(button, pressed, tool->uniqueId())) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletToolButtonEvent(button, pressed, tool->uniqueId()); });
 }
 
 bool EffectsHandler::tabletPadButtonEvent(uint button, bool pressed, std::chrono::microseconds time, InputDevice *device)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletPadButtonEvent(button, pressed, device)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletPadButtonEvent(button, pressed, device); });
 }
 
 bool EffectsHandler::tabletPadStripEvent(int number, qreal position, bool isFinger, std::chrono::microseconds time, InputDevice *device)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletPadStripEvent(number, position, isFinger, device)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletPadStripEvent(number, position, isFinger, device); });
 }
 
 bool EffectsHandler::tabletPadRingEvent(int number, qreal position, bool isFinger, std::chrono::microseconds time, InputDevice *device)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletPadRingEvent(number, position, isFinger, device)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletPadRingEvent(number, position, isFinger, device); });
 }
 
 bool EffectsHandler::tabletPadDialEvent(int number, double delta, std::chrono::microseconds time, InputDevice *device)
 {
-    // TODO: reverse call order?
-    for (auto it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if (it->second->tabletPadDialEvent(number, delta, device)) {
-            return true;
-        }
-    }
-    return false;
+    return askAll(loaded_effects, [&](Effect *effect) { return effect->tabletPadDialEvent(number, delta, device); });
 }
 
 void EffectsHandler::registerPointerShortcut(Qt::KeyboardModifiers modifiers, Qt::MouseButton pointerButtons, QAction *action)
@@ -1226,22 +1166,16 @@ void EffectsHandler::reconfigureEffects()
 
 void EffectsHandler::reconfigureEffect(const QString &name)
 {
-    for (QList<EffectPair>::const_iterator it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if ((*it).first == name) {
-            kwinApp()->config()->reparseConfiguration();
-            makeOpenGLContextCurrent();
-            (*it).second->reconfigure(Effect::ReconfigureAll);
-            return;
-        }
+    if (Effect *effect = findEffect(name)) {
+        kwinApp()->config()->reparseConfiguration();
+        makeOpenGLContextCurrent();
+        effect->reconfigure(Effect::ReconfigureAll);
     }
 }
 
 bool EffectsHandler::isEffectLoaded(const QString &name) const
 {
-    auto it = std::find_if(loaded_effects.constBegin(), loaded_effects.constEnd(), [&name](const EffectPair &pair) {
-        return pair.first == name;
-    });
-    return it != loaded_effects.constEnd();
+    return findEffect(name) != nullptr;
 }
 
 bool EffectsHandler::isEffectSupported(const QString &name)
@@ -1269,14 +1203,9 @@ QList<bool> EffectsHandler::areEffectsSupported(const QStringList &names)
 
 void EffectsHandler::reloadEffect(Effect *effect)
 {
-    QString effectName;
-    for (QList<EffectPair>::const_iterator it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if ((*it).second == effect) {
-            effectName = (*it).first;
-            break;
-        }
-    }
-    if (!effectName.isNull()) {
+    const auto it = std::ranges::find(std::as_const(loaded_effects), effect, &EffectPair::second);
+    if (it != loaded_effects.constEnd() && !it->first.isNull()) {
+        const QString effectName = it->first;
         unloadEffect(effectName);
         m_effectLoader->loadEffect(effectName);
     }
@@ -1313,13 +1242,8 @@ QStringList EffectsHandler::activeEffects() const
 
 bool EffectsHandler::isEffectActive(const QString &pluginId) const
 {
-    auto it = std::find_if(loaded_effects.cbegin(), loaded_effects.cend(), [&pluginId](const EffectPair &p) {
-        return p.first == pluginId;
-    });
-    if (it == loaded_effects.cend()) {
-        return false;
-    }
-    return it->second->isActive();
+    const Effect *effect = findEffect(pluginId);
+    return effect && effect->isActive();
 }
 
 bool EffectsHandler::blocksDirectScanout() const
@@ -1353,21 +1277,19 @@ QVariant EffectsHandler::kwinOption(KWinOption kwopt)
 
 QString EffectsHandler::supportInformation(const QString &name) const
 {
-    auto it = std::find_if(loaded_effects.constBegin(), loaded_effects.constEnd(), [name](const EffectPair &pair) {
-        return pair.first == name;
-    });
-    if (it == loaded_effects.constEnd()) {
+    const Effect *effect = findEffect(name);
+    if (!effect) {
         return QString();
     }
 
-    QString support((*it).first + QLatin1StringView(":\n"));
-    const QMetaObject *metaOptions = (*it).second->metaObject();
+    QString support(name + QLatin1StringView(":\n"));
+    const QMetaObject *metaOptions = effect->metaObject();
     for (int i = 0; i < metaOptions->propertyCount(); ++i) {
         const QMetaProperty property = metaOptions->property(i);
         if (qstrcmp(property.name(), "objectName") == 0) {
             continue;
         }
-        support += QString::fromUtf8(property.name()) + QLatin1StringView(": ") + (*it).second->property(property.name()).toString() + QLatin1Char('\n');
+        support += QString::fromUtf8(property.name()) + QLatin1StringView(": ") + effect->property(property.name()).toString() + QLatin1Char('\n');
     }
 
     return support;
@@ -1384,13 +1306,8 @@ bool EffectsHandler::isScreenLocked() const
 
 QString EffectsHandler::debug(const QString &name, const QString &parameter) const
 {
-    QString internalName = name.toLower();
-    for (QList<EffectPair>::const_iterator it = loaded_effects.constBegin(); it != loaded_effects.constEnd(); ++it) {
-        if ((*it).first == internalName) {
-            return it->second->debug(parameter);
-        }
-    }
-    return QString();
+    const Effect *effect = findEffect(name.toLower());
+    return effect ? effect->debug(parameter) : QString();
 }
 
 bool EffectsHandler::makeOpenGLContextCurrent()
@@ -1485,13 +1402,8 @@ KSharedConfigPtr EffectsHandler::inputConfig() const
 
 Effect *EffectsHandler::findEffect(const QString &name) const
 {
-    auto it = std::find_if(loaded_effects.constBegin(), loaded_effects.constEnd(), [name](const EffectPair &pair) {
-        return pair.first == name;
-    });
-    if (it == loaded_effects.constEnd()) {
-        return nullptr;
-    }
-    return (*it).second;
+    const auto it = std::ranges::find(loaded_effects, name, &EffectPair::first);
+    return it == loaded_effects.end() ? nullptr : it->second;
 }
 
 SessionState EffectsHandler::sessionState() const
@@ -1512,12 +1424,8 @@ LogicalOutput *EffectsHandler::screenAt(const QPoint &point) const
 LogicalOutput *EffectsHandler::findScreen(const QString &name) const
 {
     const auto outputs = Workspace::self()->outputs();
-    for (LogicalOutput *screen : outputs) {
-        if (screen->name() == name) {
-            return screen;
-        }
-    }
-    return nullptr;
+    const auto it = std::ranges::find(outputs, name, &LogicalOutput::name);
+    return it == outputs.end() ? nullptr : *it;
 }
 
 LogicalOutput *EffectsHandler::findScreen(int screenId) const

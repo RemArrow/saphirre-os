@@ -229,3 +229,20 @@ mod hardware {
         assert!((rest[0] - 0.9 / 0.7).abs() < 1e-6 && (rest[10] - 1.0).abs() < 1e-6 && rest[15] == 1.0);
     }
 }
+
+#[test]
+fn what_programs_get_to_know() {
+    let curve = |kind| TransferFunction { min: 0.5, max: 100.5, ..TransferFunction::new(kind) };
+    assert_eq!(curve(Kind::Gamma22).parameters(), [0.5, 100.0]);
+    // These two aren't a curve between black and white, so they have numbers of their own.
+    let (scale, offset) = curve(Kind::Bt1886).bt1886();
+    assert_eq!(curve(Kind::Bt1886).parameters(), [offset, scale]);
+    assert_eq!(curve(Kind::Hlg).parameters(), [curve(Kind::Hlg).hlg_beta(), 100.5]);
+}
+
+#[test]
+fn next_to_nothing_is_not_mapped() {
+    let limits = [500.0, 100.05, 90.0].map(|brightest| crate::pipeline::limit(brightest, 100.0, true));
+    assert_eq!(limits, [100.0, 100.05, 90.0]);
+    assert_eq!(crate::pipeline::limit(500.0, 100.0, false), 500.0);
+}

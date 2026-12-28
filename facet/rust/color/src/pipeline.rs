@@ -80,6 +80,10 @@ impl Tone {
     }
 }
 
+/// The brightest light that a display gets when it can show `target` nits. If colours may not be mapped, it cuts them off
+/// itself, and that is also better if there is next to nothing to map.
+pub fn limit(brightest: f64, target: f64, may_map: bool) -> f64 { if may_map && brightest > target * 1.001 { target } else { brightest } }
+
 // These matrices are column-major and must round after each multiply and add.
 pub fn apply(m: &Columns, [r, g, b]: Channels) -> Channels {
     let row = |i: usize| r * m[i] + g * m[4 + i] + b * m[8 + i] + m[12 + i];

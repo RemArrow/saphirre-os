@@ -15,6 +15,10 @@ namespace KWin
 {
 
 class Effect;
+namespace Facet
+{
+enum class Toggled;
+}
 
 /**
  * It's common to have effects that get activated and deactivated.
@@ -95,6 +99,7 @@ protected:
     void setRegress(qreal regress);
 
 private:
+    void turn(Facet::Toggled to);
     void partialActivate(qreal factor);
     void partialDeactivate(qreal factor);
 

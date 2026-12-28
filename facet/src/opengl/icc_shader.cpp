@@ -7,6 +7,8 @@
 #include "core/colorlut3d.h"
 #include "core/colortransformation.h"
 #include "core/iccprofile.h"
+#include "facet/color.h"
+#include "facet/shader.h"
 #include "opengl/gllut.h"
 #include "opengl/gllut3D.h"
 #include "opengl/glshader.h"
@@ -17,6 +19,32 @@ namespace KWin
 {
 
 static constexpr size_t lutSize = 1 << 12;
+
+static std::unique_ptr<GlLookUpTable> sampleCurves(const std::function<QVector3D(const QVector3D &)> &curves)
+{
+    return GlLookUpTable::create([&curves](size_t x) {
+        const float relativeX = x / double(lutSize - 1);
+        return curves(QVector3D(relativeX, relativeX, relativeX));
+    }, lutSize);
+}
+
+static std::unique_ptr<GlLookUpTable> createCurves(const ColorTransformation *first, const ColorTransformation *second = nullptr)
+{
+    return sampleCurves([first, second](const QVector3D &color) {
+        const QVector3D ret = first->transform(color);
+        return second ? second->transform(ret) : ret;
+    });
+}
+
+static uint8_t kindOf(const ColorOp &op)
+{
+    if (std::holds_alternative<std::shared_ptr<ColorTransformation>>(op.operation)) {
+        return 1;
+    } else if (std::holds_alternative<ColorMatrix>(op.operation) || std::holds_alternative<ColorMultiplier>(op.operation)) {
+        return 2;
+    }
+    return std::holds_alternative<std::shared_ptr<ColorLUT3D>>(op.operation) ? 3 : 0;
+}
 
 std::unique_ptr<IccShader> IccShader::create()
 {
@@ -93,70 +121,52 @@ bool IccShader::setProfile(const std::shared_ptr<IccProfile> &profile, const std
             // while the above converts to XYZ D50, the encoding the ICC profile tag
             // wants is CIEXYZ -> add the (absolute colorimetric) transform to that
             toXYZD50 = IccProfile::s_connectionSpace.containerColorimetry().toXYZ() * toXYZD50;
-            auto it = tag->ops.begin();
-            if (it != tag->ops.end() && std::holds_alternative<std::shared_ptr<ColorTransformation>>(it->operation)) {
-                const auto sample = [&op = std::get<std::shared_ptr<ColorTransformation>>(it->operation)](size_t x) {
-                    const float relativeX = x / double(lutSize - 1);
-                    return op->transform(QVector3D(relativeX, relativeX, relativeX));
-                };
-                B = GlLookUpTable::create(sample, lutSize);
+
+            std::vector<uint8_t> kinds;
+            std::ranges::transform(tag->ops, std::back_inserter(kinds), kindOf);
+            int places[5];
+            const size_t used = Facet::facet_shader_profile(kinds.data(), kinds.size(), places);
+            const auto curves = [&](int part) {
+                return places[part] < 0 ? nullptr : std::get<std::shared_ptr<ColorTransformation>>(tag->ops[places[part]].operation).get();
+            };
+            if (curves(0)) {
+                B = createCurves(curves(0));
                 if (!B) {
                     return false;
                 }
-                it++;
             }
-            if (it != tag->ops.end() && std::holds_alternative<ColorMatrix>(it->operation)) {
-                matrix2 = std::get<ColorMatrix>(it->operation).mat;
-                it++;
-            } else if (it != tag->ops.end() && std::holds_alternative<ColorMultiplier>(it->operation)) {
-                const auto mult = std::get<ColorMultiplier>(it->operation).factors;
-                matrix2.scale(mult);
-                it++;
+            if (places[1] >= 0) {
+                const auto &operation = tag->ops[places[1]].operation;
+                if (const auto matrix = std::get_if<ColorMatrix>(&operation)) {
+                    matrix2 = matrix->mat;
+                } else {
+                    matrix2.scale(std::get<ColorMultiplier>(operation).factors);
+                }
             }
-            if (it != tag->ops.end() && std::holds_alternative<std::shared_ptr<ColorTransformation>>(it->operation)) {
-                const auto sample = [&op = std::get<std::shared_ptr<ColorTransformation>>(it->operation)](size_t x) {
-                    const float relativeX = x / double(lutSize - 1);
-                    return op->transform(QVector3D(relativeX, relativeX, relativeX));
-                };
-                M = GlLookUpTable::create(sample, lutSize);
+            if (curves(2)) {
+                M = createCurves(curves(2));
                 if (!M) {
                     return false;
                 }
-                it++;
             }
-            if (it != tag->ops.end() && std::holds_alternative<std::shared_ptr<ColorLUT3D>>(it->operation)) {
-                const auto &op = std::get<std::shared_ptr<ColorLUT3D>>(it->operation);
-                const auto sample = [op](size_t x, size_t y, size_t z) {
+            if (places[3] >= 0) {
+                const auto &op = std::get<std::shared_ptr<ColorLUT3D>>(tag->ops[places[3]].operation);
+                C = GlLookUpTable3D::create([&op](size_t x, size_t y, size_t z) {
                     return op->sample(x, y, z);
-                };
-                C = GlLookUpTable3D::create(sample, op->xSize(), op->ySize(), op->zSize());
+                }, op->xSize(), op->ySize(), op->zSize());
                 if (!C) {
                     return false;
                 }
-                it++;
             }
-            if (it != tag->ops.end() && std::holds_alternative<std::shared_ptr<ColorTransformation>>(it->operation)) {
-                const auto sample = [&op = std::get<std::shared_ptr<ColorTransformation>>(it->operation), vcgt](size_t x) {
-                    const float relativeX = x / double(lutSize - 1);
-                    QVector3D ret = op->transform(QVector3D(relativeX, relativeX, relativeX));
-                    if (vcgt) {
-                        ret = vcgt->transform(ret);
-                    }
-                    return ret;
-                };
-                A = GlLookUpTable::create(sample, lutSize);
+            if (curves(4)) {
+                A = createCurves(curves(4), vcgt.get());
                 if (!A) {
                     return false;
                 }
-                it++;
             } else if (vcgt) {
-                const auto sample = [&vcgt](size_t x) {
-                    const float relativeX = x / double(lutSize - 1);
-                    return vcgt->transform(QVector3D(relativeX, relativeX, relativeX));
-                };
-                A = GlLookUpTable::create(sample, lutSize);
+                A = createCurves(vcgt.get());
             }
-            if (it != tag->ops.end()) {
+            if (used != tag->ops.size()) {
                 qCCritical(KWIN_OPENGL, "Couldn't represent ICC profile in the ICC shader!");
                 return false;
             }
@@ -164,16 +174,10 @@ bool IccShader::setProfile(const std::shared_ptr<IccProfile> &profile, const std
             toXYZD50 = wireColor.fromXYZ() * profile->mhc2Matrix() * inputColor->containerColorimetry().toXYZ();
 
             TransferFunction wireTF(wireTransfer, 0, 1);
-            const auto sample = [&wireTF, &vcgt](size_t x) {
-                const float relativeX = x / double(lutSize - 1);
-                QVector3D ret(relativeX, relativeX, relativeX);
-                ret = wireTF.nitsToEncoded(ret);
-                if (vcgt) {
-                    ret = vcgt->transform(ret);
-                }
-                return ret;
-            };
-            A = GlLookUpTable::create(sample, lutSize);
+            A = sampleCurves([&](const QVector3D &color) {
+                const QVector3D ret = wireTF.nitsToEncoded(color);
+                return vcgt ? vcgt->transform(ret) : ret;
+            });
             if (!A) {
                 return false;
             }
@@ -181,16 +185,7 @@ bool IccShader::setProfile(const std::shared_ptr<IccProfile> &profile, const std
             toXYZD50 = linearizedInput.toOther(linearizedProfile, intent);
 
             const auto inverseEOTF = profile->inverseTransferFunction();
-            const auto sample = [inverseEOTF, vcgt](size_t x) {
-                const float relativeX = x / double(lutSize - 1);
-                QVector3D ret(relativeX, relativeX, relativeX);
-                ret = inverseEOTF->transform(ret);
-                if (vcgt) {
-                    ret = vcgt->transform(ret);
-                }
-                return ret;
-            };
-            A = GlLookUpTable::create(sample, lutSize);
+            A = createCurves(inverseEOTF.get(), vcgt.get());
             if (!A) {
                 return false;
             }
@@ -220,17 +215,7 @@ void IccShader::setUniforms(const std::shared_ptr<IccProfile> &profile, const st
 
     m_shader->setUniform(m_locations.toXYZD50, m_toXYZD50);
     m_shader->setUniform(GLShader::IntUniform::SourceNamedTransferFunction, inputColor->transferFunction().type);
-    if (inputColor->transferFunction().type == TransferFunction::BT1886) {
-        m_shader->setUniform(GLShader::Vec2Uniform::SourceTransferFunctionParams,
-                             QVector2D(inputColor->transferFunction().bt1886B(), inputColor->transferFunction().bt1886A()));
-    } else if (inputColor->transferFunction().type == TransferFunction::HLG) {
-        m_shader->setUniform(GLShader::Vec2Uniform::SourceTransferFunctionParams,
-                             QVector2D(inputColor->transferFunction().hlgBeta(), inputColor->transferFunction().maxLuminance));
-    } else {
-        m_shader->setUniform(GLShader::Vec2Uniform::SourceTransferFunctionParams,
-                             QVector2D(inputColor->transferFunction().minLuminance,
-                                       inputColor->transferFunction().maxLuminance - inputColor->transferFunction().minLuminance));
-    }
+    m_shader->setUniform(GLShader::Vec2Uniform::SourceTransferFunctionParams, Facet::facet_curve_parameters(inputColor->transferFunction()));
     m_shader->setUniform(GLShader::FloatUniform::SourceReferenceLuminance, inputColor->referenceLuminance());
     m_shader->setUniform(GLShader::FloatUniform::DestinationReferenceLuminance, inputColor->referenceLuminance());
     if (wireTransfer == TransferFunction::Type::PerceptualQuantizer && profile->hasMHC2Tag()) {

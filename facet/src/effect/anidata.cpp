@@ -10,6 +10,7 @@
 
 #include "effect/anidata_p.h"
 #include "effect/effecthandler.h"
+#include "facet/animate.h"
 
 namespace KWin
 {
@@ -71,35 +72,10 @@ bool AniData::isActive() const
     return !(terminationFlags & AnimationEffect::TerminateAtTarget);
 }
 
-static QString attributeString(KWin::AnimationEffect::Attribute attribute)
-{
-    switch (attribute) {
-    case KWin::AnimationEffect::Opacity:
-        return QStringLiteral("Opacity");
-    case KWin::AnimationEffect::Brightness:
-        return QStringLiteral("Brightness");
-    case KWin::AnimationEffect::Saturation:
-        return QStringLiteral("Saturation");
-    case KWin::AnimationEffect::Scale:
-        return QStringLiteral("Scale");
-    case KWin::AnimationEffect::Translation:
-        return QStringLiteral("Translation");
-    case KWin::AnimationEffect::Rotation:
-        return QStringLiteral("Rotation");
-    case KWin::AnimationEffect::Position:
-        return QStringLiteral("Position");
-    case KWin::AnimationEffect::Size:
-        return QStringLiteral("Size");
-    case KWin::AnimationEffect::Clip:
-        return QStringLiteral("Clip");
-    default:
-        return QStringLiteral(" ");
-    }
-}
-
 QString AniData::debugInfo() const
 {
-    return (QLatin1StringView("Animation: ") + attributeString(attribute)
+    const Facet::Text name = Facet::facet_animation_name(attribute);
+    return (QLatin1StringView("Animation: ") + QLatin1StringView(name.data, name.size)
             + QLatin1StringView("\n     From: ") + from.toString()
             + QLatin1StringView("\n       To: ") + to.toString()
             + QLatin1StringView("\n  Started: ") + QString::number(AnimationEffect::clock() - startTime) + QLatin1StringView("ms ago\n")

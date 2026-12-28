@@ -8,6 +8,7 @@
 
 #include "effect/effect.h"
 #include "effect/effecthandler.h"
+#include "facet/effectview.h"
 
 #include <KConfigGroup>
 
@@ -416,17 +417,12 @@ bool Effect::drawWindow(const RenderTarget &renderTarget, const RenderViewport &
 void Effect::setPositionTransformations(WindowPaintData &data, Rect &logicalRegion, EffectWindow *w,
                                         const Rect &r, Qt::AspectRatioMode aspect)
 {
-    QSizeF size = w->size();
-    size.scale(r.size(), aspect);
-    data.setXScale(size.width() / double(w->width()));
-    data.setYScale(size.height() / double(w->height()));
-    int width = int(w->width() * data.xScale());
-    int height = int(w->height() * data.yScale());
-    int x = r.x() + (r.width() - width) / 2;
-    int y = r.y() + (r.height() - height) / 2;
-    logicalRegion = Rect(x, y, width, height);
-    data.setXTranslation(x - w->x());
-    data.setYTranslation(y - w->y());
+    const auto fit = Facet::facet_effect_fit(w->frameGeometry(), r, aspect);
+    data.setXScale(fit.xScale);
+    data.setYScale(fit.yScale);
+    data.setXTranslation(fit.by.x());
+    data.setYTranslation(fit.by.y());
+    logicalRegion = fit.area;
 }
 
 QPointF Effect::cursorPos()
@@ -440,8 +436,7 @@ std::chrono::milliseconds Effect::animationTime(const KConfigGroup &cfg, const Q
         return std::chrono::milliseconds(time);
     }
 
-    const int actualTime = defaultTime.count() * effects->animationTimeFactor();
-    return std::chrono::milliseconds(std::max(actualTime, 1));
+    return animationTime(defaultTime);
 }
 
 std::chrono::milliseconds Effect::animationTime(std::chrono::milliseconds defaultTime)

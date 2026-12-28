@@ -303,6 +303,51 @@ case $name in
       sed '/^#/d; /^namespace KWin$/,+1d; /^} .. namespace/d' "$dir"/motionmanager.{h,cpp} > "$out/motion-$side.inc"
       sed -n '/^[A-Za-z]* SlideBackEffect::\(windowRaised\|getSlideDestination\|isWindowUsable\|intersects\|getModalGroupGeometry\)(/,/^}/p' "$dir/slideback.cpp" >> "$out/slideback-$side.inc"
     done ;;
+  effectviews)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src" effect | tar -x -C "$out/original"
+    mkdir -p "$out/effect"
+    state() { sed -n '/^class KWIN_EXPORT EffectToggl/,/^};/p' "$1/effect/effecttogglablestate.h" | sed 's/KWIN_EXPORT //; s/public QObject/public Thing/; /Q_OBJECT\|Q_ENUM/d; s/^Q_SIGNALS:/public:/; s/^\(private\|protected\):/public:/'; }
+    { printf '#pragma once\n#include <QtGui>\n#include <functional>\nnamespace KWin {\nstruct LogicalOutput;\nstruct Effect;\n'
+      sed -n '/^enum class \(Swipe\|Pinch\)Direction {/,/^};/p; /^enum ElectricBorder {/,/^};/p' "$ours/effect/globals.h"
+      cat << 'EOF'
+struct QAction
+{
+    std::vector<std::function<void()>> calls;
+    void triggered() { }
+    void trigger() { for (const auto &call : calls) { call(); } }
+};
+struct Thing
+{
+    Thing *above;
+    Thing(Thing *above = nullptr) : above(above) { }
+    Thing *parent() const { return above; }
+    static void connect(QAction *action, void (QAction::*)(), auto *self, auto what)
+    {
+        action->calls.push_back([self, what] { if constexpr (std::is_member_function_pointer_v<decltype(what)>) { (self->*what)(); } else { what(); } });
+    }
+};
+namespace Facet { enum class Toggled; }
+EOF
+      state "$ours" | sed 's/(Effect \*parent)/(Thing *parent)/'; echo '}'; } > "$out/effect/effecttogglablestate.h"
+    { printf '#pragma once\nnamespace KWin {\n'; sed -n '/^class KWIN_EXPORT FPx2/,/^};/{s/KWIN_EXPORT//p;t;p}' "$ours/effect/animationeffect.h"
+      echo 'struct AnimationEffect {'; sed -n '/^    enum \(Anchor\|Attribute\|MetaType\) {/,/^    };/p' "$ours/effect/animationeffect.h"; printf '};\n}\n'; } > "$out/effect/animationeffect.h"
+    state "$out/original" | sed 's/(Effect \*parent)/(Thing *parent)/' > "$out/effectviews-state.inc"
+    sed -n '/^struct Pointer\(Motion\|Button\|Axis\)Event/,/^};/p; /^struct TabletTool\(Proximity\|Tip\|Axis\)Event/,/^};/p' "$ours/input_event.h" > "$out/effectviews-events.inc"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed '1,/^{$/d; /^#include "moc_/d' "$from/effect/effecttogglablestate.cpp" | tac | sed '0,/^}/{//d}' | tac | sed 's/QObject(/Thing(/; s/const QObject /const Thing /; s/EffectTogglableState(Effect \*/EffectTogglableState(Thing */'
+        sed -n '/^class Q_DECL_HIDDEN OffscreenQuickView::Private/,/^};/p; /^void OffscreenQuickView::\(handle[A-Za-z]*\|forwardPointer\(Motion\|Button\)Event\|forwardTouchCancel\)(/,/^}/p
+          /^bool OffscreenQuickView::\(Private::sendTouch\|forwardTouch[A-Za-z]*\)(/,/^}/p; /^void OffscreenQuickView::Private::\(wake\|sendMouse\|updateTouchState\)(/,/^}/p' "$from/effect/offscreenquickview.cpp"
+        sed -n '/^\(void\|bool\|QuickSceneView \*\) *QuickSceneEffect::\(pointer\|touch\|tabletTool\|viewAt\)[A-Za-z]*(/,/^}/p' "$from/effect/quickeffect.cpp"
+        sed -n '/^static bool \(tell\|ask\)All(/,/^}/p; /^bool EffectsHandler::\(pointer\|touch\|tablet\)[A-Za-z]*(/,/^}/p' "$from/effect/effecthandler.cpp"
+        sed -n '/^void EffectFrameQuickScene::reposition()/,/^}/p' "$from/effect/effectframe.cpp" | sed 's/EffectFrameQuickScene/Frame/'
+        sed -n '/^void Effect::setPositionTransformations(/,/^}/p; /^std::chrono::milliseconds Effect::animationTime(/,/^}/p' "$from/effect/effect.cpp" | sed 's/^\(.*\) Effect::/static \1 /'
+        sed -n '/^static QString attributeString(/,/^}/p' "$from/effect/anidata.cpp"
+        echo 'static RectF oldPicture(const RectF &expandedGeometry, const RectF &frameGeometry, const OldPicture *offscreenData) {'
+        sed -n '/^bool CrossFadeEffect::drawWindow(/,/^}/{/^    const qreal widthRatio/,/^    RectF visibleRect = /p; /^    const RectF visibleRect = /p}' "$from/effect/offscreeneffect.cpp"
+        echo 'return visibleRect; }'; } > "$out/effectviews-$side.inc"
+    done ;;
   endings)
     sed -n '/^bool AnimationEffect::cancel(/,/^}/p; /^void AnimationEffect::postPaintScreen(/,/^}/p; /^void AnimationEffect::_windowDeleted(/,/^}/p' "$ours/effect/animationeffect.cpp" > "$out/endings-new.inc" ;;
   retarget)
@@ -972,6 +1017,67 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -i '/^Q_DECLARE_METATYPE(std::/d' "$out/original/effect/globals.h" # once is enough
     # Here the original looks at a text that it has already given back.
     sed -i 's/m_chipset = tokens.at(3).mid(1, -1);/const QByteArray kept = tokens.at(3).mid(1, -1); m_chipset = kept;/' "$out/original/opengl/glplatform.cpp" ;;
+  shaders)
+    new="core/colorspace.cpp core/colorpipeline.cpp utils/version.cpp"
+    mkdir -p "$out/files" # instead of the files inside KWin
+    command cp -f "$ours"/opengl/*.{frag,vert,glsl} "$out/files"
+    git -C "$ROOT" archive "$original:facet/src" opengl | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/opengl"; [[ $side == new ]] || from="$out/original/opengl"
+      { sed -n '/^class KWIN_EXPORT GLShader$/,/^};/p' "$from/glshader.h"
+        sed -n '/^enum class ShaderTrait {/,/^};/p; /^Q_DECLARE_FLAGS/p; /^class KWIN_EXPORT ShaderManager$/,/^};/p' "$from/glshadermanager.h"
+        sed -n '/^class KWIN_EXPORT IccShader$/,/^};/p' "$from/icc_shader.h"; } | sed 's/^\(private\|protected\):/public:/' > "$out/shaders-$side-types.inc"
+      for file in glshader glshadermanager icc_shader; do sed '1,/^{$/d' "$from/$file.cpp" | tac | sed '0,/^}$/{//d}' | tac; done |
+        sed 's|":/opengl/|"files/|' > "$out/shaders-$side.inc"
+    done ;;
+  glcontext)
+    new="core/colorspace.cpp core/drm_formats.cpp core/rect.cpp utils/version.cpp"
+    git -C "$ROOT" archive "$original:facet/src" opengl | tar -x -C "$out/original"
+    { sed -n '/^#ifndef EGL_D/,/^#endif/p' "$ours/opengl/egldisplay.cpp"
+      sed -n '/^static inline QString getEglErrorString(/,/^}/p' "$ours/opengl/eglutils_p.h"; } > "$out/glcontext-errors.inc"
+    for side in old new; do
+      from="$ours/opengl"; [[ $side == new ]] || from="$out/original/opengl"
+      { sed -n '/^class KWIN_EXPORT AbstractOpenGLContextAttributeBuilder$/,/^inline QDebug/p' "$from/abstract_opengl_context_attribute_builder.h" | sed '$d'
+        sed -n '/^inline QDebug/,/^}/p' "$from/abstract_opengl_context_attribute_builder.h"
+        sed -n '/^class KWIN_EXPORT EglOpenGLES/,/^};/p' "$from/egl_context_attribute_builder.h"
+        sed -n '/^class KWIN_EXPORT EglDisplay /,/^};/p' "$from/egldisplay.h"
+        sed -n '/^class KWIN_EXPORT EglContext /,/^};/p' "$from/eglcontext.h"; } |
+        sed 's/public QObject/public Thing/; /Q_OBJECT/d; s/^Q_SIGNALS:/public:/; s/^\(private\|protected\):/public:/; s/ ~EglDisplay() override/ ~EglDisplay()/' > "$out/glcontext-$side-types.inc"
+      for file in abstract_opengl_context_attribute_builder egl_context_attribute_builder egldisplay eglcontext; do
+        sed '1,/^{$/d; /^#include "moc_/d' "$from/$file.cpp" | tac | sed '0,/^}$/{//d}' | tac
+      done | sed 's/connect(buffer, &QObject::destroyed, this, /whenDestroyed(buffer, /; s/^static const auto s_disableUdmabuf = .*/static auto \&s_disableUdmabuf = udmabufSetting;/' > "$out/glcontext-$side.inc"
+      { echo 'static auto &s_dmabufV6Env = dmabufSetting;'; sed -n '/^void EglBackend::updateDmabufTranches()/,/^}/p' "$from/eglbackend.cpp"; } >> "$out/glcontext-$side.inc"
+    done ;;
+  textures)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src" opengl | tar -x -C "$out/original"
+    mkdir -p "$out/core"
+    { printf '#pragma once\n#include "core/region.h"\n#include <QMatrix4x4>\nnamespace KWin {\n'
+      sed -n '/^class KWIN_EXPORT OutputTransform/,/^};/p' "$ours/core/output.h"; echo '}'; } > "$out/core/output.h"
+    sed -n '/^OutputTransform::Kind OutputTransform::kind/,/^LogicalOutput::LogicalOutput/{/^LogicalOutput/!p}' "$ours/core/output.cpp" > "$out/textures-turns.inc"
+    for side in old new; do
+      from="$ours/opengl"; [[ $side == new ]] || from="$out/original/opengl"
+      { echo 'class GLTexturePrivate;'
+        sed -n '/^class KWIN_EXPORT GLTexture$/,/^};/p' "$from/gltexture.h"
+        sed -n '/^class KWIN_EXPORT GLTexturePrivate$/,/^};/p' "$from/gltexture_p.h"
+        sed -n '/^class KWIN_EXPORT GLFramebuffer$/,/^};/p' "$from/glframebuffer.h"; } | sed 's/^\(private\|protected\):/public:/' > "$out/textures-$side-types.inc"
+      for file in gltexture glframebuffer glutils; do sed '1,/^{$/d' "$from/$file.cpp" | tac | sed '0,/^}/{//d}' | tac; done | sed 's/KWin::GLVertexBuffer::/GLVertexBuffer::/' > "$out/textures-$side.inc"
+    done ;;
+  vertices)
+    old="core/rect.cpp core/region.cpp" new="$old"
+    git -C "$ROOT" archive "$original:facet/src" opengl | tar -x -C "$out/original"
+    sed -i 's|"core/|"original/core/|' "$out"/original/opengl/glvertexbuffer.h
+    # What is wrong with it is at the top of vertices.cpp.
+    sed -i '/^void IndexBuffer::accommodate/,/^}/{
+      s/^    m_count \*= 2;$/    m_count = std::max<size_t>(m_count, 512); while (m_count < count) m_count *= 2;/
+      s/m_data.reserve(/m_data.resize(/; s/m_count \* sizeof(uint16_t)/m_data.size() * sizeof(uint16_t)/
+    }' "$out/original/opengl/glvertexbuffer.cpp"
+    [[ $(grep -c 'm_count, 512\|m_data.resize\|m_data.size() \*' "$out/original/opengl/glvertexbuffer.cpp") == 3 ]] || die "the original is not what it was"
+    for side in old new; do
+      from="$ours/opengl"; [[ $side == new ]] || from="$out/original/opengl"
+      sed -n '/^class KWIN_EXPORT IndexBuffer$/,/^};/p' "$from/glvertexbuffer_p.h" > "$out/vertices-$side-corners.inc"
+      sed '1,/^{$/d' "$from/glvertexbuffer.cpp" | tac | sed '0,/^}$/{//d}' | tac > "$out/vertices-$side.inc"
+    done ;;
   motion)
     old="effect/springmotion.cpp effect/timeline.cpp shakedetector.cpp" new="core/rect.cpp core/region.cpp effect/springmotion.cpp" here="timeline.cpp shakedetector.cpp"
     git -C "$ROOT" archive "$original:facet/src" effect/{springmotion,timeline}.{cpp,h} | tar -x -C "$out/original"

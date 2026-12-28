@@ -13,6 +13,7 @@
 #include "core/renderviewport.h"
 #include "core/syncobjtimeline.h"
 #include "effect/effecthandler.h"
+#include "facet/effectview.h"
 #include "opengl/eglcontext.h"
 #include "opengl/egldisplay.h"
 #include "opengl/eglnativefence.h"
@@ -165,15 +166,14 @@ bool OffscreenData::maybeRender(EffectWindow *window)
     // This method can be called from redirect, in which case drawWindow
     // will call on the effect again to render itself
     m_recursionGuard = true;
-    if (!effects->drawWindow(renderTarget, viewport, window, mask, Region::infinite(), data)) {
+    const bool isDrawn = effects->drawWindow(renderTarget, viewport, window, mask, Region::infinite(), data);
+    m_recursionGuard = false;
+    GLFramebuffer::popFramebuffer();
+    if (!isDrawn) {
         m_slot.reset();
         m_swapchain.reset();
-        m_recursionGuard = false;
         return false;
     }
-    m_recursionGuard = false;
-
-    GLFramebuffer::popFramebuffer();
     EGLNativeFence fence(m_swapchain->context()->displayObject());
     m_swapchain->release(m_slot, fence.takeFileDescriptor());
     m_releasePoint = m_slot->releasePoint();
@@ -273,6 +273,18 @@ void OffscreenData::paint(const RenderTarget &renderTarget, const RenderViewport
     m_releasePoint->addReleaseFence(fence.takeFileDescriptor());
 }
 
+static WindowQuadList wholePicture(const RectF &rect)
+{
+    WindowQuad quad;
+    quad[0] = WindowVertex(rect.topLeft(), QPointF(0, 0));
+    quad[1] = WindowVertex(rect.topRight(), QPointF(1, 0));
+    quad[2] = WindowVertex(rect.bottomRight(), QPointF(1, 1));
+    quad[3] = WindowVertex(rect.bottomLeft(), QPointF(0, 1));
+    WindowQuadList quads;
+    quads.append(quad);
+    return quads;
+}
+
 bool OffscreenEffect::drawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *window, int mask, const Region &deviceRegion, WindowPaintData &data)
 {
     const auto it = d->windows.find(window);
@@ -286,14 +298,7 @@ bool OffscreenEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
 
     RectF visibleRect = expandedGeometry;
     visibleRect.moveTopLeft(expandedGeometry.topLeft() - frameGeometry.topLeft());
-    WindowQuad quad;
-    quad[0] = WindowVertex(visibleRect.topLeft(), QPointF(0, 0));
-    quad[1] = WindowVertex(visibleRect.topRight(), QPointF(1, 0));
-    quad[2] = WindowVertex(visibleRect.bottomRight(), QPointF(1, 1));
-    quad[3] = WindowVertex(visibleRect.bottomLeft(), QPointF(0, 1));
-
-    WindowQuadList quads;
-    quads.append(quad);
+    WindowQuadList quads = wholePicture(visibleRect);
     apply(window, mask, data, quads);
 
     if (!offscreenData->maybeRender(window)) {
@@ -385,32 +390,9 @@ bool CrossFadeEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
     const RectF expandedGeometry = snapToPixels(window->expandedGeometry(), viewport.scale());
     const RectF frameGeometry = snapToPixels(window->frameGeometry(), viewport.scale());
 
-    // This is for the case of *non* live effect, when the window buffer we saved has a different size
-    // compared to the size the window has now. The "old" window will be rendered scaled to the current
-    // window geometry, but everything will be scaled, also the shadow if there is any, making the window
-    // frame not line up anymore with window->frameGeometry()
-    // to fix that, we consider how much the shadow will have scaled, and use that as margins to the
-    // current frame geometry. this causes the scaled window to visually line up perfectly with frameGeometry,
-    // having the scaled shadow all outside of it.
-    const qreal widthRatio = offscreenData->frameGeometryAtCapture.width() / frameGeometry.width();
-    const qreal heightRatio = offscreenData->frameGeometryAtCapture.height() / frameGeometry.height();
-
-    const QMarginsF margins(
-        (expandedGeometry.x() - frameGeometry.x()) / widthRatio,
-        (expandedGeometry.y() - frameGeometry.y()) / heightRatio,
-        (frameGeometry.right() - expandedGeometry.right()) / widthRatio,
-        (frameGeometry.bottom() - expandedGeometry.bottom()) / heightRatio);
-
-    RectF visibleRect = RectF(QPointF(0, 0), frameGeometry.size()) - margins;
-
-    WindowQuad quad;
-    quad[0] = WindowVertex(visibleRect.topLeft(), QPointF(0, 0));
-    quad[1] = WindowVertex(visibleRect.topRight(), QPointF(1, 0));
-    quad[2] = WindowVertex(visibleRect.bottomRight(), QPointF(1, 1));
-    quad[3] = WindowVertex(visibleRect.bottomLeft(), QPointF(0, 1));
-
-    WindowQuadList quads;
-    quads.append(quad);
+    // The window may have another size than when the picture was taken.
+    const RectF visibleRect = Facet::facet_effect_old_picture(expandedGeometry, frameGeometry, offscreenData->frameGeometryAtCapture);
+    WindowQuadList quads = wholePicture(visibleRect);
     offscreenData->paint(renderTarget, viewport, window, deviceRegion, previousWindowData, quads);
     return true;
 }

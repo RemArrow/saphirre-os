@@ -19,6 +19,8 @@ pub mod spring;
 #[cfg(test)]
 mod tests;
 pub mod time;
+pub mod toggle;
+pub mod view;
 mod wobble;
 pub mod zoom;
 pub use wobble::{Settings, Sheet};

@@ -6,7 +6,7 @@ use facet_gpu::{Gpu, Version, names};
 
 /// Text that C++ or Rust owns.
 #[repr(C)]
-struct Text {
+pub struct Text {
     data: *const u8,
     size: usize,
 }
@@ -14,7 +14,12 @@ struct Text {
 impl Text {
     /// # Safety
     /// As for [`slice`].
-    unsafe fn bytes<'a>(self) -> &'a [u8] { unsafe { slice(self.data, self.size) } }
+    pub unsafe fn bytes<'a>(self) -> &'a [u8] { unsafe { slice(self.data, self.size) } }
+}
+
+/// For C++ to read. The bytes must still be there then.
+impl From<&[u8]> for Text {
+    fn from(bytes: &[u8]) -> Text { Text { data: bytes.as_ptr(), size: bytes.len() } }
 }
 
 impl From<&'static str> for Text {

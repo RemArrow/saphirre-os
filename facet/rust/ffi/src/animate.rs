@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::gpu::Text;
 use crate::slice;
 use facet_effects::animate::{self, Attribute, Change, Extent, Meta, Motion, Pair, Running, Turn};
 use facet_geometry::Rect;
@@ -9,6 +10,9 @@ use facet_geometry::Rect;
 extern "C" fn facet_animation_complete(attribute: Attribute, meta: &mut Meta, from: Option<&mut Pair>, to: Option<&mut Pair>, screen: &Rect<f64>, window: &Rect<f64>) {
     attribute.complete(meta, [from, to], screen, window);
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_animation_name(attribute: u32) -> Text { animate::name(attribute).into() }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_animation_meta(meta: Meta, kind: u32) -> u32 { meta.get(kind) }

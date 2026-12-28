@@ -100,6 +100,18 @@ impl TransferFunction {
     /// HLG: how much is added to the encoded value, so that 0 becomes the darkest one.
     pub fn hlg_beta(&self) -> f64 { (3.0 * (self.min / self.max).powf(1.0 / self.hlg_gamma())).sqrt() }
 
+    /// What the programs of the graphics card need to know about this curve.
+    pub fn parameters(&self) -> [f64; 2] {
+        match self.kind {
+            Kind::Bt1886 => {
+                let (scale, offset) = self.bt1886();
+                [offset, scale]
+            }
+            Kind::Hlg => [self.hlg_beta(), self.max],
+            _ => [self.min, self.max - self.min],
+        }
+    }
+
     fn hlg_to_light(&self, encoded: f64) -> f64 {
         if encoded <= 0.5 { self.max * encoded * encoded / 3.0 } else { self.max * (((encoded - hlg::C) / hlg::A).exp() + hlg::B) / 12.0 }
     }

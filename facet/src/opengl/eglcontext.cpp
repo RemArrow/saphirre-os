@@ -11,6 +11,7 @@
 #include "core/graphicsbuffer.h"
 #include "egldisplay.h"
 #include "eglimagetexture.h"
+#include "facet/context.h"
 #include "glframebuffer.h"
 #include "glplatform.h"
 #include "glshader.h"
@@ -24,6 +25,7 @@
 
 #include <QOpenGLContext>
 #include <drm_fourcc.h>
+#include <span>
 
 namespace KWin
 {
@@ -57,11 +59,10 @@ static QSet<QByteArray> getExtensions(EglContext *context)
     return ret;
 }
 
-static bool checkIndexedQuads(EglContext *context)
+static Facet::ContextFeatures getFeatures()
 {
-    const bool haveBaseVertex = context->hasOpenglExtension(QByteArrayLiteral("GL_OES_draw_elements_base_vertex"));
-    const bool haveCopyBuffer = context->hasVersion(Version(3, 0));
-    return haveBaseVertex && haveCopyBuffer && context->hasMapBufferRange();
+    const Version version = Version::parseString((const char *)glGetString(GL_VERSION));
+    return Facet::facet_context_features({version.majorVersion(), version.minorVersion(), version.patchVersion()}, QByteArrayView((const char *)glGetString(GL_EXTENSIONS)));
 }
 
 typedef void (*eglFuncPtr)();
@@ -71,6 +72,11 @@ static eglFuncPtr getProcAddress(const char *name)
 }
 
 EglContext::EglContext(EglDisplay *display, EGLConfig config, ::EGLContext context, const std::shared_ptr<EglContext> &shareContext)
+    : EglContext(display, config, context, shareContext, getFeatures())
+{
+}
+
+EglContext::EglContext(EglDisplay *display, EGLConfig config, ::EGLContext context, const std::shared_ptr<EglContext> &shareContext, const Facet::ContextFeatures &features)
     : m_shareContext(shareContext)
     , m_versionString((const char *)glGetString(GL_VERSION))
     , m_version(Version::parseString(m_versionString))
@@ -79,20 +85,20 @@ EglContext::EglContext(EglDisplay *display, EGLConfig config, ::EGLContext conte
     , m_vendor((const char *)glGetString(GL_VENDOR))
     , m_renderer((const char *)glGetString(GL_RENDERER))
     , m_extensions(getExtensions(this))
-    , m_supportsTimerQueries(checkTimerQuerySupport())
-    , m_supportsTextureStorage(hasVersion(Version(3, 0)) || hasOpenglExtension(QByteArrayLiteral("GL_EXT_texture_storage")))
-    , m_supportsTextureSwizzle(hasVersion(Version(3, 0)))
-    , m_supportsARGB32Textures(hasOpenglExtension(QByteArrayLiteral("GL_EXT_texture_format_BGRA8888")))
-    , m_supportsRGTextures(hasVersion(Version(3, 0)) || hasOpenglExtension(QByteArrayLiteral("GL_ARB_texture_rg")) || hasOpenglExtension(QByteArrayLiteral("GL_EXT_texture_rg")))
-    , m_supports16BitTextures(hasOpenglExtension(QByteArrayLiteral("GL_EXT_texture_norm16")))
-    , m_supportsBlits(hasVersion(Version(3, 0)))
-    , m_supportsPackedDepthStencil(hasVersion(Version(3, 0)) || hasOpenglExtension(QByteArrayLiteral("GL_OES_packed_depth_stencil")) || hasOpenglExtension(QByteArrayLiteral("GL_ARB_framebuffer_object")) || hasOpenglExtension(QByteArrayLiteral("GL_EXT_packed_depth_stencil")))
-    , m_supportsGLES24BitDepthBuffers(hasVersion(Version(3, 0)) || hasOpenglExtension(QByteArrayLiteral("GL_OES_depth24")))
-    , m_hasMapBufferRange(hasVersion(Version(3, 0)) || hasOpenglExtension(QByteArrayLiteral("GL_EXT_map_buffer_range")) || hasOpenglExtension(QByteArrayLiteral("GL_ARB_map_buffer_range")))
-    , m_haveBufferStorage(hasOpenglExtension(QByteArrayLiteral("GL_ARB_buffer_storage")) || hasOpenglExtension(QByteArrayLiteral("GL_EXT_buffer_storage")))
-    , m_haveSyncFences(hasVersion(Version(3, 0)))
-    , m_supportsIndexedQuads(checkIndexedQuads(this))
-    , m_supportsPackInvert(hasOpenglExtension(QByteArrayLiteral("GL_MESA_pack_invert")))
+    , m_supportsTimerQueries(features.timerQueries && !qEnvironmentVariableIsSet("KWIN_NO_TIMER_QUERY"))
+    , m_supportsTextureStorage(features.textureStorage)
+    , m_supportsTextureSwizzle(features.textureSwizzle)
+    , m_supportsARGB32Textures(features.argb32Textures)
+    , m_supportsRGTextures(features.rgTextures)
+    , m_supports16BitTextures(features.deepTextures)
+    , m_supportsBlits(features.blits)
+    , m_supportsPackedDepthStencil(features.packedDepthStencil)
+    , m_supportsGLES24BitDepthBuffers(features.depth24Bits)
+    , m_hasMapBufferRange(features.mapBufferRange)
+    , m_haveBufferStorage(features.bufferStorage)
+    , m_haveSyncFences(features.syncFences)
+    , m_supportsIndexedQuads(features.indexedQuads)
+    , m_supportsPackInvert(features.packInvert)
     , m_glPlatform(std::make_unique<GLPlatform>(m_versionString, m_glslVersionString, m_renderer, m_vendor))
     , m_display(display)
     , m_handle(context)
@@ -184,71 +190,19 @@ bool EglContext::isValid() const
         return nullptr;
     }
 
-    const bool haveRobustness = display->hasExtension(QByteArrayLiteral("EGL_EXT_create_context_robustness"));
-    const bool haveCreateContext = display->hasExtension(QByteArrayLiteral("EGL_KHR_create_context"));
-    const bool haveContextPriority = display->hasExtension(QByteArrayLiteral("EGL_IMG_context_priority"));
-    const bool haveRealtimePriority = display->hasExtension(QByteArrayLiteral("EGL_NV_context_priority_realtime"));
-    const bool haveResetOnVideoMemoryPurge = display->hasExtension(QByteArrayLiteral("EGL_NV_robustness_video_memory_purge"));
-
-    std::vector<std::unique_ptr<AbstractOpenGLContextAttributeBuilder>> candidates;
-    if (haveCreateContext && haveRobustness && haveContextPriority && haveResetOnVideoMemoryPurge) {
-        if (haveRealtimePriority) {
-            auto glesRobustPriority = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-            glesRobustPriority->setResetOnVideoMemoryPurge(true);
-            glesRobustPriority->setVersion(2);
-            glesRobustPriority->setRobust(true);
-            glesRobustPriority->setRealTimePriority(true);
-            candidates.push_back(std::move(glesRobustPriority));
-        }
-        auto glesRobustPriority = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-        glesRobustPriority->setResetOnVideoMemoryPurge(true);
-        glesRobustPriority->setVersion(2);
-        glesRobustPriority->setRobust(true);
-        glesRobustPriority->setHighPriority(true);
-        candidates.push_back(std::move(glesRobustPriority));
-    }
-
-    if (haveCreateContext && haveRobustness && haveContextPriority) {
-        if (haveRealtimePriority) {
-            auto glesRobustPriority = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-            glesRobustPriority->setVersion(2);
-            glesRobustPriority->setRobust(true);
-            glesRobustPriority->setRealTimePriority(true);
-            candidates.push_back(std::move(glesRobustPriority));
-        }
-        auto glesRobustPriority = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-        glesRobustPriority->setVersion(2);
-        glesRobustPriority->setRobust(true);
-        glesRobustPriority->setHighPriority(true);
-        candidates.push_back(std::move(glesRobustPriority));
-    }
-    if (haveCreateContext && haveRobustness) {
-        auto glesRobust = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-        glesRobust->setVersion(2);
-        glesRobust->setRobust(true);
-        candidates.push_back(std::move(glesRobust));
-    }
-    if (haveContextPriority) {
-        if (haveRealtimePriority) {
-            auto glesPriority = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-            glesPriority->setVersion(2);
-            glesPriority->setRealTimePriority(true);
-            candidates.push_back(std::move(glesPriority));
-        }
-        auto glesPriority = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-        glesPriority->setVersion(2);
-        glesPriority->setHighPriority(true);
-        candidates.push_back(std::move(glesPriority));
-    }
-    auto gles = std::make_unique<EglOpenGLESContextAttributeBuilder>();
-    gles->setVersion(2);
-    candidates.push_back(std::move(gles));
-
-    for (const auto &candidate : candidates) {
-        const auto attribs = candidate->build();
+    Facet::ContextWish wishes[8];
+    const size_t count = Facet::facet_context_wishes(QByteArrayView(display->extensions().join(' ')), wishes);
+    for (const Facet::ContextWish &wish : std::span(wishes, count)) {
+        EglOpenGLESContextAttributeBuilder candidate;
+        candidate.setVersion(2);
+        candidate.setRobust(wish.robust);
+        candidate.setResetOnVideoMemoryPurge(wish.resetOnVideoMemoryPurge);
+        candidate.setRealTimePriority(wish.realtime);
+        candidate.setHighPriority(wish.highPriority);
+        const auto attribs = candidate.build();
         ::EGLContext ctx = eglCreateContext(display->handle(), config, sharedContext, attribs.data());
         if (ctx != EGL_NO_CONTEXT) {
-            qCDebug(KWIN_OPENGL) << "Created EGL context with attributes:" << candidate.get();
+            qCDebug(KWIN_OPENGL) << "Created EGL context with attributes:" << static_cast<const AbstractOpenGLContextAttributeBuilder *>(&candidate);
             return ctx;
         }
     }
@@ -266,16 +220,6 @@ std::shared_ptr<GLTexture> EglContext::importDmaBufAsTexture(const DmaBufAttribu
         qCWarning(KWIN_OPENGL) << "Error creating EGLImageKHR: " << getEglErrorString();
         return nullptr;
     }
-}
-
-bool EglContext::checkTimerQuerySupport() const
-{
-    if (qEnvironmentVariableIsSet("KWIN_NO_TIMER_QUERY")) {
-        return false;
-    }
-    // 3.0 is required so query functions can be used without "EXT" suffix.
-    // Timer queries are still not part of the core OpenGL ES specification.
-    return openglVersion() >= Version(3, 0) && hasOpenglExtension("GL_EXT_disjoint_timer_query");
 }
 
 bool EglContext::hasVersion(const Version &version) const
@@ -407,11 +351,7 @@ GLPlatform *EglContext::glPlatform() const
 
 bool EglContext::checkSupported() const
 {
-    const bool supports3DTextures = hasVersion(Version(3, 0)) || hasOpenglExtension("GL_OES_texture_3D");
-    const bool supportsUnpack = hasOpenglExtension(QByteArrayLiteral("GL_EXT_unpack_subimage"));
-    const bool supportsBGRADownload = hasOpenglExtension(QByteArrayLiteral("GL_EXT_read_format_bgra"));
-
-    if (!supports3DTextures || !supportsUnpack || !supportsBGRADownload) {
+    if (!getFeatures().isEnough) {
         return false;
     }
     // some old hardware only supports very limited shaders. To prevent the shaders KWin uses later on from not working,
@@ -587,6 +527,9 @@ void EglContext::pushFramebuffer(GLFramebuffer *fbo)
 
 GLFramebuffer *EglContext::popFramebuffer()
 {
+    if (m_fbos.isEmpty()) {
+        return nullptr;
+    }
     const auto ret = m_fbos.pop();
     if (const auto fbo = currentFramebuffer(); fbo != ret) {
         if (fbo) {

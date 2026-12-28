@@ -360,6 +360,7 @@ private:
     void addScreen(LogicalOutput *screen);
     void removeScreen(LogicalOutput *screen);
     void startInternal();
+    QuickSceneView *pointerView(const QPointF &position, Qt::MouseButtons buttons);
     void stopInternal();
     void clearCachedViews();
 

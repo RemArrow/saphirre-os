@@ -9,6 +9,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "opengl/glutils.h"
+#include "facet/texture.h"
 #include "glplatform.h"
 #include "gltexture_p.h"
 #include "utils/common.h"
@@ -18,24 +19,8 @@ namespace KWin
 
 static QString formatGLError(GLenum err)
 {
-    switch (err) {
-    case GL_NO_ERROR:
-        return QStringLiteral("GL_NO_ERROR");
-    case GL_INVALID_ENUM:
-        return QStringLiteral("GL_INVALID_ENUM");
-    case GL_INVALID_VALUE:
-        return QStringLiteral("GL_INVALID_VALUE");
-    case GL_INVALID_OPERATION:
-        return QStringLiteral("GL_INVALID_OPERATION");
-    case GL_STACK_OVERFLOW:
-        return QStringLiteral("GL_STACK_OVERFLOW");
-    case GL_STACK_UNDERFLOW:
-        return QStringLiteral("GL_STACK_UNDERFLOW");
-    case GL_OUT_OF_MEMORY:
-        return QStringLiteral("GL_OUT_OF_MEMORY");
-    default:
-        return QLatin1StringView("0x") + QString::number(err, 16);
-    }
+    const Facet::Text name = Facet::facet_gl_name(err);
+    return name.size ? QString::fromLatin1(name.data, name.size) : QLatin1StringView("0x") + QString::number(err, 16);
 }
 
 bool checkGLError(const char *txt)

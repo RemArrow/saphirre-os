@@ -10,6 +10,7 @@
 */
 #include "glshadermanager.h"
 #include "eglcontext.h"
+#include "facet/shader.h"
 #include "glplatform.h"
 #include "glshader.h"
 #include "glvertexbuffer.h"
@@ -40,36 +41,30 @@ ShaderManager::~ShaderManager()
 static QByteArray listDefines(ShaderTraits traits)
 {
     QByteArray ret;
-    ret += QByteArrayLiteral("#define TRAIT_MAP_TEXTURE ") + (traits & ShaderTrait::MapTexture ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_UNIFORM_COLOR ") + (traits & ShaderTrait::UniformColor ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_MODULATE ") + (traits & ShaderTrait::Modulate ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_ADJUST_SATURATION ") + (traits & ShaderTrait::AdjustSaturation ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_TRANSFORM_COLORSPACE ") + (traits & ShaderTrait::TransformColorspace ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_MAP_EXTERNAL_TEXTURE ") + (traits & ShaderTrait::MapExternalTexture ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_MAP_MULTI_PLANE_TEXTURE ") + (traits & ShaderTrait::MapMultiPlaneTexture ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_ROUNDED_CORNERS ") + (traits & ShaderTrait::RoundedCorners ? "1" : "0") + "\n";
-    ret += QByteArrayLiteral("#define TRAIT_BORDER ") + (traits & ShaderTrait::Border ? "1" : "0") + "\n";
+    Facet::facet_shader_defines(traits.toInt(), &ret, [](void *context, Facet::Text text) {
+        *static_cast<QByteArray *>(context) = QByteArray(text.data, text.size);
+    });
     return ret;
+}
+
+static QByteArray readBaseShader(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        qCCritical(KWIN_OPENGL) << "Failed to read base shader";
+        return QByteArray();
+    }
+    return file.readAll();
 }
 
 QByteArray ShaderManager::generateVertexSource(ShaderTraits traits) const
 {
-    QFile file(":/opengl/base.vert");
-    if (!file.open(QIODevice::ReadOnly)) {
-        qCCritical(KWIN_OPENGL) << "Failed to read base shader";
-        return QByteArray();
-    }
-    return file.readAll();
+    return readBaseShader(QStringLiteral(":/opengl/base.vert"));
 }
 
 QByteArray ShaderManager::generateFragmentSource(ShaderTraits traits) const
 {
-    QFile file(":/opengl/base.frag");
-    if (!file.open(QIODevice::ReadOnly)) {
-        qCCritical(KWIN_OPENGL) << "Failed to read base shader";
-        return QByteArray();
-    }
-    return file.readAll();
+    return readBaseShader(QStringLiteral(":/opengl/base.frag"));
 }
 
 std::unique_ptr<GLShader> ShaderManager::generateShader(ShaderTraits traits)

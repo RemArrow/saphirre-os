@@ -10,6 +10,8 @@
 */
 #include "glshader.h"
 #include "glplatform.h"
+#include "facet/color.h"
+#include "facet/shader.h"
 #include "glutils.h"
 #include "utils/common.h"
 
@@ -70,77 +72,36 @@ bool GLShader::link()
 
 std::optional<QByteArray> GLShader::preprocess(const QByteArray &src, GLenum shaderType, int recursionDepth) const
 {
-    recursionDepth++;
-    if (recursionDepth > 10) {
+    struct
+    {
+        QByteArray file;
+        QByteArray result;
+    } texts;
+    const Facet::ShaderFiles files{
+        .context = &texts,
+        .find = [](void *context, Facet::Text line, Facet::Text name) -> Facet::ShaderFile {
+            QFile file(QLatin1StringView(":/opengl/") + QString::fromUtf8(name.data, name.size));
+            if (!file.open(QIODevice::ReadOnly)) {
+                qCWarning(KWIN_OPENGL, "failed to read include line %s", qPrintable(QByteArray(line.data, line.size)));
+                return {QByteArrayView(), false};
+            }
+            return {QByteArrayView(static_cast<decltype(texts) *>(context)->file = file.readAll()), true};
+        },
+        .take = [](void *context, Facet::Text text) {
+            static_cast<decltype(texts) *>(context)->result = QByteArray(text.data, text.size);
+        },
+    };
+    const bool coreShader = EglContext::currentContext()->glslVersion() >= Version(3, 0);
+    switch (Facet::facet_shader_prepare(QByteArrayView(src), coreShader, shaderType == GL_VERTEX_SHADER, recursionDepth, files)) {
+    case Facet::ShaderTrouble::TooDeep:
         qCWarning(KWIN_OPENGL, "shader has too many recursive includes!");
         return std::nullopt;
+    case Facet::ShaderTrouble::Missing:
+        return std::nullopt;
+    case Facet::ShaderTrouble::None:
+        break;
     }
-    QByteArray ret;
-    ret.reserve(src.size());
-    const auto split = src.split('\n');
-
-    const auto context = EglContext::currentContext();
-    const bool coreShader = context->glslVersion() >= Version(3, 0);
-
-    if (recursionDepth == 1) {
-        if (coreShader) {
-            ret.append("#version 300 es\n");
-            ret.append("#extension GL_OES_EGL_image_external : require\n");
-            ret.append("precision highp float;\n");
-            ret.append("precision highp sampler2D;\n");
-            ret.append("precision highp sampler3D;\n");
-        } else {
-            ret.append("#extension GL_OES_EGL_image_external : require\n");
-            // derivative functions are optional in 2.0
-            ret.append("#extension GL_OES_standard_derivatives : enable\n");
-            ret.append("precision highp float;\n");
-            // in OpenGL ES 2.0, it's not possible to specify
-            // default precision for samplers
-            ret.append("#define sampler2D highp sampler2D\n");
-            ret.append("#define sampler3D highp sampler3D\n");
-            // without a version statement, OpenGL assumes GLSL 1.10,
-            // which doesn't support the texture functions natively
-            ret.append("vec4 texture(in sampler2D sampler, in vec2 coordinates) {\n");
-            ret.append("    return texture2D(sampler, coordinates);\n");
-            ret.append("}\n");
-        }
-    }
-
-    for (auto it = split.begin(); it != split.end(); it++) {
-        const auto &line = *it;
-        if (line.startsWith("#version")) {
-            // this is intentionally ignored!
-        } else if (line.startsWith("#include \"") && line.endsWith("\"")) {
-            static constexpr ssize_t includeLength = QByteArrayView("#include \"").size();
-            const QByteArray path = ":/opengl/" + line.mid(includeLength, line.size() - includeLength - 1);
-            QFile file(path);
-            if (!file.open(QIODevice::ReadOnly)) {
-                qCWarning(KWIN_OPENGL, "failed to read include line %s", qPrintable(line));
-                return std::nullopt;
-            }
-            const auto processed = preprocess(file.readAll(), shaderType, recursionDepth);
-            if (!processed) {
-                return std::nullopt;
-            }
-            ret.append(*processed);
-        } else if (line.startsWith("out ") && !coreShader) {
-            if (shaderType == GL_VERTEX_SHADER) {
-                ret.append("varying " + line.sliced(QByteArrayView("out ").size()));
-            } else {
-                ret.append("#define fragColor gl_FragColor");
-            }
-        } else if (line.startsWith("in ") && !coreShader) {
-            if (shaderType == GL_VERTEX_SHADER) {
-                ret.append("attribute " + line.sliced(QByteArrayView("in ").size()));
-            } else {
-                ret.append("varying " + line.sliced(QByteArrayView("in ").size()));
-            }
-        } else {
-            ret.append(line);
-        }
-        ret.append("\n");
-    }
-    return ret;
+    return texts.result;
 }
 
 bool GLShader::compile(GLuint program, GLenum shaderType, const QByteArray &source) const
@@ -513,22 +474,10 @@ void GLShader::setColorspaceUniforms(const std::shared_ptr<ColorDescription> &sr
     const auto toOther = src->toOther(*dst, intent);
     setUniform(Mat4Uniform::ColorimetryTransformation, toOther);
     setUniform(IntUniform::SourceNamedTransferFunction, src->transferFunction().type);
-    if (src->transferFunction().type == TransferFunction::BT1886) {
-        setUniform(Vec2Uniform::SourceTransferFunctionParams, QVector2D(src->transferFunction().bt1886B(), src->transferFunction().bt1886A()));
-    } else if (src->transferFunction().type == TransferFunction::HLG) {
-        setUniform(Vec2Uniform::SourceTransferFunctionParams, QVector2D(src->transferFunction().hlgBeta(), src->transferFunction().maxLuminance));
-    } else {
-        setUniform(Vec2Uniform::SourceTransferFunctionParams, QVector2D(src->transferFunction().minLuminance, src->transferFunction().maxLuminance - src->transferFunction().minLuminance));
-    }
+    setUniform(Vec2Uniform::SourceTransferFunctionParams, Facet::facet_curve_parameters(src->transferFunction()));
     setUniform(FloatUniform::SourceReferenceLuminance, src->referenceLuminance());
     setUniform(IntUniform::DestinationNamedTransferFunction, dst->transferFunction().type);
-    if (dst->transferFunction().type == TransferFunction::BT1886) {
-        setUniform(Vec2Uniform::DestinationTransferFunctionParams, QVector2D(dst->transferFunction().bt1886B(), dst->transferFunction().bt1886A()));
-    } else if (dst->transferFunction().type == TransferFunction::HLG) {
-        setUniform(Vec2Uniform::DestinationTransferFunctionParams, QVector2D(dst->transferFunction().hlgBeta(), dst->transferFunction().maxLuminance));
-    } else {
-        setUniform(Vec2Uniform::DestinationTransferFunctionParams, QVector2D(dst->transferFunction().minLuminance, dst->transferFunction().maxLuminance - dst->transferFunction().minLuminance));
-    }
+    setUniform(Vec2Uniform::DestinationTransferFunctionParams, Facet::facet_curve_parameters(dst->transferFunction()));
     setUniform(FloatUniform::DestinationReferenceLuminance, dst->referenceLuminance());
 
     const double maxLuminance = src->maxHdrLuminance().value_or(src->referenceLuminance());
@@ -537,17 +486,9 @@ void GLShader::setColorspaceUniforms(const std::shared_ptr<ColorDescription> &sr
     const QVector3D white = toOther.map(masteringWhite);
     const double maxWhiteLuminance = std::max({white.x(), white.y(), white.z()});
     const double maxOutputLuminance = dst->maxHdrLuminance().value_or(dst->referenceLuminance());
-
-    constexpr double eta = 1.001;
-    if (!s_disableTonemapping && maxWhiteLuminance > maxOutputLuminance * eta && intent == RenderingIntent::Perceptual) {
-        // do tonemapping
-        setUniform(FloatUniform::MaxTonemappingLuminance, maxWhiteLuminance);
-        setUniform(FloatUniform::MaxDestinationLuminance, maxOutputLuminance);
-    } else {
-        // clip to src luminance
-        setUniform(FloatUniform::MaxTonemappingLuminance, maxWhiteLuminance);
-        setUniform(FloatUniform::MaxDestinationLuminance, maxWhiteLuminance);
-    }
+    const bool mayTonemap = !s_disableTonemapping && intent == RenderingIntent::Perceptual;
+    setUniform(FloatUniform::MaxTonemappingLuminance, maxWhiteLuminance);
+    setUniform(FloatUniform::MaxDestinationLuminance, Facet::facet_tone_limit(maxWhiteLuminance, maxOutputLuminance, mayTonemap));
     setUniform(Mat4Uniform::DestinationToLMS, dst->containerColorimetry().toLMS());
     setUniform(Mat4Uniform::LMSToDestination, dst->containerColorimetry().fromLMS());
 }

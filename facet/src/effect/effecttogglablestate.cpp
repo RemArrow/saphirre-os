@@ -6,6 +6,8 @@
 
 #include "effect/effecttogglablestate.h"
 #include "effect/effecthandler.h"
+#include "facet/effectview.h"
+#include "facet/screen.h"
 
 namespace KWin
 {
@@ -17,28 +19,23 @@ EffectTogglableState::EffectTogglableState(Effect *effect)
     , m_toggleAction(std::make_unique<QAction>())
 {
     connect(m_activateAction.get(), &QAction::triggered, this, [this]() {
-        if (m_status == Status::Activating) {
-            if (m_partialActivationFactor > m_threshold) {
-                activate();
-                Q_EMIT activated();
-            } else {
-                deactivate();
-                Q_EMIT deactivated();
-            }
-        }
+        turn(Facet::facet_toggle_let_go(m_status, true, m_partialActivationFactor, m_threshold));
     });
     connect(m_deactivateAction.get(), &QAction::triggered, this, [this]() {
-        if (m_status == Status::Deactivating) {
-            if (m_partialActivationFactor < 1.0 - m_threshold) {
-                deactivate();
-                Q_EMIT deactivated();
-            } else {
-                activate();
-                Q_EMIT activated();
-            }
-        }
+        turn(Facet::facet_toggle_let_go(m_status, false, m_partialActivationFactor, m_threshold));
     });
     connect(m_toggleAction.get(), &QAction::triggered, this, &EffectTogglableState::toggle);
+}
+
+void EffectTogglableState::turn(Facet::Toggled to)
+{
+    if (to == Facet::Toggled::On) {
+        activate();
+        Q_EMIT activated();
+    } else if (to == Facet::Toggled::Off) {
+        deactivate();
+        Q_EMIT deactivated();
+    }
 }
 
 void EffectTogglableState::activate()
@@ -116,46 +113,25 @@ void EffectTogglableState::partialDeactivate(qreal factor)
 
 void EffectTogglableState::toggle()
 {
-    if (m_status != Status::Active) {
-        activate();
-        Q_EMIT activated();
-    } else {
-        deactivate();
-        Q_EMIT deactivated();
-    }
+    turn(m_status == Status::Active ? Facet::Toggled::Off : Facet::Toggled::On);
+}
+
+static bool hasScreen(const QObject *effect)
+{
+    return !effects->hasActiveFullScreenEffect() || effects->activeFullScreenEffect() == effect;
 }
 
 void EffectTogglableState::setProgress(qreal progress)
 {
-    if (m_status == Status::Stopped) {
-        return;
-    }
-    if (!effects->hasActiveFullScreenEffect() || effects->activeFullScreenEffect() == parent()) {
-        switch (m_status) {
-        case Status::Inactive:
-        case Status::Activating:
-            partialActivate(progress);
-            break;
-        default:
-            break;
-        }
+    if (Facet::facet_toggle_follows(m_status, true) && hasScreen(parent())) {
+        partialActivate(progress);
     }
 }
 
 void EffectTogglableState::setRegress(qreal regress)
 {
-    if (m_status == Status::Stopped) {
-        return;
-    }
-    if (!effects->hasActiveFullScreenEffect() || effects->activeFullScreenEffect() == parent()) {
-        switch (m_status) {
-        case Status::Active:
-        case Status::Deactivating:
-            partialDeactivate(regress);
-            break;
-        default:
-            break;
-        }
+    if (Facet::facet_toggle_follows(m_status, false) && hasScreen(parent())) {
+        partialDeactivate(regress);
     }
 }
 
@@ -167,30 +143,12 @@ EffectTogglableGesture::EffectTogglableGesture(EffectTogglableState *state)
 
 static PinchDirection opposite(PinchDirection direction)
 {
-    switch (direction) {
-    case PinchDirection::Contracting:
-        return PinchDirection::Expanding;
-    case PinchDirection::Expanding:
-        return PinchDirection::Contracting;
-    }
-    return PinchDirection::Expanding;
+    return PinchDirection(Facet::facet_pinch_back(uint32_t(direction)));
 }
 
 static SwipeDirection opposite(SwipeDirection direction)
 {
-    switch (direction) {
-    case SwipeDirection::Invalid:
-        return SwipeDirection::Invalid;
-    case SwipeDirection::Down:
-        return SwipeDirection::Up;
-    case SwipeDirection::Up:
-        return SwipeDirection::Down;
-    case SwipeDirection::Left:
-        return SwipeDirection::Right;
-    case SwipeDirection::Right:
-        return SwipeDirection::Left;
-    }
-    return SwipeDirection::Invalid;
+    return SwipeDirection(Facet::facet_swipe_back(uint32_t(direction)));
 }
 
 std::function<void(qreal progress)> EffectTogglableState::progressCallback()
@@ -251,14 +209,7 @@ void EffectTogglableTouchBorder::setBorders(const QList<int> &touchActivateBorde
             if (m_state->status() == EffectTogglableState::Status::Active) {
                 return;
             }
-            const int maxDelta = 500; // Arbitrary logical pixels value seems to behave better than scaledScreenSize
-            qreal progress = 0;
-            if (border == ElectricTop || border == ElectricBottom) {
-                progress = std::min(1.0, std::abs(deltaProgress.y()) / maxDelta);
-            } else {
-                progress = std::min(1.0, std::abs(deltaProgress.x()) / maxDelta);
-            }
-            m_state->setProgress(progress);
+            m_state->setProgress(Facet::facet_view_progress(border, deltaProgress));
         });
     }
 }

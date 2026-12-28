@@ -8,6 +8,7 @@
 
 #include "core/rect.h"
 #include "effect/animationeffect.h"
+#include "facet/gpu.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -54,6 +55,8 @@ uint32_t facet_animation_meta(uint32_t meta, uint32_t kind);
 void facet_animation_set_meta(uint32_t &meta, uint32_t kind, uint32_t value);
 Motion facet_animation_motion(const Change &change, double value, float progress, const RectF &window);
 Turn facet_animation_turn(const Change &change, float progress, const RectF &window);
+// What to call an AnimationEffect::Attribute when somebody looks for a mistake
+Text facet_animation_name(uint32_t attribute);
 Rect facet_animation_clip(const Change &change, const Rect &window, float progress);
 // Sets area for Extent::Window.
 Extent facet_animation_extent(const Running *running, size_t count, const RectF &frame, const RectF &expanded, RectF &area);

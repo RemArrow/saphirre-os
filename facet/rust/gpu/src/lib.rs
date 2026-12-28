@@ -6,13 +6,18 @@
 #![forbid(unsafe_code)]
 pub mod choice;
 mod class;
+pub mod context;
 pub mod copy;
 pub mod format;
+pub mod import;
 pub mod names;
 pub mod render;
+pub mod shader;
 #[cfg(test)]
 mod tests;
 mod text;
+pub mod texture;
+pub mod vertices;
 
 pub use names::{Class, Driver};
 use text::has;

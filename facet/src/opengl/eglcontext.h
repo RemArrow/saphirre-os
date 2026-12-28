@@ -20,6 +20,10 @@
 namespace KWin
 {
 
+namespace Facet
+{
+struct ContextFeatures;
+}
 class EglDisplay;
 class ShaderManager;
 class IndexBuffer;
@@ -118,8 +122,8 @@ Q_SIGNALS:
     void resetDetected();
 
 private:
+    EglContext(EglDisplay *display, EGLConfig config, ::EGLContext context, const std::shared_ptr<EglContext> &shareContext, const Facet::ContextFeatures &features);
     static ::EGLContext createContext(EglDisplay *display, EGLConfig config, ::EGLContext sharedContext);
-    bool checkTimerQuerySupport() const;
     void setShaderManager(ShaderManager *manager);
     void setStreamingBuffer(GLVertexBuffer *vbo);
     void setIndexBuffer(IndexBuffer *buffer);

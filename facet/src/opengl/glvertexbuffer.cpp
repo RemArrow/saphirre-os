@@ -5,6 +5,7 @@
     SPDX-FileCopyrightText: 2006-2007 Rivo Laks <rivolaks@hot.ee>
     SPDX-FileCopyrightText: 2010, 2011 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2023 Xaver Hugl <xaver.hugl@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -15,29 +16,19 @@
 #include "glshadermanager.h"
 #include "glutils.h"
 #include "glvertexbuffer_p.h"
+#include "facet/vertices.h"
 #include "utils/common.h"
 
 #include <QVector4D>
 #include <bitset>
-#include <deque>
 
 namespace KWin
 {
 
-// Certain GPUs, especially mobile, require the data copied to the GPU to be aligned to a
-// certain amount of bytes. For example, the Mali GPU requires data to be aligned to 8 bytes.
-// This function helps ensure that the data is aligned.
-template<typename T>
-T align(T value, int bytes)
-{
-    return (value + bytes - 1) & ~T(bytes - 1);
-}
-
 IndexBuffer::IndexBuffer()
     : m_context(EglContext::currentContext())
 {
-    // The maximum number of quads we can render with 16 bit indices is 16,384.
-    // But we start with 512 and grow the buffer as needed.
+    // We start with few and grow the buffer as needed.
     glGenBuffers(1, &m_buffer);
     accommodate(512);
 }
@@ -62,21 +53,11 @@ void IndexBuffer::accommodate(size_t count)
     if (count <= m_count) {
         return;
     }
-    Q_ASSERT(m_count * 2 < std::numeric_limits<uint16_t>::max() / 4);
-    const size_t oldCount = m_count;
-    m_count *= 2;
-    m_data.reserve(m_count * 6);
-    for (size_t i = oldCount; i < m_count; i++) {
-        const uint16_t offset = i * 4;
-        m_data[i * 6 + 0] = offset + 1;
-        m_data[i * 6 + 1] = offset + 0;
-        m_data[i * 6 + 2] = offset + 3;
-        m_data[i * 6 + 3] = offset + 3;
-        m_data[i * 6 + 4] = offset + 2;
-        m_data[i * 6 + 5] = offset + 1;
-    }
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_buffer);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, m_count * sizeof(uint16_t), m_data.data(), GL_STATIC_DRAW);
+    m_count = Facet::facet_squares(m_count, count);
+    std::vector<uint16_t> corners(m_count * 6);
+    Facet::facet_squares_corners(corners.data(), corners.size());
+    bind();
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, corners.size() * sizeof(uint16_t), corners.data(), GL_STATIC_DRAW);
 }
 
 void IndexBuffer::bind()
@@ -95,58 +76,23 @@ struct VertexAttrib
 
 // ------------------------------------------------------------------
 
-struct BufferFence
+static bool isSignaled(size_t fence)
 {
-    GLsync sync;
-    intptr_t nextEnd;
-
-    bool signaled() const
-    {
-        GLint value;
-        glGetSynciv(sync, GL_SYNC_STATUS, 1, nullptr, &value);
-        return value == GL_SIGNALED;
-    }
-};
-
-static void deleteAll(std::deque<BufferFence> &fences)
-{
-    for (const BufferFence &fence : fences) {
-        glDeleteSync(fence.sync);
-    }
-
-    fences.clear();
+    GLint value;
+    glGetSynciv(GLsync(fence), GL_SYNC_STATUS, 1, nullptr, &value);
+    return value == GL_SIGNALED;
 }
 
-// ------------------------------------------------------------------
-
-template<size_t Count>
-struct FrameSizesArray
+static bool waitFor(size_t fence)
 {
-public:
-    FrameSizesArray()
-    {
-        m_array.fill(0);
+    qCDebug(KWIN_OPENGL) << "Stalling on VBO fence";
+    const GLenum ret = glClientWaitSync(GLsync(fence), GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000);
+    if (ret == GL_TIMEOUT_EXPIRED || ret == GL_WAIT_FAILED) {
+        qCCritical(KWIN_OPENGL) << "Wait failed";
+        return false;
     }
-
-    void push(size_t size)
-    {
-        m_array[m_index] = size;
-        m_index = (m_index + 1) % Count;
-    }
-
-    size_t average() const
-    {
-        size_t sum = 0;
-        for (size_t size : m_array) {
-            sum += size;
-        }
-        return sum / Count;
-    }
-
-private:
-    std::array<size_t, Count> m_array;
-    int m_index = 0;
-};
+    return true;
+}
 
 //*********************************
 // GLVertexBufferPrivate
@@ -155,29 +101,9 @@ class GLVertexBufferPrivate
 {
 public:
     GLVertexBufferPrivate(GLVertexBuffer::UsageHint usageHint)
-        : vertexCount(0)
-        , persistent(false)
-        , bufferSize(0)
-        , bufferEnd(0)
-        , mappedSize(0)
-        , frameSize(0)
-        , nextOffset(0)
-        , baseAddress(0)
-        , map(nullptr)
+        : usage(usageHint == GLVertexBuffer::Dynamic ? GL_DYNAMIC_DRAW : usageHint == GLVertexBuffer::Static ? GL_STATIC_DRAW : GL_STREAM_DRAW)
     {
         glGenBuffers(1, &buffer);
-
-        switch (usageHint) {
-        case GLVertexBuffer::Dynamic:
-            usage = GL_DYNAMIC_DRAW;
-            break;
-        case GLVertexBuffer::Static:
-            usage = GL_STATIC_DRAW;
-            break;
-        default:
-            usage = GL_STREAM_DRAW;
-            break;
-        }
     }
 
     ~GLVertexBufferPrivate()
@@ -191,37 +117,42 @@ public:
             qCCritical(KWIN_OPENGL, "Attempted to delete a vertex buffer in the wrong context!");
             return;
         }
-        deleteAll(fences);
-
+        Facet::facet_vertices_drop_fences(*room, card);
         if (buffer != 0) {
             glDeleteBuffers(1, &buffer);
-            map = nullptr;
         }
     }
 
     void bindArrays();
     void unbindArrays();
-    void reallocateBuffer(size_t size);
-    GLvoid *mapNextFreeRange(size_t size);
-    void reallocatePersistentBuffer(size_t size);
-    bool awaitFence(intptr_t offset);
-    GLvoid *getIdleRange(size_t size);
+    void renew(ptrdiff_t size);
+    void renewPersistent(size_t size);
+
+    static bool prefersCopies()
+    {
+        return EglContext::currentContext()->glPlatform()->preferBufferSubData();
+    }
+    static bool canMap()
+    {
+        return EglContext::currentContext()->hasMapBufferRange() && !prefersCopies();
+    }
 
     EglContext *const m_context = EglContext::currentContext();
+    const std::unique_ptr<Facet::VertexRoom, decltype(&Facet::facet_vertices_free)> room{Facet::facet_vertices_new(), Facet::facet_vertices_free};
+    const Facet::VertexCard card{
+        .context = this,
+        .fence = [] { return size_t(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)); },
+        .hasPassed = isSignaled,
+        .wait = waitFor,
+        .deleteFence = [](size_t fence) { glDeleteSync(GLsync(fence)); },
+        .renew = [](void *context, size_t size) { static_cast<GLVertexBufferPrivate *>(context)->renewPersistent(size); },
+    };
     GLuint buffer;
-    GLenum usage;
-    int vertexCount;
+    const GLenum usage;
+    int vertexCount = 0;
     QByteArray dataStore;
-    bool persistent;
-    size_t bufferSize;
-    intptr_t bufferEnd;
-    size_t mappedSize;
-    size_t frameSize;
-    intptr_t nextOffset;
-    intptr_t baseAddress;
-    uint8_t *map;
-    std::deque<BufferFence> fences;
-    FrameSizesArray<4> frameSizes;
+    bool persistent = false;
+    uint8_t *map = nullptr;
     std::array<VertexAttrib, VertexAttributeCount> attrib;
     size_t attribStride = 0;
     std::bitset<32> enabledArrays;
@@ -231,7 +162,8 @@ void GLVertexBufferPrivate::bindArrays()
 {
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
 
-    for (size_t i = 0; i < enabledArrays.size(); i++) {
+    const intptr_t baseAddress = Facet::facet_vertices_written(*room);
+    for (size_t i = 0; i < attrib.size(); i++) {
         if (enabledArrays[i]) {
             glVertexAttribPointer(i, attrib[i].size, attrib[i].type, GL_FALSE, attribStride,
                                   (const GLvoid *)(baseAddress + attrib[i].offset));
@@ -242,139 +174,32 @@ void GLVertexBufferPrivate::bindArrays()
 
 void GLVertexBufferPrivate::unbindArrays()
 {
-    for (size_t i = 0; i < enabledArrays.size(); i++) {
+    for (size_t i = 0; i < attrib.size(); i++) {
         if (enabledArrays[i]) {
             glDisableVertexAttribArray(i);
         }
     }
 }
 
-void GLVertexBufferPrivate::reallocatePersistentBuffer(size_t size)
+void GLVertexBufferPrivate::renewPersistent(size_t size)
 {
     if (buffer != 0) {
         // This also unmaps and unbinds the buffer
         glDeleteBuffers(1, &buffer);
-        buffer = 0;
-
-        deleteAll(fences);
     }
+    glGenBuffers(1, &buffer);
 
-    if (buffer == 0) {
-        glGenBuffers(1, &buffer);
-    }
-
-    // Round the size up to 64 kb
-    size_t minSize = std::max<size_t>(frameSizes.average() * 3, 128 * 1024);
-    bufferSize = std::max(size, minSize);
-
-    const GLbitfield storage = GL_DYNAMIC_STORAGE_BIT;
     const GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferStorage(GL_ARRAY_BUFFER, bufferSize, nullptr, storage | access);
-
-    map = (uint8_t *)glMapBufferRange(GL_ARRAY_BUFFER, 0, bufferSize, access);
-
-    nextOffset = 0;
-    bufferEnd = bufferSize;
+    glBufferStorage(GL_ARRAY_BUFFER, size, nullptr, GL_DYNAMIC_STORAGE_BIT | access);
+    map = (uint8_t *)glMapBufferRange(GL_ARRAY_BUFFER, 0, size, access);
 }
 
-bool GLVertexBufferPrivate::awaitFence(intptr_t end)
+void GLVertexBufferPrivate::renew(ptrdiff_t size)
 {
-    // Skip fences until we reach the end offset
-    while (!fences.empty() && fences.front().nextEnd < end) {
-        glDeleteSync(fences.front().sync);
-        fences.pop_front();
+    if (size >= 0) {
+        glBufferData(GL_ARRAY_BUFFER, size, nullptr, usage);
     }
-
-    // We may end up with no fences if a graphics reset occurs.
-    if (fences.empty()) {
-        return false;
-    }
-
-    // Wait on the next fence
-    const BufferFence &fence = fences.front();
-
-    if (!fence.signaled()) {
-        qCDebug(KWIN_OPENGL) << "Stalling on VBO fence";
-        const GLenum ret = glClientWaitSync(fence.sync, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000);
-
-        if (ret == GL_TIMEOUT_EXPIRED || ret == GL_WAIT_FAILED) {
-            qCCritical(KWIN_OPENGL) << "Wait failed";
-            return false;
-        }
-    }
-
-    glDeleteSync(fence.sync);
-
-    // Update the end pointer
-    bufferEnd = fence.nextEnd;
-    fences.pop_front();
-
-    return true;
-}
-
-GLvoid *GLVertexBufferPrivate::getIdleRange(size_t size)
-{
-    if (size > bufferSize) {
-        reallocatePersistentBuffer(size * 2);
-    }
-
-    // Handle wrap-around
-    if ((nextOffset + size > bufferSize)) {
-        if (auto sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) {
-            nextOffset = 0;
-            bufferEnd -= bufferSize;
-
-            for (BufferFence &fence : fences) {
-                fence.nextEnd -= bufferSize;
-            }
-
-            fences.push_back(BufferFence{
-                .sync = sync,
-                .nextEnd = intptr_t(bufferSize)});
-        } else {
-            return nullptr;
-        }
-    }
-
-    if (nextOffset + intptr_t(size) > bufferEnd) {
-        if (!awaitFence(nextOffset + size)) {
-            return nullptr;
-        }
-    }
-
-    return map + nextOffset;
-}
-
-void GLVertexBufferPrivate::reallocateBuffer(size_t size)
-{
-    // Round the size up to 4 Kb for streaming/dynamic buffers.
-    const size_t minSize = 32768; // Minimum size for streaming buffers
-    const size_t alloc = usage != GL_STATIC_DRAW ? std::max(size, minSize) : size;
-
-    glBufferData(GL_ARRAY_BUFFER, alloc, nullptr, usage);
-
-    bufferSize = alloc;
-}
-
-GLvoid *GLVertexBufferPrivate::mapNextFreeRange(size_t size)
-{
-    GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT;
-
-    if ((nextOffset + size) > bufferSize) {
-        // Reallocate the data store if it's too small.
-        if (size > bufferSize) {
-            reallocateBuffer(size);
-        } else {
-            access |= GL_MAP_INVALIDATE_BUFFER_BIT;
-            access ^= GL_MAP_UNSYNCHRONIZED_BIT;
-        }
-
-        nextOffset = 0;
-    }
-
-    return glMapBufferRange(GL_ARRAY_BUFFER, nextOffset, size, access);
 }
 
 GLVertexBuffer::GLVertexBuffer(UsageHint hint)
@@ -396,24 +221,23 @@ void GLVertexBuffer::setData(const void *data, size_t size)
 
 GLvoid *GLVertexBuffer::map(size_t size)
 {
-    d->mappedSize = size;
-    d->frameSize += size;
-
     if (d->persistent) {
-        return d->getIdleRange(size);
+        const ptrdiff_t offset = Facet::facet_vertices_lasting(*d->room, size, d->card);
+        return offset < 0 ? nullptr : d->map + offset;
     }
 
     glBindBuffer(GL_ARRAY_BUFFER, d->buffer);
 
-    const auto context = EglContext::currentContext();
-    const bool preferBufferSubData = context->glPlatform()->preferBufferSubData();
-    if (context->hasMapBufferRange() && !preferBufferSubData) {
-        return (GLvoid *)d->mapNextFreeRange(size);
+    if (d->canMap()) {
+        const Facet::VertexPlace place = Facet::facet_vertices_mapped(*d->room, size, d->usage == GL_STATIC_DRAW);
+        d->renew(place.renew);
+        return glMapBufferRange(GL_ARRAY_BUFFER, place.offset, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | (place.startsOver ? GL_MAP_INVALIDATE_BUFFER_BIT : GL_MAP_UNSYNCHRONIZED_BIT));
     }
 
     // If we can't map the buffer we allocate local memory to hold the
     // buffer data and return a pointer to it.  The data will be submitted
     // to the actual buffer object when the user calls unmap().
+    Facet::facet_vertices_postponed(*d->room, size);
     if (size_t(d->dataStore.size()) < size) {
         d->dataStore.resize(size);
     }
@@ -424,44 +248,28 @@ GLvoid *GLVertexBuffer::map(size_t size)
 void GLVertexBuffer::unmap()
 {
     if (d->persistent) {
-        d->baseAddress = d->nextOffset;
-        d->nextOffset += align(d->mappedSize, 8);
-        d->mappedSize = 0;
+        Facet::facet_vertices_unmapped(*d->room);
+        return;
+    }
+    if (d->canMap()) {
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+        Facet::facet_vertices_unmapped(*d->room);
         return;
     }
 
-    const auto context = EglContext::currentContext();
-    const bool preferBufferSubData = context->glPlatform()->preferBufferSubData();
-
-    if (context->hasMapBufferRange() && !preferBufferSubData) {
-        glUnmapBuffer(GL_ARRAY_BUFFER);
-
-        d->baseAddress = d->nextOffset;
-        d->nextOffset += align(d->mappedSize, 8);
+    // Upload the data from local memory to the buffer object
+    if (d->prefersCopies()) {
+        const Facet::VertexPlace place = Facet::facet_vertices_copied(*d->room, d->usage == GL_STATIC_DRAW);
+        d->renew(place.renew);
+        glBufferSubData(GL_ARRAY_BUFFER, place.offset, place.size, d->dataStore.constData());
     } else {
-        // Upload the data from local memory to the buffer object
-        if (preferBufferSubData) {
-            if ((d->nextOffset + d->mappedSize) > d->bufferSize) {
-                d->reallocateBuffer(d->mappedSize);
-                d->nextOffset = 0;
-            }
-
-            glBufferSubData(GL_ARRAY_BUFFER, d->nextOffset, d->mappedSize, d->dataStore.constData());
-
-            d->baseAddress = d->nextOffset;
-            d->nextOffset += align(d->mappedSize, 8);
-        } else {
-            glBufferData(GL_ARRAY_BUFFER, d->mappedSize, d->dataStore.data(), d->usage);
-            d->baseAddress = 0;
-        }
-
-        // Free the local memory buffer if it's unlikely to be used again
-        if (d->usage == GL_STATIC_DRAW) {
-            d->dataStore = QByteArray();
-        }
+        glBufferData(GL_ARRAY_BUFFER, Facet::facet_vertices_replaced(*d->room), d->dataStore.data(), d->usage);
     }
 
-    d->mappedSize = 0;
+    // Free the local memory buffer if it's unlikely to be used again
+    if (d->usage == GL_STATIC_DRAW) {
+        d->dataStore = QByteArray();
+    }
 }
 
 void GLVertexBuffer::setVertexCount(int count)
@@ -514,31 +322,24 @@ void GLVertexBuffer::draw(const Region &region, GLenum primitiveMode, int first,
     if (primitiveMode == GL_QUADS) {
         EglContext::currentContext()->indexBuffer()->bind();
         EglContext::currentContext()->indexBuffer()->accommodate(count / 4);
-
-        count = count * 6 / 4;
-
-        if (!hardwareClipping) {
-            glDrawElementsBaseVertex(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, nullptr, first);
-        } else {
-            // Clip using scissoring
-            const GLFramebuffer *current = GLFramebuffer::currentFramebuffer();
-            for (const Rect &r : region.rects()) {
-                glScissor(r.x(), current->size().height() - (r.y() + r.height()), r.width(), r.height());
-                glDrawElementsBaseVertex(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, nullptr, first);
-            }
-        }
-        return;
     }
-
-    if (!hardwareClipping) {
-        glDrawArrays(primitiveMode, first, count);
-    } else {
-        // Clip using scissoring
-        const GLFramebuffer *current = GLFramebuffer::currentFramebuffer();
-        for (const Rect &r : region.rects()) {
-            glScissor(r.x(), current->size().height() - (r.y() + r.height()), r.width(), r.height());
+    const auto drawOnce = [&]() {
+        if (primitiveMode == GL_QUADS) {
+            glDrawElementsBaseVertex(GL_TRIANGLES, count * 6 / 4, GL_UNSIGNED_SHORT, nullptr, first);
+        } else {
             glDrawArrays(primitiveMode, first, count);
         }
+    };
+
+    if (!hardwareClipping) {
+        drawOnce();
+        return;
+    }
+    // Clip using scissoring
+    const int height = GLFramebuffer::currentFramebuffer()->size().height();
+    for (const Rect &r : region.rects()) {
+        glScissor(r.x(), height - (r.y() + r.height()), r.width(), r.height());
+        drawOnce();
     }
 }
 
@@ -549,48 +350,18 @@ void GLVertexBuffer::reset()
 
 void GLVertexBuffer::endOfFrame()
 {
-    if (!d->persistent) {
-        return;
-    }
-
-    // Emit a fence if we have uploaded data
-    if (d->frameSize > 0) {
-        d->frameSizes.push(d->frameSize);
-        d->frameSize = 0;
-
-        // Force the buffer to be reallocated at the beginning of the next frame
-        // if the average frame size is greater than half the size of the buffer
-        if (d->frameSizes.average() > d->bufferSize / 2) {
-            deleteAll(d->fences);
-            glDeleteBuffers(1, &d->buffer);
-
-            d->buffer = 0;
-            d->bufferSize = 0;
-            d->nextOffset = 0;
-            d->map = nullptr;
-        } else {
-            if (auto sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) {
-                d->fences.push_back(BufferFence{
-                    .sync = sync,
-                    .nextEnd = intptr_t(d->nextOffset + d->bufferSize)});
-            }
-        }
+    // A buffer that is too small now is made again when the next frame needs it.
+    if (d->persistent && Facet::facet_vertices_end_frame(*d->room, d->card)) {
+        glDeleteBuffers(1, &d->buffer);
+        d->buffer = 0;
+        d->map = nullptr;
     }
 }
 
 void GLVertexBuffer::beginFrame()
 {
-    if (!d->persistent) {
-        return;
-    }
-
-    // Remove finished fences from the list and update the bufferEnd offset
-    while (d->fences.size() > 1 && d->fences.front().signaled()) {
-        const BufferFence &fence = d->fences.front();
-        glDeleteSync(fence.sync);
-
-        d->bufferEnd = fence.nextEnd;
-        d->fences.pop_front();
+    if (d->persistent) {
+        Facet::facet_vertices_begin_frame(*d->room, d->card);
     }
 }
 

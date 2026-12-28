@@ -191,6 +191,33 @@ const CLASSES: &[(Class, &str)] = &[
     (Class::V3d, "VideoCore 3D"),
 ];
 
+/// What OpenGL calls its errors, and what is wrong with a framebuffer.
+const TROUBLES: [(u32, &str); 14] = [
+    (0x0500, "GL_INVALID_ENUM"),
+    (0x0501, "GL_INVALID_VALUE"),
+    (0x0502, "GL_INVALID_OPERATION"),
+    (0x0503, "GL_STACK_OVERFLOW"),
+    (0x0504, "GL_STACK_UNDERFLOW"),
+    (0x0505, "GL_OUT_OF_MEMORY"),
+    // Something in it is no picture, or a picture without pixels
+    (0x8cd6, "GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT"),
+    // No pictures in it at all
+    (0x8cd7, "GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT"),
+    // Pictures of different sizes
+    (0x8cd9, "GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS_EXT"),
+    // Pictures with different formats
+    (0x8cda, "GL_FRAMEBUFFER_INCOMPLETE_FORMATS_EXT"),
+    (0x8cdb, "GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER"),
+    (0x8cdc, "GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER"),
+    // Formats that don't work, or not together
+    (0x8cdd, "GL_FRAMEBUFFER_UNSUPPORTED"),
+    // Pictures with different numbers of samples
+    (0x8d56, "GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE"),
+];
+
+/// The name of an error of OpenGL's or of what is wrong with a framebuffer. Empty if there is none.
+pub fn trouble(number: u32) -> &'static str { TROUBLES.iter().find(|(other, _)| *other == number).map_or("", |(_, name)| name) }
+
 /// The name of the driver with this number. Any number is fine.
 pub fn driver(number: u32) -> &'static str { DRIVERS.iter().find(|(driver, _)| *driver as u32 == number).map_or("Unknown", |(_, name)| name) }
 

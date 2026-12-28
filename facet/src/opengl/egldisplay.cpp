@@ -11,6 +11,8 @@
 #include "core/drmdevice.h"
 #include "core/gpumanager.h"
 #include "core/graphicsbuffer.h"
+#include "facet/context.h"
+#include "facet/import.h"
 #include "opengl/eglutils_p.h"
 #include "opengl/glutils.h"
 #include "utils/common.h"
@@ -184,29 +186,6 @@ bool EglDisplay::hasExtension(const QByteArray &name) const
     return m_extensions.contains(name);
 }
 
-static bool checkExtension(const QByteArrayView extensions, const QByteArrayView extension)
-{
-    for (int i = 0; i < extensions.size();) {
-        if (extensions[i] == ' ') {
-            i++;
-            continue;
-        }
-        int next = extensions.indexOf(' ', i);
-        if (next == -1) {
-            next = extensions.size();
-        }
-
-        const int size = next - i;
-        if (extension.size() == size && extensions.sliced(i, size) == extension) {
-            return true;
-        }
-
-        i = next;
-    }
-
-    return false;
-}
-
 QString EglDisplay::renderNode() const
 {
     return m_renderNode;
@@ -231,74 +210,20 @@ EGLImageKHR EglDisplay::importDmaBufAsImage(const DmaBufAttributes &dmabuf,
                                             YUVMatrixCoefficients coefficients,
                                             EncodingRange range) const
 {
-    QList<EGLint> attribs;
-    attribs.reserve(6 + dmabuf.planeCount * 10 + 1);
-
-    attribs << EGL_WIDTH << dmabuf.width
-            << EGL_HEIGHT << dmabuf.height
-            << EGL_LINUX_DRM_FOURCC_EXT << dmabuf.format;
-
-    attribs << EGL_DMA_BUF_PLANE0_FD_EXT << dmabuf.fd[0].get()
-            << EGL_DMA_BUF_PLANE0_OFFSET_EXT << dmabuf.offset[0]
-            << EGL_DMA_BUF_PLANE0_PITCH_EXT << dmabuf.pitch[0];
-    if (dmabuf.modifier != DRM_FORMAT_MOD_INVALID) {
-        attribs << EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT << EGLint(dmabuf.modifier & 0xffffffff)
-                << EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT << EGLint(dmabuf.modifier >> 32);
+    Facet::ImportBuffer buffer{
+        .modifier = dmabuf.modifier,
+        .width = dmabuf.width,
+        .height = dmabuf.height,
+        .format = dmabuf.format,
+        .planeCount = dmabuf.planeCount,
+        .planes = {},
+    };
+    for (size_t i = 0; i < std::size(buffer.planes); i++) {
+        buffer.planes[i] = {dmabuf.fd[i].get(), dmabuf.offset[i], dmabuf.pitch[i]};
     }
-
-    if (dmabuf.planeCount > 1) {
-        attribs << EGL_DMA_BUF_PLANE1_FD_EXT << dmabuf.fd[1].get()
-                << EGL_DMA_BUF_PLANE1_OFFSET_EXT << dmabuf.offset[1]
-                << EGL_DMA_BUF_PLANE1_PITCH_EXT << dmabuf.pitch[1];
-        if (dmabuf.modifier != DRM_FORMAT_MOD_INVALID) {
-            attribs << EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT << EGLint(dmabuf.modifier & 0xffffffff)
-                    << EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT << EGLint(dmabuf.modifier >> 32);
-        }
-    }
-
-    if (dmabuf.planeCount > 2) {
-        attribs << EGL_DMA_BUF_PLANE2_FD_EXT << dmabuf.fd[2].get()
-                << EGL_DMA_BUF_PLANE2_OFFSET_EXT << dmabuf.offset[2]
-                << EGL_DMA_BUF_PLANE2_PITCH_EXT << dmabuf.pitch[2];
-        if (dmabuf.modifier != DRM_FORMAT_MOD_INVALID) {
-            attribs << EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT << EGLint(dmabuf.modifier & 0xffffffff)
-                    << EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT << EGLint(dmabuf.modifier >> 32);
-        }
-    }
-
-    if (dmabuf.planeCount > 3) {
-        attribs << EGL_DMA_BUF_PLANE3_FD_EXT << dmabuf.fd[3].get()
-                << EGL_DMA_BUF_PLANE3_OFFSET_EXT << dmabuf.offset[3]
-                << EGL_DMA_BUF_PLANE3_PITCH_EXT << dmabuf.pitch[3];
-        if (dmabuf.modifier != DRM_FORMAT_MOD_INVALID) {
-            attribs << EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT << EGLint(dmabuf.modifier & 0xffffffff)
-                    << EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT << EGLint(dmabuf.modifier >> 32);
-        }
-    }
-
-    switch (coefficients) {
-    case YUVMatrixCoefficients::Identity:
-        break;
-    case YUVMatrixCoefficients::BT601:
-        attribs << EGL_YUV_COLOR_SPACE_HINT_EXT << EGL_ITU_REC601_EXT;
-        break;
-    case YUVMatrixCoefficients::BT709:
-        attribs << EGL_YUV_COLOR_SPACE_HINT_EXT << EGL_ITU_REC709_EXT;
-        break;
-    case YUVMatrixCoefficients::BT2020:
-        attribs << EGL_YUV_COLOR_SPACE_HINT_EXT << EGL_ITU_REC2020_EXT;
-        break;
-    }
-    if (range == EncodingRange::Limited) {
-        // limited range RGB isn't supported
-        attribs << EGL_SAMPLE_RANGE_HINT_EXT << EGL_YUV_NARROW_RANGE_EXT;
-    } else if (coefficients != YUVMatrixCoefficients::Identity) {
-        attribs << EGL_SAMPLE_RANGE_HINT_EXT << EGL_YUV_FULL_RANGE_EXT;
-    }
-
-    attribs << EGL_NONE;
-
-    return createImage(EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs.data());
+    EGLint attribs[51];
+    Facet::facet_import_attributes(buffer, int(coefficients), range == EncodingRange::Limited, attribs);
+    return createImage(EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
 }
 
 const FormatModifierMap &EglDisplay::allSupportedDrmFormats() const
@@ -349,21 +274,12 @@ EglDisplay::Formats EglDisplay::queryImportFormats() const
             tmp.resize(count);
             QList<EGLBoolean> externalOnly(count);
             if (m_functions.queryDmaBufModifiersEXT(m_handle, format, count, tmp.data(), externalOnly.data(), &count)) {
-                auto &allModifiers = ret.all[format];
-                auto &nonExternalOnly = ret.nonExternalOnly[format];
-                allModifiers = ModifierList(tmp);
-                nonExternalOnly = allModifiers;
-                for (int i = allModifiers.size() - 1; i >= 0; i--) {
-                    if (externalOnly[i]) {
-                        nonExternalOnly.erase(tmp[i]);
-                    }
-                }
-                if (!allModifiers.contains(DRM_FORMAT_MOD_INVALID)) {
-                    allModifiers.insert(DRM_FORMAT_MOD_INVALID);
-                    if (!nonExternalOnly.empty()) {
-                        nonExternalOnly.insert(DRM_FORMAT_MOD_INVALID);
-                    }
-                }
+                std::array lists{&ret.all[format], &ret.nonExternalOnly[format]};
+                auto next = lists.begin();
+                Facet::facet_import_arrangements(tmp.constData(), externalOnly.constData(), tmp.size(), &next, [](void *context, const uint64_t *modifiers, size_t len) {
+                    ModifierList *list = *(*static_cast<decltype(next) *>(context))++;
+                    *list = ModifierList(QList<uint64_t>(modifiers, modifiers + len));
+                });
             }
         } else {
             // no explicit modifiers are supported -> fall back to implicit modifiers
@@ -376,19 +292,19 @@ EglDisplay::Formats EglDisplay::queryImportFormats() const
 
 QString EglDisplay::determineRenderNode() const
 {
-    const char *clientExtensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
-    if (checkExtension(clientExtensions, "EGL_EXT_device_query")) {
+    const QByteArrayView clientExtensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+    if (Facet::facet_extensions_have(clientExtensions, QByteArrayView("EGL_EXT_device_query"))) {
         EGLAttrib eglDeviceAttrib;
         if (eglQueryDisplayAttribEXT(m_handle, EGL_DEVICE_EXT, &eglDeviceAttrib)) {
             EGLDeviceEXT eglDevice = reinterpret_cast<EGLDeviceEXT>(eglDeviceAttrib);
 
-            const char *deviceExtensions = eglQueryDeviceStringEXT(eglDevice, EGL_EXTENSIONS);
-            if (checkExtension(deviceExtensions, "EGL_EXT_device_drm_render_node")) {
+            const QByteArrayView deviceExtensions = eglQueryDeviceStringEXT(eglDevice, EGL_EXTENSIONS);
+            if (Facet::facet_extensions_have(deviceExtensions, QByteArrayView("EGL_EXT_device_drm_render_node"))) {
                 if (const char *node = eglQueryDeviceStringEXT(eglDevice, EGL_DRM_RENDER_NODE_FILE_EXT)) {
                     return QString::fromLocal8Bit(node);
                 }
             }
-            if (checkExtension(deviceExtensions, "EGL_EXT_device_drm")) {
+            if (Facet::facet_extensions_have(deviceExtensions, QByteArrayView("EGL_EXT_device_drm"))) {
                 // Fallback to display device.
                 if (const char *node = eglQueryDeviceStringEXT(eglDevice, EGL_DRM_DEVICE_FILE_EXT)) {
                     return QString::fromLocal8Bit(node);

@@ -36,12 +36,6 @@ QElapsedTimer AnimationEffect::s_clock;
 class AnimationEffectPrivate
 {
 public:
-    AnimationEffectPrivate()
-    {
-        m_animationsTouched = m_isInitialized = false;
-        m_justEndedAnimation = 0;
-    }
-
     // Returns whether that one exists. The one that is just ending can't be changed any more.
     bool change(quint64 id, auto &&how)
     {
@@ -59,9 +53,11 @@ public:
 
     AnimationEffect::AniMap m_animations;
     static quint64 m_animCounter;
-    quint64 m_justEndedAnimation; // protect against cancel
+    quint64 m_justEndedAnimation = 0; // protect against cancel
     std::weak_ptr<FullScreenEffectLock> m_fullScreenEffectLock;
-    bool m_needSceneRepaint, m_animationsTouched, m_isInitialized;
+    bool m_needSceneRepaint = false;
+    bool m_animationsTouched = false;
+    bool m_isInitialized = false;
 };
 
 quint64 AnimationEffectPrivate::m_animCounter = 0;
