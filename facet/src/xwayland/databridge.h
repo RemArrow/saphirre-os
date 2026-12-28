@@ -3,22 +3,18 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #pragma once
 
 #include <QObject>
-#include <QPoint>
 
 #include <xcb/xcb.h>
 
 namespace KWin
 {
-
-class SurfaceInterface;
-class Window;
-
 namespace Xwl
 {
 
@@ -37,8 +33,6 @@ class DataBridge : public QObject
 
 public:
     explicit DataBridge();
-
-    bool dragMoveFilter(Window *target, const QPointF &position);
 
     Dnd *dnd() const
     {

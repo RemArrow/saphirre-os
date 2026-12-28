@@ -182,7 +182,8 @@ impl Setup {
         for setting in [ScrollFactor, PressureRangeMax] {
             now[setting as usize] = 1.0;
         }
-        for setting in [TapAndDrag, TapDragLock, ScrollFactor, MapToWorkspace, PressureRangeMin, PressureRangeMax, TabletToolRelative, Rotation] {
+        // About the first two, only libinput knows, and says so when it's told
+        for setting in [TapAndDrag, TapDragLock, ScrollFactor, MapToWorkspace, PressureRangeMin, PressureRangeMax, TabletToolRelative] {
             can[setting as usize] = 1;
         }
     }
@@ -192,8 +193,11 @@ impl Setup {
         let (can, now) = (self.can[setting as usize], self.now[setting as usize]);
         let is_on = value != 0.0;
         let tell = |value| Wish { step: Step::Tell, tell: value, keep: value };
-        let choice = |value: f64| if can & value as u32 == 0 { NOTHING } else { tell(value) };
+        // The settings file may well ask for two at once
+        let choice = |value: f64| if can & value as u32 == 0 || !(value as u32).is_power_of_two() { NOTHING } else { tell(value) };
         match setting {
+            // This is how it's written down that somebody doesn't want to scroll. If it's usual, nobody may have written anything
+            ScrollMethod if value == 0.0 => if can == 0 || now == 0.0 || self.usual[ScrollMethod as usize] == 0.0 { NOTHING } else { tell(0.0) },
             // Some choices need another one in their place
             AccelerationProfile | ClickMethod | ScrollMethod if choice(value) == NOTHING => NOTHING,
             AccelerationProfile | ClickMethod if !wanted => choice(if value == 1.0 { 2.0 } else { 1.0 }),
@@ -318,6 +322,9 @@ mod tests {
         assert_eq!(device.wish(AccelerationProfile, 4.0, false).tell, 1.0);
         assert_eq!(device.wish(AccelerationProfile, 8.0, true), NOTHING);
         assert_eq!(device.wish(AccelerationProfile, 0.0, true), NOTHING);
+        for setting in [AccelerationProfile, ScrollMethod, ClickMethod] {
+            assert_eq!(device.wish(setting, 3.0, true), NOTHING);
+        }
         device.can[ClickMethod as usize] = 1;
         assert_eq!(device.wish(ClickMethod, 1.0, false), NOTHING);
         assert_eq!(device.wish(ScrollMethod, 2.0, false), NOTHING);
@@ -325,6 +332,15 @@ mod tests {
         assert_eq!(device.wish(ScrollMethod, 2.0, false).tell, 0.0);
         assert_eq!(step(&device, ScrollMethod, 2.0), Step::Tell);
         assert!(!device.keep(ScrollMethod, 2.0));
+        // Not to scroll at all is a choice too, unless it's like that anyway
+        assert_eq!(device.wish(ScrollMethod, 0.0, true), NOTHING);
+        device.usual[ScrollMethod as usize] = 1.0;
+        assert_eq!(device.wish(ScrollMethod, 0.0, true), Wish { step: Step::Tell, tell: 0.0, keep: 0.0 });
+        assert!(device.keep(ScrollMethod, 0.0));
+        assert_eq!(device.wish(ScrollMethod, 0.0, true), NOTHING);
+        device.can[ScrollMethod as usize] = 0;
+        assert!(device.keep(ScrollMethod, 1.0));
+        assert_eq!(device.wish(ScrollMethod, 0.0, true), NOTHING);
     }
 
     #[test]
@@ -334,6 +350,8 @@ mod tests {
         assert!(device.wish(PointerAcceleration, f64::NAN, true).tell.is_nan());
         assert_eq!(step(&device, ScrollFactor, 1.0), Step::Keep);
         assert!(!device.keep(ScrollFactor, 1.0) && device.keep(ScrollFactor, 1.5));
+        assert_eq!(step(&device, Rotation, 90.0), Step::Nothing);
+        device.can[Rotation as usize] = 1;
         assert_eq!(step(&device, Rotation, 0.0), Step::Nothing);
         assert_eq!(step(&device, Rotation, 90.0), Step::Tell);
         assert_eq!(step(&device, Orientation, 0.0), Step::Nothing);

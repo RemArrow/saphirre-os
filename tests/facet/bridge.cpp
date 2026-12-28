@@ -2,15 +2,26 @@
 // drag things, well-behaved and not, their windows come to the front, their data comes in pieces, and time goes on. Both
 // sides have to ask the X server for the same in the same order, tell the seat and the sources the same, and hand on the same
 // data. There is no X server and no Wayland program: this file and bridge-world.h make them up. The files are whole; only the
-// keys that X programs may hear and what happens after a crash are cut out of larger ones. See tests/facet/compare.sh.
+// keys that X programs may hear, what happens after a crash, and the names of types are cut out of larger ones. See
+// tests/facet/compare.sh.
 //
-// These things differ on purpose, and compare.sh repairs the first two in the original too:
+// These things differ on purpose. compare.sh repairs the first five in the original too, and the side with our code shows
+// the last five (mistakes() in bridge-side.h, and the full disk here):
 // - A part that was not full yet when the X window took the last one went out with whatever was in the rest of its memory.
 // - Two seconds after a drop, the original used the visit to the Wayland window without looking whether it is still there.
+// - A program that says it has half a billion types made the original ask the X server for the name of each one, one after the
+//   other. Now 4096 are read, as for the clipboard.
+// - A drag from X that was over a moment before the seat was done with it stayed until Xwayland stopped, with its window.
+// - Which keys go up first when an X window gets the keyboard was different in every process. Ours go up in order.
 // - A window with an empty XdndAware property made the original read behind the answer. Here there are zeros.
 // - When the next drag begins while the last one from X still waits, the original used the last one's deleted source. So that
 //   never happens here.
 // - When Xwayland stops, the original forgets drags that are not over yet. Two seconds after a drop, that ends in a crash.
+// - A window under a drag can vanish, an X window as well as one of Wayland. The original used what was deleted then. If an X
+//   window vanishes that something was dropped on, the source waited for ever; now it hears that the drop is cancelled.
+// - An X program that crashes while it drags left its drag waiting for ever if that was cancelled.
+// - A list of atoms can be one of bytes. The original read four times as much as was there.
+// - An X window that announces to take something and then does not take it filled the memory, for as long as the source writes.
 // - On a full disk, the original takes a display with an empty lock file, which nobody ever takes away after a crash. Ours
 //   doesn't take any.
 #include "bridge-fake.h"
@@ -330,6 +341,42 @@ static void compareFiles(Side &before, Side &after, int rounds)
     printf("%d times files for a display, %zu with a free one\n", rounds, valid);
 }
 
+static void compareNames(Side &before, Side &after)
+{
+    int names = 0;
+    const auto check = [&names](const auto &ask) {
+        deeds.clear();
+        const auto old = ask(true);
+        const std::vector<Deed> asked = std::move(deeds);
+        deeds.clear();
+        const auto ours = ask(false);
+        ++names;
+        if ((old != ours || asked != deeds) && ++differences < 5) {
+            qCritical() << "a name differs:" << old << ours;
+        }
+    };
+    for (int i = 0; i < 20000; ++i) {
+        const xcb_atom_t atom = i < 2000 ? i : roll(2) ? dice() : 4990 + roll(50);
+        check([&](bool old) { return (old ? before : after).types(atom); });
+    }
+    for (int i = 0; i < 20000; ++i) {
+        // Every type there is, and some that are almost the same
+        QString type = types[i % types.size()];
+        if (i >= types.size() && !type.isEmpty()) {
+            const int at = roll(type.size());
+            switch (roll(5)) {
+            case 0: type.truncate(at); break;
+            case 1: type.remove(at, 1); break;
+            case 2: type.insert(at, QChar(roll(400))); break;
+            case 3: type[at] = QChar(type[at].unicode() + (roll(2) ? 0x100 : 1)); break;
+            case 4: type = roll(2) ? type.toUpper() : type + type[at]; break;
+            }
+        }
+        check([&](bool old) { return (old ? before : after).atom(type); });
+    }
+    printf("%d names of types\n", names);
+}
+
 int main(int count, char **arguments)
 {
     qputenv("XDG_RUNTIME_DIR", "x/run");
@@ -373,6 +420,11 @@ int main(int count, char **arguments)
         }
     }
     printf("%d rounds with %zu actions, %zu calls and messages of %zu kinds\n", rounds, taken, all, kinds.size());
+    compareNames(*before, *after);
+    if (const QString mistake = after->mistakes(); !mistake.isEmpty()) {
+        ++differences;
+        printf("wrong: %s\n", qPrintable(mistake));
+    }
     compareKeys(*before, *after, std::max(rounds / 10, 50));
     compareCrashes(*before, *after);
     compareFiles(*before, *after, std::max(rounds / 20, 100));

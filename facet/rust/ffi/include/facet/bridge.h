@@ -6,6 +6,8 @@
 */
 #pragma once
 
+#include "facet/text.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -28,24 +30,38 @@ struct Steps
     }
 };
 
-// Data of a Wayland program on its way to an X window. It is read and sent in chunks of this size.
-static constexpr size_t OutgoingChunk = 63 * 1024;
-static constexpr uint32_t OutgoingAnnounced = 1024 + OutgoingChunk;
+// X's names for types of data that are called something else in Wayland, and those of an atom, or null.
+struct TypeNames
+{
+    uint32_t utf8;
+    uint32_t text;
+    uint32_t uris;
+    uint32_t mozUrl;
+    uint32_t netscapeUrl;
+};
+
+struct TypesOf
+{
+    const char *all[2];
+    bool isOwn; // the atom's own name is the type
+};
+
+// Data of a Wayland program on its way to an X window. If it comes in parts, the window is told to expect a little more than
+// what one part has, as the specification asks for.
+static constexpr uint32_t OutgoingAnnounced = 64 * 1024;
 
 enum class OutgoingStep : uint32_t {
     Send, // the oldest chunk
     Announce, // that parts come
     Notify, // that the property is there
+    Pause, // reading
+    Resume,
     StopReading,
     SendEnd, // an empty part
     End,
 };
 
-struct Outgoing
-{
-    bool parts = false;
-    bool untaken = false;
-};
+struct Outgoing;
 
 // Data of an X window on its way to a Wayland program.
 enum class IncomingNext : uint32_t {
@@ -70,19 +86,34 @@ struct Incoming
 
 // Something from a Wayland program is dragged over an X window. The actions are bits, as DnDAction has them.
 static constexpr uint32_t DragVersion = 5;
+static constexpr size_t DragTypesInMessage = 3;
+
+struct DragNames
+{
+    uint32_t enter;
+    uint32_t position;
+    uint32_t status;
+    uint32_t leave;
+    uint32_t drop;
+    uint32_t finished;
+    uint32_t copy;
+    uint32_t move;
+};
 
 struct VisitStep
 {
     enum class Kind : uint32_t {
+        Send, // a message of the type `what` to the window. The numbers come after our own window.
         Here, // tell the window where the pointer is
         Kept, // tell it the position that it did not get before
         Action, // tell the source what will happen
-        Leave,
-        Drop,
         Received, // tell the source that the window has everything
+        Refused, // tell the source that nobody takes it here
+        Lost, // tell the source that the window is gone with what was dropped on it
         Finish, // nothing comes after this
     } kind;
-    uint32_t action;
+    uint32_t what;
+    uint32_t numbers[4];
 };
 
 struct Visit
@@ -113,10 +144,18 @@ struct Proxy
     bool finished = false;
 };
 
-struct ProxyAnswer
+struct ProxyHeard
 {
-    bool accepted;
-    uint32_t atom;
+    enum class News : uint32_t {
+        Foreign, // no message of a drag
+        Nothing,
+        Entered,
+        Moved, // the program waits for an answer
+        Wants, // the same, and the source has to hear of a new action before
+        Finished,
+    } news;
+    bool isTimed;
+    uint32_t time;
 };
 
 enum class DragClose : uint32_t {
@@ -124,6 +163,12 @@ enum class DragClose : uint32_t {
     End,
     TellAndEnd,
 };
+
+// Which keys and buttons X programs hear while a Wayland window has the keyboard.
+struct Hearing;
+
+// So many types are read from an X program. Each one costs a question to the X server.
+static constexpr uint32_t SelectionMostTypes = 4096;
 
 // Who has a selection of X's, and since when.
 struct SelectionState
@@ -175,10 +220,20 @@ enum class SocketDirectory : uint32_t {
 
 extern "C" {
 
-// After reading `got` bytes, or -1. The newest chunk has `filled` bytes now.
-Steps<OutgoingStep> facet_outgoing_read(Outgoing &it, ptrdiff_t got, size_t filled);
-// The window took the last part. More may come out of the pipe, and a chunk may wait.
-Steps<OutgoingStep> facet_outgoing_taken(Outgoing &it, bool reading, bool waiting);
+TypesOf facet_types_of(const TypeNames &names, uint32_t atom);
+// Whether there is an atom for the type. Otherwise it is the one with the name of the type.
+bool facet_type_atom(const TypeNames &names, Utf16 type, uint32_t &atom);
+
+Outgoing *facet_outgoing_new();
+void facet_outgoing_free(Outgoing *it);
+// Where the next bytes belong. There is always space.
+char *facet_outgoing_space(Outgoing &it, size_t &size);
+// After reading `got` bytes into it, or -1.
+Steps<OutgoingStep> facet_outgoing_read(Outgoing &it, ptrdiff_t got);
+// The window took the last part.
+Steps<OutgoingStep> facet_outgoing_taken(Outgoing &it);
+// What to send. It stays until more is read.
+const char *facet_outgoing_oldest(Outgoing &it, uint32_t &size);
 
 IncomingNext facet_incoming_answer(Incoming &it, bool has, bool targets);
 IncomingNext facet_incoming_changed(const Incoming &it);
@@ -188,34 +243,43 @@ IncomingNext facet_incoming_wrote(Incoming &it, ptrdiff_t length);
 // Whether the window can be visited.
 bool facet_visit_meet(Visit &it, bool has, uint32_t version);
 Steps<VisitStep> facet_visit_offer(Visit &it, uint32_t supported);
-// Whether the position can be sent now.
-bool facet_visit_moved(Visit &it, int32_t x, int32_t y);
-Steps<VisitStep> facet_visit_answered(Visit &it, bool accepts, uint32_t wish);
+// The types' atoms, those without one too.
+Steps<VisitStep> facet_visit_enter(Visit &it, const DragNames &names, const uint32_t *types, size_t count);
+Steps<VisitStep> facet_visit_moved(Visit &it, const DragNames &names, int16_t x, int16_t y);
+Steps<VisitStep> facet_visit_answered(Visit &it, const DragNames &names, bool accepts, uint32_t wish);
 Steps<VisitStep> facet_visit_done(Visit &it);
-Steps<VisitStep> facet_visit_leave(Visit &it);
-Steps<VisitStep> facet_visit_drop(Visit &it);
-// Numbers of the messages for entering and for a position.
-uint32_t facet_visit_greeting(uint32_t version, size_t types);
-uint32_t facet_visit_packed(int16_t x, int16_t y);
+// The window does not exist any more.
+Steps<VisitStep> facet_visit_gone(Visit &it);
+Steps<VisitStep> facet_visit_leave(Visit &it, const DragNames &names);
+Steps<VisitStep> facet_visit_drop(Visit &it, const DragNames &names);
 
-// Whether it is new that the drag is here.
-bool facet_proxy_enter(Proxy &it, uint32_t source, uint32_t second);
-// Whether the source has to hear of a new action.
-bool facet_proxy_moved(Proxy &it, uint32_t source, bool there, uint32_t wish, uint32_t atom, uint32_t copy);
-void facet_proxy_finish(Proxy &it, uint32_t source, bool dropped);
-ProxyAnswer facet_proxy_status(const Proxy &it, uint32_t chosen);
-ProxyAnswer facet_proxy_end(const Proxy &it, uint32_t chosen);
-// Whether a drag is over that was dropped or cancelled.
-DragClose facet_drag_close(const Proxy *visit, bool cancelled, bool received);
+// A message for our window. There may be no window below it any more.
+ProxyHeard facet_proxy_hear(Proxy &it, const DragNames &names, uint32_t type, const uint32_t (&numbers)[5], bool there);
+// The numbers of an answer after our window, if the window below has chosen that action.
+void facet_proxy_status(const Proxy &it, uint32_t chosen, uint32_t (&to)[4]);
+void facet_proxy_end(const Proxy &it, uint32_t chosen, uint32_t (&to)[4]);
+// Whether a drag is over that was dropped or cancelled. The program may be gone.
+DragClose facet_drag_close(const Proxy *visit, bool cancelled, bool received, bool gone);
 
 SelectionNews facet_selection_owned(SelectionState &it, uint32_t owner, uint32_t since);
+// A Wayland program has it now, or none. Whether another window has to own it in X, from when on.
+bool facet_selection_give(SelectionState &it, bool any, uint32_t &owner, uint32_t &time);
 void facet_selection_ask(SelectionState &it);
 bool facet_selection_is_answer(const SelectionState &it, uint32_t time);
 bool facet_selection_is_no_type(const SelectionSpecial &special, uint32_t atom);
 SelectionReply facet_selection_reply(uint32_t target, const SelectionSpecial &special, bool xActive, bool hasSource);
 SelectionOffer facet_selection_offer(bool any, bool ours, bool xActive, bool isNew);
 
-bool facet_xwayland_may_hear(uint32_t mode, uint32_t key, uint32_t modifiers);
+Hearing *facet_hearing_new();
+void facet_hearing_free(Hearing *it);
+void facet_hearing_choose(Hearing &it, uint32_t mode, bool mouse);
+// Whether X programs have to hear a key, a change of the modifiers or a button from us. An X window may hear a key anyway.
+bool facet_hearing_key(Hearing &it, bool down, uint32_t code, uint32_t key, uint32_t modifiers, bool anyway);
+bool facet_hearing_modifiers(Hearing &it, const uint32_t (&now)[4]);
+bool facet_hearing_button(const Hearing &it, uint32_t button);
+// An X window gets the keyboard. Says the keys that have to go up before.
+void facet_hearing_stop(Hearing &it, void (*up)(uint32_t code));
+
 // Counts a crash.
 bool facet_xwayland_starts_again(bool restart, int &crashes, int most);
 void facet_xwayland_lock_text(int64_t process, char (&to)[11]);

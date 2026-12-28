@@ -198,29 +198,30 @@ namespace Xcb
 {
 inline double scale = 1;
 inline int toXNative(double value) { return std::round(value * scale); }
-inline QStringList atomToMimeTypes(xcb_atom_t atom)
-{
-    did("what is", atom);
-    if (atom >= 5000) {
-        return {theTypes[7 + atom % 3]};
-    } else if (atom == XCB_ATOM_NONE) {
-        return {};
-    } else if (atom == atoms->uri_list) {
-        return {theTypes[2], theTypes[3]};
-    }
-    const int number = atom - atoms->utf8_string;
-    return {number >= 0 && number < 5 ? theTypes[number > 2 ? number + 1 : number] : QStringLiteral("other")};
-}
 inline xcb_atom_t atomFor(const QString &type)
 {
     const int number = theTypes.indexOf(type);
-    return number >= 7 ? 5000 + (number - 7 - 5000 % 3 + 3) % 3 : number == 6 ? XCB_ATOM_NONE : atoms->utf8_string + (number > 2 ? number - 1 : std::max(number, 0));
+    if (number < 0) {
+        return 7000 + qHash(type, 0) % 1000;
+    }
+    return number >= 7 ? 5000 + (number - 7 - 5000 % 3 + 3) % 3 : number == 6 ? XCB_ATOM_NONE : atoms->utf8_string + (number > 2 ? number - 1 : number);
 }
-inline xcb_atom_t mimeTypeToAtom(const QString &type)
+// These two are cut out of xcbutils.cpp, and stand on the ones after them.
+QStringList atomToMimeTypes(xcb_atom_t atom);
+xcb_atom_t mimeTypeToAtom(const QString &type);
+inline QString atomName(xcb_atom_t atom)
 {
-    did("name of", type);
-    return atomFor(type);
+    did("name of", atom);
+    return atom >= 5000 ? theTypes[7 + atom % 3] : QStringLiteral("other");
 }
+inline xcb_connection_t *connection() { return nullptr; }
+struct Atom
+{
+    // The X server also has a number for no name at all
+    Atom(const QByteArray &name, bool onlyIfThere, xcb_connection_t *) : atom(onlyIfThere || name.isEmpty() ? 1 : atomFor(QString::fromLatin1(name))) {}
+    operator xcb_atom_t() const { return atom; }
+    const xcb_atom_t atom;
+};
 struct Extensions
 {
     static const Extensions *self()

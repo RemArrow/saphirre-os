@@ -5,8 +5,6 @@ add_library(KWinXwaylandServerModule OBJECT
     databridge.cpp
     datasource.cpp
     dnd.cpp
-    drag.cpp
-    drag_wl.cpp
     drag_x.cpp
     selection.cpp
     transfer.cpp

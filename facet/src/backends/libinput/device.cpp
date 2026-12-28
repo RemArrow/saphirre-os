@@ -153,7 +153,7 @@ static Way way(Facet::Setting setting)
     case ClickMethod:
         return {ASK(click_get_methods), ASK(click_get_default_method), ASK(click_get_method), TELL(click_set_method), &Device::clickMethodChanged};
     case Rotation:
-        return {nullptr, ASK(rotation_get_default_angle), ASK(rotation_get_angle), TELL(rotation_set_angle), &Device::rotationChanged};
+        return {ASK(rotation_is_available), ASK(rotation_get_default_angle), ASK(rotation_get_angle), TELL(rotation_set_angle), &Device::rotationChanged};
     case Orientation:
         return {ASK(calibration_has_matrix), nullptr, nullptr, nullptr, &Device::orientationChanged};
     case ScrollFactor:
@@ -191,7 +191,7 @@ Device::Device(libinput_device *device, QObject *parent)
     , m_device(device)
     , m_name(QString::fromLocal8Bit(libinput_device_get_name(m_device)))
     , m_sysName(QString::fromLocal8Bit(libinput_device_get_sysname(m_device)))
-    , m_outputName(QString::fromLocal8Bit(libinput_device_get_output_name(m_device)))
+    , m_outputName(ownOutputName())
     , m_product(libinput_device_get_id_product(m_device))
     , m_vendor(libinput_device_get_id_vendor(m_device))
     , m_busType(libinput_device_get_id_bustype(m_device))
@@ -398,13 +398,21 @@ void Device::load(Setting setting)
     case Setting::CalibrationMatrix:
         return setCalibrationMatrix(read(defaultCalibrationMatrix()));
     case Setting::OutputName:
-        // The other name of the screen is the better one, if there is one already
-        if (m_outputUuid.isEmpty()) {
-            setOutputName(read(QString()));
+        // Together with the other name of the screen
+        return;
+    case Setting::OutputUuid: {
+        // Only this one gets written, and an empty one is a choice as well. Otherwise the file may still have the name from
+        // before, or libinput may know one.
+        const QString uuid = read(QString());
+        const QString name = m_config.hasKey(entry.name) ? QString() : m_config.readEntry(Facet::facet_setting_entry(Setting::OutputName).name, ownOutputName());
+        if (name.isEmpty()) {
+            setOutputUuid(uuid);
+        }
+        if (uuid.isEmpty()) {
+            setOutputName(name);
         }
         return;
-    case Setting::OutputUuid:
-        return setOutputUuid(read(QString()));
+    }
     case Setting::OutputArea:
         return setOutputArea(read(defaultOutputArea()));
     case Setting::InputArea:
@@ -550,13 +558,18 @@ QEasingCurve Device::deserializePressureCurve(const QString &curve)
     return easingCurve;
 }
 
+QString Device::ownOutputName() const
+{
+    return QString::fromLocal8Bit(libinput_device_get_output_name(m_device));
+}
+
 // Takes the first screen that fits, if the desktop is on it, or none.
 BackendOutput *Device::takeOutput(auto &&fits)
 {
 #ifndef KWIN_BUILD_TESTING
     const auto outputs = kwinApp()->outputBackend()->outputs();
     const auto it = std::ranges::find_if(outputs, [&fits](BackendOutput *output) {
-        return fits(output) && workspace()->findOutput(output) != nullptr;
+        return fits(output) && workspace() && workspace()->findOutput(output) != nullptr;
     });
     setOutput(it == outputs.end() ? nullptr : *it);
 #endif
@@ -629,17 +642,14 @@ bool Device::supportsInputArea() const
 
 void Device::setInputArea(const QRectF &inputArea)
 {
-    if (m_inputArea != inputArea) {
+    const libinput_config_area_rectangle rect{
+        .x1 = inputArea.left(),
+        .y1 = inputArea.top(),
+        .x2 = inputArea.right(),
+        .y2 = inputArea.bottom(),
+    };
+    if (m_inputArea != inputArea && libinput_device_config_area_set_rectangle(m_device, &rect) == LIBINPUT_CONFIG_STATUS_SUCCESS) {
         m_inputArea = inputArea;
-
-        const libinput_config_area_rectangle rect{
-            .x1 = m_inputArea.topLeft().x(),
-            .y1 = m_inputArea.topLeft().y(),
-            .x2 = m_inputArea.bottomRight().x(),
-            .y2 = m_inputArea.bottomRight().y(),
-        };
-        libinput_device_config_area_set_rectangle(m_device, &rect);
-
         write(Setting::InputArea, m_inputArea);
         Q_EMIT inputAreaChanged();
     }
@@ -685,11 +695,6 @@ QList<unsigned int> Device::numModes() const
         numModes.push_back(libinput_tablet_pad_mode_group_get_num_modes(libinput_device_tablet_pad_get_mode_group(m_device, groupIndex)));
     }
     return numModes;
-}
-
-bool Device::supportsRotation() const
-{
-    return libinput_device_config_rotation_is_available(m_device);
 }
 
 }

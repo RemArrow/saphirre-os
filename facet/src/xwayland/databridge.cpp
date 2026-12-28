@@ -3,18 +3,17 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "databridge.h"
 #include "clipboard.h"
-#include "dnd.h"
-#include "xwayland.h"
-
 #include "atoms.h"
-#include "wayland_server.h"
-#include "window.h"
-#include "workspace.h"
+#include "dnd.h"
+#include "xwldrophandler.h"
+
+#include <xcb/xcb_event.h>
 
 namespace KWin
 {
@@ -30,12 +29,11 @@ DataBridge::DataBridge()
 
 bool DataBridge::dispatchEvent(xcb_generic_event_t *event)
 {
+    if ((event->response_type & XCB_EVENT_RESPONSE_TYPE_MASK) == XCB_DESTROY_NOTIFY) {
+        m_dnd->dropHandler()->windowDestroyed(reinterpret_cast<xcb_destroy_notify_event_t *>(event)->window);
+        return false;
+    }
     return m_clipboard->filterEvent(event) || m_dnd->filterEvent(event) || m_primary->filterEvent(event);
-}
-
-bool DataBridge::dragMoveFilter(Window *target, const QPointF &position)
-{
-    return m_dnd->dragMoveFilter(target, position);
 }
 
 } // namespace Xwl

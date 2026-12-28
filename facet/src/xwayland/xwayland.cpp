@@ -5,6 +5,7 @@
     SPDX-FileCopyrightText: 2014 Martin Gräßlin <mgraesslin@kde.org>
     SPDX-FileCopyrightText: 2019 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2020 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -39,21 +40,10 @@
 #include <wayland/surface.h>
 
 #include <QAbstractEventDispatcher>
-#include <QDataStream>
 #include <QDir>
-#include <QFile>
-#include <QRandomGenerator>
-#include <QScopeGuard>
 #include <QSocketNotifier>
-#include <QTimer>
-#include <QtConcurrentRun>
 
-#include <cerrno>
-#include <cstring>
 #include <input_event.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#include <xkbcommon/xkbcommon-keysyms.h>
 
 namespace KWin
 {
@@ -63,26 +53,21 @@ namespace Xwl
 class XrandrEventFilter : public X11EventFilter
 {
 public:
-    explicit XrandrEventFilter(Xwayland *backend);
+    explicit XrandrEventFilter(Xwayland *backend)
+        : X11EventFilter(Xcb::Extensions::self()->randrNotifyEvent())
+        , m_backend(backend)
+    {
+    }
 
-    bool event(xcb_generic_event_t *event) override;
+    bool event(xcb_generic_event_t *event) override
+    {
+        m_backend->updatePrimary();
+        return false;
+    }
 
 private:
     Xwayland *const m_backend;
 };
-
-XrandrEventFilter::XrandrEventFilter(Xwayland *backend)
-    : X11EventFilter(Xcb::Extensions::self()->randrNotifyEvent())
-    , m_backend(backend)
-{
-}
-
-bool XrandrEventFilter::event(xcb_generic_event_t *event)
-{
-    Q_ASSERT((event->response_type & ~0x80) == Xcb::Extensions::self()->randrNotifyEvent());
-    m_backend->updatePrimary();
-    return false;
-}
 
 class XwaylandInputFilter : public QObject, public KWin::InputEventFilter
 {
@@ -90,121 +75,59 @@ public:
     XwaylandInputFilter()
         : KWin::InputEventFilter(InputFilterOrder::XWayland)
     {
-        connect(waylandServer()->seat(), &SeatInterface::focusedKeyboardSurfaceAboutToChange,
-                this, [this](SurfaceInterface *newSurface) {
-            auto keyboard = waylandServer()->seat()->keyboard();
-            if (!newSurface) {
-                return;
-            }
-
-            if (waylandServer()->xWaylandConnection() == newSurface->client()) {
+        connect(waylandServer()->seat(), &SeatInterface::focusedKeyboardSurfaceAboutToChange, this, [this](SurfaceInterface *newSurface) {
+            if (isFromX(newSurface)) {
                 // Since this is in the filter chain some key events may have been filtered out
                 // This loop makes sure all key press events are reset before we switch back to the
                 // Xwayland client and the state is correctly restored.
-                for (const quint32 &scanCode : std::as_const(m_pressedKeys)) {
-                    keyboard->sendKey(scanCode, KeyboardKeyState::Released, waylandServer()->xWaylandConnection(), waylandServer()->display()->nextSerial());
-                }
-                m_modifiers = {};
-                m_pressedKeys.clear();
+                Facet::facet_hearing_stop(*m_hearing, [](uint32_t scanCode) {
+                    waylandServer()->seat()->keyboard()->sendKey(scanCode, KeyboardKeyState::Released, waylandServer()->xWaylandConnection(), waylandServer()->display()->nextSerial());
+                });
             }
         });
     }
 
     void setMode(XwaylandEavesdropsMode mode, bool eavesdropsMouse)
     {
-        m_mode = mode;
-        m_filterMouse = mode != None && eavesdropsMouse;
+        Facet::facet_hearing_choose(*m_hearing, mode, eavesdropsMouse);
     }
 
     bool keyboardKey(KWin::KeyboardKeyEvent *event) override
     {
-        ClientConnection *xwaylandClient = waylandServer()->xWaylandConnection();
-        if (!xwaylandClient) {
-            return false;
-        }
-        if (event->state == KeyboardKeyState::Repeated) {
-            return false;
-        }
-
-        // If there's an active keystroke, keep sending events regardless what the key filter says.
-        if (!m_pressedKeys.contains(event->nativeScanCode) && !Facet::facet_xwayland_may_hear(m_mode, event->key, event->modifiers.toInt())) {
-            return false;
-        }
-
-        if (event->state == KeyboardKeyState::Released) {
-            if (!m_pressedKeys.remove(event->nativeScanCode)) {
-                return false;
-            }
-        }
-
+        ClientConnection *client = waylandServer()->xWaylandConnection();
         auto keyboard = waylandServer()->seat()->keyboard();
-        auto surface = keyboard->focusedSurface();
-
-        if (surface && surface->client() == xwaylandClient) {
+        if (!client || !keyboard || event->state == KeyboardKeyState::Repeated
+            || !Facet::facet_hearing_key(*m_hearing, event->state == KeyboardKeyState::Pressed, event->nativeScanCode, event->key, event->modifiers.toInt(), isFromX(keyboard->focusedSurface()))) {
             return false;
         }
-
-        if (event->state == KeyboardKeyState::Pressed) {
-            if (m_pressedKeys.contains(event->nativeScanCode)) {
-                return false;
-            }
-            m_pressedKeys.insert(event->nativeScanCode);
-        }
+        keyboard->sendKey(event->nativeScanCode, event->state, client, event->serial);
 
         auto xkb = input()->keyboard()->xkb();
-
-        keyboard->sendKey(event->nativeScanCode, event->state, xwaylandClient, event->serial);
-
-        const Modifiers modifiers{
-            .depressed = xkb->modifierState().depressed,
-            .latched = xkb->modifierState().latched,
-            .locked = xkb->modifierState().locked,
-            .group = xkb->currentLayout(),
-        };
-        if (m_modifiers != modifiers) {
-            m_modifiers = modifiers;
-            keyboard->sendModifiers(modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group, xwaylandClient);
+        const auto held = xkb->modifierState();
+        const uint32_t modifiers[] = {held.depressed, held.latched, held.locked, xkb->currentLayout()};
+        if (Facet::facet_hearing_modifiers(*m_hearing, modifiers)) {
+            keyboard->sendModifiers(modifiers[0], modifiers[1], modifiers[2], modifiers[3], client);
         }
         return false;
     }
 
     bool pointerButton(KWin::PointerButtonEvent *event) override
     {
-        ClientConnection *xwaylandClient = waylandServer()->xWaylandConnection();
-        if (!xwaylandClient) {
-            return false;
-        }
-        if (!m_filterMouse) {
-            return false;
-        }
-        if (event->button == Qt::MouseButton::LeftButton
-            || event->button == Qt::MouseButton::RightButton
-            || event->button == Qt::MouseButton::MiddleButton) {
-            return false;
-        }
-
+        ClientConnection *client = waylandServer()->xWaylandConnection();
         auto pointer = waylandServer()->seat()->pointer();
-        auto surface = pointer->focusedSurface();
-
-        if (surface && surface->client() == xwaylandClient) {
-            return false;
+        if (client && Facet::facet_hearing_button(*m_hearing, event->button) && !isFromX(pointer->focusedSurface())) {
+            pointer->sendButton(event->nativeButton, event->state, client);
         }
-
-        pointer->sendButton(event->nativeButton, event->state, xwaylandClient);
         return false;
     }
 
-    QSet<quint32> m_pressedKeys;
-    struct Modifiers
+private:
+    static bool isFromX(SurfaceInterface *surface)
     {
-        quint32 depressed = 0;
-        quint32 latched = 0;
-        quint32 locked = 0;
-        quint32 group = 0;
-        bool operator==(const Modifiers &) const = default;
-    } m_modifiers;
-    XwaylandEavesdropsMode m_mode = None;
-    bool m_filterMouse = false;
+        return surface && surface->client() == waylandServer()->xWaylandConnection();
+    }
+
+    const std::unique_ptr<Facet::Hearing, decltype(&Facet::facet_hearing_free)> m_hearing{Facet::facet_hearing_new(), Facet::facet_hearing_free};
 };
 
 Xwayland::Xwayland(Application *app)
@@ -479,20 +402,12 @@ void Xwayland::runXWaylandStartupScripts()
 
 bool Xwayland::dragMoveFilter(Window *target, const QPointF &position)
 {
-    if (m_dataBridge) {
-        return m_dataBridge->dragMoveFilter(target, position);
-    } else {
-        return false;
-    }
+    return m_dataBridge && m_dataBridge->dnd()->dragMoveFilter(target, position);
 }
 
 AbstractDropHandler *Xwayland::xwlDropHandler()
 {
-    if (m_dataBridge) {
-        return m_dataBridge->dnd()->dropHandler();
-    } else {
-        return nullptr;
-    }
+    return m_dataBridge ? m_dataBridge->dnd()->dropHandler() : nullptr;
 }
 
 } // namespace Xwl

@@ -13,6 +13,9 @@
 // - it asks whether the display gets darker step by step with what the display already knows from this frame, so that the
 //   steps end after the first one. Ours asks whether it is as dark as it should be.
 // - it stops up to 0.001 away from the wanted light, which is a lot in the dark. In ours, the last step goes all the way.
+//
+// When it chooses a graphics card, the original counts displays that are off like all others. If any is on, compareCards()
+// only shows it those.
 #include "planes-world.h"
 
 #include "facet/choice.h"
@@ -313,12 +316,19 @@ static void compareCards(int rounds)
         std::deque<BackendOutput> outputs(roll(6));
         allOutputs.clear();
         for (BackendOutput &output : outputs) {
+            output.enabled = roll(3);
             output.internal = !roll(4);
             output.headset = !roll(4);
             output.device = roll(6) ? &drmDevices[roll(drmDevices.size())] : nullptr;
             allOutputs.push_back(&output);
         }
-        wrong += Original::selectRenderDevice() != Ours::selectRenderDevice();
+        const RenderDevice *ours = Ours::selectRenderDevice();
+        if (std::ranges::any_of(outputs, &BackendOutput::enabled)) {
+            erase_if(allOutputs, [](const BackendOutput *output) {
+                return !output->enabled;
+            });
+        }
+        wrong += Original::selectRenderDevice() != ours;
     }
     allOutputs.clear();
     int paths = 0;

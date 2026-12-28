@@ -211,11 +211,13 @@ static RenderDevice *selectRenderDevice()
         return nullptr;
     }
     const auto outputs = kwinApp()->outputBackend()->outputs();
+    // A display that is off needs no pictures. When KWin starts, all of them are.
+    const bool isSomeOn = std::ranges::any_of(outputs, &BackendOutput::isEnabled);
     QVarLengthArray<Facet::Card, 4> cards;
     for (const auto &device : devices) {
         Facet::Card card{.software = device->eglDisplay()->isSoftwareRenderer()};
         for (BackendOutput *output : outputs) {
-            if (output->scanoutDevice() && GpuManager::self()->compatibleRenderDevice(&*output->scanoutDevice()) == device.get()) {
+            if (output->isEnabled() == isSomeOn && output->scanoutDevice() && GpuManager::self()->compatibleRenderDevice(&*output->scanoutDevice()) == device.get()) {
                 card.internal += output->isInternal();
                 card.desktop += !output->isNonDesktop();
                 card.displays++;

@@ -1,6 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2021 David Redondo <kde@david-redondo.de>
     SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
@@ -32,16 +33,17 @@ public:
     ~XwlDataSource() override;
 
     void requestData(const QString &mimeType, FileDescriptor fd) override;
-    void cancel() override;
-    QStringList mimeTypes() const override;
-    void setMimeTypes(const QStringList &mimeTypes);
+    void cancel() override {}
+    QStringList mimeTypes() const override { return m_mimeTypes; }
+    void setMimeTypes(const QStringList &mimeTypes) { m_mimeTypes = mimeTypes; }
 
     void accept(const QString &mimeType) override;
-    DnDActions supportedDragAndDropActions() const override;
+    bool isAccepted() const override { return m_accepted; }
+    DnDActions supportedDragAndDropActions() const override { return m_supportedDndActions; }
     void setSupportedDndActions(DnDActions dndActions);
-
-    DnDAction selectedDndAction() const override;
+    DnDAction selectedDndAction() const override { return m_dndAction; }
     void dndAction(DnDAction action) override;
+    bool isDndFinished() const { return m_dndFinished; }
 
     void dropPerformed() override
     {
@@ -58,9 +60,6 @@ public:
         AbstractDataSource::dndCancelled();
         Q_EMIT cancelled();
     }
-
-    bool isAccepted() const override;
-    bool isDndFinished() const;
 
 Q_SIGNALS:
     void dropped();

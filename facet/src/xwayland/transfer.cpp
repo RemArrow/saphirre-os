@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -67,8 +68,9 @@ void TransferWltoX::run(const Facet::Steps<Facet::OutgoingStep> &steps)
     for (const Facet::OutgoingStep step : steps) {
         switch (step) {
         case Facet::OutgoingStep::Send: {
-            const QByteArray chunk = m_chunks.takeFirst();
-            setProperty(m_request.target, 8, chunk.size(), chunk.constData());
+            uint32_t size;
+            const char *chunk = Facet::facet_outgoing_oldest(*m_state, size);
+            setProperty(m_request.target, 8, size, chunk);
             m_timeout = false;
             break;
         }
@@ -77,6 +79,10 @@ void TransferWltoX::run(const Facet::Steps<Facet::OutgoingStep> &steps)
             break;
         case Facet::OutgoingStep::Notify:
             Selection::sendSelectionNotify(&m_request, true);
+            break;
+        case Facet::OutgoingStep::Pause:
+        case Facet::OutgoingStep::Resume:
+            m_notifier->setEnabled(step == Facet::OutgoingStep::Resume);
             break;
         case Facet::OutgoingStep::StopReading:
             m_notifier.reset();
@@ -113,19 +119,14 @@ void TransferWltoX::announce()
 
 void TransferWltoX::readWlSource()
 {
-    if (m_chunks.isEmpty() || m_chunks.constLast().size() == Facet::OutgoingChunk) {
-        m_chunks.append(QByteArray());
-    }
-    QByteArray &chunk = m_chunks.last();
-    const qsizetype before = chunk.size();
-    chunk.resize(Facet::OutgoingChunk);
-    const ssize_t length = read(m_fd.get(), chunk.data() + before, Facet::OutgoingChunk - before);
-    chunk.truncate(before + std::max<ssize_t>(length, 0));
+    size_t size;
+    char *space = Facet::facet_outgoing_space(*m_state, size);
+    const ssize_t length = read(m_fd.get(), space, size);
     if (length == -1) {
         // TODO: cleanup X side?
         qCWarning(KWIN_XWL) << "Error reading in Wl data.";
     }
-    run(Facet::facet_outgoing_read(m_state, length, chunk.size()));
+    run(Facet::facet_outgoing_read(*m_state, length));
     m_timeout = false;
 }
 
@@ -135,7 +136,7 @@ bool TransferWltoX::handlePropertyNotify(xcb_property_notify_event_t *event)
         return false;
     }
     if (event->state == XCB_PROPERTY_DELETE && event->atom == m_request.property) {
-        run(Facet::facet_outgoing_taken(m_state, m_notifier != nullptr, !m_chunks.isEmpty()));
+        run(Facet::facet_outgoing_taken(*m_state));
     }
     return true;
 }

@@ -10,7 +10,8 @@ public:
     enum Type { Read, Write };
     FakeNotifier(int fd, Type type) : fd(fd), type(type) { all.push_back(this); }
     ~FakeNotifier() override { std::erase(all, this); }
-    void setEnabled(bool) {}
+    void setEnabled(bool on) { enabled = on; }
+    bool enabled = true;
     const int fd;
     const Type type;
     static inline std::vector<FakeNotifier *> all;

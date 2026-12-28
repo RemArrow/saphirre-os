@@ -24,6 +24,7 @@ struct World
     std::vector<ScreenFacts> screens;
     int active;
     QRect desktop;
+    bool there; // the desktop. When KWin starts, the devices are there first
 };
 inline World world;
 
@@ -33,9 +34,13 @@ namespace KWin
 struct OutputTransform
 {
     enum Kind { Normal, Rotate90, Rotate180, Rotate270, FlipX, FlipX90, FlipX180, FlipX270 };
-    Kind kind() const { return is; }
-    Kind is;
+    Kind m_kind;
+    OutputTransform(Kind kind) : m_kind(kind) {}
+    Kind kind() const { return m_kind; }
+    OutputTransform inverted() const;
+    QPointF map(const QPointF &point, const QSizeF &bounds) const;
 };
+#include "turn.inc"
 struct BackendOutput : QObject
 {
     const ScreenFacts facts;
@@ -45,7 +50,7 @@ struct BackendOutput : QObject
     bool isInternal() const { return facts.internal; }
     QSize physicalSize() const { return facts.millimeters; }
     QSize modeSize() const { return facts.mode; }
-    OutputTransform transform() const { return {OutputTransform::Kind(facts.turned)}; }
+    OutputTransform transform() const { return OutputTransform::Kind(facts.turned); }
     QPoint deviceOffset() const { return facts.offset; }
     double scale() const { return facts.scale; }
 };
@@ -83,7 +88,7 @@ struct Workspace
     }
 };
 inline Workspace theWorkspace;
-inline Workspace *workspace() { return &theWorkspace; }
+inline Workspace *workspace() { return world.there ? &theWorkspace : nullptr; }
 struct Application
 {
     Workspace *outputBackend() const { return &theWorkspace; }

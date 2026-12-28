@@ -4,11 +4,19 @@
 // properties and write the same settings file. There is no real device: libinput is made up below. The files are whole,
 // apart from the class that opens devices. See tests/facet/compare.sh.
 //
-// One thing differs on purpose: a pressure curve with fewer than two points made the original read behind the end of a list
-// when somebody asked for it. compare.sh repairs that in the original too. Not to be seen here: the original asks libinput
-// for the device in udev three times and gives it back once, and a removed device leaves D-Bus at once in ours, see
-// device_test.cpp. When libinput can't open the devices after somebody comes back to the session, ours tries again every
-// second. The original leaves the session without a keyboard.
+// These things differ on purpose, and compare.sh repairs them in the original too:
+// - a pressure curve with fewer than two points made the original read behind the end of a list when somebody asked for it
+// - the original asked for the screen of a device before there is a desktop to ask
+// - fingers and pens of a screen that is off were at 0, 0. Now such a finger is nowhere, and such a pen is on the screen in use
+// - without a chosen screen, a finger could belong to one that is off, or to one outside that is as large as the one inside
+// - on mirrored screens, everything was mirrored
+// - the settings file made KWin forget the screen that libinput knows, or that was only chosen by its name
+// - whenever the screens changed, the orientation from the settings file was gone, and the file said so too
+// - the settings file could ask for two ways to scroll, click or speed up at once, but not for no way to scroll
+// - libinput was asked to rotate devices that can't be, and an input area counted even if libinput didn't want it
+// Not to be seen here: the original asks libinput for the device in udev three times and gives it back once, and a removed
+// device leaves D-Bus at once in ours, see device_test.cpp. When libinput can't open the devices after somebody comes back to
+// the session, ours tries again every second. The original leaves the session without a keyboard.
 #include "devices-world.h"
 #include "devices.h"
 
@@ -406,6 +414,7 @@ static void makeScreens()
         world.screens[world.active].used = true;
     }
     world.desktop = QRect(roll(100) - 50, roll(100) - 50, 1 + roll(5000), 1 + roll(3000));
+    world.there = true;
 }
 
 // Something that happens, the same on both sides.
@@ -523,6 +532,11 @@ static Found run(Side &side, std::vector<libinput_device> devices, const World &
         found.counts.push_back(deeds.size());
     };
     look();
+    if (!world.there) {
+        world.there = true;
+        side.screens();
+        look();
+    }
     for (const Action &action : actions) {
         if (gone[action.device] && action.kind != Action::Events) {
             continue;
@@ -609,6 +623,7 @@ int main(int count, char **arguments)
     for (int round = 0; round < rounds; ++round) {
         currentRound = round;
         makeScreens();
+        world.there = roll(6);
         const World start = world;
         std::vector<libinput_device> devices;
         for (int i = 1 + roll(3); i > 0; --i) {

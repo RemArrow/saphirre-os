@@ -10,6 +10,9 @@
 /// Nobody, for a window, and nothing, for an atom.
 pub const NONE: u32 = 0;
 
+/// The X server's own time.
+const NOW: u32 = 0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum News {
@@ -43,6 +46,16 @@ impl Selection {
         }
         self.since = since;
         if owner == self.window { News::Nothing } else { News::Claimed }
+    }
+
+    /// A Wayland program has it now, or none. Answers which window has to own it in X from when on, if that has to change.
+    pub fn give(&mut self, any: bool) -> Option<(u32, u32)> {
+        if any {
+            // What an X window answers now is out of date
+            self.asking = false;
+            return Some((self.window, NOW));
+        }
+        (self.owner == self.window).then_some((NONE, self.since))
     }
 
     pub fn ask(&mut self) {
@@ -152,6 +165,19 @@ mod tests {
         assert!(it.is_answer(100) && !it.is_answer(99));
         it.asking = false;
         assert!(!it.is_answer(100));
+    }
+
+    #[test]
+    fn only_what_is_ours_is_given_up() {
+        let mut it = Selection { window: 5, ..Default::default() };
+        it.owned(9, 100);
+        it.ask();
+        assert_eq!(it.give(false), None);
+        assert!(it.is_answer(100));
+        assert_eq!(it.give(true), Some((5, NOW)));
+        assert!(!it.is_answer(100));
+        it.owned(5, 300);
+        assert_eq!(it.give(false), Some((NONE, 300)));
     }
 
     #[test]

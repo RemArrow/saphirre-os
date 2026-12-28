@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2019 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -67,6 +68,19 @@ xcb_window_t Selection::createWindow(uint16_t size)
                       XCB_CW_EVENT_MASK,
                       values);
     return window;
+}
+
+std::optional<QList<xcb_atom_t>> Selection::readAtoms(bool deletes, xcb_window_t window, xcb_atom_t property, xcb_atom_t type, uint32_t most)
+{
+    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
+    const xcb_get_property_cookie_t cookie = xcb_get_property(xcbConn, deletes, window, property, type, 0, most);
+    const std::unique_ptr<xcb_get_property_reply_t, decltype(&free)> reply(xcb_get_property_reply(xcbConn, cookie, nullptr), &free);
+    if (!reply || reply->type != XCB_ATOM_ATOM || reply->format != 32) {
+        qCDebug(KWIN_XWL) << (reply ? "Wrong reply type" : "Failed to get selection property");
+        return std::nullopt;
+    }
+    const auto *first = static_cast<const xcb_atom_t *>(xcb_get_property_value(reply.get()));
+    return QList<xcb_atom_t>(first, first + reply->value_len);
 }
 
 bool Selection::x11ClientsCanAccessSelection()
@@ -146,11 +160,10 @@ void Selection::setWlSource(AbstractDataSource *source)
     m_waylandSource = source;
     if (source) {
         m_xSource.reset();
-        // discard any incoming targets for pending requests, as they are now outdated
-        m_state.asking = false;
     }
-
-    ownSelection(m_waylandSource != nullptr);
+    if (uint32_t owner, time; Facet::facet_selection_give(m_state, source, owner, time)) {
+        xcb_set_selection_owner(kwinApp()->x11Connection(), owner, m_atom, time);
+    }
 }
 
 void Selection::requestTargets()
@@ -158,15 +171,6 @@ void Selection::requestTargets()
     Facet::facet_selection_ask(m_state);
     // will lead to a selection request event for the new owner
     xcb_convert_selection(kwinApp()->x11Connection(), window(), m_atom, atoms->targets, atoms->wl_selection, m_state.since);
-}
-
-void Selection::ownSelection(bool own)
-{
-    if (own) {
-        xcb_set_selection_owner(kwinApp()->x11Connection(), window(), m_atom, XCB_TIME_CURRENT_TIME);
-    } else if (m_state.owner == window()) {
-        xcb_set_selection_owner(kwinApp()->x11Connection(), XCB_WINDOW_NONE, m_atom, m_state.since);
-    }
 }
 
 bool Selection::handleSelectionRequest(xcb_selection_request_event_t *event)
@@ -253,16 +257,12 @@ bool Selection::handleSelectionTargets(xcb_selection_notify_event_t *event)
         return true;
     }
 
-    xcb_connection_t *xcbConn = kwinApp()->x11Connection();
-    xcb_get_property_cookie_t cookie = xcb_get_property(xcbConn, 1, window(), atoms->wl_selection, XCB_GET_PROPERTY_TYPE_ANY, 0, 4096);
-    const std::unique_ptr<xcb_get_property_reply_t, decltype(&free)> reply(xcb_get_property_reply(xcbConn, cookie, nullptr), &free);
-    if (!reply || reply->type != XCB_ATOM_ATOM) {
-        qCDebug(KWIN_XWL) << (reply ? "Wrong reply type" : "Failed to get selection property");
+    const auto targets = readAtoms(true, window(), atoms->wl_selection, XCB_GET_PROPERTY_TYPE_ANY);
+    if (!targets) {
         return true;
     }
-
     QStringList mimeTypes;
-    for (const xcb_atom_t atom : std::span(static_cast<xcb_atom_t *>(xcb_get_property_value(reply.get())), reply->value_len)) {
+    for (const xcb_atom_t atom : *targets) {
         if (!Facet::facet_selection_is_no_type(specialTargets(), atom)) {
             mimeTypes += Xcb::atomToMimeTypes(atom);
         }

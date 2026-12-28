@@ -354,8 +354,37 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
   devices)
     # Whole files, with a libinput that is made up, and stand-ins for everything of KWin's around them.
     git -C "$ROOT" archive "$original:facet/src" backends/libinput | tar -x -C "$out/original"
-    # The one mistake that ends in a crash, see devices.cpp.
-    sed -i 's/toCubicSpline()\.first(2)/toCubicSpline().mid(0, 2)/' "$out/original/backends/libinput/device.cpp"
+    # What is wrong with the original, see devices.cpp.
+    sed -i 's/toCubicSpline()\.first(2)/toCubicSpline().mid(0, 2)/
+      s/workspace()->findOutput(output) != nullptr/workspace() \&\& &/
+      /{ConfigKey::OutputName, /d; /{ConfigKey::OutputUuid, /s/&Device::setOutputUuid/\&Device::setConfigOutputName/
+      /^void Device::setConfigOutputName/,/^}/{s/&name/\&uuid/; /^    if (name == /,/^    }/d; /^    if (m_outputUuid/,/^    }/c\
+        const bool chosen = m_config.hasKey("OutputUuid") || m_config.hasKey("OutputName");\
+        const QString before = m_config.hasKey("OutputUuid") ? QString() : m_config.readEntry("OutputName", QString());\
+        const QString name = chosen ? before : QString::fromLocal8Bit(libinput_device_get_output_name(m_device));\
+        if (!uuid.isEmpty() || name.isEmpty()) setOutputUuid(uuid);\
+        if (uuid.isEmpty()) setOutputName(name);
+      }
+      s/^    if (!(m_supported\(PointerAccelerationProfile\|ClickMethod\|ScrollMethod\)s & \(profile\|method\)))/    if (!(m_supported\1s \& \2) || !std::has_single_bit(uint(\2)))/
+      /^void Device::setScrollMethod/,/^}/s/^    if (\(!(.*\)) {/    if (set \&\& !method ? !m_supportedScrollMethods || !m_scrollMethod || !m_defaultScrollMethod : \1) {/
+      s/^    if (rotation() != degrees_cw/    if (supportsRotation() \&\& rotation() != degrees_cw/
+      /^void Device::setInputArea/,/^}/{s/m_inputArea = inputArea;/const QRectF before = std::exchange(m_inputArea, inputArea);/
+        s/^        \(libinput_.*\);/        if (\1 != LIBINPUT_CONFIG_STATUS_SUCCESS) {\n            m_inputArea = before;\n            return;\n        }/}' "$out/original/backends/libinput/device.cpp"
+    [[ $(grep -c 'workspace() && workspace\|setConfigOutputName, \|const bool chosen\|has_single_bit\|set && !method\|if (supportsRotation() && \|m_inputArea = before' "$out/original/backends/libinput/device.cpp") == 9 ]] || die "the original is not what it was"
+    sed -i '/^    switch (output->transform().kind()) {/,/^    }/c\    pos = output->transform().inverted().map(devicePos, output->modeSize());
+      s/^        if (backendOutput) {/        if (backendOutput \&\& workspace()->findOutput(backendOutput)) {/
+      /case LIBINPUT_EVENT_TOUCH_\(DOWN\|MOTION\)/,/break;/s/if (!output)/if (!output || !workspace()->findOutput(output))/
+      s/^    if (!deviceOutput && device->isTouch()) {/&\
+        QList<BackendOutput *> used;\
+        std::ranges::copy_if(outputs, std::back_inserter(used), [](BackendOutput *output) { return workspace() \&\& workspace()->findOutput(output); });\
+        const auto outputs = used.isEmpty() ? kwinApp()->outputBackend()->outputs() : used;/
+      s/^            if (testScreenMatches(output)) {/            if (!deviceOutput \&\& testScreenMatches(output)) {/
+      /^    device->setOrientation(Qt::PrimaryOrientation);/d' "$out/original/backends/libinput/connection.cpp"
+    [[ $(grep -c 'inverted().map\|findOutput(backendOutput)) {\|!workspace()->findOutput(output))\|QList<BackendOutput .> used;\|!deviceOutput && testScreenMatches' "$out/original/backends/libinput/connection.cpp") == 6 ]] || die "the original is not what it was"
+    ! grep -q 'PrimaryOrientation' "$out/original/backends/libinput/connection.cpp" || die "the original is not what it was"
+    # How a display is turned, from the original.
+    git -C "$ROOT" show "$original:facet/src/core/output.cpp" |
+      sed -n '/^QPointF OutputTransform::map(/,/^}/p; /^OutputTransform OutputTransform::inverted(/,/^}/p' | sed 's/^\(QPointF\|OutputTransform\) /inline &/' > "$out/turn.inc"
     old="core/inputdevice.cpp mousebuttons.cpp" new="core/inputdevice.cpp mousebuttons.cpp backends/libinput/libinput_logging.cpp"
     git -C "$ROOT" archive "$original:facet/src" mousebuttons.cpp mousebuttons.h | tar -x -C "$out/original"
     for file in device connection events; do old+=" backends/libinput/$file.cpp" new+=" backends/libinput/$file.cpp"; done
@@ -388,17 +417,23 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     # Mistakes that end in a crash or send memory that nobody wrote to, see bridge.cpp.
     sed -i 's/m_chunks.first().first.size(),/m_chunks.first().second,/' "$out/original/xwayland/transfer.cpp"
     sed -i 's/if (m_visit->isEntered() \&\& m_visit/if (m_visit \&\& m_visit->isEntered() \&\& m_visit/' "$out/original/xwayland/drag_x.cpp"
-    [[ $(grep -c 'first().second,\|(m_visit && m_visit->isE' "$out"/original/xwayland/{transfer,drag_x}.cpp | grep -c ':1') == 2 ]] || die "the original is not what it was"
+    # Too many types, drags that stay for ever, and an order that is never the same.
+    sed -i 's/const uint32_t length = 0x1fffffff;/const uint32_t length = 4096;/
+      /^XToWlDrag::XToWlDrag(/,/^}/s/Q_EMIT finish(this);/m_isOver = true, &/; /^void XToWlDrag::tryFinish/,/^}/s/Q_EMIT finish(this);/m_isOver = true, &/' "$out/original/xwayland/drag_x.cpp"
+    sed -i 's/^    void finish(Drag \*self);$/&\npublic:\n    bool m_isOver = false;/' "$out/original/xwayland/drag.h"
+    sed -i 's/^    m_oldDrags << m_currentDrag;$/&\n    if (m_currentDrag->m_isOver) {\n        clearOldDrag(m_currentDrag);\n    }/' "$out/original/xwayland/dnd.cpp"
+    sed -i 's/: std::as_const(m_pressedKeys))/: sorted(m_pressedKeys))/' "$out/original/xwayland/xwayland.cpp"
+    [[ $(cat "$out"/original/xwayland/{transfer,drag_x,dnd,xwayland}.cpp "$out/original/xwayland/drag.h" | grep -c 'first().second,\|(m_visit && m_visit->isE\|length = 4096;\|m_isOver\|: sorted(') == 9 ]] || die "the original is not what it was"
     echo '#define KWIN_BUILD_X11 1' > "$out/config-kwin.h"
     mkdir -p "$out"/{wayland,utils,ours,original/utils}
     for file in atoms main window workspace x11window wayland_server wayland/display wayland/seat wayland/surface utils/xcbutils xwayland_logging; do
       echo '#include "bridge-world.h"' > "$out/$file.h"
     done
     printf '#include <QtCore>\nQ_DECLARE_LOGGING_CATEGORY(KWIN_CORE)\n' > "$out/original/utils/common.h"
-    files="datasource dnd drag drag_wl drag_x selection transfer xwldrophandler databridge clipboard"
+    files="datasource dnd drag_x selection transfer xwldrophandler databridge clipboard"
     old="wayland/abstract_data_source.cpp wayland/abstract_drop_handler.cpp utils/filedescriptor.cpp" new="$old"
-    git -C "$ROOT" archive "$original:facet/src" wayland/{abstract_{data_source,drop_handler}.{h,cpp},clientconnection.h} utils/filedescriptor.{h,cpp} | tar -x -C "$out/original"
-    for file in $files primary; do old+=" xwayland/$file.cpp"; done
+    git -C "$ROOT" archive "$original:facet/src" wayland/{abstract_{data_source,drop_handler}.{h,cpp},clientconnection.h} utils/{filedescriptor.{h,cpp},xcbutils.cpp} | tar -x -C "$out/original"
+    for file in $files drag drag_wl primary; do old+=" xwayland/$file.cpp"; done
     for file in $files; do new+=" xwayland/$file.cpp"; done
     # The files for a display are in the directory of the comparison here, and there are two functions of the same name.
     command cp -f "$ours"/xwayland/lib/*.{h,cpp} "$out/ours/"
@@ -410,9 +445,10 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
       if [[ $side == After ]]; then to="$out" from=xwayland lib=ours source="$ours"; else to="$out/original" from=original/xwayland lib=original/xwayland/lib source="$out/original"; fi
       sed -n '/^class XwaylandInputFilter/,/^};/p' "$source/xwayland/xwayland.cpp" > "$to/filter.inc"
       sed -n '/^void XwaylandLauncher::handleXwaylandFinished/,/^}/p' "$source/xwayland/xwaylandlauncher.cpp" > "$to/crash.inc"
+      sed -n '/^static Facet::TypeNames typeNames/,/^}/p; /^QStringList atomToMimeTypes/,/^}/p; /^xcb_atom_t mimeTypeToAtom/,/^}/p' "$source/utils/xcbutils.cpp" > "$to/names.inc"
       { [[ $side == After ]] || printf '#define SIDE_PRIMARY "%s/primary.h"\n' $from
         printf '#define SIDE_%s "%s"\n' CLIPBOARD $from/clipboard.h DATABRIDGE $from/databridge.h DATASOURCE $from/datasource.h DND $from/dnd.h DRAG $from/drag_x.h DROPHANDLER $from/xwldrophandler.h \
-          AUTHORITY $lib/xauthority.h SOCKET $lib/xwaylandsocket.h FILTER "${to#"$out"}/filter.inc" CRASH "${to#"$out"}/crash.inc" | sed 's|"/|"|'
+          AUTHORITY $lib/xauthority.h SOCKET $lib/xwaylandsocket.h FILTER "${to#"$out"}/filter.inc" CRASH "${to#"$out"}/crash.inc" NAMES "${to#"$out"}/names.inc" | sed 's|"/|"|'
         printf '#define AUTHORITY %sXauthorityFile\n#define MAKE_SIDE make%s\n#include "bridge-side.h"\n' $([[ $side == After ]] && echo generate || echo original) $side; } > "$to/side.cpp"
     done
     inside='

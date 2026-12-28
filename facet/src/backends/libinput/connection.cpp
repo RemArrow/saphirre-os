@@ -29,6 +29,7 @@
 #include <QTimer>
 
 #include <libinput.h>
+#include <optional>
 #include <ranges>
 
 namespace KWin
@@ -204,14 +205,14 @@ void Connection::handleEvent()
     }
 }
 
-static QPointF devicePointToGlobalPosition(const QPointF &devicePos, const BackendOutput *output)
+// The part of the desktop that is on a screen, if any.
+static const LogicalOutput *desktopOn(const BackendOutput *output)
 {
-    const auto logicalOutput = workspace()->findOutput(output);
-    if (!logicalOutput) {
-        qWarning() << "Could not find logical output for " << output;
-        return {};
-    }
-    // TODO: Do we need to handle the flipped cases differently?
+    return output && workspace() ? workspace()->findOutput(output) : nullptr;
+}
+
+static QPointF devicePointToGlobalPosition(const QPointF &devicePos, const BackendOutput *output, const LogicalOutput *logicalOutput)
+{
     const Facet::DeviceGround ground{
         .turned = output->transform().kind(),
         .mode = output->modeSize(),
@@ -222,16 +223,29 @@ static QPointF devicePointToGlobalPosition(const QPointF &devicePos, const Backe
     return Facet::facet_device_place(ground, devicePos);
 }
 
+// Nowhere if the screen below the finger is off or gone.
+static std::optional<QPointF> touchPosition(TouchEvent *event)
+{
+    const BackendOutput *output = event->device()->output();
+    if (const auto logicalOutput = desktopOn(output)) {
+        return devicePointToGlobalPosition(event->absolutePos(output->modeSize()), output, logicalOutput);
+    }
+    return std::nullopt;
+}
+
 static QPointF tabletToolPosition(TabletToolEvent *event)
 {
     if (event->device()->isMapToWorkspace()) {
         return workspace()->geometry().topLeft() + event->transformedPosition(workspace()->geometry().size());
     }
     const BackendOutput *output = event->device()->output();
-    if (!output) {
-        output = workspace()->activeOutput()->backendOutput();
+    const LogicalOutput *logicalOutput = desktopOn(output);
+    if (!logicalOutput) {
+        // Also if the screen of the pen is off. Without a place to go, a pen that is down could never go up.
+        logicalOutput = workspace()->activeOutput();
+        output = logicalOutput->backendOutput();
     }
-    return devicePointToGlobalPosition(event->transformedPosition(output->modeSize()), output);
+    return devicePointToGlobalPosition(event->transformedPosition(output->modeSize()), output, logicalOutput);
 }
 
 static void applyPressureRange(TabletToolEvent *event)
@@ -362,13 +376,11 @@ void Connection::processEvents()
         }
         case LIBINPUT_EVENT_TOUCH_DOWN: {
             TouchEvent *te = static_cast<TouchEvent *>(event.get());
-            const auto *output = te->device()->output();
-            if (!output) {
-                qCWarning(KWIN_LIBINPUT) << "Touch down received for device with no output assigned";
-                break;
+            if (const auto globalPos = touchPosition(te)) {
+                Q_EMIT te->device()->touchDown(te->id(), *globalPos, te->time(), te->device());
+            } else {
+                qCWarning(KWIN_LIBINPUT) << "Touch down received for device without an output that is on";
             }
-            const QPointF globalPos = devicePointToGlobalPosition(te->absolutePos(output->modeSize()), output);
-            Q_EMIT te->device()->touchDown(te->id(), globalPos, te->time(), te->device());
             break;
         }
         case LIBINPUT_EVENT_TOUCH_UP: {
@@ -382,12 +394,9 @@ void Connection::processEvents()
         }
         case LIBINPUT_EVENT_TOUCH_MOTION: {
             TouchEvent *te = static_cast<TouchEvent *>(event.get());
-            const auto *output = te->device()->output();
-            if (!output) {
-                break;
+            if (const auto globalPos = touchPosition(te)) {
+                Q_EMIT te->device()->touchMotion(te->id(), *globalPos, te->time(), te->device());
             }
-            const QPointF globalPos = devicePointToGlobalPosition(te->absolutePos(output->modeSize()), output);
-            Q_EMIT te->device()->touchMotion(te->id(), globalPos, te->time(), te->device());
             break;
         }
         case LIBINPUT_EVENT_TOUCH_CANCEL: {
@@ -612,14 +621,12 @@ void Connection::applyScreenToDevice(Device *device)
             .uuid = names[2 * i],
             .name = names[2 * i + 1],
             .internal = outputs[i]->isInternal(),
+            .used = desktopOn(outputs[i]) != nullptr,
             .size = outputs[i]->physicalSize(),
         });
     }
     const QString uuid = device->outputUuid(), name = device->outputName();
     device->setOutput(outputs.value(Facet::facet_device_screen({uuid, name, device->isTouch(), device->size()}, screens.constData(), screens.size())));
-
-    // TODO: this is currently non-functional even on DRM. Needs orientation() override there.
-    device->setOrientation(Qt::PrimaryOrientation);
 }
 
 void Connection::applyDeviceConfig(Device *device)

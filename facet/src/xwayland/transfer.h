@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2018 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -12,7 +13,6 @@
 #include "facet/bridge.h"
 #include "utils/filedescriptor.h"
 
-#include <QList>
 #include <QObject>
 #include <QSocketNotifier>
 
@@ -77,10 +77,7 @@ private:
     void setProperty(xcb_atom_t type, uint8_t format, uint32_t length, const void *data);
 
     xcb_selection_request_event_t m_request;
-
-    // Read, but not sent yet. All but the last one are full.
-    QList<QByteArray> m_chunks;
-    Facet::Outgoing m_state;
+    const std::unique_ptr<Facet::Outgoing, decltype(&Facet::facet_outgoing_free)> m_state{Facet::facet_outgoing_new(), Facet::facet_outgoing_free};
 
     Q_DISABLE_COPY(TransferWltoX)
 };

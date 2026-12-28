@@ -362,7 +362,7 @@ struct BackendOutput
     RenderLoop loop;
     std::optional<double> now;
     double wish = 1, dimWish = 1, dimNow = 1, headroom = 1, mostHeadroom = 1;
-    bool hdr = false, internal = false, headset = false, overlays = false, postBlend = false;
+    bool enabled = true, hdr = false, internal = false, headset = false, overlays = false, postBlend = false;
     std::optional<BrightnessDevice> light;
     BrightnessReason reason = BrightnessReason::Other;
     EdrPolicy edr = EdrPolicy::Never;
@@ -386,6 +386,7 @@ struct BackendOutput
     double currentDimming() const { return dimNow; }
     bool highDynamicRange() const { return hdr; }
     bool isInternal() const { return internal; }
+    bool isEnabled() const { return enabled; }
     bool isNonDesktop() const { return headset; }
     BrightnessDevice *brightnessDevice() const { return light ? const_cast<BrightnessDevice *>(&*light) : nullptr; }
     BrightnessReason lastBrightnessAdjustmentReason() const { return reason; }

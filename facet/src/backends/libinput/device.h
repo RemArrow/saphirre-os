@@ -769,7 +769,10 @@ public:
     {
         change(Setting::TabletToolRelative, set);
     }
-    bool supportsRotation() const;
+    bool supportsRotation() const
+    {
+        return can(Setting::Rotation);
+    }
     quint32 defaultRotation() const
     {
         return usual(Setting::Rotation);
@@ -867,6 +870,7 @@ private:
     void load(Setting setting);
     void write(Setting setting, const auto &value);
     bool tellMatrix(const QMatrix4x4 &matrix, int orientation);
+    QString ownOutputName() const;
     BackendOutput *takeOutput(auto &&fits);
 
     template<typename T>

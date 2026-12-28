@@ -25,9 +25,55 @@ fn is_special(key: u32) -> bool {
     }
 }
 
+/// What X programs heard while a Wayland window has the keyboard.
+#[derive(Clone, Debug, Default)]
+pub struct Hearing {
+    mode: u32,
+    mouse: bool,
+    /// The keys that are down for X programs, in order.
+    held: Vec<u32>,
+    /// Shift and the like: held, for the next key, locked, and the layout.
+    modifiers: [u32; 4],
+}
+
+impl Hearing {
+    pub fn choose(&mut self, mode: u32, mouse: bool) {
+        (self.mode, self.mouse) = (mode, mode != 0 && mouse);
+    }
+
+    /// A key goes down or up. `code` is its number, `key` what it means, and `anyway` says that an X window hears it as usual.
+    /// Answers whether X programs have to hear it from us.
+    pub fn key(&mut self, down: bool, code: u32, key: u32, modifiers: u32, anyway: bool) -> bool {
+        match (self.held.binary_search(&code), down) {
+            // Who heard a key go down also hears it go up, no matter what
+            (Ok(at), false) => {
+                self.held.remove(at);
+                !anyway
+            }
+            (Err(at), true) if !anyway && may_hear(self.mode, key, modifiers) => {
+                self.held.insert(at, code);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether these are not the ones that X programs know.
+    pub fn modifiers(&mut self, now: [u32; 4]) -> bool { std::mem::replace(&mut self.modifiers, now) != now }
+
+    /// Whether X programs hear a button that no X window gets. The usual ones are only for the window below.
+    pub fn button(&self, button: u32) -> bool { self.mouse && ![1, 2, 4].contains(&button) }
+
+    /// An X window gets the keyboard, and with it all keys. Answers which ones have to go up before.
+    pub fn stop(&mut self) -> Vec<u32> {
+        self.modifiers = [0; 4];
+        std::mem::take(&mut self.held)
+    }
+}
+
 /// Whether X programs may hear the key. The modes have the numbers of the setting: nothing, keys that are no characters,
 /// also characters together with Ctrl, Alt or Meta, everything.
-pub fn may_hear(mode: u32, key: u32, modifiers: u32) -> bool {
+fn may_hear(mode: u32, key: u32, modifiers: u32) -> bool {
     match mode {
         1 => is_special(key),
         2 => modifiers & MODIFIERS != 0 || is_special(key),
@@ -53,6 +99,39 @@ mod tests {
         assert_eq!(heard(1), [false, false, false, true, false]);
         assert_eq!(heard(2), [false, false, true, true, false]);
         assert_eq!(heard(3), [true; 5]);
+    }
+
+    #[test]
+    fn what_went_down_goes_up() {
+        let mut it = Hearing::default();
+        assert!(!it.key(true, 9, F1, 0, false));
+        it.choose(1, false);
+        assert!(it.key(true, 9, F1, 0, false) && it.key(true, 5, F1, 0, false));
+        assert!(!it.key(true, 9, F1, 0, false), "it is down already");
+        assert!(!it.key(true, 7, F1, 0, true) && !it.key(false, 7, F1, 0, false), "an X window heard it");
+        it.choose(0, false);
+        assert!(it.key(false, 9, A, 0, false) && !it.key(false, 9, A, 0, false));
+        assert_eq!(it.stop(), [5]);
+        assert!(it.stop().is_empty() && !it.key(false, 5, F1, 0, false));
+    }
+
+    #[test]
+    fn modifiers_are_said_once() {
+        let mut it = Hearing::default();
+        assert!(!it.modifiers([0; 4]) && it.modifiers([1, 0, 0, 2]) && !it.modifiers([1, 0, 0, 2]));
+        it.stop();
+        assert!(it.modifiers([1, 0, 0, 2]));
+    }
+
+    #[test]
+    fn buttons() {
+        let mut it = Hearing::default();
+        it.choose(0, true);
+        assert!(!it.button(8));
+        it.choose(1, true);
+        assert_eq!([0, 1, 2, 4, 8, 16].map(|button| it.button(button)), [true, false, false, false, true, true]);
+        it.choose(3, false);
+        assert!(!it.button(8));
     }
 
     #[test]

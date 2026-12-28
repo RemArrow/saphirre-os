@@ -11,6 +11,7 @@
 pub mod files;
 pub mod hearing;
 pub mod incoming;
+pub mod names;
 pub mod outgoing;
 pub mod proxy;
 pub mod selection;

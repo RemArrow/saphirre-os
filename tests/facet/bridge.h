@@ -54,6 +54,10 @@ struct Side
     virtual void button(int button, int focus) = 0;
     virtual void crash(int policy, int most) = 0;
     virtual void files(const QList<int> &displays, int closing) = 0;
+    virtual QStringList types(xcb_atom_t atom) = 0;
+    virtual xcb_atom_t atom(const QString &type) = 0;
+    // What the original gets wrong, one thing after the other. Answers which one went wrong, or nothing. Only ours can do this.
+    virtual QString mistakes() = 0;
 };
 std::unique_ptr<Side> makeBefore();
 std::unique_ptr<Side> makeAfter();

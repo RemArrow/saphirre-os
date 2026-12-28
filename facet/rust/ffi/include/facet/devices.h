@@ -128,6 +128,7 @@ struct DeviceScreen
     Utf16 uuid;
     Utf16 name;
     bool internal;
+    bool used; // the desktop is on it
     QSizeF size;
 };
 

@@ -4,6 +4,7 @@
 
     SPDX-FileCopyrightText: 2019 Roman Gilg <subdiff@gmail.com>
     SPDX-FileCopyrightText: 2025 Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
@@ -15,6 +16,7 @@
 #include <QList>
 #include <QObject>
 
+#include <optional>
 #include <xcb/xcb.h>
 
 struct xcb_xfixes_selection_notify_event_t;
@@ -55,6 +57,8 @@ public:
     static void sendSelectionNotify(xcb_selection_request_event_t *event, bool success);
     // A window of ours that is never shown, or only to get the events for something else.
     static xcb_window_t createWindow(uint16_t size);
+    // A list of atoms, if that is what the property of a window has. Whoever wrote it, it may be anything.
+    static std::optional<QList<xcb_atom_t>> readAtoms(bool deletes, xcb_window_t window, xcb_atom_t property, xcb_atom_t type, uint32_t most = Facet::SelectionMostTypes);
 
     bool filterEvent(xcb_generic_event_t *event);
 
@@ -100,9 +104,6 @@ protected:
     std::unique_ptr<XwlDataSource> m_xSource;
 
 private:
-    // must be called in order to provide data from Wl to X
-    void ownSelection(bool own);
-
     bool handleXfixesNotify(xcb_xfixes_selection_notify_event_t *event);
     bool handleSelectionRequest(xcb_selection_request_event_t *event);
     bool handleSelectionNotify(xcb_selection_notify_event_t *event);

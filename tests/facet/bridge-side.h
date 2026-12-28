@@ -45,6 +45,7 @@ struct WaylandSource : AbstractDataSource
     QStringList mimeTypes() const override { return types; }
     DnDActions supportedDragAndDropActions() const override { return actions; }
     void dndFinished() override { did("source finished"); }
+    void dndCancelled() override { did("source cancelled"), AbstractDataSource::dndCancelled(); }
     void dndAction(DnDAction action) override { did("source action", int(action)); }
     static inline std::vector<FileDescriptor> asked;
 };
@@ -92,7 +93,19 @@ struct Input
 inline Input theInput;
 inline Input *input() { return &theInput; }
 enum XwaylandEavesdropsMode { None, NonCharacterKeys, AllKeysWithModifier, All };
+// The order in which a set has its keys is different in every process.
+inline QList<quint32> sorted(const QSet<quint32> &keys)
+{
+    QList<quint32> list = keys.values();
+    std::ranges::sort(list);
+    return list;
+}
 #include SIDE_FILTER
+
+namespace Xcb
+{
+#include SIDE_NAMES
+}
 
 // What happens after a crash, cut out of xwaylandlauncher.cpp.
 enum class XwaylandCrashPolicy { Stop, Restart };
@@ -176,10 +189,18 @@ struct Driver : ::Side
         return qobject_cast<Xwl::XwlDataSource *>(which == 2 ? seat()->drag : seat()->selections[which]);
     }
 
-    // A new drag deletes the source of the last one from X. The original still uses it if that drag waits for its program.
-    bool xWaits() const
+    // How many drags from X programs wait for something. A new drag deletes the source of the last one from X, and the original
+    // still uses it if that drag waits for its program.
+    size_t xWaits() const
     {
-        return std::ranges::any_of(bridge->dnd()->m_oldDrags, [](Xwl::Drag *drag) { return qobject_cast<Xwl::XToWlDrag *>(drag); });
+        return [](const auto &old) -> size_t {
+            if constexpr (requires { old.isEmpty(); }) {
+                // Those from Wayland are never over in the original, but do nothing any more
+                return std::ranges::count_if(old, [](const auto *drag) { return qobject_cast<const Xwl::XToWlDrag *>(drag) != nullptr; });
+            } else {
+                return old.size();
+            }
+        }(bridge->dnd()->m_oldDrags);
     }
 
     void act(const Action &action) override
@@ -271,7 +292,7 @@ struct Driver : ::Side
                 std::vector<FakeNotifier *> ready;
                 for (FakeNotifier *notifier : FakeNotifier::all) {
                     pollfd it{notifier->fd, short(notifier->type == FakeNotifier::Read ? POLLIN : POLLOUT), 0};
-                    if (poll(&it, 1, 0) == 1) {
+                    if (notifier->enabled && poll(&it, 1, 0) == 1) {
                         ready.push_back(notifier);
                     }
                 }
@@ -372,13 +393,13 @@ struct Driver : ::Side
             seat()->pressed = n[0] % 10, seat()->focus = n[1] % 10 ? &surfaces[n[1] % 10 % 4] : nullptr;
             seat()->place = QPointF(action.x, action.y);
             connectDrag();
-            send(xcb_xfixes_selection_notify_event_t{.response_type = 90, .window = own(2), .owner = n[2] % 10 ? FIRST + n[2] % XWINDOWS : 0, .selection = selection(2), .timestamp = xcb_timestamp_t(n[3])});
+            send(xcb_xfixes_selection_notify_event_t{.response_type = 90, .window = own(2), .owner = n[2] % 10 || fromX(2) ? FIRST + n[2] % XWINDOWS : 0, .selection = selection(2), .timestamp = xcb_timestamp_t(n[3])});
             dragging = seat()->drag;
             break;
         case Action::DragTo:
             if (dragging) {
                 seat()->pointerDrag = n[1] % 20;
-                did("filtered", bridge->dragMoveFilter(n[2] % 2 ? windows[XWINDOWS + n[0] % 2].get() : window(n[0]), QPointF(action.x, action.y)));
+                did("filtered", bridge->dnd()->dragMoveFilter(n[2] % 2 ? windows[XWINDOWS + n[0] % 2].get() : window(n[0]), QPointF(action.x, action.y)));
             }
             break;
         case Action::Message: {
@@ -451,7 +472,7 @@ struct Driver : ::Side
             break;
         }
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        did("now", FakeNotifier::all.size(), FakeTimer::all.size(), server.windows.size(), bridge->dnd()->m_oldDrags.size());
+        did("now", FakeNotifier::all.size(), FakeTimer::all.size(), server.windows.size(), xWaits());
     }
 
     std::vector<QPointer<Xwl::XwlDataSource>> waiting; // for the program that got something from X
@@ -502,7 +523,11 @@ struct Driver : ::Side
     {
         endDrag(0);
         // The original forgets them
-        qDeleteAll(std::exchange(bridge->dnd()->m_oldDrags, {}));
+        [](const auto &old) {
+            if constexpr (requires { old.isEmpty(); }) {
+                qDeleteAll(old);
+            }
+        }(std::exchange(bridge->dnd()->m_oldDrags, {}));
         bridge.reset();
         sources.clear(), waiting.clear(), WaylandSource::asked.clear();
         for (int fd : readers) {
@@ -559,6 +584,152 @@ struct Driver : ::Side
         did("crashes", launcher.m_crashCount, launcher.m_resetCrashCountTimer->time);
         launcher.m_resetCrashCountTimer->time = 0;
     }
+    QStringList types(xcb_atom_t atom) override { return Xcb::atomToMimeTypes(atom); }
+    xcb_atom_t atom(const QString &type) override { return Xcb::mimeTypeToAtom(type); }
+
+#ifdef SIDE_PRIMARY
+    QString mistakes() override { return QString(); }
+#else
+    void start()
+    {
+        ::server = {};
+        const uint32_t version = 5;
+        server.properties[{FIRST + 1, atoms->xdnd_aware}] = {XCB_ATOM_ATOM, 32, QByteArray(reinterpret_cast<const char *>(&version), 4)};
+        begin(1);
+        deeds.clear();
+    }
+    static size_t count(std::string_view what) { return std::ranges::count(deeds, what, &Deed::what); }
+    void go(Action::Kind kind, std::array<int, 6> numbers = {}, const QByteArray &data = {}) { act({kind, numbers, 10, 20, {"image/png"}, data}); }
+    xcb_window_t proxy() const { return server.windows.back().first; }
+    void tell(xcb_atom_t type, std::array<uint32_t, 5> numbers)
+    {
+        xcb_client_message_event_t event{.response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = proxy(), .type = type};
+        std::ranges::copy(numbers, event.data.data32);
+        send(event);
+    }
+    void destroy(xcb_window_t window) { send(xcb_destroy_notify_event_t{.response_type = XCB_DESTROY_NOTIFY, .event = window, .window = window}); }
+    void dragFromX()
+    {
+        start();
+        go(Action::StartXDrag, {1, 1, 1, 5});
+        go(Action::DragTo, {0, 1, 1});
+    }
+
+    QString mistakes() override
+    {
+        const auto visits = [this] { return bridge->dnd()->dropHandler()->m_visits.size(); };
+        for (bool dropped : {true, false}) {
+            // The window that something was dropped on vanishes. The source hears that nobody takes it any more.
+            start();
+            go(Action::StartDrag, {0, 0, 1}), go(Action::Over, {1});
+            WaylandSource *source = sources.back().get();
+            if (dropped) {
+                go(Action::Drop);
+            }
+            destroy(FIRST + 2);
+            if (visits() != 1) {
+                return "another window vanished";
+            }
+            destroy(FIRST + 1);
+            if (visits() || source->isDndCancelled() != dropped || count("accept") != !dropped) {
+                return "a window vanished";
+            }
+            go(Action::Move), go(Action::Drop);
+            end();
+        }
+        {
+            // KWin has forgotten the window, but the drag still has to leave it
+            start();
+            go(Action::StartDrag, {0, 0, 1}), go(Action::Over, {1});
+            world->workspace.clients.erase(world->workspace.clients.begin() + 1);
+            windows[1] = std::make_unique<Window>();
+            go(Action::Move), go(Action::Status, {1, 1, 1, 1});
+            deeds.clear();
+            go(Action::Over, {5});
+            if (count("send") != 1 || visits()) {
+                return "a forgotten window";
+            }
+            end();
+        }
+        {
+            // The Wayland window is gone before the X program says that it entered
+            dragFromX();
+            windows[XWINDOWS].reset(), windows[XWINDOWS + 1].reset();
+            tell(atoms->xdnd_enter, {FIRST + 1, 5 << 24, atoms->text});
+            tell(atoms->xdnd_position, {FIRST + 1, 0, 0, 5, atoms->xdnd_action_copy});
+            if (count("drag target") || count("send") != 1) {
+                return "a Wayland window vanished";
+            }
+            go(Action::DragTo, {5, 1, 0});
+            if (count("drag target") != 1) {
+                return "a drag that leaves nothing";
+            }
+            end();
+        }
+        for (bool early : {true, false}) {
+            // A program that is dragging crashes, before or after the drag is cancelled
+            const auto crash = [this] { send(xcb_xfixes_selection_notify_event_t{.response_type = 90, .window = own(2), .owner = 0, .selection = selection(2), .timestamp = 6}); };
+            dragFromX();
+            if (early) {
+                crash();
+            }
+            endDrag(0);
+            if (xWaits() == early) {
+                return "a drag that is over";
+            }
+            if (!early) {
+                crash();
+            }
+            if (xWaits() || server.windows.size() != 3) {
+                return "a crashed program";
+            }
+            end();
+        }
+        {
+            // Types that are no atoms
+            for (int format : {8, 16}) {
+                dragFromX();
+                server.properties[{FIRST + 1, atoms->xdnd_type_list}] = {XCB_ATOM_ATOM, format, QByteArray(400, 'a')};
+                tell(atoms->xdnd_enter, {FIRST + 1, 5 << 24 | 1});
+                if (!fromX(2)->mimeTypes().isEmpty()) {
+                    return "types that are none";
+                }
+                end();
+            }
+        }
+        {
+            // A program writes and writes, and the X window takes nothing. So nobody reads any more, and the time is up soon.
+            start();
+            go(Action::Activate, {1}), go(Action::Select, {0, 1});
+            go(Action::Owned, {0, 1, 3, 100}), go(Action::Ask, {0, 1, 1, 100, 8, 0});
+            const QByteArray part(63 * 1024, 'a');
+            size_t written = 0;
+            for (int i = 0; i < 400; ++i) {
+                deeds.clear();
+                go(Action::Produce, {0, 1}, part), go(Action::Ready);
+                const auto deed = std::ranges::find(deeds, std::string_view("produced"), &Deed::what);
+                written += deed == deeds.end() ? 0 : std::max(std::bit_cast<double>(deed->numbers[0]), 0.);
+            }
+            if (written < 250 * part.size() || written > 260 * part.size() || FakeNotifier::all.size() != 1) {
+                return QStringLiteral("a window that takes nothing, %1 bytes").arg(written);
+            }
+            // It takes one part, so there is space again
+            go(Action::Changed, {0, 1, 0, 0});
+            if (FakeNotifier::all.empty() || !(*FakeNotifier::all.begin())->enabled) {
+                return "a transfer that does not go on";
+            }
+            go(Action::Ready);
+            go(Action::Produce, {0, 1}, part), go(Action::Ready);
+            go(Action::Time), go(Action::Time);
+            if (!FakeNotifier::all.empty()) {
+                return "a transfer without an end";
+            }
+            end();
+        }
+        return QString();
+    }
+#endif
+
     void files(const QList<int> &displays, int closing) override
     {
         QRandomGenerator::system()->state = displays.size();

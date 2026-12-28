@@ -3,19 +3,20 @@
     This file is part of the KDE project.
 
     SPDX-FileCopyrightText: 2019 Roman Gilg <subdiff@gmail.com>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #pragma once
 
 #include "datasource.h"
-#include "drag.h"
 #include "facet/bridge.h"
-#include "wayland/abstract_data_source.h"
 
-#include <QList>
-#include <QPoint>
 #include <QPointer>
+
+#include <memory>
+#include <vector>
+#include <xcb/xcb.h>
 
 namespace KWin
 {
@@ -25,79 +26,54 @@ class Window;
 namespace Xwl
 {
 
-class XwlDataSource;
-class WlVisit;
 class Dnd;
 
-class XToWlDrag : public Drag
+// The window of ours that lies over everything while the pointer is over a Wayland window. The X program only sees this one.
+struct WlVisit
+{
+    explicit WlVisit(Window *target);
+    ~WlVisit();
+    void unmap();
+
+    const xcb_window_t window;
+    const QPointer<Window> target;
+    Facet::Proxy state;
+    bool isMapped = true;
+
+    Q_DISABLE_COPY(WlVisit)
+};
+
+/**
+ * Something from an X program is dragged.
+ */
+class XToWlDrag : public QObject
 {
     Q_OBJECT
 
 public:
     explicit XToWlDrag(XwlDataSource *source, Dnd *dnd);
 
-    bool moveFilter(Window *target, const QPointF &position) override;
-    bool handleClientMessage(xcb_client_message_event_t *event) override;
-
-    XwlDataSource *source() const
-    {
-        return m_source;
-    }
+    bool moveFilter(Window *target, const QPointF &position);
+    bool handleClientMessage(xcb_client_message_event_t *event);
+    // The program does not have the selection any more, and may not exist any more.
+    void programGone();
 
 private:
-    void setMimeTypes(const QStringList &offers);
-    void setDragTarget();
+    void entered(const uint32_t *data);
+    void answer(const WlVisit &visit, xcb_atom_t type, decltype(&Facet::facet_proxy_status) numbers);
     void tryFinish();
 
     Dnd *const m_dnd;
     // The next drag deletes it, although this one may still wait for its X program
-    QPointer<XwlDataSource> m_source;
-
-    WlVisit *m_visit = nullptr;
-    QList<WlVisit *> m_oldVisits;
+    const QPointer<XwlDataSource> m_source;
+    std::unique_ptr<WlVisit> m_visit;
+    // The pointer has left, but the program has not said that it knows
+    std::vector<std::unique_ptr<WlVisit>> m_oldVisits;
+    // Dropped or cancelled
+    bool m_isOver = false;
+    bool m_isProgramGone = false;
 
     Q_DISABLE_COPY(XToWlDrag)
-};
-
-class WlVisit : public QObject
-{
-    Q_OBJECT
-
-public:
-    WlVisit(Window *target, XToWlDrag *drag, Dnd *dnd);
-    ~WlVisit() override;
-
-    bool handleClientMessage(xcb_client_message_event_t *event);
-    // Whether it is over already. Otherwise, the X program still has to say so.
-    bool leave();
-
-    Window *target() const
-    {
-        return m_target;
-    }
-    const Facet::Proxy &state() const
-    {
-        return m_state;
-    }
-    void sendFinished();
-
-Q_SIGNALS:
-    void entered(const QStringList &mimeTypes);
-    void finish(WlVisit *self);
-
-private:
-    uint32_t chosenAction() const;
-    static QStringList offeredMimeTypes(const uint32_t *data);
-    void unmapProxyWindow();
-
-    Window *m_target;
-    const xcb_window_t m_window;
-    Dnd *const m_dnd;
-    QPointer<XwlDataSource> m_source;
-    Facet::Proxy m_state;
-    bool m_mapped = true;
-
-    Q_DISABLE_COPY(WlVisit)
 };
 
 } // namespace Xwl

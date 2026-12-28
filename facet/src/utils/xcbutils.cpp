@@ -4,11 +4,13 @@
 
     SPDX-FileCopyrightText: 2006 Lubos Lunak <l.lunak@kde.org>
     SPDX-FileCopyrightText: 2012 Martin Gräßlin <mgraesslin@kde.org>
+    SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "utils/xcbutils.h"
 #include "atoms.h"
+#include "facet/bridge.h"
 #include "utils/common.h"
 #include <core/output.h>
 #include <workspace.h>
@@ -592,45 +594,38 @@ QString atomName(xcb_atom_t atom)
     return name;
 }
 
+static Facet::TypeNames typeNames()
+{
+    return {
+        .utf8 = atoms->utf8_string,
+        .text = atoms->text,
+        .uris = atoms->uri_list,
+        .mozUrl = atoms->moz_url,
+        .netscapeUrl = atoms->netscape_url,
+    };
+}
+
 QStringList atomToMimeTypes(xcb_atom_t atom)
 {
+    const Facet::TypesOf types = Facet::facet_types_of(typeNames(), atom);
+    if (types.isOwn) {
+        return {Xcb::atomName(atom)};
+    }
     QStringList mimeTypes;
-
-    if (atom == XCB_ATOM_NONE) {
-        // Nothing
-    } else if (atom == atoms->utf8_string) {
-        mimeTypes << QStringLiteral("text/plain;charset=utf-8");
-    } else if (atom == atoms->text) {
-        mimeTypes << QStringLiteral("text/plain");
-    } else if (atom == atoms->uri_list) {
-        mimeTypes << QStringLiteral("text/uri-list") << QStringLiteral("text/x-uri");
-    } else if (atom == atoms->moz_url) {
-        mimeTypes << QStringLiteral("text/x-moz-url");
-    } else if (atom == atoms->netscape_url) {
-        mimeTypes << QStringLiteral("_NETSCAPE_URL");
-    } else {
-        mimeTypes << Xcb::atomName(atom);
+    for (const char *name : types.all) {
+        if (name) {
+            mimeTypes << QString::fromLatin1(name);
+        }
     }
     return mimeTypes;
 }
 
 xcb_atom_t mimeTypeToAtom(const QString &mimeType)
 {
-    if (mimeType.isEmpty()) {
-        return XCB_ATOM_NONE;
-    } else if (mimeType == QStringLiteral("text/plain;charset=utf-8")) {
-        return atoms->utf8_string;
-    } else if (mimeType == QStringLiteral("text/plain")) {
-        return atoms->text;
-    } else if (mimeType == QStringLiteral("text/uri-list") || mimeType == QStringLiteral("text/x-uri")) {
-        return atoms->uri_list;
-    } else if (mimeType == QStringLiteral("text/x-moz-url")) {
-        return atoms->moz_url;
-    } else if (mimeType == QStringLiteral("_NETSCAPE_URL")) {
-        return atoms->netscape_url;
-    } else {
-        return Xcb::Atom(mimeType.toLatin1(), false, connection());
+    if (uint32_t atom; Facet::facet_type_atom(typeNames(), mimeType, atom)) {
+        return atom;
     }
+    return Xcb::Atom(mimeType.toLatin1(), false, connection());
 }
 
 } // namespace Xcb

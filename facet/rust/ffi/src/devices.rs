@@ -61,6 +61,7 @@ pub struct Screen {
     uuid: Utf16,
     name: Utf16,
     internal: bool,
+    used: bool,
     size: [f64; 2],
 }
 
@@ -72,7 +73,7 @@ pub struct Screen {
 unsafe extern "C" fn facet_device_screen(device: &Surface, screens: *const Screen, len: usize) -> isize {
     let (device, screens) = unsafe {
         let surface = screen::Surface { uuid: device.uuid.letters(), name: device.name.letters(), touch: device.touch, size: device.size.into() };
-        let screen = |screen: &Screen| screen::Screen { uuid: screen.uuid.letters(), name: screen.name.letters(), internal: screen.internal, size: screen.size.into() };
+        let screen = |screen: &Screen| screen::Screen { uuid: screen.uuid.letters(), name: screen.name.letters(), internal: screen.internal, used: screen.used, size: screen.size.into() };
         (surface, slice(screens, len).iter().map(screen).collect::<Vec<_>>())
     };
     screen::choose(&device, &screens).map_or(-1, |screen| screen as isize)
