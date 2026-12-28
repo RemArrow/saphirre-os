@@ -286,13 +286,16 @@ mod tests {
     fn all_of_the_list() {
         let (mut gone, one, two) = (Sleeper::new(), Sleeper::new(), Sleeper::new());
         let raw = |s: &Sleeper| s.pid().as_raw_nonzero().get();
-        let arguments = map(&[("nicevalue", 7), ("pidcount", 3), ("pid0", raw(&one)), ("pid1", raw(&gone)), ("pid2", raw(&two))]);
+        // Without rights nobody may make a process more urgent, so the test asks for less than the tests themselves have,
+        // which matters when they run under nice.
+        let calm = (rustix::process::getpriority_process(None).unwrap() + 2).clamp(7, 19);
+        let arguments = map(&[("nicevalue", calm), ("pidcount", 3), ("pid0", raw(&one)), ("pid1", raw(&gone)), ("pid2", raw(&two))]);
         let work = prepare(Request { who: 0, action: "applyscheduling", arguments, files: HashMap::new() }).unwrap();
         let _ = gone.0.kill();
         let _ = gone.0.wait();
         assert_eq!(work(), Err(Failure(-1, Some(format!("Could not change: {}", raw(&gone))))));
         for s in [&one, &two] {
-            assert_eq!(rustix::process::getpriority_process(Some(s.pid())).unwrap(), 7);
+            assert_eq!(rustix::process::getpriority_process(Some(s.pid())).unwrap(), calm);
         }
     }
 }
