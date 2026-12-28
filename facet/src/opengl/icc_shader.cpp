@@ -218,7 +218,7 @@ void IccShader::setUniforms(const std::shared_ptr<IccProfile> &profile, const st
     m_shader->setUniform(GLShader::Vec2Uniform::SourceTransferFunctionParams, Facet::facet_curve_parameters(inputColor->transferFunction()));
     m_shader->setUniform(GLShader::FloatUniform::SourceReferenceLuminance, inputColor->referenceLuminance());
     m_shader->setUniform(GLShader::FloatUniform::DestinationReferenceLuminance, inputColor->referenceLuminance());
-    if (wireTransfer == TransferFunction::Type::PerceptualQuantizer && profile->hasMHC2Tag()) {
+    if (wireTransfer == TransferFunction::Type::PerceptualQuantizer && profile && profile->hasMHC2Tag()) {
         m_shader->setUniform(GLShader::FloatUniform::MaxDestinationLuminance, 10'000);
     } else {
         m_shader->setUniform(GLShader::FloatUniform::MaxDestinationLuminance, inputColor->transferFunction().maxLuminance);
