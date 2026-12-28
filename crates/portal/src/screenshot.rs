@@ -70,8 +70,16 @@ async fn keep(content: Vec<u8>) -> Result<Answer> {
 struct Tray(PathBuf);
 
 impl Tray {
-    fn new() -> Result<Self> {
-        let base = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").context("no folder for this session")?);
+    fn new() -> Result<Self> { Self::below(Path::new(&env::var_os("XDG_RUNTIME_DIR").context("no folder for this session")?)) }
+
+    fn below(base: &Path) -> Result<Self> {
+        // A portal that has crashed couldn't take its pictures away. They are in memory.
+        for old in fs::read_dir(base)?.flatten() {
+            let owner = old.file_name().to_str().and_then(|n| n.strip_prefix("saphirre-portal-")?.split_once('-')?.0.parse::<u32>().ok());
+            if owner.is_some_and(|id| !Path::new(&format!("/proc/{id}")).exists()) {
+                let _ = fs::remove_dir_all(old.path());
+            }
+        }
         for number in 0..1000 {
             let folder = base.join(format!("saphirre-portal-{}-{number}", std::process::id()));
             match fs::DirBuilder::new().mode(0o700).create(&folder) {
@@ -163,6 +171,22 @@ mod tests {
         assert_eq!(names.each_ref().map(|n| n.file_name().unwrap().to_str().unwrap().to_owned()), ["a.png", "a_2.png", "a_3.png"]);
         assert_eq!(names.map(|n| fs::read(n).unwrap()), [[1], [2], [3]]);
         fs::remove_dir_all(place).unwrap();
+    }
+
+    #[test]
+    fn trays() {
+        let base = env::temp_dir().join(format!("portal-trays-{}", std::process::id()));
+        // This number is too high for a process.
+        for left in ["saphirre-portal-99999999-0/a", "saphirre-portal-1-0", "saphirre-portal-x-0", "saphirre-portal", "other"] {
+            fs::create_dir_all(base.join(left)).unwrap();
+        }
+        let trays = [(); 2].map(|()| Tray::below(&base).unwrap());
+        assert!(trays[0].0 != trays[1].0 && trays.iter().all(|t| t.0.is_dir()));
+        let left = || fs::read_dir(&base).unwrap().count();
+        assert!(left() == 6 && !base.join("saphirre-portal-99999999-0").exists());
+        drop(trays);
+        assert_eq!(left(), 4);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

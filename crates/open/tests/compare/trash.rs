@@ -149,6 +149,14 @@ fn better_than_kde() -> Result<()> {
     let files = vec![one(b"data/Trash/info/a.trashinfo", note(&format!("{folder}/home/link"))), one(b"data/Trash/files/a", text()), one(b"home/link", What::Link("/gone".into()))];
     let seen = stage.run(OURS, "ktrash6", &Case { files, arguments: words(&["--restore", "trash:/0-a"]), ..Case::default() })?;
     ensure!(seen.code == Some(1) && has(&seen, "data/Trash/files/a") && has(&seen, "data/Trash/info/a.trashinfo") && seen.complaints.concat().contains("already exists"), "{:?} {:?}", seen.code, seen.complaints);
+    // KDE's says that all is well, and the trash looks empty.
+    for (part, mode) in [("info", 0o300), ("files", 0o300), ("info", 0o500), ("files", 0o500)] {
+        let files = vec![one(b"data/Trash/info/a.trashinfo", note("/a")), one(b"data/Trash/files/b", text()), (format!("data/Trash/{part}").into(), What::Folder, mode)];
+        let seen = stage.run(OURS, "ktrash6", &Case { files, arguments: words(&["--empty"]), is_somebody: true, ..Case::default() })?;
+        let is_empty = seen.files.get(Path::new("config/trashrc").as_os_str()).is_some_and(|(_, text)| text.windows(10).any(|w| w == b"Empty=true"));
+        let left = if part == "info" { "data/Trash/info/a.trashinfo" } else { "data/Trash/files/b" };
+        ensure!(seen.code == Some(1) && seen.complaints.concat().contains(&format!("/data/Trash/{part}")) && has(&seen, left) && is_empty == (part == "files"), "{part} {mode:o}: {:?} {:?} {is_empty}", seen.code, seen.complaints);
+    }
     // If a part of the trash is a link, KDE's program has to know what that means.
     for part in ["data/Trash", "data/Trash/files", "data/Trash/info"] {
         let files = vec![one(b"home/keep/file", text()), one(part.as_bytes(), What::Link(format!("{folder}/home/keep")))];

@@ -91,7 +91,10 @@ QColor ColorPickerEffect::pick()
             QDBusConnection::sessionBus().send(m_replyMessage.createErrorReply(QStringLiteral("org.kde.kwin.ColorPicker.Error.Cancelled"), "Color picking got cancelled"));
             setPicking(false);
         } else {
-            const auto turnOffPicking = qScopeGuard([this] {
+            // Whoever asks gets an answer, whatever goes wrong here.
+            QDBusMessage reply = m_replyMessage.createErrorReply(QDBusError::Failed, QStringLiteral("The color could not be read"));
+            const auto finish = qScopeGuard([this, &reply] {
+                QDBusConnection::sessionBus().send(reply);
                 setPicking(false);
             });
 
@@ -140,7 +143,7 @@ QColor ColorPickerEffect::pick()
             context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
             GLFramebuffer::popFramebuffer();
 
-            QDBusConnection::sessionBus().send(m_replyMessage.createReply(snapshot.pixelColor(0, 0)));
+            reply = m_replyMessage.createReply(snapshot.pixelColor(0, 0));
         }
     });
     return QColor();

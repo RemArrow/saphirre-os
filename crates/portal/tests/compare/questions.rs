@@ -576,6 +576,18 @@ fn same_programs() -> Result<()> {
         // kbuildsycoca6 runs on its own.
         thread::sleep(Duration::from_millis(if keeps { 1500 } else { 0 }));
     }
+    // The front half can have other programs before there is a window.
+    let early = both_desks(&desks, |d| {
+        let answer = d.begin("AppChooser", "ChooseApplication", &(handle(99), "", "", vec!["org.example.Known"], BTreeMap::from([("content_type", value("text/plain"))])))?;
+        let said = d.side.call(PATH, &format!("{PORTAL}.AppChooser"), "UpdateChoices", &(handle(99), vec!["org.example.Full"]));
+        ensure!(said.is_empty(), "{said}");
+        d.window(0)?;
+        d.act(&json!([["wait", 600], ["look"], ["key", "escape"]]))?;
+        let items = list(&d.window(1)?, "items");
+        answer.recv_timeout(Duration::from_secs(20))?;
+        Ok(items)
+    })?;
+    ensure!(early.iter().all(|items| items.iter().any(|i| i.contains("A long name"))), "{early:#?}");
     println!("60 times the same programs, up to {longest} at once, {chosen} chosen, {kept} for good");
     ensure!(chosen > 20 && kept > 3 && longest >= 8);
     Ok(())
@@ -722,7 +734,19 @@ fn same_screenshots() -> Result<()> {
     of(ours).object_server().interface::<_, Camera>("/org/kde/KWin/ScreenShot2")?.get_mut().format = 16;
     let answers = [(); 2].map(|()| ours.begin("Screenshot", "Screenshot", &(handle(1), "", "", Options::new())).and_then(|a| Ok(a.recv_timeout(Duration::from_secs(5))?)));
     ensure!(answers[0].as_ref().ok() != answers[1].as_ref().ok() && fs::read_dir(ours.file("Some pictures"))?.count() == 2, "{answers:?}");
-    ensure!(!fs::read_dir(ours.file(""))?.flatten().any(|f| f.file_name().to_string_lossy().starts_with("saphirre-portal")), "pictures are left");
+    let trays = || Ok::<_, anyhow::Error>(fs::read_dir(ours.file(""))?.flatten().map(|f| f.path()).filter(|p| p.to_string_lossy().contains("/saphirre-portal-")).collect::<Vec<_>>());
+    ensure!(trays()?.is_empty(), "pictures are left");
+    // Of several pictures, only the last one is kept while somebody thinks about it.
+    let answer = ours.begin("Screenshot", "Screenshot", &(handle(3), "", "", BTreeMap::from([("interactive", value(true))])))?;
+    ours.window(0)?;
+    let take = [json!(["click", "Take Screenshot"]), json!(["wait", 300])];
+    ours.act(&json!([&take[0], &take[1], &take[0], &take[1], &take[0], &take[1], ["look"]]))?;
+    ours.window(1)?;
+    let left = trays()?.iter().map(|t| Ok(fs::read_dir(t)?.flatten().map(|f| f.file_name()).collect::<Vec<_>>())).collect::<Result<Vec<_>>>()?;
+    ensure!(left == [["2.png"]], "{left:?}");
+    ours.act(&json!([["key", "escape"]]))?;
+    answer.recv_timeout(Duration::from_secs(5))?;
+    ensure!(trays()?.is_empty(), "pictures are left");
     Ok(())
 }
 

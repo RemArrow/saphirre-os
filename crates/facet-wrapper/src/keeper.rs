@@ -72,16 +72,18 @@ pub struct Running {
 }
 
 impl Running {
-    /// Asks it to end, and makes it end if it doesn't.
-    pub fn end(mut self, patience: Duration) {
+    /// Asks it to end, and makes it end if it doesn't. Gives it back if it's still there: a driver of the graphics card that
+    /// hangs doesn't let it go.
+    pub fn end(mut self, patience: Duration) -> Option<Self> {
         for signal in [Signal::TERM, Signal::KILL] {
             let _ = pidfd_send_signal(&self.process, signal);
             if wait([&self.process], Some(patience)) == [true] {
                 let _ = self.child.wait();
-                return;
+                return None;
             }
         }
         say("the compositor doesn't end");
+        Some(self)
     }
 }
 
@@ -134,16 +136,26 @@ impl Keeper {
 
     /// Until it ends by itself. If somebody wants us to end, it's still there.
     pub fn keep(&mut self) -> Result<Option<Running>> {
+        // It still has the screen, so the next one can't start before it's gone.
+        let mut stuck: Option<Running> = None;
         loop {
-            match self.start() {
+            let is_stuck = stuck.is_some();
+            let one = match stuck.take() {
+                Some(running) => Ok(running),
+                None if wait([&self.wishes.quit], Some(Duration::ZERO)) == [true] => return Ok(None),
+                None => self.start(),
+            };
+            match one {
                 Ok(mut running) => match self.next(&mut running) {
                     Event::Quit => return Ok(Some(running)),
                     Event::Restart => {
                         say("the compositor has to start again");
-                        running.end(self.patience);
+                        stuck = running.end(self.patience);
                         // Whoever has said that more than once meant this one.
                         while (&self.wishes.restart).read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
                     }
+                    // That's what we wanted.
+                    Event::Over(_) if is_stuck => {}
                     Event::Over(status) => {
                         match status.as_ref().ok().and_then(ExitStatus::code) {
                             Some(0) => return Ok(None),
@@ -181,6 +193,7 @@ mod tests {
         saphirre_kde::testing::limit(Duration::from_mins(2));
         let seen = std::env::temp_dir().join(format!("facet-wrapper-{name}-{}", std::process::id()));
         fs::write(&seen, "").unwrap();
+        let script = script.replace("{}", &seen.to_string_lossy());
         let script = format!("echo \"$1 ${{KWIN_RESTART_COUNT-none}}\" >> {0}; times=$(wc -l < {0}); {script}", seen.display());
         let [(quit, ends), (restart, again)] = [(); 2].map(|()| UnixStream::pair().unwrap());
         restart.set_nonblocking(true).unwrap();
@@ -212,9 +225,16 @@ mod tests {
         fs::remove_file(seen).unwrap();
         let (seen, mut keeper, mut ends, _again) = self::keeper("nothing", "");
         keeper.program = "/no/such/program".into();
-        ends.write_all(b"x").unwrap();
+        let other = thread::spawn(move || {
+            thread::sleep(PAUSE * 3 / 2);
+            ends.write_all(b"x").unwrap();
+            ends
+        });
         assert!(keeper.keep().unwrap().is_none(), "it's asked to end");
-        assert_eq!(keeper.crashes, 1);
+        assert!((1..5).contains(&keeper.crashes), "{}", keeper.crashes);
+        let _ends = other.join().unwrap();
+        keeper.crashes = 0;
+        assert!(keeper.keep().unwrap().is_none() && keeper.crashes == 0, "it doesn't even try");
         fs::remove_file(seen).unwrap();
     }
 
@@ -236,15 +256,44 @@ mod tests {
             (ends, again)
         });
         let start = Instant::now();
-        let running = keeper.keep().unwrap().expect("one that runs");
+        assert!(keeper.keep().unwrap().is_none(), "nobody wants a third one");
         other.join().unwrap();
         assert!(start.elapsed() >= Duration::from_millis(200), "it had time to end");
-        let process = PathBuf::from(format!("/proc/{}", running.child.id()));
-        assert!(process.exists());
-        running.end(Duration::from_millis(100));
-        assert!(!process.exists());
-        assert_eq!(lines(&seen)[..2], ["word none", "word none"]);
-        assert!(lines(&seen).len() <= 3);
+        assert_eq!(lines(&seen), ["word none", "word none"]);
+        fs::remove_file(seen).unwrap();
+    }
+
+    /// Nothing can end one whose driver hangs. It's the same with one that has no time to end.
+    #[test]
+    fn never_two() {
+        let (seen, mut keeper, mut ends, mut again) = keeper("two", "echo $$ > {}-$times; while :; do sleep 0.05; done");
+        keeper.patience = Duration::ZERO;
+        let watch = seen.clone();
+        let process = move |times| {
+            let id = PathBuf::from(format!("{}-{times}", watch.display()));
+            while fs::read_to_string(&id).map_or(true, |t| !t.ends_with('\n')) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let place = PathBuf::from(format!("/proc/{}", fs::read_to_string(&id).unwrap().trim()));
+            fs::remove_file(id).unwrap();
+            place
+        };
+        let other = thread::spawn(move || {
+            let mut last = process(1);
+            for times in 2..9 {
+                again.write_all(b"x").unwrap();
+                let next = process(times);
+                assert!(!last.exists() && next.exists(), "{times}");
+                last = next;
+            }
+            ends.write_all(b"x").unwrap();
+            (last, ends, again)
+        });
+        let running = keeper.keep().unwrap().expect("one that runs");
+        let (last, ..) = other.join().unwrap();
+        assert!(last.exists());
+        assert!(running.end(PATIENCE).is_none());
+        assert!(!last.exists());
         fs::remove_file(seen).unwrap();
     }
 }

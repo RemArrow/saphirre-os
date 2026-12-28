@@ -96,7 +96,6 @@ private Q_SLOTS:
 
 private:
     QString m_serviceName;
-    QDBusMessage m_replyQueryWindowInfo;
 };
 
 class CompositorDBusInterface : public QObject

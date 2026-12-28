@@ -27,6 +27,8 @@ Different on purpose: window rules that remember something write it down. KWin's
 
 Also different on purpose: nothing stays held down because of a remote or fake input or a capture of the input. A program that gets another device lets go of what it held on the old one. A symbol that is on no key doesn't leave Shift down. When a capture ends, the other computer lets go of everything, and what was pressed before it is let go here as well. Recordings show no rests of a mouse pointer that has left, and take any rate that a program names. A brightness that no display can have is not learned. `tests/facet/{remote,cast,displays}.cpp` name each mistake.
 
+Whoever asks the compositor for something gets an answer: a colour that can't be read is an error, and if two programs ask about a window at the same time, each gets its own answer. With KWin's, one waits for good. A program that wants a picture of the active window from a window of its own gets the one that was active before, unless it says `hide-caller-windows` false, like in the other pictures. KWin's takes the picture of the question itself. `tests/shell/helpers.sh` and `tests/shell/questions.sh` try the last two.
+
 The locker of the screen isn't KWin's: it was KDE's library `libKScreenLocker`, and the comparison takes the original from `.build/kde-src`. `facet/rust/locker` decides, `facet/src/locker` talks to Qt, D-Bus, logind and the program with the password field. KDE's settings page, texts and program stay. Different on purpose:
 - It starts `/usr/lib/saphirre/lock-window` if that is there. If it ends in the first five seconds or never shows a window, twice in a row, or fails four times in all, KDE's `kscreenlocker_greet` takes over until the next time somebody locks the screen. What goes between the two halves is the same as in KDE's, so each works with the other's.
 - Only the exit code 0 opens the screen, or logind. KDE's library also opens it when it reads a line `Unlocked` on the program's output. Its own program doesn't write one: there it's a message for the journal. But whatever a PAM module prints comes out at the same place. Nobody notices a difference, because both programs end as soon as the theme calls `Qt.quit()`, after its animation.
@@ -311,6 +313,7 @@ Different on purpose:
 - "Edit Info…" for a new entry in the start menu is only there if something can be changed.
 - Nobody can allow an empty list of devices, and a device without a name shows its number.
 - Two pictures of the screen in the same second are two files. A colour can take longer than 25 seconds.
+- A picture of the active window never shows the question about it (the compositor sees to that).
 - A program hears its keys from the first time on. In KDE's, a new program only does after its next start.
 - Only a person's no to keys is kept. With KDE's, nobody is asked again after the program has closed the question itself or crashed.
 - Keys work until the last session of a program that wants them is over. With KDE's, the first one that ends takes them from all others.
@@ -518,6 +521,8 @@ Different on purpose:
 - KDE's gives up after the eleventh crash of a session. Ours only counts those that come within ten minutes after a start, and says with its exit code that it has given up.
 - After systemd has asked for another compositor once (SIGHUP), KDE's doesn't hear any more when one ends: the next crash leaves the sockets without a compositor. If there is no `kwin_wayland`, it waits for good.
 - The locks go last. Another compositor that starts in this moment can't lose its new files to us.
+- The next compositor only starts when the last one is gone. If not even SIGKILL ends it, because a driver hangs, ours waits, and still hears that the session should end. KDE's gives up on the next one and has none.
+- Once somebody wants the session to end, no other compositor starts. KDE's starts one and ends it again.
 
 **The windows** are `crates/facet-windows`, one program with two names: `kwin_killer_helper` asks what to do with a program that doesn't answer, and `kwin_dialog_helper` says how to get back a window that has lost its border or covers the screen. The compositor starts them for a window, and they stay above it. `killer.rs` ends programs, `undo.rs` has the other question, `kde.h` has what only KDE's libraries can do: the parent window, the keys, and the password for somebody else's program.
 
@@ -527,6 +532,7 @@ Different on purpose:
 - Windows without a title or without the name of a program can be ended, too.
 - Under X, KDE's window goes away after "Wait Longer", but its program stays. The compositor thinks that the question is still there and never asks again.
 - There are ten minutes for typing the password. KDE's gives up after 25 seconds.
+- A program on another computer can only be ended with `xon`, which few people have. Without it, ours says so and stays. KDE's closes its window as if all were well.
 - Unsaved data will be lost: KDE's window is sometimes too low for this sentence until somebody opens the details (in two of four previews). Ours always has the place for it.
 
 Our windows end through Qt's loop, and under X they find their place above the middle of the other window themselves. With `std::process::exit` in the middle of a click, 7 of 36 ended with signal 11 on a busy computer.
@@ -565,7 +571,7 @@ KDE's `plasma-apply-lookandfeel` stays: nearly all of it is a library that the s
 What needs a window, the network or a decision is left to KDE's program of the same name in `/usr/bin`, which gets the same arguments. Each of ours finds that out before it does anything, so nothing happens twice. That is so for what else `kioclient` can do, addresses that are no files of this computer, `--interactive`, disks that can be taken out or are far away, a file system that has no files without names, a file that KDE would ask about before it runs it, a missing file, a new name without its whole path (KDE's takes that for a web address and fails), a kind of file without a program, programs in a terminal or as another user, lines in `Exec` that need a shell, files on other computers, X11, and a trash with links in the place of its folders.
 
 - `address.rs` reads what somebody typed: a file, a link, or neither. `line.rs` makes the words to start from the line `Exec` in an entry.
-- `start.rs` asks systemd to start a program as a service of its own, called as KDE calls it. A program that can be asked over the bus to show itself is asked.
+- `start.rs` asks systemd to start a program as a service of its own, called as KDE calls it. A program that can be asked over the bus to show itself is asked. Only if systemd clearly says no is the program started in another way: without an answer it may run already, and that is an error.
 - `recent.rs` writes the list of what was opened, which other programs share.
 - `crates/kde/src/openers.rs` knows which program opens what, with all the lists of the user, the desktop and the system. `crates/kde/src/options.rs` reads options and explains them in the user's language, like Qt does.
 
@@ -581,10 +587,12 @@ Different on purpose:
 - Names in the trash that aren't text stay as they are. KDE's changes them on the way.
 - Bringing back a file doesn't replace a link that leads nowhere.
 - If a list of what was opened can't be read, it stays as it is. KDE's writes a new one with only one entry.
+- What the beginning of that list says stays, such as names that other programs use in it. If something comes after its end, nobody touches it. KDE's writes a beginning of its own and leaves out the rest.
 - That list is never longer than the settings say. KDE's stops looking after it once it is ten too long. And of two programs whose files have the same name in different folders, KDE's writes down the wrong one.
 - A program that is asked over the bus to show itself gets the token that lets its window come to the front. KDE's sends an empty one.
 - With `kde-inhibit`, the command can read what somebody types. KDE's lets it wait forever.
 - When something in the trash can't be deleted, the complaint names the whole path.
+- If a folder of the trash can't be read, `ktrash6 --empty` says so, deletes nothing that it knows nothing about, and doesn't call the trash empty. KDE's says that all is well.
 - They say what went wrong on the error output, and leave out remarks for developers.
 - `kioclient mkdir` makes folders that can be used. KDE's gives them rights that let nobody in, and then says that it couldn't make them.
 - `kioclient cat` says so if the disk is full. KDE's says that all is well.

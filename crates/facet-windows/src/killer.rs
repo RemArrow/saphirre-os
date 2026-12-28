@@ -24,6 +24,8 @@ pub const NAME: &str = "kwin_killer_helper";
 pub const OPTIONS: [&str; 6] = ["pid", "hostname", "windowname", "applicationname", "wid", "timestamp"];
 /// A program that is told to abort can say why it hangs, and systemd keeps a picture of it for whoever mends it.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// Runs something on another computer. Few people have it.
+const XON: &str = "xon";
 const ONE: &str = "<para><application>%1</application> is not responding. Do you want to terminate this application?</para>\
     <para><emphasis strong='true'>Terminating this application will close all of its windows. Any unsaved data will be lost.</emphasis></para>";
 const WINDOW: &str = "<para>\"%1\" of <application>%2</application> is not responding. Do you want to terminate this application?</para>\
@@ -44,6 +46,8 @@ pub enum End {
     Done,
     /// It belongs to somebody else.
     NotAllowed,
+    /// It's on another computer, and nothing here can tell that one.
+    NotReached,
 }
 
 /// The name of the file that runs, as KDE's program for reports about crashes knows it
@@ -75,6 +79,20 @@ fn is_gone(process: &OwnedFd, limit: Duration) -> bool {
     }
 }
 
+/// It goes on without us.
+fn far(xon: &str, host: &str, pid: Pid) -> End {
+    match Command::new(xon).args([host, "kill", &pid.to_string()]).stdin(Stdio::null()).process_group(0).spawn() {
+        Ok(_) => End::Done,
+        Err(e) => {
+            eprintln!("{NAME}: can't reach {host}: {e}");
+            End::NotReached
+        }
+    }
+}
+
+/// Why nobody has heard that the program should end
+pub fn not_reached() -> String { fill(&Texts::load("kio6").get("", "Could not start process %1."), &[XON]) }
+
 impl Program {
     pub fn new(words: &Words) -> Option<Self> {
         let pid = words.get("pid")?.parse().ok().filter(|p| *p > 0).and_then(Pid::from_raw)?;
@@ -90,12 +108,7 @@ impl Program {
     /// This can take a few seconds.
     pub fn end(&self) -> End {
         if let Some(host) = &self.host {
-            // It goes on without us.
-            let far = Command::new("xon").args([host, "kill", &self.pid.to_string()]).stdin(Stdio::null()).process_group(0).spawn();
-            if let Err(e) = far {
-                eprintln!("{NAME}: can't reach {host}: {e}");
-            }
-            return End::Done;
+            return far(XON, host, self.pid);
         }
         let Some(process) = &self.process else { return End::Done };
         if let Err(e) = report(self.pid, &self.reports) {
@@ -205,6 +218,8 @@ mod tests {
         }
         let far = Program::new(&words(&[("pid", "1"), ("hostname", "far")])).unwrap();
         assert!(!far.is_there() && far.host.as_deref() == Some("far"));
+        assert_eq!([super::far("true", "far", far.pid), super::far("/no/such/xon", "far", far.pid)], [End::Done, End::NotReached]);
+        assert_eq!(not_reached(), "Could not start process xon.");
     }
 
     #[test]

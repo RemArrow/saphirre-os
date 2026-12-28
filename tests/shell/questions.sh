@@ -80,6 +80,14 @@ ask ours screenshot; until_ok is_open ours; sleep 1.2
 input key tab -- key tab -- key tab -- key tab -- key space; sleep 2; shot taken
 input key tab -- key enter; ok "a picture that somebody has seen" until_ok said ours 'file:///root/Pictures/Screenshot_'
 ok "only one" test "$(ls ~/Pictures | wc -l)" = 1; mv ~/Pictures/*.png "$OUT/$TAG-seen.png"; ok "nothing is left" sh -c "! ls -d $XDG_RUNTIME_DIR/saphirre-portal*"
+# The active window: that's never the question itself, but the one below it, which is wider.
+kwrite >/dev/null 2>&1 & under=$!; wide="workspace.windowList().find(w => w.resourceClass.includes('kwrite'))"
+until_ok eval '[[ "$(kwin "!!($wide)")" == true ]]'; sleep 1; kwin "$wide.frameGeometry = {x: 100, y: 100, width: 1000, height: 500}" >/dev/null; sleep 0.5
+ask ours screenshot; until_ok is_open ours; sleep 1.2; ok "the question is the active window" test "$(kwin "$(all ours)[0].active")" = true
+input key tab -- key down -- key down -- key tab -- key tab -- key tab -- key tab -- key space; sleep 2; shot active
+input key tab -- key enter; ok "a picture of the active window" until_ok said ours 'file:///root/Pictures/Screenshot_'
+size=$(python3 -Ic 'import glob, struct; print(*struct.unpack(">II", open(glob.glob("/root/Pictures/*.png")[0], "rb").read(24)[16:]))'); echo "RESULT the active window: $size"
+ok "and not of the question" test "${size% *}" -ge 1000; mv ~/Pictures/*.png "$OUT/$TAG-active-only.png"; kill $under
 # "Open with", with the keyboard: a word, and Enter for the only one that is left
 ask ours programs; until_ok is_open ours; sleep 1; input type kwri; sleep 0.7; shot word; input key enter
 ok "a program" until_ok said ours "'choice': <'org.kde.kwrite'>"; cat /tmp/said-ours

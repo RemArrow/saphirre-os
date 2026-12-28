@@ -9,9 +9,11 @@
 #include "screenshotdbusinterface2.h"
 #include "core/output.h"
 #include "effect/effecthandler.h"
+#include "focuschain.h"
 #include "screenshot2adaptor.h"
 #include "screenshotlogging.h"
 #include "utils/filedescriptor.h"
+#include "virtualdesktops.h"
 #include "window.h"
 #include "workspace.h"
 
@@ -243,6 +245,13 @@ QVariantMap ScreenShotDBusInterface2::CaptureActiveWindow(const QVariantMap &opt
                                                           QDBusUnixFileDescriptor pipe)
 {
     Window *window = workspace()->activeWindow();
+    // Whoever asks about the picture in a window of its own means the one that was active before.
+    if (const auto pid = pidToHide(determineCallerPid(), options); window && window->pid() == pid) {
+        window = workspace()->focusChain()->nextForDesktop(window, VirtualDesktopManager::self()->currentDesktop(window->output()));
+        if (window && window->pid() == pid) {
+            window = nullptr;
+        }
+    }
     if (!window) {
         sendErrorReply(s_errorNoActiveWindow, s_errorNoActiveWindowMessage);
         return QVariantMap();

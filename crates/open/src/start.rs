@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 use std::{env, process, thread};
-use zbus::blocking::{Connection, MessageIterator};
+use zbus::blocking::{Connection, MessageIterator, connection};
 use zbus::message::Type;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::MatchRule;
@@ -28,6 +28,8 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Since this one, a service lasts until all of its programs have ended.
 const VERSION: u32 = 250;
 const PATIENCE: Duration = Duration::from_secs(25);
+/// The bus says these in the place of somebody who has gone or is late. What it was asked for may have happened.
+const UNSURE: [&str; 4] = ["NoReply", "Timeout", "TimedOut", "Disconnected"];
 
 /// What to start, and what systemd is to say about it
 pub struct Start {
@@ -39,6 +41,7 @@ pub struct Start {
     pub folder: String,
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Outcome {
     Runs,
     /// Somebody has begun to start it, and that went wrong.
@@ -81,18 +84,25 @@ impl Start {
         if !is_program(&self.command.words[0]) {
             return Outcome::Refused;
         }
-        let Some(bus) = Connection::session().ok().filter(knows_services) else { return Outcome::Refused };
-        match self.ask(&bus) {
-            Ok(Some((service, job, news))) => wait(&bus, &service, &job, news).unwrap_or_else(|e| Outcome::Failed(format!("{e:#}"))),
-            Ok(None) | Err(_) => Outcome::Refused,
+        let Some(bus) = session().ok().filter(knows_services) else { return Outcome::Refused };
+        self.on(&bus)
+    }
+
+    fn on(&self, bus: &Connection) -> Outcome {
+        let Ok((service, news)) = self.prepare(bus) else { return Outcome::Refused };
+        // From here on it may run, and then it must not start twice. Only a clear no from systemd means that it doesn't.
+        match self.ask(bus, &service) {
+            Err(zbus::Error::MethodError(kind, text, _)) => match kind.strip_prefix("org.freedesktop.DBus.Error.") {
+                Some(end) if UNSURE.contains(&end) => Outcome::Failed(text.unwrap_or_else(|| kind.to_string())),
+                _ => Outcome::Refused,
+            },
+            Err(e) => Outcome::Failed(format!("systemd doesn't answer: {e}")),
+            Ok(job) => wait(bus, &service, &job, news).unwrap_or_else(|e| Outcome::Failed(format!("{e:#}"))),
         }
     }
 
-    /// The service, the work on it, and what systemd has said since then. Nothing if systemd doesn't want to.
-    fn ask(&self, bus: &Connection) -> Result<Option<(String, OwnedObjectPath, MessageIterator)>> {
-        bus.call_method(Some(SYSTEMD), PLACE, Some(MANAGER), "Subscribe", &())?;
-        let rule = MatchRule::builder().msg_type(Type::Signal).sender(SYSTEMD)?.interface(MANAGER)?.member("JobRemoved")?.build();
-        let news = MessageIterator::for_match_rule(rule, bus, None)?;
+    /// A name for the service, and what systemd says about it from now on. Nothing has happened yet.
+    fn prepare(&self, bus: &Connection) -> Result<(String, MessageIterator)> {
         let mut number = [0; 16];
         getrandom(&mut number, GetRandomFlags::empty())?;
         // The kind of number that is made by chance says so.
@@ -100,6 +110,15 @@ impl Start {
         number[8] = number[8] & 0x3f | 0x80;
         let number: String = number.iter().map(|b| format!("{b:02x}")).collect();
         let service = format!("app-{}@{number}.service", escaped(&self.name));
+        bus.call_method(Some(SYSTEMD), PLACE, Some(MANAGER), "Subscribe", &())?;
+        // Only this one: zbus reads nothing more, not even an answer, while 64 messages wait for us.
+        let rule = MatchRule::builder().msg_type(Type::Signal).sender(SYSTEMD)?.interface(MANAGER)?.member("JobRemoved")?.arg(2, &*service)?.build();
+        let news = MessageIterator::for_match_rule(rule, bus, None)?;
+        Ok((service, news))
+    }
+
+    /// The work on it
+    fn ask(&self, bus: &Connection, service: &str) -> zbus::Result<OwnedObjectPath> {
         // systemd would put variables in the place of a dollar sign and a name.
         let words: Vec<String> = self.command.words.iter().map(|w| w.replace('$', "$$")).collect();
         let properties: Vec<(&str, Value)> = vec![
@@ -115,18 +134,12 @@ impl Start {
             ("ExecStart", vec![(&*self.command.words[0], words, false)].into()),
         ];
         let more: Vec<(&str, Vec<(&str, Value)>)> = Vec::new();
-        let reply = bus.call_method(Some(SYSTEMD), PLACE, Some(MANAGER), "StartTransientUnit", &(&service, "fail", properties, more));
-        match reply {
-            Ok(reply) => Ok(Some((service, reply.body().deserialize()?, news))),
-            Err(zbus::Error::MethodError(..)) => Ok(None),
-            // It may have got there, and then it must not start twice.
-            Err(e) => {
-                eprintln!("systemd doesn't answer: {e}");
-                process::exit(1)
-            }
-        }
+        bus.call_method(Some(SYSTEMD), PLACE, Some(MANAGER), "StartTransientUnit", &(service, "fail", properties, more))?.body().deserialize()
     }
 }
+
+/// Nobody has to wait for an answer for good.
+fn session() -> zbus::Result<Connection> { connection::Builder::session()?.method_timeout(PATIENCE).build() }
 
 /// Whatever somebody says that it is, nothing but a file is a program. The right to execute a folder means something else.
 fn is_program(file: &str) -> bool { Path::new(file).is_file() && access(file, Access::EXEC_OK).is_ok() }
@@ -187,7 +200,7 @@ pub fn is_on_bus(program: &Program) -> bool { program.is("DBusActivatable") && p
 /// Asks it to show itself. The bus starts it for that.
 pub fn activate(name: &str, is_wayland: bool) -> Outcome {
     let call = || -> Result<Option<String>> {
-        let bus = Connection::session()?;
+        let bus = session()?;
         let place = format!("/{}", name.replace('.', "/").replace('-', "_"));
         let face = Some("org.freedesktop.Application");
         // What lets it come to the front
@@ -209,6 +222,53 @@ pub fn activate(name: &str, is_wayland: bool) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use saphirre_kde::testing::{World, limit};
+
+    /// What comes of it if this is what systemd does with the call. It always starts the program: only once is right.
+    fn started(systemd: impl Fn(&Connection, &zbus::Message) -> zbus::Result<()> + Send + 'static) -> Outcome {
+        limit(Duration::from_secs(90));
+        let world = World::new("UTC").unwrap();
+        let theirs = world.session.connect().unwrap();
+        theirs.request_name(SYSTEMD).unwrap();
+        let calls = MessageIterator::from(&theirs);
+        thread::spawn(move || {
+            for call in calls.flatten().filter(|m| m.message_type() == Type::MethodCall) {
+                let header = call.header();
+                match header.member().map_or("", |m| m) {
+                    "StartTransientUnit" if systemd(&theirs, &call).is_err() => return,
+                    "StartTransientUnit" => {}
+                    "GetUnit" => theirs.reply(&header, &OwnedObjectPath::try_from(PLACE).unwrap()).unwrap(),
+                    "GetAll" => theirs.reply(&header, &HashMap::from([("ActiveState", Value::from("active"))])).unwrap(),
+                    _ => theirs.reply(&header, &()).unwrap(),
+                }
+            }
+        });
+        Start::file("/bin/true".into(), "a-b", &[], String::new()).unwrap().on(&world.session.connect().unwrap())
+    }
+
+    fn end(bus: &Connection, service: &str, job: &str) -> zbus::Result<()> { bus.emit_signal(None::<&str>, PLACE, MANAGER, "JobRemoved", &(1u32, OwnedObjectPath::try_from(job).unwrap(), service, "done")) }
+
+    /// After a login, systemd ends a lot of other things while it thinks about ours.
+    #[test]
+    fn others_end_meanwhile() {
+        assert_eq!(Outcome::Runs, started(|bus, call| {
+            (0..200).try_for_each(|n| end(bus, &format!("other{n}.service"), "/other"))?;
+            bus.reply(&call.header(), &OwnedObjectPath::try_from("/job").unwrap())?;
+            let body = call.body();
+            let (service, ..) = body.deserialize::<(&str, &str, Vec<(&str, Value)>, Vec<(&str, Vec<(&str, Value)>)>)>()?;
+            end(bus, service, "/job")
+        }));
+    }
+
+    /// Nobody may start it again if it may run already.
+    #[test]
+    fn only_a_no_is_a_no() {
+        let is_failed = |o: Outcome| matches!(o, Outcome::Failed(_));
+        // It crashes, or begins anew after an update. Then the bus says that there won't be an answer.
+        assert!(is_failed(started(|_, _| Err(zbus::Error::InvalidReply))));
+        assert!(is_failed(started(|bus, call| bus.reply(&call.header(), &"nonsense"))));
+        assert_eq!(Outcome::Refused, started(|bus, call| bus.reply_error(&call.header(), "org.freedesktop.DBus.Error.InvalidArgs", &"No")));
+    }
 
     #[test]
     fn names() {

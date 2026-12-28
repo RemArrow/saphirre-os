@@ -7,7 +7,7 @@
 //! `files` with what was thrown away, and a folder `info` that says where each thing was. Nothing outside of these folders
 //! is touched, whatever is written in there.
 use crate::address;
-use crate::files::{DENIED, FILE_EXISTS, NOT_DELETED, NOT_REMOVED, Problem, entries, is_inside, remove_inside};
+use crate::files::{DENIED, FILE_EXISTS, NOT_DELETED, NOT_ENTERED, NOT_REMOVED, Problem, entries, is_inside, remove_inside};
 use rustix::fs::{Access, CWD, FileType, Mode, OFlags, RenameFlags, access, fstat, openat, renameat_with};
 use rustix::io::Errno;
 use saphirre_kde::config::{Config, replace};
@@ -110,10 +110,15 @@ fn all() -> Option<Vec<PathBuf>> {
     Some(all)
 }
 
-fn names(folder: &Path) -> Vec<OsString> {
-    let mut all: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+/// A folder that is gone has nothing in it. One that can't be read may have anything.
+fn names(folder: &Path) -> Result<Vec<OsString>, Problem> {
+    let read = || fs::read_dir(folder)?.map(|e| Ok(e?.file_name())).collect::<io::Result<Vec<_>>>();
+    let mut all = match read() {
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        other => other.map_err(|_| (NOT_ENTERED, folder.to_owned()))?,
+    };
     all.sort();
-    all
+    Ok(all)
 }
 
 /// Whether this is the name of one thing in a folder. A file called `...trashinfo` would stand for the whole trash.
@@ -129,43 +134,57 @@ fn empty() -> Option<End> {
     let bus = Connection::session().ok();
     let mut problem = None;
     for trash in &all {
-        let (notes, files) = (trash.join("info"), trash.join("files"));
-        let (mut was_there, mut left) = (false, Vec::new());
-        for note in names(&notes) {
-            let Some(name) = note.as_bytes().strip_suffix(ENDING).map(OsStr::from_bytes) else { continue };
-            if origin(&notes.join(&note)).is_none() {
-                continue;
-            }
-            was_there = true;
-            let file = files.join(name);
-            let is_there = file.symlink_metadata().is_ok();
-            let result = if is_name(name) { remove(&file) } else { Ok(()) };
-            match result {
-                Ok(()) => {
-                    let _ = fs::remove_file(notes.join(&note));
-                    if is_there && is_name(name) {
-                        tell(bus.as_ref(), "FilesRemoved", &[link(&file)]);
-                    }
-                }
-                Err(e) => {
-                    left.push(name.to_owned());
-                    problem = Some(e);
-                }
-            }
-        }
-        if was_there {
-            let _ = fs::remove_file(trash.join(SIZES));
-        }
-        // Files that nothing is known about. KDE keeps folders like that.
-        for name in names(&files).into_iter().filter(|n| !left.contains(n)) {
-            let file = files.join(name);
-            if file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
-                let _ = fs::remove_file(file);
-            }
-        }
+        problem = clear(trash, bus.as_ref()).or(problem);
     }
     remember(&all, bus.as_ref());
     Some(problem.map_or_else(End::default, |(text, path)| say(text, &path.to_string_lossy())))
+}
+
+/// The last thing that went wrong, if something did
+fn clear(trash: &Path, bus: Option<&Connection>) -> Option<Problem> {
+    let (notes, files) = (trash.join("info"), trash.join("files"));
+    let (mut was_there, mut left, mut problem) = (false, Vec::new(), None);
+    let all = match names(&notes) {
+        Ok(all) => all,
+        // Then nobody knows which of the files are lost.
+        Err(e) => return Some(e),
+    };
+    for note in all {
+        let Some(name) = note.as_bytes().strip_suffix(ENDING).map(OsStr::from_bytes) else { continue };
+        if origin(&notes.join(&note)).is_none() {
+            continue;
+        }
+        was_there = true;
+        let file = files.join(name);
+        let is_there = file.symlink_metadata().is_ok();
+        let result = if is_name(name) { remove(&file) } else { Ok(()) };
+        match result {
+            Ok(()) => {
+                problem = remove(&notes.join(&note)).err().or(problem);
+                if is_there && is_name(name) {
+                    tell(bus, "FilesRemoved", &[link(&file)]);
+                }
+            }
+            Err(e) => {
+                left.push(name.to_owned());
+                problem = Some(e);
+            }
+        }
+    }
+    if was_there {
+        let _ = fs::remove_file(trash.join(SIZES));
+    }
+    // Files that nothing is known about. KDE keeps folders like that.
+    let all = names(&files).unwrap_or_else(|e| {
+        problem = Some(e);
+        Vec::new()
+    });
+    for file in all.into_iter().filter(|n| !left.contains(n)).map(|n| files.join(n)) {
+        if file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            problem = remove(&file).err().or(problem);
+        }
+    }
+    problem
 }
 
 /// Removes this and everything in it, but nothing that a link leads to
@@ -203,7 +222,7 @@ fn say(text: &str, path: &str) -> End { End::complains(format!("{:?}", Texts::lo
 
 /// The picture of the trash shows whether there is something in it.
 fn remember(all: &[PathBuf], bus: Option<&Connection>) {
-    if all.iter().any(|t| !names(&t.join("info")).is_empty()) {
+    if !all.iter().all(|t| names(&t.join("info")).is_ok_and(|n| n.is_empty())) {
         return;
     }
     let mut state = Config::without_globals("trashrc");
@@ -309,7 +328,14 @@ mod tests {
         fs::set_permissions(folder.join("gone/locked"), Permissions::from_mode(0o500)).unwrap();
         fs::set_permissions(folder.join("keep"), Permissions::from_mode(0o500)).unwrap();
         assert!(remove(&folder.join("gone")).is_ok() && remove(&folder.join("nothing")).is_ok());
-        assert_eq!((names(&folder), names(&folder.join("keep")).len()), (vec![OsString::from("keep")], 2));
+        assert_eq!((names(&folder).unwrap(), names(&folder.join("keep")).unwrap().len()), (vec![OsString::from("keep")], 2));
+        // What can't be read may have anything in it. The administrator may read everything, but not this.
+        fs::create_dir_all(folder.join("trash/files/lost")).unwrap();
+        fs::write(folder.join("trash/files/file"), "x").unwrap();
+        fs::write(folder.join("trash/info"), "").unwrap();
+        assert!(clear(&folder.join("trash"), None).is_some() && folder.join("trash/files/file").exists());
+        fs::remove_file(folder.join("trash/info")).unwrap();
+        assert!(clear(&folder.join("trash"), None).is_none() && !folder.join("trash/files/file").exists());
         assert_eq!(folder.join("keep").metadata().unwrap().mode() & 0o777, 0o500);
         fs::set_permissions(folder.join("keep"), Permissions::from_mode(0o700)).unwrap();
         fs::remove_dir_all(folder).unwrap();

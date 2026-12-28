@@ -148,8 +148,11 @@ fn picture(area: usize, pointer: bool, borders: bool, folder: &Path) -> anyhow::
         service::drive(&bus, camera::take(&bus, area, pointer, borders)).await
     })?;
     // Another name each time, or the window shows the old one.
-    let name = format!("{}.png", NEXT.fetch_add(1, Ordering::Relaxed));
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("{number}.png");
     std::fs::write(folder.join(&name), content)?;
+    // Nobody can agree to the one before any more. They are big, and in memory.
+    let _ = std::fs::remove_file(folder.join(format!("{}.png", number.wrapping_sub(1))));
     Ok(name)
 }
 

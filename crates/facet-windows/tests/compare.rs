@@ -12,6 +12,7 @@
 //! - KDE's always waits four seconds, even if the program ends at once, because only parents can wait for a program like that.
 //! - With an X window as its parent, KDE's never ends: Qt only ends by itself with a window that has none. The compositor
 //!   thinks that the question is still there, and doesn't ask again. Most tests here have no parent for that reason.
+//! - If `xon` isn't there, the program on the other computer goes on. KDE's closes its window as if all were well.
 //! - `--help` and complaints have other words.
 use anyhow::{Context, Result, ensure};
 use saphirre_kde::qt;
@@ -551,6 +552,28 @@ fn same_ends() -> Result<()> {
         println!("{name}: {}", facts.join(", "));
     }
     println!("{} ends are the same", results[1].len());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs KDE's program"]
+fn no_way_to_the_other_computer() -> Result<()> {
+    let [kde, ours] = both(LANGUAGES[0], |side| {
+        fs::remove_file(side.world.folder.join("home/bin/xon"))?;
+        let mut window = side.open("", false, &options(99_999_999, "far.example").each_ref().map(|(k, v)| (*k, &**v)))?;
+        let parts = side.ready(&mut window)?;
+        side.press(parts.iter().find(|p| p.name.starts_with("Terminate") && p.is_button()).context("no button")?)?;
+        if side.is_ours {
+            // It can be tried again.
+            wait("the complaint", || {
+                let all = contents(&side.look()?);
+                Ok((all.contains("text: Could not start process xon.") && all.iter().any(|l| l.starts_with("button: \"Terminate") && !l.ends_with("off"))).then_some(()))
+            })?;
+            side.keys(&[ESCAPE])?;
+        }
+        end(&mut window)
+    })?;
+    ensure!([&*kde, &*ours] == ["Some(0) None"; 2], "{kde} {ours}");
     Ok(())
 }
 

@@ -93,6 +93,11 @@ fn answer(bus: &Connection) -> Result<()> {
                     bus.reply_error(&header, "org.freedesktop.DBus.Error.InvalidArgs", &"No")?;
                     continue;
                 }
+                // After these, systemd is gone.
+                if about.iter().any(|(k, v)| k == "Description" && v.to_string().contains("silent")) {
+                    bus.reply_error(&header, "org.freedesktop.DBus.Error.NoReply", &"Gone")?;
+                    continue;
+                }
                 is_broken = about.iter().any(|(k, v)| k == "Description" && v.to_string().contains("broken"));
                 let job = ObjectPath::try_from("/org/freedesktop/systemd1/job/1")?;
                 bus.reply(&header, &job)?;

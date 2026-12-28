@@ -157,19 +157,19 @@ QVariantMap clientToVariantMap(const Window *c)
 
 QVariantMap DBusInterface::queryWindowInfo()
 {
-    m_replyQueryWindowInfo = message();
     setDelayedReply(true);
-    kwinApp()->startInteractiveWindowSelection([this](Window *t) {
+    // Somebody else can ask while the first one still waits.
+    kwinApp()->startInteractiveWindowSelection([this, query = message()](Window *t) {
         if (!t) {
-            QDBusConnection::sessionBus().send(m_replyQueryWindowInfo.createErrorReply(
+            QDBusConnection::sessionBus().send(query.createErrorReply(
                 QStringLiteral("org.kde.KWin.Error.UserCancel"),
                 QStringLiteral("User cancelled the query")));
             return;
         }
         if (t->isClient()) {
-            QDBusConnection::sessionBus().send(m_replyQueryWindowInfo.createReply(clientToVariantMap(t)));
+            QDBusConnection::sessionBus().send(query.createReply(clientToVariantMap(t)));
         } else {
-            QDBusConnection::sessionBus().send(m_replyQueryWindowInfo.createErrorReply(
+            QDBusConnection::sessionBus().send(query.createErrorReply(
                 QStringLiteral("org.kde.KWin.Error.InvalidWindow"),
                 QStringLiteral("Tried to query information about an unmanaged window")));
         }

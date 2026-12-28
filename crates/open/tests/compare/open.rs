@@ -41,7 +41,7 @@ fn some<T: Clone>(r: &mut Random, of: &[T], most: u64) -> Vec<T> { (0..=r.below(
 
 /// An entry of the menu
 pub fn entry(r: &mut Random) -> String {
-    let mut text = format!("[Desktop Entry]\nType={}\nName={}\nExec={}\n", if r.below(20) == 0 { "Service" } else { "Application" }, r.one(&["One", "Two 'x' %u", "\u{dc}ber", "\u{dc}ber", "refused", "broken", ""]), if r.below(3) > 0 { r.one(&LINES[..12]) } else { r.one(&LINES) });
+    let mut text = format!("[Desktop Entry]\nType={}\nName={}\nExec={}\n", if r.below(20) == 0 { "Service" } else { "Application" }, r.one(&["One", "Two 'x' %u", "\u{dc}ber", "\u{dc}ber", "refused", "silent", "broken", ""]), if r.below(3) > 0 { r.one(&LINES[..12]) } else { r.one(&LINES) });
     let more = [
         "Icon=pic", "GenericName=A thing", "Path=/usr", "Path=/gone", "Hidden=true", "NoDisplay=true", "OnlyShowIn=GNOME;", "OnlyShowIn=KDE;X;", "NotShowIn=KDE;", "TryExec=true", "TryExec=gone", "InitialPreference=9", "Categories=KDE;Qt;", "Categories=Office;", "X-KDE-Protocols=http,foo", "X-KDE-Protocols=KIO",
         "X-KDE-AliasFor=other.name.desktop", "DBusActivatable=true", "StartupNotify=true", "X-Flatpak=x", "Terminal=false", "Terminal=true", "PrefersNonDefaultGPU=false", "Name[de]=Eins", "Actions=x;",
@@ -199,7 +199,7 @@ pub fn settle(case: &Case, seen: &mut [Seen; 2]) {
         }
     }
     // KDE's shows a window for this, and waits.
-    if seen[0].code.is_none() && seen[1].code == Some(1) && seen[1].complaints == ["Failed to launch process (status code: 203)"] {
+    if seen[0].code.is_none() && seen[1].code == Some(1) && ["Failed to launch process (status code: 203)", "Gone"].iter().any(|c| seen[1].complaints == [*c]) {
         (seen[0].code, seen[0].complaints) = (seen[1].code, seen[1].complaints.clone());
     }
     for s in seen {

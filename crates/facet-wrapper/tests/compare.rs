@@ -8,6 +8,9 @@
 //! - After it has replaced a compositor that hangs, it doesn't hear any more when one ends, neither a crash nor a logout.
 //! - If the compositor can't be started at all, it waits for good, and the login with it.
 //! - When it gives up, it says that all is well (exit code 0), so systemd doesn't say that the compositor has failed.
+//!
+//! Two more are only in the tests of src/keeper.rs: if nothing can end the last compositor, it has no next one, and if the
+//! session should end while one starts again, it starts one more.
 use anyhow::{Context, Result, ensure};
 use rustix::process::{Pid, Signal, kill_process};
 use saphirre_kde::testing::{Random, World, limit};

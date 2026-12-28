@@ -108,6 +108,15 @@ Kirigami.AbstractApplicationWindow {
                     }
                 }
 
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: Talk.problem
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.negativeTextColor
+                    visible: text.length > 0
+                }
+
                 QQC2.CheckBox {
                     id: remember
 

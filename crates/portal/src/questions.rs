@@ -6,7 +6,7 @@
 use crate::values::{Options, clean, flag};
 use crate::{access, account, answer, chooser, launcher, mail, screenshot, unknown, usb, wallpaper, wants_answer};
 use anyhow::{Context, Result};
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use async_io::Async;
 use async_lock::Semaphore;
 use futures_lite::FutureExt;
@@ -147,10 +147,15 @@ impl Questions {
         Window::open(&ask).await?.reply().await
     }
 
-    /// The same, for a window that hears about changes from `tell`
-    pub async fn ask_with_news(&self, ask: Ask, request: &str) -> Result<Reply> {
-        let (sender, news) = async_channel::unbounded::<Vec<u8>>();
+    /// What `tell` says about this question from now on
+    pub fn news(&self, request: &str) -> Receiver<Vec<u8>> {
+        let (sender, news) = async_channel::unbounded();
         locked(&self.news).push((request.into(), sender));
+        news
+    }
+
+    /// The same, for a window that hears about changes
+    pub async fn ask_with_news(&self, ask: Ask, news: Receiver<Vec<u8>>) -> Result<Reply> {
         let turns = locked(&self.turns).entry(ask.program.clone()).or_insert_with(|| Arc::new(Semaphore::new(AT_ONCE))).clone();
         let _turn = turns.acquire().await;
         let mut window = Window::open(&ask).await?;
@@ -227,13 +232,16 @@ impl Questions {
         let Some(handle) = handle else { return false };
         let (end, closed) = async_channel::bounded(1);
         locked(&self.open).push((handle, end));
-        let (work, bus, call) = (ask(self.clone(), what), self.bus.clone(), call.clone());
+        let (work, all, bus, call) = (ask(self.clone(), what), self.clone(), self.bus.clone(), call.clone());
         self.bus.executor().spawn(async move {
             let over = async move {
                 let _: Result<(), _> = closed.recv().await;
                 None
             };
             let result = over.or(async { Some(work.await) }).await;
+            // This one is over, and maybe nobody ever closes another one.
+            locked(&all.open).retain(|(_, end)| !end.is_closed());
+            locked(&all.news).retain(|(_, window)| !window.is_closed());
             if let Some(Err(e)) = &result {
                 eprintln!("a question goes wrong: {e:#}");
             }
@@ -257,4 +265,49 @@ async fn failed(bus: &Connection, call: &Message) -> Result<()> {
         bus.reply_error(&call.header(), "org.freedesktop.DBus.Error.Failed", &"Nobody has answered").await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_io::Timer;
+    use saphirre_kde::service;
+    use saphirre_kde::testing::{World, limit};
+    use std::time::{Duration, Instant};
+
+    const HANDLE: &str = "/org/freedesktop/portal/desktop/request/1_2/a";
+
+    fn call(part: &str, method: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> Message {
+        Message::method_call("/org/freedesktop/portal/desktop", method).unwrap().interface(format!("org.freedesktop.impl.portal.{part}")).unwrap().build(body).unwrap()
+    }
+
+    /// There is no window next to a test, so each question goes wrong.
+    #[test]
+    fn nothing_is_left() {
+        limit(Duration::from_mins(1));
+        let world = World::new("UTC").unwrap();
+        service::run(async {
+            let bus = zbus::connection::Builder::address(&*world.session.address)?.internal_executor(false).build().await?;
+            let questions = Questions::new(&bus);
+            let handle = OwnedObjectPath::try_from(HANDLE)?;
+            let programs = call("AppChooser", "ChooseApplication", &(&handle, "org.example.A", "", vec!["a"], Options::new()));
+            assert!(questions.begin(&programs, Shape::Results, chooser::ask));
+            // The front half says this right after its question.
+            questions.tell(HANDLE, &["b".into()]);
+            assert_eq!(locked(&questions.news).iter().map(|(_, window)| window.len()).collect::<Vec<_>>(), [1]);
+            let access = call("Access", "AccessDialog", &(&handle, "org.example.A", "", "", "", "", Options::new()));
+            service::drive(&bus, async {
+                for _ in 0..5 {
+                    questions.call(&access).await?;
+                    questions.call(&programs).await?;
+                }
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(5) && !(locked(&questions.open).is_empty() && locked(&questions.news).is_empty()) {
+                    Timer::after(Duration::from_millis(10)).await;
+                }
+                assert_eq!([locked(&questions.open).len(), locked(&questions.news).len()], [0, 0]);
+                Ok(())
+            }).await
+        }).unwrap();
+    }
 }

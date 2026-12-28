@@ -7,7 +7,7 @@
 //! The list of what somebody has opened, which all programs of the desktop share: `recently-used.xbel`. What others have
 //! written into it stays as it is.
 use crate::address::Address;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 use rustix::fs::Mode;
 use rustix::process::umask;
@@ -21,8 +21,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 const GROUP: &str = "RecentDocuments";
-const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">"#;
+const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+/// What every list says at its beginning
+const BEGINNING: [(&str, &str); 3] = [
+    ("version", "1.0"),
+    ("xmlns:bookmark", "http://www.freedesktop.org/standards/desktop-bookmarks"),
+    ("xmlns:mime", "http://www.freedesktop.org/standards/shared-mime-info"),
+];
 const APPLICATION: &str = "bookmark:application";
 const APPLICATIONS: &str = "bookmark:applications";
 
@@ -88,15 +93,20 @@ type Pairs = Vec<(String, String)>;
 
 /// The old list with the new thing in it
 fn with(old: &str, new: &New, no_hidden: bool, most: usize) -> Result<String> {
-    let mut out = String::from(HEAD);
+    let (mut out, mut beginning) = (String::from(HEAD), Pairs::from(BEGINNING.map(|(k, v)| (k.into(), v.into()))));
     let mut places: Vec<Place> = Vec::new();
     // The names of what is open, and whether this is the bookmark that somebody has opened again, with the same program
     let (mut open, mut is_right, mut is_known, mut was_there) = (Vec::<String>::new(), false, false, false);
     let mut rest = old.trim_start();
     let mut skipped = None;
-    // Nothing yet, or only the beginning
-    if !rest.is_empty() {
-        rest = start(rest).context("this is no list of bookmarks")?;
+    let is_there = !rest.is_empty();
+    if is_there {
+        let (more, after) = start(rest).context("this is no list of bookmarks")?;
+        beginning.extend(more);
+        rest = after;
+    }
+    put(&mut out, "xbel", &beginning);
+    if is_there {
         loop {
             let (text, after) = rest.split_once('<').context("the list of bookmarks has no end")?;
             if skipped.is_none() {
@@ -161,6 +171,8 @@ fn with(old: &str, new: &New, no_hidden: bool, most: usize) -> Result<String> {
                 }
             }
         }
+        // Whatever this is, it would be lost.
+        ensure!(rest.trim_start().is_empty(), "something comes after the list of bookmarks");
     }
     let count = places.len() + usize::from(!was_there);
     places.sort_by_key(|p| p.time);
@@ -175,11 +187,14 @@ fn with(old: &str, new: &New, no_hidden: bool, most: usize) -> Result<String> {
     Ok(out + "</xbel>\n")
 }
 
-/// What comes after the first tag, if this is such a list
-fn start(text: &str) -> Option<&str> {
+/// What else the first tag says, like names that others use in the list, and what comes after it, if this is such a list
+fn start(text: &str) -> Option<(Pairs, &str)> {
     let text = if text.starts_with("<?xml") { text.split_once("?>")?.1.trim_start() } else { text };
-    let (name, pairs, is_empty, is_end, rest) = tag(text.strip_prefix('<')?)?;
-    (name == "xbel" && value(&pairs, "version") == "1.0" && !is_empty && !is_end).then_some(rest)
+    let (name, mut pairs, is_empty, is_end, rest) = tag(text.strip_prefix('<')?)?;
+    // Our names can't stand for something else.
+    let is_usual = value(&pairs, "version") == "1.0" && pairs.iter().all(|(k, v)| BEGINNING.iter().all(|(own, what)| k != own || v == what));
+    pairs.retain(|(k, _)| BEGINNING.iter().all(|(own, _)| k != own));
+    (name == "xbel" && is_usual && !is_empty && !is_end).then_some((pairs, rest))
 }
 
 fn value<'a>(pairs: &'a Pairs, name: &str) -> &'a str { pairs.iter().find(|(k, _)| k == name).map_or("", |(_, v)| v) }
@@ -302,6 +317,22 @@ mod tests {
         let three = with(&two, &new("file:///a&b", "y", "2026-01-03T00:00:00.000000Z"), true, 9).unwrap();
         assert!(three.contains("\n        <bookmark:application name=\"y\" exec=\"y %f\"") && three.contains("count=\"1\"/>\n        </bookmark:applications>"));
         assert_eq!(with(&three, &new("file:///a&b", "z", "2026"), true, 9).unwrap().matches("<bookmark ").count(), 1);
+    }
+
+    /// Without what its beginning says, nobody can read the rest of a list any more.
+    #[test]
+    fn beginnings_stay() {
+        let theirs = "<xbel xmlns:extra='http://x.org/a&amp;b' version='1.0' id=\"i\" xmlns:mime=\"http://www.freedesktop.org/standards/shared-mime-info\">\n  <bookmark href=\"b\"><extra:name>B</extra:name></bookmark>\n</xbel>\n";
+        let list = with(theirs, &new("c", "x", "2026"), true, 9).unwrap();
+        let first = list.lines().nth(1).unwrap();
+        assert!(first.ends_with(" xmlns:extra=\"http://x.org/a&amp;b\" id=\"i\">") && first.matches("xmlns:mime=").count() == 1 && first.matches("version=").count() == 1, "{first}");
+        assert!(list.contains("<extra:name>B</extra:name>"));
+        assert_eq!(with(&list, &new("c", "x", "2026"), true, 9).unwrap().lines().nth(1), Some(first));
+        // A name of ours for something else
+        assert!(with(&theirs.replace(":extra", ":bookmark"), &new("c", "x", "2026"), true, 9).is_err());
+        for more in [theirs, "x", "<!-- a -->"] {
+            assert!(with(&format!("{theirs}{more}"), &new("c", "x", "2026"), true, 9).is_err(), "{more}");
+        }
     }
 
     #[test]

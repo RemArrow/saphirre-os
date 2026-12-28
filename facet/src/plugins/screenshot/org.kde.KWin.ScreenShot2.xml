@@ -86,6 +86,9 @@
                                     Defaults to true
             * "native-resolution" (b): Whether the screenshot should be in
                                        native size. Defaults to false
+            * "hide-caller-windows" (b): Whether to take the window that was
+                                         active before if the active one belongs
+                                         to the calling process. Defaults to true.
 
             The following results get returned via the @results vardict:
 

@@ -161,7 +161,7 @@ public:
      * @param desktop The virtual desktop whose focus chain should be used
      * @return :X11Window *The next usable Window or @c null if none can be found.
      */
-    Window *nextForDesktop(Window *reference, VirtualDesktop *desktop) const;
+    KWIN_EXPORT Window *nextForDesktop(Window *reference, VirtualDesktop *desktop) const;
     /**
      * @brief Returns the first Window in the most recently used focus chain. First Window in this
      * case means really the first Window in the chain and not the most recently used Window.

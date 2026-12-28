@@ -3,7 +3,7 @@
 
 //! What the window knows, and what happens after a click.
 use crate::ask::Ask;
-use crate::killer::{End, Program};
+use crate::killer::{self, End, Program};
 use crate::undo;
 use cxx_qt::{CxxQtThread, CxxQtType, QObject, Threading};
 use cxx_qt_lib::QString;
@@ -39,6 +39,8 @@ pub mod qobject {
         #[qproperty(QString, ask, READ, CONSTANT)]
         /// The program is about to end.
         #[qproperty(bool, busy, READ, NOTIFY)]
+        /// Why it's still there after a click
+        #[qproperty(QString, problem, READ, NOTIFY)]
         type Talk = super::TalkRust;
 
         /// Before the window is shown: whose it is, and the sound
@@ -81,12 +83,13 @@ static ENDING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 pub struct TalkRust {
     ask: QString,
     busy: bool,
+    problem: QString,
     /// The window was closed before the program has ended. Whoever has said that it should go still means it.
     is_closed: bool,
 }
 
 impl Default for TalkRust {
-    fn default() -> Self { Self { ask: QString::from(QUESTION.get().and_then(|q| serde_json::to_string(&q.ask).ok()).unwrap_or_default()), busy: false, is_closed: false } }
+    fn default() -> Self { Self { ask: QString::from(QUESTION.get().and_then(|q| serde_json::to_string(&q.ask).ok()).unwrap_or_default()), busy: false, problem: QString::default(), is_closed: false } }
 }
 
 /// Qt can end before the program does.
@@ -105,6 +108,13 @@ impl qobject::Talk {
     fn set_busy(mut self: Pin<&mut Self>, busy: bool) {
         self.as_mut().rust_mut().busy = busy;
         self.busy_changed();
+    }
+
+    /// Nothing has happened, and people can read why.
+    fn stay(mut self: Pin<&mut Self>, problem: &str) {
+        self.as_mut().rust_mut().problem = QString::from(problem);
+        self.as_mut().problem_changed();
+        self.set_busy(false);
     }
 
     unsafe fn begin(&self, window: *mut QObject) {
@@ -132,8 +142,12 @@ impl qobject::Talk {
         self.as_mut().set_busy(true);
         let window = self.qt_thread();
         let ending = thread::spawn(move || {
-            let is_done = program.end() == End::Done;
-            let _ = window.queue(move |talk| if is_done || talk.is_closed { qobject::quit(0) } else { talk.forbidden() });
+            let end = program.end();
+            let _ = window.queue(move |talk| match end {
+                End::NotAllowed if !talk.is_closed => talk.forbidden(),
+                End::NotReached if !talk.is_closed => talk.stay(&killer::not_reached()),
+                _ => qobject::quit(0),
+            });
         });
         let _ = ENDING.lock().map(|mut e| *e = Some(ending));
     }

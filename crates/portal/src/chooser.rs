@@ -7,6 +7,7 @@
 use crate::questions::{Answer, CANCELLED, DONE, Questions, Who};
 use crate::values::{Options, clean, text};
 use anyhow::{Result, ensure};
+use async_channel::Receiver;
 use saphirre_kde::plain::plain;
 use saphirre_kde::text::{Texts, fill};
 use saphirre_portal::{Ask, Programs, What};
@@ -15,7 +16,13 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 
 type Call = (OwnedObjectPath, String, String, Vec<String>, Options);
 
-pub async fn ask(questions: Questions, (handle, id, parent, choices, options): Call) -> Result<Answer> {
+/// The front half can have other programs right after its question, long before there is a window.
+pub fn ask(questions: Questions, call: Call) -> impl Future<Output = Result<Answer>> + Send + 'static {
+    let news = questions.news(call.0.as_str());
+    choose(questions, news, call)
+}
+
+async fn choose(questions: Questions, news: Receiver<Vec<u8>>, (_, id, parent, choices, options): Call) -> Result<Answer> {
     let who = Who::find(&id).await;
     let word = |context, text| who.words.get(context, text);
     // The name of a file is in quotes, as in KDE's: otherwise it could go on with the sentence.
@@ -43,7 +50,7 @@ pub async fn ask(questions: Questions, (handle, id, parent, choices, options): C
         what: What::Programs(programs),
         ..who.ask(parent, &options)
     };
-    let reply = questions.ask_with_news(ask, handle.as_str()).await?;
+    let reply = questions.ask_with_news(ask, news).await?;
     if !reply.yes {
         return Ok((CANCELLED, HashMap::new()));
     }

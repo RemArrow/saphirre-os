@@ -39,6 +39,8 @@ for who in ${@:-ours kde}; do
   open; kwindowprop > /tmp/facts & facts=$!; sleep 1; input click 800 450; wait $facts
   echo "RESULT $who: kwindowprop ends with $?, $(wc -l < /tmp/facts) lines"; grep "^\(caption\|desktopFile\|pid\|width\|desktops\)" /tmp/facts
   kwindowprop > /tmp/facts & facts=$!; sleep 1; input key esc; wait $facts; echo "RESULT $who: after Escape with $?, $(wc -l < /tmp/facts) lines"
+  kwindowprop > /tmp/facts & facts=$!; sleep 1; timeout 10 kwindowprop > /tmp/second; echo "RESULT $who: a second one at the same time ends with $?"; input click 800 450
+  ok "$who: the first one gets its answer" until_ok eval '! kill -0 $facts 2>/dev/null'; kill $facts 2>/dev/null; wait $facts; ok "$who: about the window" grep -q "^caption" /tmp/facts
 
   kill -STOP $pid; start=$(date +%s%3N); close_it
   ok "$who: a question" until_ok is_open; echo "RESULT $who: after $(($(date +%s%3N) - start)) ms: $(where)"; shot $who-1-question 1
