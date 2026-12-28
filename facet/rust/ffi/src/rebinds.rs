@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{slice, text::Utf16};
+use crate::{Out, slice, text::Utf16};
 use facet_keys::rebinds::{self, Added, Answer, Codes, Rebinds, Source};
 use facet_keys::symbols::MOST;
 
@@ -28,6 +28,21 @@ unsafe extern "C" fn facet_rebinds_add(all: &mut Rebinds, source: Source, device
 unsafe extern "C" fn facet_rebinds_answer(all: &Rebinds, source: Source, device: Utf16, button: u32, mode: u32, pressed: bool, turned: f64) -> Answer {
     all.answer(source, unsafe { device.letters() }, button, mode, pressed, turned)
 }
+
+/// # Safety
+/// As [`facet_rebinds_answer`].
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_rebinds_hold(all: &mut Rebinds, source: Source, device: Utf16, button: u32, sent: &Answer) { all.hold(source, unsafe { device.letters() }, button, *sent); }
+
+/// # Safety
+/// As [`facet_rebinds_answer`].
+#[unsafe(no_mangle)]
+unsafe extern "C" fn facet_rebinds_release(all: &mut Rebinds, source: Source, device: Utf16, button: u32, sent: &mut Out<Answer>) -> bool {
+    all.release(source, unsafe { device.letters() }, button).map(|answer| sent.write(answer)).is_some()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_rebinds_let_go(all: &mut Rebinds, sent: &mut Out<Answer>) -> bool { all.let_go().map(|answer| sent.write(answer)).is_some() }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_rebinds_turn(start: &mut f64, position: f64, turned: &mut f64) -> bool { rebinds::turn(start, position).map(|way| *turned = way).is_some() }

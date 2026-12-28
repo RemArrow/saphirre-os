@@ -67,10 +67,18 @@ struct KStandardActions
     static QAction *zoomOut(auto *to, auto call, void *) { return make("out", to, call); }
     static QAction *actualSize(auto *to, auto call, void *) { return make("off", to, call); }
 };
+// A clock that nobody sets, with the names of QTime
+struct Moment
+{
+    int64_t count = -1;
+    bool isNull() const { return count < 0; }
+    int64_t msecsTo(const Moment &other) const { return other.count - count; }
+};
 struct TextCaretTracker : Sender
 {
     TextCaretTracker();
     ~TextCaretTracker();
+    std::optional<RectF> caret() const;
     void moved(const QPointF &) { }
 };
 struct FocusTracker : Sender
@@ -142,7 +150,9 @@ struct EffectsHandler : Sender
 struct World
 {
     Settings settings;
-    QTime time;
+    Moment time;
+    std::optional<RectF> typing; // where somebody types
+    bool withPointer = false; // somebody zooms with the wheel or the fingers
     std::map<QString, QAction *> actions;
     TextCaretTracker *caret = nullptr;
     FocusTracker *focus = nullptr;
@@ -155,6 +165,7 @@ static EffectsHandler *effects;
 void AnimationClock::reset() { ++world->rested; }
 void QAction::setObjectName(const QString &name) { world->actions[name] = this; }
 void QTimer::start() { ++world->started; }
+std::optional<RectF> TextCaretTracker::caret() const { return world->typing; }
 TextCaretTracker::TextCaretTracker() { world->caret = this; }
 TextCaretTracker::~TextCaretTracker() { world->caret = nullptr; }
 FocusTracker::FocusTracker() { world->focus = this; }

@@ -35,6 +35,7 @@ struct GamepadAnswer
     bool pressed;
     uint32_t number; // the key or the button
     KeyCodes codes;
+    KeyCodes before; // these go up before anything else happens
 };
 
 extern "C" {
@@ -43,6 +44,10 @@ Gamepad *facet_gamepad_new(const GamepadRange (&ranges)[4]);
 void facet_gamepad_free(Gamepad *pad);
 // An event of Linux, and the most that its axis says.
 GamepadAnswer facet_gamepad_event(Gamepad *pad, uint16_t kind, uint16_t code, int32_t value, int32_t most);
+// After GamepadWhat::Key: where that key was on the keyboard. The button lets go of exactly this.
+void facet_gamepad_hold(Gamepad *pad, uint16_t code, const KeyCodes &codes);
+// Lets go of the next thing that is held, if there is one.
+bool facet_gamepad_let_go(Gamepad *pad, GamepadAnswer &answer);
 // How far the pointer goes every five milliseconds while it moves.
 void facet_gamepad_step(const Gamepad *pad, double (&step)[2]);
 }

@@ -37,6 +37,10 @@ Shot facet_shot_screen(const RectF &area, double scale, uint32_t wishes);
 // A part of the desktop, with the scales of all screens.
 Shot facet_shot_part(const Rect &area, const double *scales, size_t count, uint32_t wishes);
 Shot facet_shot_window(const ShotEdges &edges, bool decorated, double scale, uint32_t wishes);
+// Whether there can be such a picture. Has to be asked before anything is allocated for it.
+bool facet_shot_fits(const Shot &shot);
+// The part of the desktop that another program asks for, with any numbers. Without one, area stays as it was.
+bool facet_shot_asked(int32_t x, int32_t y, int32_t width, int32_t height, Rect &area);
 bool facet_shot_has_shadow(uint32_t wishes);
 }
 }

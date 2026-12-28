@@ -26,7 +26,6 @@
 #include <KStandardActions>
 
 #include <QAction>
-#include <QTime>
 #include <QTimer>
 #include <QVarLengthArray>
 
@@ -72,10 +71,10 @@ ZoomEffect::ZoomEffect()
         wish(Facet::ZoomWish::LetGo);
     });
     effects->registerTouchpadPinchShortcut(PinchDirection::Expanding, 3, m_touchpadAction.get(), [this](qreal progress) {
-        wish(Facet::ZoomWish::Spread, progress);
+        wish(Facet::ZoomWish::Spread, progress, true);
     });
     effects->registerTouchpadPinchShortcut(PinchDirection::Contracting, 3, m_touchpadAction.get(), [this](qreal progress) {
-        wish(Facet::ZoomWish::Squeeze, progress);
+        wish(Facet::ZoomWish::Squeeze, progress, true);
     });
 
     a = new QAction(this);
@@ -174,11 +173,15 @@ void ZoomEffect::reconfigure(ReconfigureFlags)
 
         if (pointerAxisModifiers) {
             m_zoomInAxisAction = std::make_unique<QAction>();
-            connect(m_zoomInAxisAction.get(), &QAction::triggered, this, &ZoomEffect::zoomIn);
+            connect(m_zoomInAxisAction.get(), &QAction::triggered, this, [this]() {
+                wish(Facet::ZoomWish::In, 0, true);
+            });
             effects->registerAxisShortcut(pointerAxisModifiers, PointerAxisUp, m_zoomInAxisAction.get());
 
             m_zoomOutAxisAction = std::make_unique<QAction>();
-            connect(m_zoomOutAxisAction.get(), &QAction::triggered, this, &ZoomEffect::zoomOut);
+            connect(m_zoomOutAxisAction.get(), &QAction::triggered, this, [this]() {
+                wish(Facet::ZoomWish::Out, 0, true);
+            });
             effects->registerAxisShortcut(pointerAxisModifiers, PointerAxisDown, m_zoomOutAxisAction.get());
         }
     }
@@ -314,7 +317,7 @@ void ZoomEffect::postPaintScreen()
     effects->postPaintScreen();
 }
 
-void ZoomEffect::wish(Facet::ZoomWish wish, double number)
+void ZoomEffect::wish(Facet::ZoomWish wish, double number, bool withPointer)
 {
     const Facet::ZoomChange change = Facet::facet_zoom_wish(m_state, wish, number, effects->cursorPos().toPoint());
     if (change == Facet::ZoomChange::Nothing) {
@@ -323,6 +326,10 @@ void ZoomEffect::wish(Facet::ZoomWish wish, double number)
     if (change == Facet::ZoomChange::Begins) {
         if (ZoomConfig::enableTextCaretTracking()) {
             trackTextCaret();
+            // It says when it moves, but not where it is already. With the wheel or the fingers, it begins at the pointer.
+            if (const auto caret = m_textCaretTracker->caret(); caret && !withPointer) {
+                moveFocus(caret->center());
+            }
         }
         if (ZoomConfig::enableFocusTracking()) {
             trackFocus();
@@ -389,9 +396,14 @@ void ZoomEffect::moveZoomDown()
     moveZoom(0, 1);
 }
 
+static int64_t now()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void ZoomEffect::slotMouseChanged(const QPointF &pos, const QPointF &old)
 {
-    if (pos != old && Facet::facet_zoom_pointer(m_state, pos.toPoint(), QTime::currentTime().msecsSinceStartOfDay())) {
+    if (pos != old && Facet::facet_zoom_pointer(m_state, pos.toPoint(), now())) {
         effects->addRepaintFull();
     }
 }
@@ -418,7 +430,7 @@ void ZoomEffect::slotScreenRemoved(LogicalOutput *screen)
 
 void ZoomEffect::moveFocus(const QPointF &point)
 {
-    if (Facet::facet_zoom_focus(m_state, point.toPoint(), QTime::currentTime().msecsSinceStartOfDay())) {
+    if (Facet::facet_zoom_focus(m_state, point.toPoint(), now())) {
         effects->addRepaintFull();
     }
 }

@@ -2,6 +2,13 @@
 // only writing down what it was asked, and sometimes failing.
 //
 // Sizes that don't fit into 32 bits are not compared. C++ leaves them open, and no graphics card has room for them either way.
+//
+// These things are wrong with the original. compare.sh repairs them there, and what a program can ask for is looked at below:
+// - A picture without any pixels, or with more bytes than OpenGL can count, is made all the same. Then OpenGL thinks that
+//   there is no room for it, and doesn't write anything.
+// - Nobody looks whether a window can be drawn, or whether the picture has arrived. If it hasn't, the program gets whatever was
+//   in the compositor's memory before.
+// - The edges of a part of the desktop can overflow before anybody looks at them.
 #include <QtGui>
 #include <optional>
 
@@ -18,6 +25,9 @@ static std::vector<double> notes;
 static uint failsAt; // which one of the steps doesn't work
 static uint steps;
 static bool works() { return steps++ != failsAt; }
+static bool broken; // OpenGL has an error to tell
+static bool checkGLError(const char *) { return std::exchange(broken, false); }
+static bool fits(const QSize &size) { return size.width() > 0 && size.height() > 0 && qint64(size.width()) * size.height() * 4 <= INT_MAX; }
 static void note(std::initializer_list<double> what) { notes.insert(notes.end(), what); }
 static void note(const RectF &r) { note({r.x(), r.y(), r.width(), r.height()}); }
 static void note(const QSize &size) { note({double(size.width()), double(size.height())}); }
@@ -26,15 +36,19 @@ namespace KWin
 {
 #include "shot-flags.inc"
 
-struct Context
+struct EglContext
 {
     bool makeCurrent() { return works(); }
-    void glReadnPixels(int, int, int width, int height, GLenum format, GLenum, qsizetype size, void *) { note({1, double(width), double(height), double(format), double(size)}); }
+    void glReadnPixels(int, int, int width, int height, GLenum format, GLenum, qsizetype size, void *)
+    {
+        note({1, double(width), double(height), double(format), double(size)});
+        broken = !works();
+    }
 };
 struct RenderDevice
 {
-    Context context;
-    Context *eglContext() { return works() ? &context : nullptr; }
+    EglContext context;
+    EglContext *eglContext() { return works() ? &context : nullptr; }
 };
 struct Compositor
 {
@@ -249,7 +263,7 @@ int main()
     constexpr int rounds = 1000000;
     Old::ScreenShotManager old;
     New::ScreenShotManager ours;
-    long made = 0, failed[3] = {};
+    long made = 0, failed[3] = {}, tooLarge = 0, refused = 0;
     for (int round = 0; round < rounds; ++round) {
         if (round % 16 == 0) {
             workspace()->all.clear();
@@ -265,13 +279,17 @@ int main()
             }
             kwinApp()->all.cursor.visible = roll(2);
         }
-        const int kind = roll(3), which = roll(4), fails = roll(3) ? 100 : roll(9);
+        const int kind = roll(3), which = roll(4), fails = roll(3) ? 100 : roll(10);
         const auto flags = ScreenShotFlags::fromInt(roll(16));
         const std::optional<pid_t> hidden = roll(2) ? std::optional<pid_t>(roll(3)) : std::nullopt;
-        const Rect area(roll(4000) - 1000, roll(4000) - 1000, roll(5000), roll(5000));
+        const int most = roll(20) ? 5000 : 60000;
+        const Rect area(roll(4000) - 1000, roll(4000) - 1000, roll(most), roll(most));
+        tooLarge += kind == 1 && !fits(area.size());
         const auto happen = [&](auto &side) {
             notes.clear();
             steps = 0, failsAt = fails;
+            // Somebody else's error doesn't matter. Only ours has to know, because the original doesn't look.
+            broken = std::is_same_v<std::remove_reference_t<decltype(side)>, New::ScreenShotManager> && roll(2);
             std::optional<QImage> image;
             switch (kind) {
             case 0: image = side.takeScreenShot(workspace()->all[which % workspace()->all.size()].get(), flags, hidden); break;
@@ -298,6 +316,16 @@ int main()
             }
         }
     }
+    // What a program can ask for
+    for (int round = 0; round < rounds; ++round) {
+        const auto number = [] { return roll(3) ? roll(9000) - 3000 : roll(2) ? INT_MAX - roll(3000) : INT_MIN + roll(3000); };
+        const int x = number(), y = number(), width = number(), height = number();
+        const bool possible = width > 0 && height > 0 && qint64(x) + width <= INT_MAX && qint64(y) + height <= INT_MAX;
+        Rect area(1, 2, 3, 4);
+        const bool there = Facet::facet_shot_asked(x, y, width, height, area);
+        refused += !there;
+        differences += there != possible || area != (possible ? Rect(x, y, width, height) : Rect(1, 2, 3, 4));
+    }
     printTimesHeader();
     const auto time = [&](const char *name, auto what) {
         const auto all = [&](auto &side) { return nanoseconds([&] { notes.clear(); steps = 0, failsAt = 2; keep(side.takeScreenShot(what, ScreenShotNativeResolution, {})); }); };
@@ -305,6 +333,6 @@ int main()
     };
     time("where a screen goes", workspace()->all[0].get());
     time("where a part of the desktop goes", Rect(0, 0, 1000, 1000));
-    printf("%d pictures, %ld made, failed for screens %ld, parts %ld, windows %ld: %d differ\n", rounds, made, failed[0], failed[1], failed[2], differences);
-    return differences != 0 || !made || !failed[0] || !failed[1] || !failed[2];
+    printf("%d pictures, %ld made, failed for screens %ld, parts %ld, windows %ld, too large or empty %ld, refused %ld: %d differ\n", rounds, made, failed[0], failed[1], failed[2], tooLarge, refused, differences);
+    return differences != 0 || !tooLarge || !refused || !made || !failed[0] || !failed[1] || !failed[2];
 }

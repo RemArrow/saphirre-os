@@ -45,6 +45,7 @@ private:
     void handleEvdevEvent();
     void logEvent(input_event *ev);
     void enableInputEmulation();
+    void disableInputEmulation();
 
     const QString m_path;
     FileDescriptor m_fd;

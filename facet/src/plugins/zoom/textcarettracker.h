@@ -34,6 +34,11 @@ class TextCaretTracker : public QObject
 public:
     TextCaretTracker();
 
+    std::optional<RectF> caret() const
+    {
+        return m_cursorRectangle;
+    }
+
 Q_SIGNALS:
     void moved(const QPointF &focus);
 

@@ -27,10 +27,11 @@ enum Tracking {
 }
 
 impl Tracking {
-    /// By the number in the settings.
-    fn read(number: u32) -> Option<Tracking> {
+    /// By the number in the settings. Somebody has to follow the pointer, or nobody sees it any more, so an unknown number
+    /// is the usual way.
+    fn read(number: u32) -> Tracking {
         use Tracking::*;
-        [Proportional, Centered, Push, Disabled, CenteredStrict].get(number as usize).copied()
+        [Proportional, Centered, Push, Disabled, CenteredStrict].get(number as usize).copied().unwrap_or(Proportional)
     }
 }
 
@@ -72,7 +73,7 @@ pub enum Change {
     Ends,
 }
 
-/// Times are in milliseconds since midnight.
+/// Times are in milliseconds, of a clock that nobody sets.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zoom {
@@ -88,8 +89,8 @@ pub struct Zoom {
     focus: Place,
     focused: bool,
     /// Negative if there was none yet.
-    pointer_time: i32,
-    focus_time: i32,
+    pointer_time: i64,
+    focus_time: i64,
     /// The last number of a pinch.
     pinch: f64,
 }
@@ -127,9 +128,9 @@ impl Zoom {
     pub fn active(&self) -> bool { self.zoom != 1.0 || self.zoom != self.target }
 
     /// Whether it matters where the screens are.
-    pub fn pushes(&self) -> bool { Tracking::read(self.settings.tracking) == Some(Tracking::Push) }
+    pub fn pushes(&self) -> bool { Tracking::read(self.settings.tracking) == Tracking::Push }
 
-    fn stays(&self) -> bool { Tracking::read(self.settings.tracking) == Some(Tracking::Disabled) }
+    fn stays(&self) -> bool { Tracking::read(self.settings.tracking) == Tracking::Disabled }
 
     pub fn wish(&mut self, wish: Wish, number: f64, pointer: Place) -> Change {
         match wish {
@@ -180,21 +181,22 @@ impl Zoom {
         if change == Change::Begins {
             self.pointer = pointer;
             // At the pointer, and not where the last zoom ended
-            if self.zoom == 1.0 { self.push.fixed = pointer; }
+            if self.zoom == 1.0 { (self.push.fixed, self.focused) = (pointer, false); }
         }
         change
     }
 
     /// Says whether anything has to be drawn again.
-    pub fn pointer(&mut self, to: Place, now: i32) -> bool {
+    pub fn pointer(&mut self, to: Place, now: i64) -> bool {
         if self.zoom == 1.0 { return false; }
         (self.pointer, self.pointer_time) = (to, now);
         true
     }
 
-    /// The focus or the place where somebody types. As with the pointer.
-    pub fn focus(&mut self, to: Place, now: i32) -> bool {
-        if self.zoom == 1.0 { return false; }
+    /// The focus or the place where somebody types. That counts before the first frame as well, because it doesn't move all the
+    /// time as the pointer does.
+    pub fn focus(&mut self, to: Place, now: i64) -> bool {
+        if !self.active() { return false; }
         (self.focus, self.focus_time, self.focused) = (to, now, true);
         true
     }
@@ -220,15 +222,15 @@ impl Zoom {
     /// since the last frame. `size` is that of all screens together, and `screens` can be empty unless it pushes.
     pub fn frame(&mut self, time: i32, total: i64, size: Place, screens: &[Rect<i32>]) {
         if self.zoom != self.target { self.zoom = step(self.zoom, self.target, self.source, time, total); }
-        if self.zoom == 1.0 { self.focused = false; }
+        if !self.active() { self.focused = false; }
         let stays = self.stays();
         // Somebody who works with the pointer doesn't want the picture to jump to the focus all the time.
-        let rests = || stays || self.settings.delay <= 0 || self.pointer_time < 0 || self.focus_time - self.pointer_time > self.settings.delay;
+        let rests = || stays || self.settings.delay <= 0 || self.pointer_time < 0 || self.focus_time - self.pointer_time > self.settings.delay.into();
         let point = if self.focused && rests() { self.focus } else { self.pointer };
         if self.focused && stays { self.push.fixed = self.focus; }
 
         self.translation = match Tracking::read(self.settings.tracking) {
-            Some(Tracking::Push) => {
+            Tracking::Push => {
                 let at = self.push.aim(self.zoom, point, size);
                 let there = |x: i32, y: i32| screens.iter().any(|screen| screen.contains_point(x, y));
                 let Some(screen) = desk::screen_at(screens, at.x.into(), at.y.into()).map(|i| screens[i]) else { return };
@@ -241,12 +243,11 @@ impl Zoom {
                 };
                 self.push.push(at, &screen, neighbours)
             }
-            Some(Tracking::Disabled) => translation(Tracking::Disabled, self.zoom, self.push.fixed, size),
-            Some(tracking) => {
+            Tracking::Disabled => translation(Tracking::Disabled, self.zoom, self.push.fixed, size),
+            tracking => {
                 self.push.fixed = self.pointer;
                 translation(tracking, self.zoom, point, size)
             }
-            None => return,
         };
     }
 }
@@ -310,7 +311,7 @@ impl Push {
             // Zooms towards the pointer by keeping it at the same place.
             let factor = (self.zoom - 1.0) / (zoom - 1.0);
             let anchor = |fixed: i32, pointer: i32, size: i32| {
-                let way = f64::from(fixed - pointer) * factor;
+                let way = (f64::from(fixed) - f64::from(pointer)) * factor;
                 pointer.saturating_add((way + 0.5_f64.copysign(way)) as i32).max(0).min(size)
             };
             self.fixed = Place { x: anchor(self.fixed.x, pointer.x, size.x), y: anchor(self.fixed.y, pointer.y, size.y) };
@@ -320,7 +321,8 @@ impl Push {
         Place { x: shown(self.fixed.x, pointer.x), y: shown(self.fixed.y, pointer.y) }
     }
 
-    /// Moves on if the pointer is at an edge of the screen without a neighbour, and says how far everything moves.
+    /// Moves on if the pointer is at an edge of the screen without a neighbour, and says how far everything moves. The pointer
+    /// has to be back on the screen at once, because there may be no other frame before it moves again.
     fn push(&mut self, at: Place, screen: &Rect<i32>, neighbours: Neighbours) -> Place {
         const THRESHOLD: i32 = 4;
         let along = |at: i32, low: i32, high: i32, below: bool, above: bool| {
@@ -331,13 +333,15 @@ impl Push {
             } else {
                 0
             };
-            (f64::from(beyond) / self.zoom) as i32
+            // Where it's shown, everything moves by one less than the zoom when the fixed point moves by one.
+            let way = f64::from(beyond) / (self.zoom - 1.0);
+            if self.zoom > 1.0 { way.abs().ceil().copysign(way) as i32 } else { 0 }
         };
         self.movement = Place {
             x: along(at.x, screen.left, screen.right, neighbours.left, neighbours.right),
             y: along(at.y, screen.top, screen.bottom, neighbours.top, neighbours.bottom),
         };
-        self.fixed = Place { x: self.fixed.x + self.movement.x, y: self.fixed.y + self.movement.y };
+        self.fixed = Place { x: self.fixed.x.saturating_add(self.movement.x), y: self.fixed.y.saturating_add(self.movement.y) };
         Place { x: proportional(self.fixed.x, self.zoom), y: proportional(self.fixed.y, self.zoom) }
     }
 }
@@ -382,7 +386,7 @@ mod tests {
         let place = push.aim(2.0, at(702, 300), size);
         assert_eq!(place, at(1004, 300));
         let mut other = push;
-        assert_eq!(push.push(place, &screen, Neighbours::default()), at(-404, -300));
+        assert_eq!(push.push(place, &screen, Neighbours::default()), at(-408, -300));
         assert_eq!(other.push(place, &screen, Neighbours { right: true, ..Neighbours::default() }), at(-400, -300));
     }
 
@@ -432,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_focus_waits_for_the_pointer() {
-        let follow = |tracking: u32, pointer: Option<i32>, focus: i32| {
+        let follow = |tracking: u32, pointer: Option<i64>, focus: i64| {
             let mut zoom = with(tracking);
             zoom.wish(Wish::To, 2.0, at(100, 100));
             zoom.frame(1, 1, SIZE, &[]);
@@ -444,8 +448,8 @@ mod tests {
         assert_eq!(follow(0, None, 0), at(-500, -400));
         assert_eq!(follow(0, Some(1000), 1351), at(-500, -400));
         assert_eq!(follow(0, Some(1000), 1350), at(-200, -200));
-        // After midnight, it's in the past for a while.
-        assert_eq!(follow(0, Some(86_399_999), 5000), at(-200, -200));
+        // It doesn't matter how long the computer has been on.
+        assert_eq!(follow(0, Some(1 << 40), (1 << 40) + 351), at(-500, -400));
         // Only the focus counts.
         assert_eq!(follow(3, Some(1000), 1001), at(-500, -500));
     }
@@ -465,13 +469,37 @@ mod tests {
     }
 
     #[test]
-    fn unknown_ways_and_no_screens_leave_it_where_it_is() {
-        for tracking in [2, 5, u32::MAX] {
+    fn the_focus_counts_from_the_start() {
+        let mut zoom = with(0);
+        assert!(!zoom.focus(at(500, 400), 5));
+        zoom.wish(Wish::To, 2.0, at(100, 100));
+        assert!(zoom.focus(at(500, 400), 5));
+        for (time, translation) in [(0, at(0, 0)), (50, at(-250, -200)), (50, at(-500, -400))] {
+            zoom.frame(time, 100, SIZE, &[]);
+            assert_eq!(zoom.translation, translation);
+        }
+        // The next time, it's at the pointer again, even if there was no frame in between.
+        zoom.wish(Wish::Off, 0.0, at(100, 100));
+        zoom.frame(100, 100, SIZE, &[]);
+        zoom.wish(Wish::To, 2.0, at(100, 100));
+        zoom.focus(at(500, 400), 5);
+        zoom.wish(Wish::Off, 0.0, at(100, 100));
+        zoom.wish(Wish::To, 2.0, at(100, 100));
+        zoom.frame(100, 100, SIZE, &[]);
+        assert_eq!(zoom.translation, at(-100, -100));
+    }
+
+    #[test]
+    fn unknown_ways_are_the_usual_one() {
+        let translation = |tracking: u32| {
             let mut zoom = with(tracking);
             zoom.wish(Wish::To, 2.0, at(500, 300));
             zoom.frame(1, 1, SIZE, &[]);
-            assert_eq!((zoom.zoom, zoom.translation), (2.0, at(0, 0)));
-        }
+            (zoom.zoom, zoom.translation)
+        };
+        assert_eq!([5, 99, u32::MAX].map(translation), [(2.0, at(-500, -300)); 3]);
+        // Without any screen, there is no edge.
+        assert_eq!(translation(2), (2.0, at(0, 0)));
     }
 
     #[test]
@@ -483,6 +511,28 @@ mod tests {
             zoom.frame(1, 1, at(2000, 600), &screens);
             zoom.push.movement
         };
-        assert_eq!((push(0), push(999), push(1000), push(1999)), (at(-2, 0), at(0, 0), at(0, 0), at(1, 0)));
+        assert_eq!((push(0), push(999), push(1000), push(1999)), (at(-4, 0), at(0, 0), at(0, 0), at(3, 0)));
+    }
+
+    #[test]
+    fn the_pointer_is_always_shown() {
+        // The second one is less high.
+        let screens = [Rect::new(0, 0, 1920, 1080), Rect::new(1920, 0, 3200, 720)];
+        let size = at(3200, 1080);
+        let places = [at(0, 0), at(1400, 600), at(2200, 710), at(1919, 1079), at(1920, 0), at(3199, 719), at(1000, 1079), at(3199, 3)];
+        for factor in [1.0001, 1.01, 1.2, 2.0, 7.5, 100.0] {
+            for from in places {
+                let mut zoom = with(2);
+                zoom.wish(Wish::To, factor, from);
+                zoom.frame(1, 1, size, &screens);
+                for to in places {
+                    zoom.pointer(to, 0);
+                    zoom.frame(1, 1, size, &screens);
+                    let shown = |at: i32, moved: i32| (f64::from(at) * factor) as i32 + moved;
+                    let shown = at(shown(to.x, zoom.translation.x), shown(to.y, zoom.translation.y));
+                    assert!(screens.iter().any(|screen| screen.contains_point(shown.x, shown.y)), "{factor}, {from:?} to {to:?}: {shown:?}");
+                }
+            }
+        }
     }
 }

@@ -23,11 +23,12 @@ fn quick(current: i32, target: i32, preview: bool) -> i32 {
     (duration / (difference as i32 / STEP)).max(1)
 }
 
-/// Zero applies the target immediately. A negative interval leaves the timer off.
+/// Zero applies the target immediately. A negative interval leaves the timer off. The last step can be a smaller one, and it
+/// has to be there in time as well.
 fn slow(current: i32, target: i32, remaining: i64) -> i32 {
     if current == target { return -1; }
     if remaining <= 0 { return 0; }
-    (remaining.saturating_mul(i64::from(STEP)) / i64::from(current.abs_diff(target))).clamp(1, i64::from(i32::MAX)) as i32
+    (remaining / i64::from(current.abs_diff(target).div_ceil(STEP as u32))).clamp(1, i64::from(i32::MAX)) as i32
 }
 
 /// A change from day to night or back takes from here to there.
@@ -203,7 +204,7 @@ impl Night {
                 self.preview = false;
                 self.order(Timer::Preview, STOP);
                 self.look(sky);
-                self.quickly(self.wanted(sky.now), sky);
+                self.quickly(self.wanted(sky.now), false, sky);
             }
             Event::NextDue => self.slowly(sky),
             Event::SlowDue if self.slow => {
@@ -242,8 +243,8 @@ impl Night {
     pub fn preview(&mut self, kelvin: u32, sky: &Sky) {
         self.clear();
         // Only a second preview in a row is quicker than everything else.
-        self.quickly(limit(kelvin.into()), sky);
-        self.preview = true;
+        let again = std::mem::replace(&mut self.preview, true);
+        self.quickly(limit(kelvin.into()), again, sky);
         self.order(Timer::Preview, PREVIEW);
     }
 
@@ -271,7 +272,7 @@ impl Night {
         self.run(self.facts.enabled && !self.facts.inhibited);
         // Also when it's switched off, because then it goes back to the day's temperature.
         self.look(sky);
-        self.quickly(self.wanted(sky.now), sky);
+        self.quickly(self.wanted(sky.now), self.preview, sky);
     }
 
     fn inhibit(&mut self, sky: &Sky) {
@@ -359,11 +360,15 @@ impl Night {
         (f64::from(from) + part * (f64::from(to) - f64::from(from))) as i32
     }
 
-    /// Goes there within two seconds, if it's far enough away to see that.
-    fn quickly(&mut self, target: i32, sky: &Sky) {
-        let interval = quick(self.facts.current, target, self.preview);
-        if interval == 0 { return self.slowly(sky); }
+    /// Goes there within two seconds, or at once if it's too close to see that. Wherever it was going before doesn't count any
+    /// more, also if it hasn't left yet: somebody can end a preview before its first step.
+    fn quickly(&mut self, target: i32, hurry: bool, sky: &Sky) {
+        let interval = quick(self.facts.current, target, hurry);
         self.cancel();
+        if interval == 0 {
+            if self.facts.current != target { self.apply(target); }
+            return self.slowly(sky);
+        }
         self.quick = Some(target);
         self.order(Timer::Quick, interval);
     }
@@ -425,6 +430,11 @@ mod tests {
         assert_eq!(quick(1000, 6500, true), 2);
         assert_eq!(slow(6500, 4500, 1), 1);
         assert_eq!(slow(4500, 4500, 0), -1);
+        // All steps are done before the time is over, and not much earlier.
+        for (difference, steps) in [(1, 1), (20, 1), (50, 1), (51, 2), (120, 3), (1999, 40), (2000, 40)] {
+            let all = i64::from(slow(4500, 4500 + difference, HOUR / 2)) * steps;
+            assert!((HOUR / 2 - steps..=HOUR / 2).contains(&all), "{difference}: {all}");
+        }
         assert_eq!(step(4501, 4500), 4500);
         assert_eq!(step(4501, 6500), 4551);
     }
@@ -495,6 +505,51 @@ mod tests {
         assert_eq!((night.quick, night.timers[3]), (Some(6000), STOP));
         night.event(Event::EndPreview, &now);
         assert_eq!(night.timers, [KEEP; 4]);
+    }
+
+    #[test]
+    fn a_preview_that_ends_at_once_leaves_nothing() {
+        let now = Sky::default();
+        for enabled in [true, false] {
+            let mut night = Night::default();
+            night.settings(Wishes { enabled, mode: 0, day: 6500, night: 4500 });
+            night.event(Event::Begin, &now);
+            let before = night.facts.current;
+            night.preview(2000, &now);
+            night.event(Event::EndPreview, &now);
+            assert_eq!(night.timers, [STOP; 4]);
+            for _ in 0..100 { night.event(Event::QuickDue, &now); }
+            assert_eq!(night.facts.current, before);
+        }
+    }
+
+    #[test]
+    fn small_changes_count() {
+        let now = Sky::default();
+        let wishes = |enabled, night| Wishes { enabled, mode: 0, day: 6500, night };
+        let mut night = Night::default();
+        night.settings(wishes(true, 6460));
+        night.event(Event::Begin, &now);
+        night.settings(wishes(true, 6470));
+        night.event(Event::Refresh, &now);
+        assert_eq!((night.facts.current, night.timers), (6470, [STOP, STOP, STOP, KEEP]));
+        night.preview(6450, &now);
+        assert_eq!((night.facts.current, night.timers), (6450, [STOP, STOP, STOP, PREVIEW]));
+        night.event(Event::EndPreview, &now);
+        assert_eq!(night.facts.current, 6470);
+        // What is off is off.
+        night.settings(wishes(false, 6470));
+        night.event(Event::Refresh, &now);
+        assert_eq!(night.facts.current, DAY);
+
+        // Nothing goes on while somebody looks at another temperature, and then it has to be there in time.
+        let halfway = 19 * HOUR + HOUR / 4;
+        let mut night = on(halfway);
+        assert_eq!((night.facts.current, night.timers[1]), (4500, 30_000));
+        night.preview(4520, &sky(halfway));
+        assert_eq!((night.facts.current, night.timers), (4520, [STOP, STOP, STOP, PREVIEW]));
+        night.event(Event::EndPreview, &sky(halfway));
+        assert_eq!((night.facts.current, night.timers[1], night.timers[2]), (4500, 30_000, STOP));
     }
 
     #[test]

@@ -45,9 +45,7 @@ GameController::GameController(const QString &path, FileDescriptor &&fd, libevde
 
 GameController::~GameController()
 {
-    if (m_inputdevice) {
-        input()->removeInputDevice(m_inputdevice.get());
-    }
+    disableInputEmulation();
 }
 
 const QString &GameController::path() const
@@ -69,8 +67,7 @@ void GameController::increaseUsageCount()
 {
     m_usageCount++;
     if (m_usageCount == 1) {
-        input()->removeInputDevice(m_inputdevice.get());
-        m_inputdevice.reset();
+        disableInputEmulation();
     }
 }
 
@@ -94,6 +91,16 @@ void GameController::enableInputEmulation()
     input()->addInputDevice(m_inputdevice.get());
 }
 
+void GameController::disableInputEmulation()
+{
+    if (!m_inputdevice) {
+        return;
+    }
+    m_inputdevice->letGo();
+    input()->removeInputDevice(m_inputdevice.get());
+    m_inputdevice.reset();
+}
+
 int GameController::usageCount()
 {
     return m_usageCount;
@@ -106,9 +113,11 @@ void GameController::handleEvdevEvent()
 
     while ((rc = libevdev_next_event(m_evdev.get(), LIBEVDEV_READ_FLAG_NORMAL, &ev)) != -EAGAIN) {
         if (rc == LIBEVDEV_READ_STATUS_SYNC) {
-            // SYN_DROPPED recovery: drain sync events
+            // SYN_DROPPED recovery: these say what has changed meanwhile, for example that a button was let go
             while (libevdev_next_event(m_evdev.get(), LIBEVDEV_READ_FLAG_SYNC, &ev) == LIBEVDEV_READ_STATUS_SYNC) {
-                // Recovered / Synced. Back to main loop
+                if (m_inputdevice) {
+                    m_inputdevice->emulateInputDevice(ev);
+                }
             }
             continue;
         }

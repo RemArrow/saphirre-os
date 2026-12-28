@@ -50,6 +50,24 @@ ScreenShotManager::~ScreenShotManager()
 
 // TODO share code with the screencast plugin?
 
+// If the graphics card can't give the picture, nobody gets to see what was in that memory before.
+static std::optional<QImage> readBack(EglContext &context, GLFramebuffer *from, const GLTexture *texture, QImage::Format format, double scale)
+{
+    QImage snapshot(texture->size(), format);
+    if (snapshot.isNull()) {
+        return std::nullopt;
+    }
+    checkGLError("before a screenshot"); // Those of others don't count.
+    GLFramebuffer::pushFramebuffer(from);
+    context.glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), snapshot.bits());
+    GLFramebuffer::popFramebuffer();
+    if (checkGLError("a screenshot")) {
+        return std::nullopt;
+    }
+    snapshot.setDevicePixelRatio(scale);
+    return snapshot;
+}
+
 // The screen is the one that the picture is for, or any if it's of a part of the desktop.
 static std::optional<QImage> takeScreenShot(const Facet::Shot &shot, LogicalOutput *screen, ScreenShotFlags flags, std::optional<pid_t> pidToHide)
 {
@@ -59,6 +77,9 @@ static std::optional<QImage> takeScreenShot(const Facet::Shot &shot, LogicalOutp
         return std::nullopt;
     }
 
+    if (!Facet::facet_shot_fits(shot)) {
+        return std::nullopt;
+    }
     const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, shot.size);
     if (!offscreenTexture) {
         return std::nullopt;
@@ -103,13 +124,7 @@ static std::optional<QImage> takeScreenShot(const Facet::Shot &shot, LogicalOutp
         return std::nullopt;
     }
 
-    GLFramebuffer::pushFramebuffer(target.get());
-    QImage snapshot = QImage(offscreenTexture->size(), QImage::Format_RGBX8888);
-    context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
-    GLFramebuffer::popFramebuffer();
-
-    snapshot.setDevicePixelRatio(shot.scale);
-    return snapshot;
+    return readBack(*context, target.get(), offscreenTexture.get(), QImage::Format_RGBX8888, shot.scale);
 }
 
 std::optional<QImage> ScreenShotManager::takeScreenShot(LogicalOutput *screen, ScreenShotFlags flags, std::optional<pid_t> pidToHide)
@@ -141,6 +156,9 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
 
     WindowItem *item = window->windowItem();
     const auto shot = Facet::facet_shot_window({window->visibleGeometry(), window->frameGeometry(), window->clientGeometry()}, item->decorationItem(), window->targetScale(), flags);
+    if (!Facet::facet_shot_fits(shot)) {
+        return std::nullopt;
+    }
     const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, shot.size);
     if (!offscreenTexture) {
         return std::nullopt;
@@ -148,6 +166,9 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
     offscreenTexture->setContentTransform(OutputTransform::FlipY);
 
     GLFramebuffer offscreenTarget(offscreenTexture.get());
+    if (!offscreenTarget.valid()) {
+        return std::nullopt;
+    }
 
     RenderTarget renderTarget(&offscreenTarget);
     RenderViewport viewport(shot.area, shot.scale, renderTarget, QPoint());
@@ -174,13 +195,7 @@ std::optional<QImage> ScreenShotManager::takeScreenShot(Window *window, ScreenSh
     }
     renderer->endFrame();
 
-    GLFramebuffer::pushFramebuffer(&offscreenTarget);
-    QImage snapshot = QImage(offscreenTexture->size(), QImage::Format_RGBA8888_Premultiplied);
-    context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
-    GLFramebuffer::popFramebuffer();
-
-    snapshot.setDevicePixelRatio(shot.scale);
-    return snapshot;
+    return readBack(*context, &offscreenTarget, offscreenTexture.get(), QImage::Format_RGBA8888_Premultiplied, shot.scale);
 }
 
 } // namespace KWin

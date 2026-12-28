@@ -37,6 +37,12 @@ struct Trigger {
     mode: u32,
 }
 
+impl Trigger {
+    fn is(&self, source: Source, device: &[u16], button: u32, mode: u32) -> bool {
+        self.source == source && self.button == button && self.mode == mode && *self.device == *device
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Key(u32),
@@ -72,7 +78,7 @@ pub struct Answer {
     pub place: bool,
     /// The key or the button
     pub number: u32,
-    /// Keys to press before a button of the mouse
+    /// Keys to press before a button of the mouse. For a key, whoever finds it on the keyboard writes it here.
     pub codes: Codes,
 }
 
@@ -111,9 +117,12 @@ pub struct Added {
 pub struct Rebinds {
     // There are a few of them at most.
     all: Vec<(Trigger, Action)>,
+    /// Buttons that somebody holds, and what went down instead. The settings and the keyboard can change until they are let go.
+    held: Vec<(Trigger, Answer)>,
 }
 
 impl Rebinds {
+    /// What is held stays known.
     pub fn clear(&mut self) { self.all.clear(); }
 
     /// One line of the settings. `keys` are the second and the third word as a key, or 0.
@@ -130,9 +139,11 @@ impl Rebinds {
         Added { button: true, wrong: false }
     }
 
-    /// `turned` says how far, for a dial or a ring.
+    /// `turned` says how far, for a dial or a ring. The other ones are buttons, and [`Rebinds::release`] knows more about them when
+    /// they are let go: whoever saw one go down has to see it go up as well.
     pub fn answer(&self, source: Source, device: &[u16], button: u32, mode: u32, pressed: bool, turned: f64) -> Answer {
-        let found = self.all.iter().find(|(t, _)| t.source == source && t.button == button && t.mode == mode && *t.device == *device);
+        if !pressed && matches!(source, Source::Pointer | Source::Pad | Source::Tool) { return Answer::default(); }
+        let found = self.all.iter().find(|(trigger, _)| trigger.is(source, device, button, mode));
         let Some((_, action)) = found else { return Answer::default() };
         let from_tablet = source != Source::Pointer;
         match *action {
@@ -144,6 +155,24 @@ impl Rebinds {
             Action::Scroll => Answer { what: What::Scroll, place: from_tablet, ..Answer::default() },
             Action::Nothing => Answer { what: What::Swallow, ..Answer::default() },
         }
+    }
+
+    /// The button went down, and `sent` instead of it.
+    pub fn hold(&mut self, source: Source, device: &[u16], button: u32, sent: Answer) {
+        let sent = Answer { place: sent.place && sent.what != What::Button, ..sent };
+        self.held.push((Trigger { source, device: device.into(), button, mode: 0 }, sent));
+    }
+
+    /// What has to go up because this button does
+    pub fn release(&mut self, source: Source, device: &[u16], button: u32) -> Option<Answer> {
+        let at = self.held.iter().position(|(trigger, _)| trigger.is(source, device, button, 0))?;
+        Some(self.held.remove(at).1)
+    }
+
+    /// The next thing that has to go up because nobody will know about its button any more
+    pub fn let_go(&mut self) -> Option<Answer> {
+        self.held.retain(|(_, sent)| matches!(sent.what, What::Key | What::Button | What::ToolButton));
+        self.held.pop().map(|(_, sent)| sent)
     }
 }
 
@@ -160,12 +189,8 @@ fn read(words: &[&[u16]], keys: [u32; 2]) -> Result<Option<Action>, ()> {
         let threshold = signed(words[3]).unwrap_or(0);
         (keys[0] != 0 && keys[1] != 0).then_some(Action::Turn { up: keys[0], down: keys[1], threshold })
     } else if known("MouseButton") {
-        let button = unsigned(words.get(1).ok_or(())?);
-        // With valid modifiers, a wrong button is the button 0.
-        Some(match words.len() {
-            3 => Action::Button { button: button.unwrap_or(0), modifiers: signed(words[2]).ok_or(())? as u32 },
-            _ => Action::Button { button: button.ok_or(())?, modifiers: 0 },
-        })
+        let button = unsigned(words.get(1).ok_or(())?).ok_or(())?;
+        Some(Action::Button { button, modifiers: if words.len() == 3 { signed(words[2]).ok_or(())? as u32 } else { 0 } })
     } else if known("TabletToolButton") {
         if words.len() != 2 { return Err(()); }
         Some(Action::ToolButton(unsigned(words[1]).ok_or(())?))
@@ -286,14 +311,42 @@ mod tests {
         let shift = &["MouseButton", "272", "33554432"];
         let answer = ask(shift, [0; 2], Source::Tool, true, 0.0);
         assert_eq!((answer.what, answer.place, answer.number, answer.codes.count, answer.codes.all[0]), (What::Button, true, 272, 1, 42));
-        assert!(!ask(shift, [0; 2], Source::Tool, false, 0.0).place);
         assert!(!ask(shift, [0; 2], Source::Pointer, true, 0.0).place);
-        assert_eq!(ask(&["MouseButton", "x", "0"], [0; 2], Source::Pad, true, 0.0).what, What::Button);
-        assert_eq!(ask(&["MouseButton", "x"], [0; 2], Source::Pad, true, 0.0).what, What::Pass);
+        // A dial never goes down.
+        assert!(!ask(shift, [0; 2], Source::Dial, false, 1.0).place);
+        for wrong in [&["MouseButton", "x", "67108864"][..], &["MouseButton", "272", "x"], &["MouseButton", "x"], &["MouseButton"]] {
+            assert_eq!(ask(wrong, [0; 2], Source::Pad, true, 0.0).what, What::Pass, "{wrong:?}");
+        }
         assert_eq!(ask(&["MouseButton", "1", "x", "y"], [0; 2], Source::Pad, true, 0.0).number, 1);
         assert_eq!(ask(&["TabletToolButton", "5"], [0; 2], Source::Pad, true, 0.0).number, 5);
         assert_eq!(ask(&["Disabled"], [0; 2], Source::Pad, true, 0.0).what, What::Swallow);
         assert!(ask(&["Scroll", "x"], [0; 2], Source::Dial, false, 1.0).place);
+    }
+
+    #[test]
+    fn what_went_down_goes_up() {
+        let pad: Vec<_> = "Pad".encode_utf16().collect();
+        let mut all = Rebinds::default();
+        // One that was already down when it got something else to do belongs to whoever saw that.
+        add(&mut all, Source::Pad, "1", &["Key", "A"], [A, 0]);
+        assert_eq!((all.release(Source::Pad, &pad, 1), all.answer(Source::Pad, &pad, 1, 0, false, 0.0)), (None, Answer::default()));
+
+        let key = Answer { codes: codes(A | CONTROL, 30, 0), ..all.answer(Source::Pad, &pad, 1, 0, true, 0.0) };
+        all.hold(Source::Pad, &pad, 1, key);
+        add(&mut all, Source::Tool, "1", &["MouseButton", "272", "33554432"], [0; 2]);
+        let button = all.answer(Source::Tool, &pad, 1, 0, true, 0.0);
+        all.hold(Source::Tool, &pad, 1, button);
+        add(&mut all, Source::Pointer, "1", &["Disabled"], [0; 2]);
+        all.hold(Source::Pointer, &[], 1, Answer { what: What::Swallow, ..Answer::default() });
+        // Other settings change nothing about it, and the pointer stays where it is.
+        all.clear();
+        add(&mut all, Source::Pad, "1", &["Key", "B"], [B, 0]);
+        assert_eq!(all.release(Source::Pad, &pad, 2), None);
+        assert_eq!(all.release(Source::Pad, &pad, 1), Some(key));
+        assert_eq!(all.release(Source::Pad, &pad, 1), None);
+        assert_eq!(all.let_go(), Some(Answer { place: false, ..button }));
+        // There's nothing to let go for one that does nothing.
+        assert_eq!((all.let_go(), all.held.len()), (None, 0));
     }
 
     #[test]

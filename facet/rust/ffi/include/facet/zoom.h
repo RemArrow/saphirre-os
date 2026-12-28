@@ -43,8 +43,8 @@ struct Zoom
     } push;
     QPoint focus;
     bool focused;
-    int32_t pointerTime;
-    int32_t focusTime;
+    int64_t pointerTime;
+    int64_t focusTime;
     double pinch;
 };
 
@@ -75,9 +75,9 @@ bool facet_zoom_active(const Zoom &zoom);
 bool facet_zoom_pushes(const Zoom &zoom);
 // What becomes of the target
 ZoomChange facet_zoom_wish(Zoom &zoom, ZoomWish wish, double number, const QPoint &pointer);
-// Both are true if it has to be drawn again. The time is the one since midnight.
-bool facet_zoom_pointer(Zoom &zoom, const QPoint &to, int32_t now);
-bool facet_zoom_focus(Zoom &zoom, const QPoint &to, int32_t now);
+// Both are true if it has to be drawn again. The time is that of a clock that nobody sets.
+bool facet_zoom_pointer(Zoom &zoom, const QPoint &to, int64_t now);
+bool facet_zoom_focus(Zoom &zoom, const QPoint &to, int64_t now);
 // A shortcut moves the visible part. The size is always that of all screens together.
 void facet_zoom_shove(Zoom &zoom, int32_t x, int32_t y, const QSize &size);
 void facet_zoom_glide(Zoom &zoom, const QSize &size);

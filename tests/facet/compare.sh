@@ -233,6 +233,15 @@ case $name in
       { sed -n '/^typedef QPair/p; /^class KWIN_EXPORT NightLightManager /,/^};/p' "$from/nightlightmanager.h" | sed 's/KWIN_EXPORT //; /Q_OBJECT/d; s/^\(private\|public Q_SLOTS\|Q_SIGNALS\):/public:/'
         sed '1,/^{$/d; /^} .. namespace KWin$/,$d; s/QDateTime::currentDateTime()/world->now()/' "$from/nightlightmanager.cpp"; } > "$out/night-$side.inc"
     done
+    # What is wrong with it is at the top of night.cpp.
+    sed -i '/^void NightLightManager::resetQuickAdjustTimer(/,/^}/{
+        s/^    if (tempDiff > TEMPERATURE_STEP) {$/    cancelAllTimers();\n&/
+        s/^        resetSlowUpdateTimers();$/        if (targetTemperature != m_currentTemperature) { commitGammaRamps(targetTemperature); }\n&/
+      }
+      s/^    resetQuickAdjustTimer((int)previewTemp);$/    if (std::abs(int(previewTemp) - m_currentTemperature) > TEMPERATURE_STEP) {\n    &\n    } else {\n        cancelAllTimers();\n        if (int(previewTemp) != m_currentTemperature) { commitGammaRamps(previewTemp); }\n    }/
+      s/msecsTo(m_prev.second) \* TEMPERATURE_STEP \/ std::abs(m_targetTemperature - m_currentTemperature);/msecsTo(m_prev.second) \/ ((std::abs(m_targetTemperature - m_currentTemperature) + TEMPERATURE_STEP - 1) \/ TEMPERATURE_STEP);/
+      ' "$out/night-old.inc"
+    [[ $(grep -c '^    cancelAllTimers();$\|commitGammaRamps(targetTemperature); }\|commitGammaRamps(previewTemp); }\|TEMPERATURE_STEP - 1) / TEMP' "$out/night-old.inc") == 7 ]] || die "the original is not what it was"
     inside='flags+=" -I/usr/include/KNightTime" libs=-lKNightTime' ;;
   zoom)
     new="core/rect.cpp core/region.cpp"
@@ -242,23 +251,41 @@ case $name in
       # Without what draws
       { sed -n '/^class ZoomEffect : /,/^};/p' "$from.h" | sed '/Q_OBJECT/d; s/^private\( Q_SLOTS\)\?:/public:/'
         sed '1,/^namespace KWin$/d; /^} .. namespace/,$d' "$from.cpp" | sed '0,/^{$/d; /^    ensureResources();/d; s/QTime::currentTime()/world->time/
+          s/std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()/world->time.count/
           /^[^ ].* \*\?ZoomEffect::\(ensureOffscreenData\|shaderForZoom\|paintScreen\)(/,/^}/d'; } > "$out/zoom-$side.inc"
-    done ;;
+    done
+    # What is wrong with it is at the top of zoom.cpp.
+    sed -i 's/^    QTime m_last/    Moment m_last/
+      s/^    switch (m_mouseTracking) {$/    switch (m_mouseTracking > 4u ? MouseTrackingProportional : m_mouseTracking) {/
+      s/^\( *m_[xy]Move = \)(\(.*\)) \/ m_zoom;$/\1pushed(\2, m_zoom);/
+      s/^            m_prevPoint = m_cursorPoint;$/&\n            m_focusPoint.reset();/
+      s/^    m_targetZoom = value;$/&\n    if (newActive \&\& !oldActive \&\& m_zoomFactor > 1 \&\& ZoomConfig::enableTextCaretTracking() \&\& world->typing \&\& !world->withPointer) {\n        moveFocus(world->typing->center());\n    }/
+      /^void ZoomEffect::moveFocus(/,/^}/s/m_zoom == 1.0/!isActive()/
+      /^void ZoomEffect::prePaintScreen(/,/^}/s/^    if (m_zoom == 1.0) {$/    if (!isActive()) {/' "$out/zoom-old.inc"
+    [[ $(grep -c 'Moment m_last\|> 4u ? \| = pushed(\|^            m_focusPoint.reset();\|world->typing->center()\|^    if (!isActive()) {' "$out/zoom-old.inc") == 11 ]] || die "the original is not what it was" ;;
   shot)
     new="core/rect.cpp core/region.cpp"
     git -C "$ROOT" archive "$original:facet/src/plugins" screenshot | tar -x -C "$out/original"
     sed -n '/^enum ScreenShotFlag {/,/^Q_DECLARE_FLAGS/p' "$ours/plugins/screenshot/screenshot.h" > "$out/shot-flags.inc"
     for side in old new; do
       from="$ours/plugins/screenshot"; [[ $side == new ]] || from="$out/original/screenshot"
-      sed -n '/^static bool shouldFilterWindowFromCapture(/,/^}/p; /^static .* takeScreenShot(/,/^}/p; /^std::optional<QImage> ScreenShotManager::/,/^}/p' "$from/screenshot.cpp" |
+      sed -n '/^static bool shouldFilterWindowFromCapture(/,/^}/p; /^static .* \(readBack\|takeScreenShot\)(/,/^}/p; /^std::optional<QImage> ScreenShotManager::/,/^}/p' "$from/screenshot.cpp" |
         sed 's/KWin::takeScreenShot(/New::takeScreenShot(/' > "$out/shot-$side.inc"
-    done ;;
+    done
+    # What is wrong with it is at the top of shot.cpp.
+    sed -i 's/^    const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, \(.*\));$/    if (!fits(\1)) { return std::nullopt; }\n&/
+      s/^    GLFramebuffer offscreenTarget(offscreenTexture.get());$/&\n    if (!offscreenTarget.valid()) { return std::nullopt; }/
+      s/^    GLFramebuffer::popFramebuffer();$/&\n    if (checkGLError("")) { return std::nullopt; }/' "$out/shot-old.inc"
+    [[ $(grep -c '^    if (.*) { return std::nullopt; }$' "$out/shot-old.inc") == 7 ]] || die "the original is not what it was" ;;
   gamepad)
     git -C "$ROOT" archive "$original:facet/src/plugins" gamecontroller | tar -x -C "$out/original"
     for side in old new; do
       from="$ours/plugins/gamecontroller"; [[ $side == new ]] || from="$out/original/gamecontroller"
-      cat "$from"/emulatedinputdevice.{h,cpp} | sed '/^#/d; /Q_OBJECT/d; /^namespace KWin$/,/^{/d; /^} \/\/ namespace KWin/d; s/^private:/public:/' > "$out/gamepad-$side.inc"
-    done ;;
+      cat "$from"/{emulatedinputdevice,gamecontroller}.{h,cpp} | sed '/^#/d; /Q_OBJECT/d; /^namespace KWin$/,/^{/d; /^} \/\/ namespace KWin/d; s/^private:/public:/; s/public QObject/public World::Object/' > "$out/gamepad-$side.inc"
+    done
+    # What is wrong with it is at the top of gamepad.cpp.
+    sed -i 's|^ *// Recovered / Synced. Back to main loop$|if (m_inputdevice) { m_inputdevice->emulateInputDevice(ev); }|' "$out/gamepad-old.inc"
+    [[ $(grep -c '^if (m_inputdevice) {' "$out/gamepad-old.inc") == 1 ]] || die "the original is not what it was" ;;
   rebinds)
     git -C "$ROOT" archive "$original:facet/src/plugins" buttonrebinds | tar -x -C "$out/original"
     for side in old new; do
@@ -266,6 +293,9 @@ case $name in
       # Everything but the constructor, which waits for changes of the file
       cat "$from"/buttonrebindsfilter.{h,cpp} | sed '/^#/d; /Q_OBJECT/d; /Q_ENUM/d; s/^private:/public:/; /^ButtonRebindsFilter::ButtonRebindsFilter()/,/^}/d' > "$out/rebinds-$side.inc"
     done
+    # What is wrong with it is at the top of rebinds.cpp.
+    sed -i 's/^\( *\)const auto keyboardModsRaw = entry.last().toInt(&ok);$/\1const bool valid = ok;\n&\n\1ok \&= valid;/' "$out/rebinds-old.inc"
+    [[ $(grep -c 'ok &= valid;' "$out/rebinds-old.inc") == 1 ]] || die "the original is not what it was"
     inside='flags+=" -I/usr/include/KF6/KConfig -I/usr/include/KF6/KConfigCore" libs=-lKF6ConfigCore' ;;
   screen)
     new="core/rect.cpp core/region.cpp"

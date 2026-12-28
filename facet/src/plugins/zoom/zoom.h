@@ -81,7 +81,7 @@ private:
         std::shared_ptr<ColorDescription> color = ColorDescription::sRGB;
     };
 
-    void wish(Facet::ZoomWish wish, double number = 0);
+    void wish(Facet::ZoomWish wish, double number = 0, bool withPointer = false);
     void moveZoom(int x, int y);
 
     OffscreenData *ensureOffscreenData(const RenderTarget &renderTarget, const RenderViewport &viewport, LogicalOutput *screen);

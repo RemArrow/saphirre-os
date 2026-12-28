@@ -48,19 +48,22 @@ public:
 
 private:
     void loadConfig(const KConfigGroup &group);
+    void removeDevice();
     bool send(KWin::Facet::RebindSource source, const QString &device, uint button, uint mode, bool pressed, double delta, std::chrono::microseconds timestamp);
-    bool sendKey(uint32_t key, bool pressed, std::chrono::microseconds time);
+    bool findKey(KWin::Facet::RebindAnswer &answer) const;
+    bool follow(const KWin::Facet::RebindAnswer &answer, KWin::InputDeviceTabletTool *tool, bool pressed, double delta, std::chrono::microseconds time);
     bool sendCodes(const KWin::Facet::KeyCodes &codes, bool pressed, std::chrono::microseconds time);
     bool sendMouseButton(quint32 button, bool pressed, std::chrono::microseconds time);
     bool sendMousePosition(QPointF position, std::chrono::microseconds time);
     bool sendMouseFrame();
-    bool sendTabletToolButton(quint32 button, bool pressed, std::chrono::microseconds time);
+    bool sendTabletToolButton(quint32 button, bool pressed, KWin::InputDeviceTabletTool *tool, std::chrono::microseconds time);
     bool sendScrollWheel(double v120, std::chrono::microseconds time);
 
     std::unique_ptr<InputDevice> m_inputDevice;
     const std::unique_ptr<KWin::Facet::Rebinds, decltype(&KWin::Facet::facet_rebinds_free)> m_rebinds{KWin::Facet::facet_rebinds_new(), KWin::Facet::facet_rebinds_free};
     KConfigWatcher::Ptr m_configWatcher;
     QPointer<KWin::InputDeviceTabletTool> m_tabletTool;
+    QPointer<KWin::InputDeviceTabletTool> m_heldTool; // whose button went down last because of another button
     QPointF m_tabletCursorPos;
     qreal m_initialRingPosition = -1;
 };

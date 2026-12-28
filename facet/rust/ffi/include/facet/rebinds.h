@@ -55,16 +55,23 @@ struct RebindAnswer
     RebindWhat what;
     bool place; // the pointer goes to the pen first
     uint32_t number; // the key or the button
-    KeyCodes codes; // to press before a button of the mouse
+    KeyCodes codes; // to press before a button of the mouse, or where C++ found the key
 };
 
 extern "C" {
 Rebinds *facet_rebinds_new();
 void facet_rebinds_free(Rebinds *all);
+// Without what is held
 void facet_rebinds_clear(Rebinds *all);
 // One line of the settings. The keys are the second and the third word as a key, or 0.
 Rebound facet_rebinds_add(Rebinds *all, RebindSource source, Utf16 device, Utf16 button, Utf16 mode, const Utf16 *words, size_t count, const uint32_t (&keys)[2]);
 RebindAnswer facet_rebinds_answer(const Rebinds *all, RebindSource source, Utf16 device, uint32_t button, uint32_t mode, bool pressed, double turned);
+// A button of a mouse, a tablet or a pen went down, and this instead of it.
+void facet_rebinds_hold(Rebinds *all, RebindSource source, Utf16 device, uint32_t button, const RebindAnswer &sent);
+// What goes up with that button, if anything went down. The settings and the keyboard may have changed since then.
+bool facet_rebinds_release(Rebinds *all, RebindSource source, Utf16 device, uint32_t button, RebindAnswer &sent);
+// Lets go of the next one, if there is one.
+bool facet_rebinds_let_go(Rebinds *all, RebindAnswer &sent);
 // How far a ring was turned since start, or false if no finger is there any more.
 bool facet_rebinds_turn(double &start, double position, double &turned);
 // The code of a key that is only a modifier, or 0

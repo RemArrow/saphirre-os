@@ -10,6 +10,7 @@
 #include "core/output.h"
 #include "effect/effecthandler.h"
 #include "focuschain.h"
+#include "facet/shot.h"
 #include "screenshot2adaptor.h"
 #include "screenshotlogging.h"
 #include "utils/filedescriptor.h"
@@ -299,8 +300,8 @@ QVariantMap ScreenShotDBusInterface2::CaptureArea(int x, int y, int width, int h
 {
     const auto pid = determineCallerPid();
 
-    const Rect area(x, y, width, height);
-    if (area.isEmpty()) {
+    Rect area;
+    if (!Facet::facet_shot_asked(x, y, width, height, area)) {
         sendErrorReply(s_errorInvalidArea, s_errorInvalidAreaMessage);
         return QVariantMap();
     }

@@ -40,11 +40,14 @@ public:
     bool isLidSwitch() const override;
 
     void emulateInputDevice(input_event &ev);
+    // Has to be called before this goes away. Nobody else would let go of anything.
+    void letGo();
 
 private:
     void handleAnalogStickInput();
+    void follow(const Facet::GamepadAnswer &answer, uint16_t button, std::chrono::microseconds time);
     void sendCodes(const Facet::KeyCodes &codes, bool pressed, std::chrono::microseconds time);
-    void sendKey(uint32_t key, bool pressed, std::chrono::microseconds time);
+    void sendKey(uint32_t key, uint16_t button, std::chrono::microseconds time);
     void toggleVirtualKeyboard();
 
     libevdev *const m_device;

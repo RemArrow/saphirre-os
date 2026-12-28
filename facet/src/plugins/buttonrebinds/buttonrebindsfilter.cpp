@@ -117,18 +117,28 @@ ButtonRebindsFilter::ButtonRebindsFilter()
 
 ButtonRebindsFilter::~ButtonRebindsFilter()
 {
-    if (m_inputDevice) {
-        KWin::input()->removeInputDevice(m_inputDevice.get());
+    removeDevice();
+}
+
+void ButtonRebindsFilter::removeDevice()
+{
+    if (!m_inputDevice) {
+        return;
     }
+    // Whoever holds a button now can't let go of what went down instead later on.
+    const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch());
+    Facet::RebindAnswer held;
+    while (Facet::facet_rebinds_let_go(m_rebinds.get(), held)) {
+        follow(held, m_heldTool, false, 0, now);
+    }
+    KWin::input()->removeInputDevice(m_inputDevice.get());
+    m_inputDevice.reset();
 }
 
 void ButtonRebindsFilter::loadConfig(const KConfigGroup &group)
 {
     Q_ASSERT(QLatin1StringView("ButtonRebinds") == group.name());
-    if (m_inputDevice) {
-        KWin::input()->removeInputDevice(m_inputDevice.get());
-        m_inputDevice.reset();
-    }
+    removeDevice();
     KWin::input()->uninstallInputEventFilter(this);
     Facet::facet_rebinds_clear(m_rebinds.get());
 
@@ -272,7 +282,30 @@ bool ButtonRebindsFilter::tabletPadRingEvent(KWin::TabletPadRingEvent *event)
 
 bool ButtonRebindsFilter::send(RebindSource source, const QString &device, uint button, uint mode, bool pressed, double delta, std::chrono::microseconds timestamp)
 {
-    const auto answer = Facet::facet_rebinds_answer(m_rebinds.get(), source, device, button, mode, pressed, delta);
+    Facet::RebindAnswer held;
+    if (Facet::facet_rebinds_release(m_rebinds.get(), source, device, button, held)) {
+        // If it goes down once more, somebody before us kept the event with which it went up.
+        follow(held, m_heldTool, false, 0, timestamp);
+        if (!pressed) {
+            return true;
+        }
+    }
+
+    auto answer = Facet::facet_rebinds_answer(m_rebinds.get(), source, device, button, mode, pressed, delta);
+    if (!findKey(answer) || !follow(answer, m_tabletTool, pressed, delta, timestamp)) {
+        return false;
+    }
+    if (pressed) {
+        Facet::facet_rebinds_hold(m_rebinds.get(), source, device, button, answer);
+        if (answer.what == Facet::RebindWhat::ToolButton) {
+            m_heldTool = m_tabletTool;
+        }
+    }
+    return true;
+}
+
+bool ButtonRebindsFilter::follow(const Facet::RebindAnswer &answer, KWin::InputDeviceTabletTool *tool, bool pressed, double delta, std::chrono::microseconds timestamp)
+{
     if (answer.place) {
         sendMousePosition(m_tabletCursorPos, timestamp);
     }
@@ -282,18 +315,21 @@ bool ButtonRebindsFilter::send(RebindSource source, const QString &device, uint 
     case Facet::RebindWhat::Swallow:
         // Intentional, we don't want to anything to anybody
         return true;
-    case Facet::RebindWhat::Key:
-        return sendKey(answer.number, pressed, timestamp);
+    case Facet::RebindWhat::Key: {
+        RebindScope scope;
+        return sendCodes(answer.codes, pressed, timestamp);
+    }
     case Facet::RebindWhat::Tap: {
-        const bool sent = sendKey(answer.number, true, timestamp);
-        return sendKey(answer.number, false, timestamp) || sent;
+        RebindScope scope;
+        sendCodes(answer.codes, true, timestamp);
+        return sendCodes(answer.codes, false, timestamp);
     }
     case Facet::RebindWhat::Button:
         sendCodes(answer.codes, pressed, timestamp);
         sendMouseButton(answer.number, pressed, timestamp);
         return sendMouseFrame();
     case Facet::RebindWhat::ToolButton:
-        return sendTabletToolButton(answer.number, pressed, timestamp);
+        return sendTabletToolButton(answer.number, pressed, tool, timestamp);
     case Facet::RebindWhat::Scroll:
         sendScrollWheel(delta, timestamp);
         return sendMouseFrame();
@@ -301,21 +337,26 @@ bool ButtonRebindsFilter::send(RebindSource source, const QString &device, uint 
     return false;
 }
 
-bool ButtonRebindsFilter::sendKey(uint32_t key, bool pressed, std::chrono::microseconds time)
+// Where its key is on this keyboard, if it's about one
+bool ButtonRebindsFilter::findKey(Facet::RebindAnswer &answer) const
 {
-    RebindScope scope;
-    if (const uint32_t code = Facet::facet_rebinds_modifier(key)) {
-        return sendCodes({.all = {code}, .count = 1}, pressed, time);
+    if (answer.what != Facet::RebindWhat::Key && answer.what != Facet::RebindWhat::Tap) {
+        return true;
+    }
+    if (const uint32_t code = Facet::facet_rebinds_modifier(answer.number)) {
+        answer.codes = {.all = {code}, .count = 1};
+        return true;
     }
 
     uint32_t symbols[Facet::mostSymbols] = {};
-    const size_t count = Facet::facet_rebinds_symbols(key, symbols);
+    const size_t count = Facet::facet_rebinds_symbols(answer.number, symbols);
     for (size_t i = 0; i < count; ++i) {
         if (const auto code = KWin::input()->keyboard()->xkb()->keycodeFromKeysym(symbols[i])) {
-            return sendCodes(Facet::facet_rebinds_codes(key, code->keyCode, code->level), pressed, time);
+            answer.codes = Facet::facet_rebinds_codes(answer.number, code->keyCode, code->level);
+            return true;
         }
     }
-    qCWarning(KWIN_BUTTONREBINDS) << "Could not convert" << QKeyCombination::fromCombined(key) << "to keycode";
+    qCWarning(KWIN_BUTTONREBINDS) << "Could not convert" << QKeyCombination::fromCombined(answer.number) << "to keycode";
     return false;
 }
 
@@ -348,13 +389,13 @@ bool ButtonRebindsFilter::sendMouseFrame()
     return true;
 }
 
-bool ButtonRebindsFilter::sendTabletToolButton(quint32 button, bool pressed, std::chrono::microseconds time)
+bool ButtonRebindsFilter::sendTabletToolButton(quint32 button, bool pressed, KWin::InputDeviceTabletTool *tool, std::chrono::microseconds time)
 {
-    if (!m_tabletTool) {
+    if (!tool) {
         return false;
     }
     RebindScope scope;
-    Q_EMIT m_inputDevice->tabletToolButtonEvent(button, pressed, m_tabletTool, time, m_inputDevice.get());
+    Q_EMIT m_inputDevice->tabletToolButtonEvent(button, pressed, tool, time, m_inputDevice.get());
     return true;
 }
 

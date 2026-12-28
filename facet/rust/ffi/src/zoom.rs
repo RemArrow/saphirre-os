@@ -24,10 +24,10 @@ extern "C" fn facet_zoom_active(zoom: &Zoom) -> bool { zoom.active() }
 extern "C" fn facet_zoom_wish(zoom: &mut Zoom, wish: Wish, number: f64, pointer: &Place) -> Change { zoom.wish(wish, number, *pointer) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_zoom_pointer(zoom: &mut Zoom, to: &Place, now: i32) -> bool { zoom.pointer(*to, now) }
+extern "C" fn facet_zoom_pointer(zoom: &mut Zoom, to: &Place, now: i64) -> bool { zoom.pointer(*to, now) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_zoom_focus(zoom: &mut Zoom, to: &Place, now: i32) -> bool { zoom.focus(*to, now) }
+extern "C" fn facet_zoom_focus(zoom: &mut Zoom, to: &Place, now: i64) -> bool { zoom.focus(*to, now) }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_zoom_shove(zoom: &mut Zoom, x: i32, y: i32, size: &Place) { zoom.shove(x, y, *size); }

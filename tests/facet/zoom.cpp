@@ -5,9 +5,17 @@
 // away that the number doesn't fit, and the picture jumps. Ours takes the edge of the screen. Without any screen, the
 // original crashes, and with ours the picture stays where it is. How often one step asks for a new frame or for saving the
 // zoom doesn't matter, because only the last time counts. The original asks twice if the last step out goes too far.
+//
+// These things are wrong with the original, and compare.sh repairs them there:
+// - An unknown number for how it follows the pointer means that it doesn't, and the pointer leaves the screen.
+// - What pushes it moves too little, so that the pointer can stay beyond the edge until it moves again.
+// - The focus and the pointer have the time of the day, which goes back at midnight, or when somebody sets the clock.
+// - Where somebody types counts only once that has moved. When the zoom begins with a key, it's there now from the start. With
+//   a factor below 1, the key for a smaller zoom begins one and ends it at once, which doesn't count.
 #include <QtGui>
 #include <map>
 #include <memory>
+#include <optional>
 
 #define KWIN_BUILD_QACCESSIBILITYCLIENT 1
 #include "compare.h"
@@ -27,6 +35,13 @@ struct Settings
 };
 static double speed = 1;
 
+// How far the original's fixed point has to move so that the pointer comes back by so much
+static int pushed(int beyond, double zoom)
+{
+    const double way = beyond / (zoom - 1);
+    return zoom > 1 ? int(way < 0 ? std::floor(way) : std::ceil(way)) : 0;
+}
+
 namespace KWin
 {
 namespace Old
@@ -36,7 +51,7 @@ namespace Old
 static std::vector<double> facts(const ZoomEffect &z)
 {
     return {z.m_zoom, z.m_targetZoom, z.m_sourceZoom, z.m_prevZoom, double(z.m_xTranslation), double(z.m_yTranslation), double(z.m_prevPoint.x()), double(z.m_prevPoint.y()),
-            double(z.m_cursorPoint.x()), double(z.m_cursorPoint.y()), double(z.m_xMove), double(z.m_yMove), double(bool(z.m_focusPoint)), z.m_lastPinchProgress};
+            double(z.m_cursorPoint.x()), double(z.m_cursorPoint.y()), double(z.m_xMove), double(z.m_yMove), double(z.m_focusPoint && z.isActive()), z.m_lastPinchProgress};
 }
 }
 namespace New
@@ -47,7 +62,7 @@ static std::vector<double> facts(const ZoomEffect &z)
 {
     const Facet::Zoom &s = z.m_state;
     return {s.zoom, s.target, s.source, s.push.zoom, double(s.translation.x()), double(s.translation.y()), double(s.push.fixed.x()), double(s.push.fixed.y()),
-            double(s.pointer.x()), double(s.pointer.y()), double(s.push.movement.x()), double(s.push.movement.y()), double(s.focused), s.pinch};
+            double(s.pointer.x()), double(s.pointer.y()), double(s.push.movement.x()), double(s.push.movement.y()), double(s.focused && z.isActive()), s.pinch};
 }
 }
 }
@@ -61,7 +76,7 @@ struct Event
     int number;
     double progress;
     QPointF place, before;
-    QTime time;
+    int64_t time;
     Settings settings;
     std::vector<Rect> screens;
 };
@@ -81,7 +96,8 @@ struct Event
     } \
     static std::vector<double> happen(ZoomEffect &zoom, const Event &event) \
     { \
-        world->time = event.time; \
+        world->time.count = event.time; \
+        world->withPointer = event.deed == Wheel || event.deed == Pinch; \
         switch (event.deed) { \
         case Frame: { \
             ScreenPrePaintData data{0, event.number}; \
@@ -111,6 +127,7 @@ struct Event
             send(effects, &EffectsHandler::mouseChanged, event.place, event.before); \
             break; \
         case Caret: \
+            world->typing = RectF(event.place.x() - 1, event.place.y() - 8, 2, 16); \
             if (world->caret) { \
                 send(world->caret, &TextCaretTracker::moved, event.place); \
             } \
@@ -182,7 +199,7 @@ int main()
     constexpr int rounds = 30000, length = 120;
     long done[Deeds] = {}, moved[5] = {}, left = 0;
     for (int round = 0; round < rounds; ++round) {
-        Event event{Deeds, 0, 0, {}, {}, QTime(0, 0).addMSecs(roll(86400000)), settings(), screens()};
+        Event event{Deeds, 0, 0, {}, {}, roll(86400000), settings(), screens()};
         speed = std::array{0.0, 0.5, 1.0, 2.0}[roll(4)];
         Old::World before{.settings = event.settings};
         New::World after{.settings = event.settings};
@@ -210,7 +227,7 @@ int main()
                     if ((event.deed == Configure || event.deed == Screens) && roll(8)) {
                         event.deed = Pointer;
                     }
-                    event.time = event.time.addMSecs(roll(3) ? roll(400) : 0);
+                    event.time += roll(3) ? roll(400) : 0;
                     event.number = event.deed == Frame ? (roll(20) ? roll(40) : 1000) : event.deed == Key ? roll(7) : roll(2);
                     event.before = roll(9) ? theirs.pointer : event.place;
                     event.place = roll(9) ? place() : theirs.pointer;
@@ -235,7 +252,7 @@ int main()
                             const Rect nowhere;
                             const auto total = New::Effect::animationTime(std::chrono::milliseconds(Facet::facet_zoom_duration(trial)));
                             Facet::facet_zoom_frame(trial, event.number, total.count(), size, &nowhere, 1);
-                            return trial.zoom > 1 && (last - 1) / (trial.zoom - 1) > 100000;
+                            return trial.zoom > 1 && ((last - 1) / (trial.zoom - 1) > 100000 || trial.zoom - 1 < 0.00001);
                         };
                         if (far()) {
                             event.number = 100000; // straight to the end

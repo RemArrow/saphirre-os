@@ -2,6 +2,11 @@
 // new screens, other sessions, sleep, a clock that jumps and new schedules. The schedules are those of KDE's library.
 // Two differences are on purpose. When a change takes no time at all, we are at its end the moment it starts. And when
 // KDE's service for day and night has no schedule at all, KWin's reads one that isn't there; with ours, it stays day.
+// These things are wrong with the original, and compare.sh repairs them there too:
+// - A preview that ends before its first step went on all the same. With the night's temperature all day long, or with Night
+//   Light switched off, the screen kept the preview's colour.
+// - A new temperature that is at most 50 K away was ignored, also when Night Light was switched off.
+// - The last step towards day or night is often a smaller one. It came after the change was over: 45 minutes late for 20 K.
 #include <QtGui>
 #include <functional>
 #include <kdarklightschedule.h>
