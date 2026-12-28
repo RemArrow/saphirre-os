@@ -29,13 +29,12 @@ const AGAIN: Duration = Duration::from_millis(100);
 const END: Duration = Duration::from_secs(10);
 
 /// What we don't do ourselves, with all properties. The front half wants to know them when it starts.
-pub const PARTS: [(&str, &[(&str, u32)]); 6] = [
+pub const PARTS: [(&str, &[(&str, u32)]); 5] = [
     ("org.freedesktop.impl.portal.Clipboard", &[("version", 1)]),
     ("org.freedesktop.impl.portal.FileChooser", &[]),
     ("org.freedesktop.impl.portal.InputCapture", &[("version", 2), ("SupportedCapabilities", 7)]),
     ("org.freedesktop.impl.portal.Print", &[]),
     ("org.freedesktop.impl.portal.RemoteDesktop", &[("version", 2), ("AvailableDeviceTypes", 7)]),
-    ("org.freedesktop.impl.portal.ScreenCast", &[("version", 6), ("AvailableSourceTypes", 7), ("AvailableCursorModes", 7)]),
 ];
 
 struct State {
@@ -85,6 +84,11 @@ impl Theirs {
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
 
     pub fn is_there(&self) -> bool { self.state().is_there }
+
+    pub fn has(&self, session: &str) -> bool { self.state().sessions.contains(session) }
+
+    /// Whether this is about one of its sessions
+    pub fn knows(&self, call: &Message) -> bool { new(call, "session").is_some_and(|s| self.has(&s)) }
 
     fn needed_for(&self, time: Duration) {
         let mut state = self.state();

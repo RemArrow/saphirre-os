@@ -23,6 +23,8 @@ use zbus::{MatchRule, interface};
 
 #[path = "compare/questions.rs"]
 mod questions;
+#[path = "compare/recordings.rs"]
+mod recordings;
 #[path = "compare/shortcuts.rs"]
 mod shortcuts;
 
@@ -558,7 +560,7 @@ fn calls_go_through() -> Result<()> {
     // It stays as long as the session, and its signals are ours.
     let signal = |path: &str, interface: &str, member: &str| kde.emit_signal(None::<&str>, path, interface, member, &());
     s.said();
-    signal(PATH, &format!("{PORTAL}.ScreenCast"), "Something")?;
+    signal(PATH, &format!("{PORTAL}.InputCapture"), "Something")?;
     signal(PATH, &format!("{PORTAL}.GlobalShortcuts"), "ShortcutsChanged")?;
     signal(PATH, &format!("{PORTAL}.Settings"), "SettingChanged")?;
     thread::sleep(Duration::from_secs(3));

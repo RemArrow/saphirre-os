@@ -3,6 +3,7 @@ Type=Application
 Name=Portal
 Exec=/usr/lib/saphirre/portal-window
 X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1
 NoDisplay=true
 Icon=kde
 StartupNotify=false

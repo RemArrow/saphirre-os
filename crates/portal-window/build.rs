@@ -1,7 +1,7 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
-    let files = ["Main", "Answer", "Picture", "Launcher", "PickIcon", "Choices", "Person", "Devices", "Programs", "Screenshot", "Shortcuts"].map(|name| format!("qml/{name}.qml"));
+    let files = ["Main", "Answer", "Picture", "Launcher", "PickIcon", "Choices", "Person", "Devices", "Programs", "Screenshot", "Shortcuts", "Share", "Preview", "Area"].map(|name| format!("qml/{name}.qml"));
     let builder = CxxQtBuilder::new_qml_module(QmlModule::new("Saphirre.Portal").qml_files(files)).qt_module("Quick").qt_module("DBus").file("src/talk.rs");
     // SAFETY: only adds folders with headers.
     let builder = unsafe {

@@ -152,7 +152,8 @@ static bool act(QQuickWindow *window, const QJsonArray &step)
 {
     const QString what = step[0].toString();
     const auto click = [window](const QQuickItem *item) {
-        if (!item || !item->isEnabled())
+        // What is outside can't be reached. The window may still grow.
+        if (!item || !item->isEnabled() || !QRect(QPoint(), window->size()).contains(middle(item)))
             return false;
         QTest::mouseClick(window, Qt::LeftButton, {}, middle(item));
         return true;
@@ -223,6 +224,51 @@ static bool act(QQuickWindow *window, const QJsonArray &step)
     // A program, for example
     if (what == QLatin1String("choose"))
         return click(nth(find(window, "QQuickItemDelegate"), step[1]));
+    // The one with exactly this text on it, wherever it is in a longer list
+    if (what == QLatin1String("card")) {
+        const auto texts = find(window, "QQuickText");
+        for (const auto card : find(window, "QQuickItemDelegate")) {
+            if (std::ranges::none_of(texts, [&](QQuickItem *t) { return card->isAncestorOf(t) && t->property("text").toString() == step[1].toString(); }))
+                continue;
+            for (auto list = card->parentItem(); list; list = list->parentItem()) {
+                if (list->inherits("QQuickFlickable")) {
+                    const auto at = card->mapToItem(list->property("contentItem").value<QQuickItem *>(), QPointF()).y();
+                    const auto end = std::max(0.0, list->property("contentHeight").toReal() - list->height());
+                    list->setProperty("contentY", std::clamp(at + (card->height() - list->height()) / 2, 0.0, end));
+                    break;
+                }
+            }
+            if (step[2].toString() == QLatin1String("twice")) {
+                QTest::mouseDClick(window, Qt::LeftButton, {}, middle(card));
+                return true;
+            }
+            return click(card);
+        }
+        return false;
+    }
+    // An area of the whole desktop, on windows that are as large as their screens
+    if (what == QLatin1String("draw")) {
+        const QPoint from(step[1].toInt(), step[2].toInt()), to(step[3].toInt(), step[4].toInt());
+        // A window that comes to the front meanwhile would take the pointer away.
+        static QElapsedTimer waits;
+        if (!waits.isValid())
+            waits.start();
+        const auto there = std::ranges::count_if(QGuiApplication::topLevelWindows(), [](QWindow *w) { return w->visibility() == QWindow::FullScreen && w->isExposed(); });
+        if ((there < QGuiApplication::screens().size() || !QGuiApplication::focusWindow()) && waits.elapsed() < 2500)
+            return false;
+        waits.invalidate();
+        for (const auto w : QGuiApplication::topLevelWindows()) {
+            if (!w->isVisible() || w->visibility() != QWindow::FullScreen || !w->isExposed() || !w->screen()->geometry().contains(from))
+                continue;
+            const auto start = w->screen()->geometry().topLeft();
+            QTest::mousePress(w, Qt::LeftButton, {}, from - start);
+            for (int i = 1; i <= 4; i++)
+                QTest::mouseMove(w, from + (to - from) * i / 4 - start);
+            QTest::mouseRelease(w, Qt::LeftButton, {}, to - start);
+            return true;
+        }
+        return false;
+    }
     if (what == QLatin1String("tick"))
         return click(nth(find(window, "QQuickCheckBox"), step[1]));
     if (what == QLatin1String("pick")) {
@@ -273,6 +319,11 @@ static void work()
         window->setProperty("seen", true);
         write("asked", look(window));
         current = window;
+    }
+    // Behind a window that is gone, there can be the one from before.
+    for (const auto w : QGuiApplication::topLevelWindows()) {
+        if (!current && w->isVisible() && w->property("seen").toBool())
+            current = qobject_cast<QQuickWindow *>(w);
     }
     if (steps.isEmpty()) {
         QFile say(home() + QLatin1String("say"));

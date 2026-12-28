@@ -2,31 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the compositor knows: which programs have windows, and how many screens there are.
+use crate::line::Line;
+use crate::line::windows::org_kde_plasma_window::{self, OrgKdePlasmaWindow};
+use crate::line::windows::org_kde_plasma_window_management::{self, OrgKdePlasmaWindowManagement, State};
 use anyhow::Result;
-use async_io::Async;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::ErrorKind;
-use std::os::fd::OwnedFd;
-use wayland_client::backend::{ObjectId, WaylandError};
+use wayland_client::backend::ObjectId;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_registry::WlRegistry};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-
-/// From the files that belong to our compositor
-#[allow(clippy::all, clippy::pedantic, dead_code, unused_imports, missing_docs)]
-mod protocol {
-    use wayland_client;
-    use wayland_client::protocol::*;
-    pub mod __interfaces {
-        use wayland_client::protocol::__interfaces::*;
-        wayland_scanner::generate_interfaces!("/usr/share/plasma-wayland-protocols/plasma-window-management.xml");
-    }
-    use self::__interfaces::*;
-    wayland_scanner::generate_client_code!("/usr/share/plasma-wayland-protocols/plasma-window-management.xml");
-}
-use protocol::org_kde_plasma_window::{self, OrgKdePlasmaWindow};
-use protocol::org_kde_plasma_window_management::{self, OrgKdePlasmaWindowManagement, State};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 /// Windows have a name of their own since this one. Before, they had numbers.
 const NAMES: u32 = 13;
@@ -92,9 +77,7 @@ pub fn screens() -> u32 {
 }
 
 pub struct Windows {
-    connection: Connection,
-    queue: EventQueue<All>,
-    socket: Async<OwnedFd>,
+    line: Line<All>,
     all: All,
 }
 
@@ -108,26 +91,11 @@ impl Windows {
         // First come their names, then what they are.
         queue.roundtrip(&mut all)?;
         queue.roundtrip(&mut all)?;
-        let socket = Async::new_nonblocking(connection.backend().poll_fd().try_clone_to_owned()?)?;
-        Ok(Self { connection, queue, socket, all })
+        Ok(Self { line: Line::new(connection, queue)?, all })
     }
 
     /// Waits until something about them is new.
-    pub async fn next(&mut self) -> Result<()> {
-        loop {
-            if self.queue.dispatch_pending(&mut self.all)? > 0 {
-                return Ok(self.connection.flush()?);
-            }
-            self.connection.flush()?;
-            if let Some(guard) = self.queue.prepare_read() {
-                self.socket.readable().await?;
-                match guard.read() {
-                    Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
-                    other => _ = other?,
-                }
-            }
-        }
-    }
+    pub async fn next(&mut self) -> Result<()> { self.line.next(&mut self.all).await }
 
     /// Programs with windows, and whether one of these is the active one. In a sandbox, programs have the name of the sandbox.
     pub fn programs(&self) -> BTreeMap<String, bool> {

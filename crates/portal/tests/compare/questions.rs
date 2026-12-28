@@ -74,7 +74,8 @@ impl Desk {
 
     pub fn file(&self, name: &str) -> std::path::PathBuf { self.side.world.folder.join("home").join(name) }
 
-    fn log(&self) -> String { self.side.world.read("log").unwrap_or_default() }
+    /// Without what it says to the compositor
+    pub fn log(&self) -> String { self.side.world.read("log").unwrap_or_default().lines().filter(|l| !l.starts_with('[') && !l.starts_with(" [")).collect::<Vec<_>>().join("\n") }
 
     /// A mistake in QML only says so, and the window goes on without what comes after it. Pictures may be missing.
     pub fn no_mistakes(&self) -> Result<()> {
@@ -85,6 +86,19 @@ impl Desk {
     }
 
     pub fn begin(&self, part: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> Result<Receiver<String>> {
+        let reply = self.send(part, member, body)?;
+        let (sender, answer) = channel();
+        thread::spawn(move || {
+            let _ = sender.send(reply.recv().ok().flatten().map_or_else(|| "nothing".into(), |r| {
+                let text = r.body().deserialize::<zbus::zvariant::Structure>().map(|s| s.fields().iter().map(sorted).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                r.header().error_name().map(ToString::to_string).unwrap_or(text)
+            }));
+        });
+        Ok(answer)
+    }
+
+    /// The same with the answer as it is, if there is one
+    pub fn send(&self, part: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> Result<Receiver<Option<Message>>> {
         let _ = fs::remove_file(self.file("asked"));
         let _ = fs::remove_file(self.file("say"));
         let call = Message::method_call(PATH, member)?.destination(self.side.name)?.interface(format!("{PORTAL}.{part}"))?.build(body)?;
@@ -93,11 +107,7 @@ impl Desk {
         self.side.bus.send(&call)?;
         let (sender, answer) = channel();
         thread::spawn(move || {
-            let reply = answers.find_map(|m| m.ok().filter(|m| m.header().reply_serial() == Some(id)));
-            let _ = sender.send(reply.map_or_else(|| "nothing".into(), |r| {
-                let text = r.body().deserialize::<zbus::zvariant::Structure>().map(|s| s.fields().iter().map(sorted).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                r.header().error_name().map(ToString::to_string).unwrap_or(text)
-            }));
+            let _ = sender.send(answers.find_map(|m| m.ok().filter(|m| m.header().reply_serial() == Some(id))));
         });
         Ok(answer)
     }

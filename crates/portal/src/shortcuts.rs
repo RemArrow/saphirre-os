@@ -102,7 +102,7 @@ enum Job {
     List(Message, String),
     Bind(String, Vec<Wanted>, Sender<Step>),
     /// A person has seen this question about these, and has said something.
-    Decided { session: String, all: Vec<Wanted>, asked: Vec<Wanted>, reply: Reply, question: Sender<Step> },
+    Decided { session: String, all: Vec<Wanted>, asked: Vec<Wanted>, reply: Box<Reply>, question: Sender<Step> },
     /// Shows the program in the settings, with what lets the window come to the front.
     Configure(String, String),
     Close(Message, String),
@@ -197,7 +197,7 @@ impl Shortcuts {
                 Err(step) => return over_with(step),
             };
             let (question, steps) = async_channel::unbounded();
-            self.add(Job::Decided { session, all, asked: open.asked, reply, question });
+            self.add(Job::Decided { session, all, asked: open.asked, reply: Box::new(reply), question });
             over_with(steps.recv().await?)
         }
     }

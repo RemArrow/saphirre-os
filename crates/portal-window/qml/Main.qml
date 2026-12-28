@@ -11,7 +11,8 @@ Kirigami.AbstractApplicationWindow {
     id: root
 
     readonly property var ask: JSON.parse(Talk.ask)
-    readonly property var pages: ({picture: "Picture", launcher: "Launcher", choices: "Choices", person: "Person", devices: "Devices", programs: "Programs", shot: "Screenshot", shortcuts: "Shortcuts"})
+    readonly property var pages: ({picture: "Picture", launcher: "Launcher", choices: "Choices", person: "Person", devices: "Devices", programs: "Programs", share: "Share", shot: "Screenshot", shortcuts: "Shortcuts"})
+    readonly property int breadth: Kirigami.Units.gridUnit * (page.item?.breadth ?? 28)
     readonly property int fitting: Math.min(Math.ceil(column.implicitHeight) + 2 * column.anchors.margins, Screen.desktopAvailableHeight * 0.85 || Infinity)
 
     // One more thing to do after a yes. Then it's said.
@@ -23,7 +24,11 @@ Kirigami.AbstractApplicationWindow {
     readonly property bool canAgree: isSeen && (page.item?.fits ?? true)
 
     function say(yes: bool) {
-        if (yes && ask.what.kind === "programs") {
+        if (yes && (page.item?.needsMore ?? false)) {
+            if (canAgree) {
+                page.item.more()
+            }
+        } else if (yes && ask.what.kind === "programs") {
             if (canAgree && !isBusy) {
                 isBusy = true
                 const {name, kind} = page.item.reply()
@@ -37,10 +42,10 @@ Kirigami.AbstractApplicationWindow {
     title: ask.title
     flags: Qt.Dialog | Qt.WindowCloseButtonHint | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
     modality: ask.modal ? Qt.WindowModal : Qt.NonModal
-    width: Kirigami.Units.gridUnit * 28
+    width: breadth
     height: fitting
-    minimumWidth: width
-    maximumWidth: width
+    minimumWidth: breadth
+    maximumWidth: breadth
     minimumHeight: fitting
     maximumHeight: fitting
     onFittingChanged: {
@@ -53,6 +58,8 @@ Kirigami.AbstractApplicationWindow {
         if (name) {
             page.setSource(name + ".qml", {what: ask.what})
         }
+        // While the old limit was there, it couldn't grow.
+        width = breadth
         Talk.begin(root)
         show()
         const first = page.item?.first ?? column

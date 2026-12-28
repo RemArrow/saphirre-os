@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mouse and keyboard for the preview: speaks KWin's fake-input protocol directly.
 
-  input.py move X Y | click X Y [left|right|middle] [COUNT] | drag X1 Y1 X2 Y2 | wheel X Y STEPS
+  input.py move X Y | click X Y [left|right|middle] [COUNT] | drag X1 Y1 X2 Y2 | down X Y | up X Y | wheel X Y STEPS
   input.py key ctrl+a [KEY...] | hold KEY... | type TEXT | wait SECONDS
 Several commands can be chained with "--".
 """
@@ -73,6 +73,14 @@ class Input:
         self.button("left", 1)
         for i in range(1, 26):
             self.move(x1 + (x2 - x1) * i / 25, y1 + (y2 - y1) * i / 25)
+        self.button("left", 0)
+
+    def down(self, x, y):
+        self.move(x, y)
+        self.button("left", 1)
+
+    def up(self, x, y):
+        self.move(x, y)
         self.button("left", 0)
 
     def wheel(self, x, y, steps):

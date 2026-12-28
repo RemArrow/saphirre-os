@@ -21,23 +21,24 @@ const NUMBER: u32 = 2;
 const TEXT: u32 = 10;
 const BYTES: u32 = 12;
 
-struct Reader<'a>(&'a [u8]);
+/// For whoever has other values in there
+pub struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+    pub fn take(&mut self, count: usize) -> Option<&'a [u8]> {
         let (now, later) = self.0.split_at_checked(count)?;
         self.0 = later;
         Some(now)
     }
 
-    fn number(&mut self) -> Option<u32> { Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?)) }
+    pub fn number(&mut self) -> Option<u32> { Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?)) }
 
-    fn bytes(&mut self) -> Option<&'a [u8]> {
+    pub fn bytes(&mut self) -> Option<&'a [u8]> {
         let count = self.number()?;
         self.take(if count == NOTHING { 0 } else { count.try_into().ok()? })
     }
 
-    fn text(&mut self) -> Option<String> {
+    pub fn text(&mut self) -> Option<String> {
         let (letters, rest) = self.bytes()?.as_chunks::<2>();
         let letters: Vec<u16> = letters.iter().map(|l| u16::from_be_bytes(*l)).collect();
         String::from_utf16(&letters).ok().filter(|_| rest.is_empty())

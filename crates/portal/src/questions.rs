@@ -82,9 +82,10 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        // That closes it.
+        // That closes it. Going by itself, it could take a second or two, and would be in the first pictures of a recording.
         let _ = self.lines.get_ref().get_ref().shutdown(Shutdown::Both);
         if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
             std::thread::spawn(move || child.wait());
         }
     }

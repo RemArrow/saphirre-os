@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "What programs in a sandbox may know and ask, in place of KDE's xdg-desktop-portal-kde for everything but files, printers and shared screens"
+description = "What programs in a sandbox may know and ask, in place of KDE's xdg-desktop-portal-kde for everything but files, printers and control from afar"
 
 [dependencies]
 anyhow.workspace = true
@@ -14,7 +14,7 @@ async-lock = "3"
 blocking.workspace = true
 futures-lite.workspace = true
 jiff.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
 png = "0.18"
 saphirre-kde = { workspace = true, features = ["gate"] }
 serde.workspace = true

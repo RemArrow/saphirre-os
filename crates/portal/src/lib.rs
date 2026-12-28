@@ -4,6 +4,7 @@
 //! What the portal and its window (crates/portal-window) tell each other, one line of JSON each. The window is a program of
 //! its own, so that nothing of Qt has to stay in memory while nobody asks for anything.
 pub mod camera;
+pub mod restore;
 
 use saphirre_kde::key_names::Steps;
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,7 @@ pub enum What {
     Programs(Programs),
     Shot(Shot),
     Shortcuts(Shortcuts),
+    Share(Share),
     /// No window at all: it starts the program for mail.
     Mail(Mail),
 }
@@ -126,6 +128,41 @@ pub struct Shortcuts {
     pub several: String,
 }
 
+/// What a program gets to see: screens, windows, a part of the screen, or a screen that only exists for this. The list can
+/// change while the window is open: then all `cards` come again, on a line of their own.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Share {
+    pub cards: Vec<Card>,
+    /// People may choose several.
+    pub multiple: bool,
+    /// Between the screens and the windows
+    pub windows: String,
+    /// So that nobody is asked the next time. Nothing if the program doesn't want that.
+    pub remember: String,
+    /// The size of a virtual screen, and what there is to choose
+    pub size: String,
+    pub sizes: Vec<(String, [i32; 2])>,
+    /// How to draw an area, before and while somebody does: what for, and the key
+    pub help: [Vec<(String, String)>; 2],
+}
+
+/// Something that can be shared
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Card {
+    /// Comes back in the reply.
+    pub id: String,
+    pub name: String,
+    pub more: String,
+    pub icon: String,
+    /// The name of the screen alone
+    pub label: String,
+    /// What the compositor calls it, for a picture of it: one of these, or none
+    pub screen: String,
+    pub window: String,
+    /// On these screens
+    pub on: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Mail {
     pub to: Vec<String>,
@@ -158,4 +195,10 @@ pub struct Reply {
     /// For each shortcut, the keys that somebody has chosen, and those that the program wanted
     pub keys: Vec<Steps>,
     pub usual: Vec<Steps>,
+    /// The cards that somebody has chosen, with an area, and the size of a virtual screen
+    pub shared: Vec<String>,
+    pub area: [i32; 4],
+    pub size: [i32; 2],
+    /// Next time without a question
+    pub remembers: bool,
 }

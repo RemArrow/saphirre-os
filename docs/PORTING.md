@@ -272,7 +272,7 @@ Different on purpose:
 - As with KDE's, `balooctl6 config` only writes the settings. The service reads them when it starts.
 
 ## In front of xdg-desktop-portal-kde
-Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for files, printers and shared screens, and for "Open with" in KDE's own programs, and ends five minutes after the last window. Ours needs 0.8 MB instead of 7 to 14, and is ready after 0.05 seconds instead of 0.2 to 0.5. After its first window KDE's keeps 26 MB; ours has 17 while a window is open, and then nothing of them.
+Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a program of the desktop. KDE's one has windows for files, printers, screens to share and more. It starts with the session and stays, because xdg-desktop-portal wants to know its properties. `crates/portal` stands in front of it: it knows the properties and does the small things itself. KDE's program only starts for files, printers and control from afar, and for "Open with" in KDE's own programs, and ends five minutes after the last window. Ours needs 0.8 MB instead of 7 to 14, and is ready after 0.05 seconds instead of 0.2 to 0.5. After its first window KDE's keeps 26 MB; ours has 17 while a window is open, and then nothing of them.
 
 | Part | Who | |
 |---|---|---|
@@ -286,6 +286,7 @@ Programs in a sandbox, such as Flatpaks, ask xdg-desktop-portal, and that asks a
 | Screenshot | `screenshot.rs`, `camera.rs` | a picture of the screen, or the colour of one point |
 | Usb, Wallpaper | `usb.rs`, `wallpaper.rs` | devices for a program; a picture for the desktop and the lock screen |
 | GlobalShortcuts | `shortcuts.rs` | keys that work for a program while another window is in front |
+| ScreenCast | `screencast.rs`, `recorder.rs`, `restore.rs`, `sign.rs` | screens, windows, areas and new screens that a program shows to others |
 | everything else | `theirs.rs` | passes the calls on to KDE's program, and what that says back |
 
 xdg-desktop-portal finds the programs for a desktop by name, and KDE's settings name `kde`. Our `packages/saphirre-services/portal/kde.portal` gets into `/usr/local/share`, which comes first, so that name means ours. Settings of our own wouldn't be enough: it reads KDE's as well, and asks everybody who is named in any of them for the settings of programs, which would start KDE's program at every login. Without our package, everything is KDE's again.
@@ -296,7 +297,11 @@ The questions have a window in a program of its own, `crates/portal-window`, whi
 
 The compositor keeps the keys of programs, next to its own, and people can change them in the settings. A program may have what is there under its ID without a question; everything new needs one. The window reads the program's proposal itself, and asks the compositor who else has these keys.
 
-What passes through keeps its order, its files and its errors (`crates/kde/src/gate.rs`, which the modules use as well). KDE's program stays as long as there is a session with it: a shared screen, for example. Since it isn't always there, ours says so if it crashes, and the program that shares a screen hears that this is over. If somebody closes a question right after asking it, KDE's program doesn't know it yet and its window would stay; ours tries again until it's gone.
+The compositor makes recordings, and PipeWire carries them. Each session has a connection to the compositor of its own, and whatever ends the session ends that connection: the program, somebody's click on the sign in the panel, xdg-desktop-portal, or a crash of ours. The compositor then ends the recordings, in 7 to 60 milliseconds, so none can be forgotten. What somebody has agreed to comes back as data in KDE's format, so either portal can read what the other one has kept. The window has live pictures of everything that can be chosen, and needs 56 to 59 MB with them instead of 73 to 86. It's a new program each time, so it's there after 1 to 1.3 seconds, and KDE's after 0.8 to 1.5 when that is running already. The first one takes both 3 to 6 seconds. All this was on a busy computer. A recording needs half a megabyte. `same_recordings` asks both for the same 120 random things, with the data from before, and `recordings_end` tries every end that we know of. `tests/shell/recordings.sh` shows the windows side by side.
+
+Control from afar is still KDE's, with the clipboard and the input for other computers that belong to it. Whoever has it can answer our questions with it, and open the lock screen if they know the password: `tests/shell/recordings.sh` does both. No window learns where a key comes from, only the compositor knows. Before this part can be ours, the compositor must keep such input away from the lock screen, our questions and the window for the administrator's password.
+
+What passes through keeps its order, its files and its errors (`crates/kde/src/gate.rs`, which the modules use as well). KDE's program stays as long as there is a session with it: control from afar, for example, with the screens that belong to it. Since it isn't always there, ours says so if it crashes, and the program hears that this is over. If somebody closes a question right after asking it, KDE's program doesn't know it yet and its window would stay; ours tries again until it's gone.
 
 Different on purpose:
 - KDE's wakes xdg-desktop-portal up for ten seconds whenever another window becomes the active one. Ours only says something when a program in a sandbox opens its first window or closes its last one, and doesn't look at windows at all while there is no sandbox.
@@ -326,6 +331,12 @@ Different on purpose:
 - What a program leaves out for a while and wants again isn't asked about twice. KDE's asks, and doesn't care about the answer.
 - If a program calls its keys something else, the settings show it at once, not only after its next start.
 - Files for a letter can have `%`, `#` and `?` in their names. If the mail program can't be started, ours says so. KDE's says that all is well, or with Thunderbird nothing at all, for ever.
+- A click on a screen or a window chooses it, and "Share" says yes, as does a double click. In KDE's, a single click is a yes, and "Share" is only there if several things can be chosen.
+- The question whether a program may have the same again without asking is only there if it wants that. KDE's always asks, and the answer often counts for nothing.
+- What somebody has agreed to comes again without a question only if it is exactly that: the same program, the same screens by maker and model, and each window with its title, unless there are more windows with that title than before. KDE's looks for similar titles and counts them, so it can record a window that nobody has agreed to; it takes another screen for the old one if it's in the same place, and forgets what is missing if there is an area or a window as well.
+- The list of screens and windows follows what happens while the question is open. If something chosen is gone, it has to be chosen anew.
+- The sign in the panel is there for as long as a program can see something. KDE's only shows it while the program looks. The name of the program isn't formatting in it.
+- If the compositor can't record, a message says so. KDE's opens a window in front of everything.
 
 ## In place of startplasma-wayland
 

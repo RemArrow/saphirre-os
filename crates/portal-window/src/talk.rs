@@ -168,7 +168,7 @@ impl qobject::Talk {
     unsafe fn begin(&self, window: *mut QObject) {
         let Some(p) = PORTAL.get() else { return };
         unsafe { qobject::belong_to(window, &QString::from(&p.ask.parent)) };
-        if matches!(p.ask.what, What::Programs(_)) {
+        if matches!(p.ask.what, What::Programs(_) | What::Share(_)) {
             let (ui, news) = (self.qt_thread(), NEWS.lock().unwrap_or_else(PoisonError::into_inner).take());
             std::thread::spawn(move || {
                 for line in news.into_iter().flatten() {

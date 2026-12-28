@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later AND GPL-3.0-or-later
 
 //! What programs in a sandbox may know and ask. They talk to xdg-desktop-portal, and that asks us. Questions are windows of
-//! our own, each a program for as long as it is open. For files, printers and screens to share, KDE's portal starts, and
+//! our own, each a program for as long as it is open. For files, printers and control from afar, KDE's portal starts, and
 //! ends when nobody needs it any more. It gets the calls from us, and we say what it says.
 mod access;
 mod account;
@@ -13,11 +13,15 @@ mod chooser;
 mod gnome;
 mod inhibit;
 mod launcher;
+mod line;
 mod mail;
 mod questions;
+mod recorder;
+mod screencast;
 mod screenshot;
 mod settings;
 mod shortcuts;
+mod sign;
 mod theirs;
 mod usb;
 mod values;
@@ -32,6 +36,7 @@ use gnome::{Gnome, Lockdown};
 use inhibit::{End, Inhibit, News};
 use questions::Questions;
 use saphirre_kde::{gate, service};
+use screencast::Screencast;
 use settings::Settings;
 use shortcuts::Shortcuts;
 use std::collections::HashMap;
@@ -73,6 +78,9 @@ fn numbers(part: &str) -> Option<&'static [(&'static str, u32)]> {
     }
     if part == shortcuts::NAME {
         return Some(&[("version", shortcuts::VERSION)]);
+    }
+    if part == screencast::NAME {
+        return Some(screencast::NUMBERS);
     }
     questions::PARTS.iter().chain(&theirs::PARTS).find(|(name, _)| *name == part).map(|(_, all)| *all)
 }
@@ -117,7 +125,7 @@ async fn properties(bus: &Connection, call: &Message, interface: &str, all: &[(&
 
 async fn serve(bus: &Connection, theirs: &Theirs, shortcuts: Shortcuts, calls: Receiver<Message>, mut inhibit: Inhibit, news: Receiver<News>) -> Result<()> {
     let mut front = service::owners(bus, &[(0, FRONT), (2, "")]).await?;
-    let questions = Questions::new(bus);
+    let (questions, screencast) = (Questions::new(bus), Screencast::new(bus));
     enum Next {
         Call(Message),
         News(News),
@@ -137,6 +145,7 @@ async fn serve(bus: &Connection, theirs: &Theirs, shortcuts: Shortcuts, calls: R
             Next::FrontGone => {
                 inhibit.forget();
                 questions.forget();
+                screencast.forget();
                 shortcuts.forget();
                 continue;
             }
@@ -148,6 +157,8 @@ async fn serve(bus: &Connection, theirs: &Theirs, shortcuts: Shortcuts, calls: R
                 inhibit.call_object(&call, path).await
             } else if shortcuts.has(path) {
                 shortcuts.call_object(&call, path).await
+            } else if screencast.has(path) {
+                screencast.call_object(&call, path).await
             } else if header.member().is_some_and(|m| m == "Close") && (questions.close(path) || theirs.close(path)) {
                 answer(bus, &call, &()).await
             } else if theirs.is_there() {
@@ -163,6 +174,9 @@ async fn serve(bus: &Connection, theirs: &Theirs, shortcuts: Shortcuts, calls: R
             inhibit.call(&call).await
         } else if header.interface().is_some_and(|i| i == shortcuts::NAME) {
             shortcuts.call(&questions, &call).await
+        // Whoever controls the computer from afar can see the screen as well. That belongs to a session of KDE's.
+        } else if header.interface().is_some_and(|i| i == screencast::NAME) && !theirs.knows(&call) {
+            screencast.call(&questions, &call, |path| inhibit.has(path) || shortcuts.has(path) || theirs.has(path)).await
         } else if header.interface().is_some_and(|i| questions::PARTS.iter().any(|(name, _)| i == name)) {
             questions.call(&call).await
         } else {
