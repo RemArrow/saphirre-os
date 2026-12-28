@@ -286,7 +286,7 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
         }
     }
     // TODO only call this once per refresh cycle
-    m_surface->clearFifoBarrier(output ? std::optional(std::chrono::nanoseconds(1'000'000'000'000) / output->refreshRate()) : std::nullopt);
+    m_surface->clearFifoBarrier(output ? std::optional(std::chrono::nanoseconds(1'000'000'000'000) / (output->refreshRate() ? output->refreshRate() : 60'000)) : std::nullopt);
     if (const auto timing = m_surface->requestedTimingOfNextCommit()) {
         scheduleFrame(timing);
     }

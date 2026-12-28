@@ -621,6 +621,10 @@ void Xkb::switchToNextLayout()
         return;
     }
     const xkb_layout_index_t numLayouts = xkb_keymap_num_layouts(m_keymap.get());
+    if (numLayouts == 0) {
+        // A keymap without layouts has no next one.
+        return;
+    }
     const xkb_layout_index_t nextLayout = (xkb_state_serialize_layout(m_state.get(), XKB_STATE_LAYOUT_EFFECTIVE) + 1) % numLayouts;
     switchToLayout(nextLayout);
 }

@@ -3441,7 +3441,7 @@ void Window::refOffscreenRendering()
 {
     m_offscreenRenderCount++;
     if (m_offscreenRenderCount == 1) {
-        m_offscreenFramecallbackTimer.start(1'000'000 / output()->refreshRate());
+        m_offscreenFramecallbackTimer.start(1'000'000 / (output()->refreshRate() ? output()->refreshRate() : 60'000));
         Q_EMIT offscreenRenderingChanged();
     }
 }
@@ -3468,7 +3468,7 @@ void Window::maybeSendFrameCallback()
         const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch());
         m_windowItem->framePainted(nullptr, output(), nullptr, timestamp);
         // update refresh rate, it might have changed
-        m_offscreenFramecallbackTimer.start(1'000'000 / output()->refreshRate());
+        m_offscreenFramecallbackTimer.start(1'000'000 / (output()->refreshRate() ? output()->refreshRate() : 60'000));
         unref();
     }
 }
