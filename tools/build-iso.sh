@@ -8,9 +8,9 @@
 # installed), live (only what the live session adds).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-LEVEL=3 name=""
+PACK="zstd -Xcompression-level 3" name=""
 for a in "$@"; do case $a in
-  --release) LEVEL=19 ;;
+  --release) PACK="xz -Xbcj x86" ;;
   --next) name=-next ;;
   --clean) rm -f "$WORK/base.key" "$WORK/core.key" ;;
   *) die "unknown option $a" ;;
@@ -85,7 +85,7 @@ fi
 
 # Without our key there is nothing in here.
 signed=("$WORK/signed"/*); [[ -e "${signed[0]}" ]] || signed=()
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "${signed[@]}" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "${signed[@]}" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$PACK"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '
@@ -106,12 +106,18 @@ if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
     # Empty, not "uninitialized", which would start the systemd setup questions.
     : > $R/etc/machine-id
     echo saphirre > $R/etc/hostname
+    # GitHub takes files up to 2 GB. These come back when their packages are updated: rare weights of the Chinese, Japanese and
+    # Korean fonts, manuals that no program here opens (man pages and licences stay), and a wallpaper of KDE.
+    find $R/usr/share/fonts/noto-cjk -name "*.ttc" ! -name "NotoSansCJK-Regular.ttc" ! -name "NotoSansCJK-Bold.ttc" ! -name "NotoSerifCJK-Regular.ttc" -delete
+    find $R/usr/share/doc ! -type d ! -iname "*licen[sc]e*" ! -iname "*copying*" ! -iname "*copyright*" -delete
+    find $R/usr/share/doc -type d -empty -delete
+    rm -rf $R/usr/share/wallpapers/Next
     rm -f $R/boot/initramfs-*.img $R/boot/vmlinuz-* $R/etc/mkinitcpio.d/*.preset
     leave; signed'
   msg "Compressing the core layer"
   "$ROOT/tools/ns.sh" bash -euc "
     rm -f /work/core.sfs
-    mksquashfs /work/core /work/core.sfs -comp zstd -Xcompression-level $LEVEL -b 1M -noappend -quiet -no-progress"
+    mksquashfs /work/core /work/core.sfs -comp $PACK -b 1M -noappend -quiet -no-progress"
   echo "$core_key" > "$WORK/core.key"
 fi
 
@@ -125,9 +131,10 @@ layer live '
     sed -i s/^#en_US.UTF-8/en_US.UTF-8/ /etc/locale.gen; locale-gen; echo LANG=en_US.UTF-8 > /etc/locale.conf
     echo KEYMAP=us > /etc/vconsole.conf"
   k=$(grep -lx linux-zen $R/usr/lib/modules/*/pkgbase | head -1); k=${k%/pkgbase}; k=${k##*/}
+  # No kms: graphics drivers and their firmware are in the core layer already, and start from there.
   cat > $R/tmp/live.conf <<M
 MODULES=()
-HOOKS=(base udev microcode modconf kms keyboard keymap consolefont plymouth block saphirre-live filesystems)
+HOOKS=(base udev microcode modconf keyboard keymap consolefont plymouth block saphirre-live filesystems)
 COMPRESSION=zstd
 M
   rm -rf /work/iso; mkdir -p /work/iso/{saphirre,boot/limine,EFI/BOOT}
@@ -139,7 +146,7 @@ M
     \$1 == \"Name\" { n = \$2 } \$1 == \"Version\" { v = \$2 } \$1 == \"Licenses\" { printf \"%-40s %-34s %s\n\", n, v, \$2 }" > /work/packages.txt
   leave; signed
   umount -l /work/live/root
-  mksquashfs /work/live/upper /work/iso/saphirre/live.sfs -comp zstd -Xcompression-level '"$LEVEL"' -noappend -quiet -no-progress'
+  mksquashfs /work/live/upper /work/iso/saphirre/live.sfs -comp '"$PACK"' -noappend -quiet -no-progress'
 
 layer image '
   cp --reflink=auto /work/core.sfs /work/iso/saphirre/core.sfs
