@@ -83,7 +83,9 @@ if [[ "$(cat "$WORK/base.key" 2>/dev/null)" != "$base_key" ]]; then
   echo "$base_key" > "$WORK/base.key"
 fi
 
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "$WORK/signed"/* "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
+# Without our key there is nothing in here.
+signed=("$WORK/signed"/*); [[ -e "${signed[0]}" ]] || signed=()
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "${signed[@]}" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$LEVEL"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '
