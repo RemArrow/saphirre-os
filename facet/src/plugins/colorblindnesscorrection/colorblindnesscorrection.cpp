@@ -26,10 +26,14 @@ ColorBlindnessCorrectionEffect::ColorBlindnessCorrectionEffect()
     : OffscreenEffect()
 {
     ColorBlindnessCorrectionSettings::instance(effects->config());
-    m_mode = static_cast<Mode>(ColorBlindnessCorrectionSettings::mode());
-    m_intensity = std::clamp<float>(ColorBlindnessCorrectionSettings::intensity(), 0.0f, 1.0f);
+    m_sight = configured();
 
     loadData();
+}
+
+Facet::Sight ColorBlindnessCorrectionEffect::configured()
+{
+    return Facet::facet_sight(ColorBlindnessCorrectionSettings::mode(), ColorBlindnessCorrectionSettings::intensity());
 }
 
 ColorBlindnessCorrectionEffect::~ColorBlindnessCorrectionEffect()
@@ -45,49 +49,10 @@ void ColorBlindnessCorrectionEffect::loadData()
 {
     ensureResources();
 
-    QMatrix3x3 defectMatrix;
-    QString fragPath = QStringLiteral(":/effects/colorblindnesscorrection/shaders/colorblindnesscorrection.frag");
-
-    switch (m_mode) {
-    case Deuteranopia:
-        defectMatrix(0, 0) = 1.0;
-        defectMatrix(1, 0) = 0.494207;
-        defectMatrix(2, 0) = 0.0;
-        defectMatrix(0, 1) = 0.0;
-        defectMatrix(1, 1) = 0.0;
-        defectMatrix(2, 1) = 0.0;
-        defectMatrix(0, 2) = 0.0;
-        defectMatrix(1, 2) = 1.24827;
-        defectMatrix(2, 2) = 1.0;
-        break;
-    case Tritanopia:
-        defectMatrix(0, 0) = 1.0;
-        defectMatrix(1, 0) = 0.0;
-        defectMatrix(2, 0) = -0.395913;
-        defectMatrix(0, 1) = 0.0;
-        defectMatrix(1, 1) = 1.0;
-        defectMatrix(2, 1) = 0.801109;
-        defectMatrix(0, 2) = 0.0;
-        defectMatrix(1, 2) = 0.0;
-        defectMatrix(2, 2) = 0.0;
-        break;
-    case Monochrome:
-        fragPath = QStringLiteral(":/effects/colorblindnesscorrection/shaders/monochrome.frag");
-        break;
-    case Protanopia: // Most common, use it as fallback
-    default:
-        defectMatrix(0, 0) = 0.0;
-        defectMatrix(1, 0) = 0.0;
-        defectMatrix(2, 0) = 0.0;
-        defectMatrix(0, 1) = 2.02344;
-        defectMatrix(1, 1) = 1.0;
-        defectMatrix(2, 1) = 0.0;
-        defectMatrix(0, 2) = -2.52581;
-        defectMatrix(1, 2) = 0.0;
-        defectMatrix(2, 2) = 1.0;
-        break;
-    }
-
+    float defectMatrix[9];
+    const bool hasColors = Facet::facet_sight_matrix(m_sight, defectMatrix);
+    const QString fragPath = hasColors ? QStringLiteral(":/effects/colorblindnesscorrection/shaders/colorblindnesscorrection.frag")
+                                       : QStringLiteral(":/effects/colorblindnesscorrection/shaders/monochrome.frag");
     m_shader = ShaderManager::instance()->generateShaderFromFile(ShaderTrait::MapTexture, QString(), fragPath);
 
     if (!m_shader) {
@@ -97,10 +62,10 @@ void ColorBlindnessCorrectionEffect::loadData()
 
     ShaderBinder binder{m_shader.get()};
 
-    if (m_mode != Monochrome) {
+    if (hasColors) {
         // These uniforms aren't present in the monochrome shader, so we shouldn't set them there.
-        m_shader->setUniform("intensity", m_intensity);
-        m_shader->setUniform("defectMatrix", defectMatrix);
+        m_shader->setUniform("intensity", m_sight.strength);
+        m_shader->setUniform("defectMatrix", QMatrix3x3(defectMatrix));
     }
 
     for (const auto windows = effects->stackingOrder(); EffectWindow *w : windows) {
@@ -120,9 +85,7 @@ bool ColorBlindnessCorrectionEffect::drawWindow(const RenderTarget &renderTarget
                                                 WindowPaintData &data)
 {
     // The 'saturation' uniform is exported in the base function, so we have to modify its value beforehand.
-    if (m_mode == Monochrome) {
-        data.setSaturation(1.0f - m_intensity);
-    }
+    data.setSaturation(Facet::facet_sight_saturation(m_sight, data.saturation()));
 
     return OffscreenEffect::drawWindow(renderTarget, viewport, w, mask, logicalRegion, data);
 }
@@ -162,14 +125,11 @@ void ColorBlindnessCorrectionEffect::reconfigure(ReconfigureFlags flags)
     }
 
     ColorBlindnessCorrectionSettings::self()->read();
-    const auto newMode = static_cast<Mode>(ColorBlindnessCorrectionSettings::mode());
-    const auto newIntensity = std::clamp<float>(ColorBlindnessCorrectionSettings::intensity(), 0.0f, 1.0f);
-    if (m_mode == newMode && qFuzzyCompare(m_intensity, newIntensity)) {
+    const auto sight = configured();
+    if (Facet::facet_sight_same(m_sight, sight)) {
         return;
     }
-
-    m_mode = newMode;
-    m_intensity = newIntensity;
+    m_sight = sight;
 
     disconnect(effects, &EffectsHandler::windowDeleted, this, &ColorBlindnessCorrectionEffect::slotWindowDeleted);
     disconnect(effects, &EffectsHandler::windowAdded, this, &ColorBlindnessCorrectionEffect::correctColor);

@@ -19,6 +19,7 @@ namespace KWin
 
 class DrmBackend;
 class ProximitySensor;
+namespace Facet { struct Taps; }
 
 class KWIN_EXPORT DpmsInputEventFilter : public QObject, public InputEventFilter
 {
@@ -50,6 +51,8 @@ private Q_SLOTS:
 
 private:
     void notify();
+    qint64 sinceFirstTap() const; // or less than 0
+    void setTaps(const Facet::Taps &taps);
     QElapsedTimer m_doubleTapTimer;
     QList<qint32> m_touchPoints;
     std::unique_ptr<ProximitySensor> m_sensor;

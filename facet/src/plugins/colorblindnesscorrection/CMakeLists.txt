@@ -15,5 +15,6 @@ kconfig_add_kcfg_files(colorblindnesscorrection
 
 target_link_libraries(colorblindnesscorrection PRIVATE
     kwin
+    facet
     KF6::ConfigGui
 )

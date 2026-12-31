@@ -127,7 +127,7 @@ static struct
 // The piece cut out of ours packs its numbers in Rust. Its header wants all of KWin, so only this line of it.
 namespace KWin::Facet { extern "C" void facet_animation_set_meta(uint32_t &meta, uint32_t kind, uint32_t value); }
 #include "scripts-animations.inc"
-struct AnimationEffect : Animations
+struct AnimationEffect : QObject, Animations
 {
     static QString text(const FPx2 &value) { return value.isValid() ? QStringLiteral("%1 %2").arg(value[0]).arg(value[1]) : QStringLiteral("none"); }
     quint64 begin(const char *what, EffectWindow *window, int attribute, uint meta, std::chrono::milliseconds time, const FPx2 &to, const QEasingCurve &curve, int delay, const FPx2 &from,

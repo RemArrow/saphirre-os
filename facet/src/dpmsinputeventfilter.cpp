@@ -9,6 +9,7 @@
 #include "dpmsinputeventfilter.h"
 #include "core/backendoutput.h"
 #include "core/outputbackend.h"
+#include "facet/dwell.h"
 #include "input_event.h"
 #include "main.h"
 #include "touch_input.h"
@@ -78,52 +79,42 @@ bool DpmsInputEventFilter::pointerAxis(PointerAxisEvent *event)
 
 bool DpmsInputEventFilter::keyboardKey(KeyboardKeyEvent *event)
 {
-    if (isMediaKey(event->key)) {
-        // don't wake up the screens for media or volume keys
-        return false;
-    }
-
     // Wakeup key is sent by either ACPI driver or other drivers when
     // system is resumed from sleep but that is not necessarily wakeup intended
     // to do full-scale dpms on event. Let system wake-up without display, only
     // wake system up if we get actual keyboard key.
-    if (event->key == Qt::Key::Key_WakeUp) {
-        return false;
-    }
-
-    if (event->state == KeyboardKeyState::Pressed) {
+    const auto answer = Facet::facet_dark_key(isMediaKey(event->key), event->key == Qt::Key::Key_WakeUp,
+                                              event->state == KeyboardKeyState::Pressed, event->state == KeyboardKeyState::Released);
+    if (answer == Facet::FilterAnswer::Act) {
         // Whoever types in front of a dark, locked screen types the password, and it's wrong without its first letter.
         // Escape only wakes: the lock window would turn the screens off again. On the way to sleep they stay dark, and
         // nothing gets through.
         const bool counts = waylandServer()->isScreenLocked() && event->key != Qt::Key_Escape;
         notify(); // this filter is gone if the screens are on now
         return !counts || workspace()->dpmsState() != Workspace::DpmsState::On;
-    } else if (event->state == KeyboardKeyState::Released) {
-        return false;
     }
-    return true;
+    return answer != Facet::FilterAnswer::Pass;
+}
+
+qint64 DpmsInputEventFilter::sinceFirstTap() const
+{
+    return m_doubleTapTimer.isValid() ? m_doubleTapTimer.elapsed() : -1;
+}
+
+void DpmsInputEventFilter::setTaps(const Facet::Taps &taps)
+{
+    if (taps.first == Facet::FirstTap::Now) {
+        m_doubleTapTimer.start();
+    } else if (taps.first == Facet::FirstTap::Gone) {
+        m_doubleTapTimer.invalidate();
+    }
+    m_secondTap = taps.isSecond;
 }
 
 bool DpmsInputEventFilter::touchDown(TouchDownEvent *event)
 {
     if (m_enableDoubleTap) {
-        if (m_touchPoints.isEmpty()) {
-            if (!m_doubleTapTimer.isValid()) {
-                // this is the first tap
-                m_doubleTapTimer.start();
-            } else {
-                if (m_doubleTapTimer.elapsed() < qApp->doubleClickInterval()) {
-                    m_secondTap = true;
-                } else {
-                    // took too long. Let's consider it a new click
-                    m_doubleTapTimer.restart();
-                }
-            }
-        } else {
-            // not a double tap
-            m_doubleTapTimer.invalidate();
-            m_secondTap = false;
-        }
+        setTaps(Facet::facet_dark_down(m_touchPoints.isEmpty(), sinceFirstTap(), m_secondTap, qApp->doubleClickInterval()));
         m_touchPoints << event->id;
     }
     return true;
@@ -133,15 +124,10 @@ bool DpmsInputEventFilter::touchUp(TouchUpEvent *event)
 {
     if (m_enableDoubleTap) {
         m_touchPoints.removeAll(event->id);
-        if (m_touchPoints.isEmpty() && m_doubleTapTimer.isValid() && m_secondTap) {
-            // if device in pocket, do not wake device up
-            const bool wakeUp = m_doubleTapTimer.elapsed() < qApp->doubleClickInterval() && !m_proximityClose;
-            // notify() destroys this filter, so reset our state before calling it
-            m_doubleTapTimer.invalidate();
-            m_secondTap = false;
-            if (wakeUp) {
-                notify();
-            }
+        const auto taps = Facet::facet_dark_up(m_touchPoints.isEmpty(), sinceFirstTap(), m_secondTap, qApp->doubleClickInterval(), m_proximityClose);
+        setTaps(taps);
+        if (taps.lightsUp) {
+            notify(); // destroys this filter
         }
     }
     return true;

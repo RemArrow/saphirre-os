@@ -72,7 +72,7 @@ void EdgesPage::init(KWinScreenEdge *form, KConfigSkeleton *settings, const QLis
     addPlugins(QStringLiteral("Effect-"), effects);
     addPlugins(QStringLiteral("Script-"), KPackage::PackageLoader::self()->listPackages(QStringLiteral("KWin/Script"), QStringLiteral("kwin/scripts/")));
 
-    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+    for (int border = 0; border < int(ELECTRIC_COUNT); ++border) {
         if (const KConfigSkeletonItem *edge = m_settings->findItem(QLatin1StringView(Facet::facet_edgespage_name(border)))) {
             m_form->monitorEnableEdge(ElectricBorder(border), !edge->isImmutable());
         }
@@ -121,7 +121,7 @@ void EdgesPage::loadSettings()
 void EdgesPage::showSettings()
 {
     Facet::Edges edges = m_form->reference(), defaults = m_form->defaults();
-    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+    for (int border = 0; border < int(ELECTRIC_COUNT); ++border) {
         if (const KConfigSkeletonItem *edge = m_settings->findItem(QLatin1StringView(Facet::facet_edgespage_name(border)))) {
             edges[border] = Facet::facet_edge_action(edge->property().toString());
             defaults[border] = Facet::facet_edge_action(edge->getDefault().toString());
@@ -138,7 +138,7 @@ void EdgesPage::showSettings()
 void EdgesPage::saveSettings()
 {
     const Facet::Edges edges = m_form->selected(), had = m_form->reference();
-    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+    for (int border = 0; border < int(ELECTRIC_COUNT); ++border) {
         KConfigSkeletonItem *edge = m_settings->findItem(QLatin1StringView(Facet::facet_edgespage_name(border)));
         if (edge && !edge->isImmutable()) {
             if (const char *action = Facet::facet_edgespage_written(edges[border], had[border], edge->property().toString())) {

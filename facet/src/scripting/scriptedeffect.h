@@ -46,7 +46,7 @@ class KWIN_EXPORT ScriptedEffect : public KWin::AnimationEffect
 
 public:
     // copied from effecthandler.h
-    enum DataRole {
+    enum DataRole : uint {
         // Grab roles are used to force all other animations to ignore the window.
         // The value of the data is set to the Effect's `this` value.
         WindowAddedGrabRole = 1,

@@ -165,11 +165,13 @@ bool Shadow::init(const QList<uint32_t> &data)
     }
     for (int i = 0; i < ShadowElementsCount; ++i) {
         auto *reply = xcb_get_image_reply(c, getImageCookies.at(i), nullptr);
-        if (!reply) {
+        auto &geo = pixmapGeometries[i];
+        // A pixmap with fewer colors has less data than a picture of that size.
+        if (!reply || xcb_get_image_data_length(reply) < 4 * int64_t(geo->width) * geo->height) {
+            free(reply);
             discardReplies(i + 1);
             return false;
         }
-        auto &geo = pixmapGeometries[i];
         QImage image(xcb_get_image_data(reply), geo->width, geo->height, QImage::Format_ARGB32);
         m_shadowElements[i] = image.copy();
         free(reply);

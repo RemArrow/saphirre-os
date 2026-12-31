@@ -41,7 +41,7 @@ public:
     void Run(const QString &id, const QString &actionId);
 
 private:
-    enum WindowsRunnerAction {
+    enum WindowsRunnerAction : uint {
         // Windows related actions
         ActivateAction,
         CloseAction,

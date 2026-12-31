@@ -94,7 +94,7 @@ typedef QPair<QString, Effect *> EffectPair;
  * EffectWindow::setData() and EffectWindow::data() global roles.
  * All values between 0 and 999 are reserved for global roles.
  */
-enum DataRole {
+enum DataRole : uint {
     // Grab roles are used to force all other animations to ignore the window.
     // The value of the data is set to the Effect's `this` value.
     WindowAddedGrabRole = 1,

@@ -28,6 +28,7 @@ qt6_add_qml_module(overview
 
 target_link_libraries(overview PRIVATE
     kwin
+    facet
 
     KF6::ConfigGui
     KF6::GlobalAccel

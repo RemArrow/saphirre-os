@@ -14,8 +14,10 @@
 #include "window.h"
 #include "workspace.h"
 
+#include "facet/search.h"
 #include "krunner1adaptor.h"
 #include <KLocalizedString>
+#include <ranges>
 
 namespace KWin
 {
@@ -32,164 +34,96 @@ WindowsRunner::WindowsRunner()
     QDBusConnection::sessionBus().registerService(QStringLiteral("org.kde.KWin"));
 }
 
+// Some windows never get a title.
+static Facet::Utf16 view(const QString &text)
+{
+    Facet::Utf16 letters(text);
+    letters.data = text.isNull() ? nullptr : letters.data;
+    return letters;
+}
+
 RemoteMatches WindowsRunner::Match(const QString &searchTerm)
 {
-    RemoteMatches matches;
-
-    QString term = searchTerm;
-    WindowsRunnerAction action = ActivateAction;
-    if (QString keyword = i18nc("Note this is a KRunner keyword", "activate"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = ActivateAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "close"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = CloseAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "min"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = MinimizeAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "minimize"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = MinimizeAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "max"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = MaximizeAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (term.endsWith(i18nc("Note this is a KRunner keyword", "maximize"), Qt::CaseInsensitive)) {
-        action = MaximizeAction;
-        term = term.left(term.lastIndexOf(i18nc("Note this is a KRunner keyword", "maximize")) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "fullscreen"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = FullscreenAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "shade"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = ShadeAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "keep above"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = KeepAboveAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
-    } else if (QString keyword = i18nc("Note this is a KRunner keyword", "keep below"); term.endsWith(keyword, Qt::CaseInsensitive)) {
-        action = KeepBelowAction;
-        term = term.left(term.lastIndexOf(keyword) - 1);
+    const QString words[] = {
+        i18nc("Note this is a KRunner keyword", "activate"),
+        i18nc("Note this is a KRunner keyword", "close"),
+        i18nc("Note this is a KRunner keyword", "min"),
+        i18nc("Note this is a KRunner keyword", "minimize"),
+        i18nc("Note this is a KRunner keyword", "max"),
+        i18nc("Note this is a KRunner keyword", "maximize"),
+        i18nc("Note this is a KRunner keyword", "fullscreen"),
+        i18nc("Note this is a KRunner keyword", "shade"),
+        i18nc("Note this is a KRunner keyword", "keep above"),
+        i18nc("Note this is a KRunner keyword", "keep below"),
+        i18nc("Note this is a KRunner keyword", "window"),
+        i18nc("Note this is a KRunner keyword", "name"),
+        i18nc("Note this is a KRunner keyword", "appname"),
+        i18nc("Note this is a KRunner keyword", "desktop"),
+    };
+    const auto manager = VirtualDesktopManager::self();
+    const QList<VirtualDesktop *> desktops = manager->desktops();
+    const QStringList names = desktops | std::views::transform(&VirtualDesktop::name) | std::ranges::to<QList>();
+    std::vector<Facet::SearchDesktop> places;
+    for (int i = 0; i < desktops.size(); ++i) {
+        places.push_back({view(names[i]), desktops[i]->x11DesktopNumber()});
     }
 
-    // keyword match: when term starts with "window" we list all windows
-    // the list can be restricted to windows matching a given name, class, role or desktop
-    if (term.startsWith(i18nc("Note this is a KRunner keyword", "window"), Qt::CaseInsensitive)) {
-        const QStringList keywords = term.split(QLatin1Char(' '));
-        QString windowName;
-        QString windowAppName;
-        VirtualDesktop *targetDesktop = nullptr;
-        QVariant desktopId;
-        for (const QString &keyword : keywords) {
-            if (keyword.endsWith(QLatin1Char('='))) {
-                continue;
-            }
-            if (keyword.startsWith(i18nc("Note this is a KRunner keyword", "name") + QLatin1Char('='), Qt::CaseInsensitive)) {
-                windowName = keyword.split(QLatin1Char('='))[1];
-            } else if (keyword.startsWith(i18nc("Note this is a KRunner keyword", "appname") + QLatin1Char('='), Qt::CaseInsensitive)) {
-                windowAppName = keyword.split(QLatin1Char('='))[1];
-            } else if (keyword.startsWith(i18nc("Note this is a KRunner keyword", "desktop") + QLatin1Char('='), Qt::CaseInsensitive)) {
-                desktopId = keyword.split(QLatin1Char('='))[1];
-                for (const auto desktop : VirtualDesktopManager::self()->desktops()) {
-                    if (desktop->name().contains(desktopId.toString(), Qt::CaseInsensitive) || desktop->x11DesktopNumber() == desktopId.toUInt()) {
-                        targetDesktop = desktop;
-                    }
-                }
-            } else {
-                // not a keyword - use as name if name is unused, but another option is set
-                if (windowName.isEmpty() && !keyword.contains(QLatin1Char('=')) && (!windowAppName.isEmpty() || targetDesktop)) {
-                    windowName = keyword;
-                }
-            }
-        }
-
-        for (const Window *window : Workspace::self()->windows()) {
-            if (window->isUnmanaged()) {
-                continue;
-            }
-            if (!window->isNormalWindow()) {
-                continue;
-            }
-            const QString appName = window->resourceClass();
-            const QString name = window->caption();
-            if (!windowName.isEmpty() && !name.startsWith(windowName, Qt::CaseInsensitive)) {
-                continue;
-            }
-            if (!windowAppName.isEmpty() && !appName.contains(windowAppName, Qt::CaseInsensitive)) {
-                continue;
-            }
-
-            if (targetDesktop && !window->desktops().contains(targetDesktop) && !window->isOnAllDesktops()) {
-                continue;
-            }
-            // check for windows when no keywords were used
-            // check the name and app name for containing the query without the keyword
-            if (windowName.isEmpty() && windowAppName.isEmpty() && !targetDesktop) {
-                const QString &test = term.mid(keywords[0].length() + 1);
-                if (!name.contains(test, Qt::CaseInsensitive) && !appName.contains(test, Qt::CaseInsensitive)) {
-                    continue;
-                }
-            }
-            // blacklisted everything else: we have a match
-            if (actionSupported(window, action)) {
-                matches << windowsMatch(window, action);
-            }
-        }
-
-        if (!matches.isEmpty()) {
-            // the window keyword found matches - do not process other syntax possibilities
-            return matches;
-        }
-    }
-
-    bool desktopAdded = false;
-    // check for desktop keyword
-    if (term.startsWith(i18nc("Note this is a KRunner keyword", "desktop"), Qt::CaseInsensitive)) {
-        const QStringList parts = term.split(QLatin1Char(' '));
-        if (parts.size() == 1) {
-            // only keyword - list all desktops
-            for (auto desktop : VirtualDesktopManager::self()->desktops()) {
-                matches << desktopMatch(desktop);
-                desktopAdded = true;
-            }
-        }
-    }
-
-    // check for matching desktops by name
+    struct Listed
+    {
+        const Window *window;
+        QString title, app; // for as long as Rust looks at them
+    };
+    std::vector<Listed> listed;
     for (const Window *window : Workspace::self()->windows()) {
-        if (window->isUnmanaged()) {
-            continue;
-        }
-        if (!window->isNormalWindow()) {
-            continue;
-        }
-        const QString appName = window->resourceClass();
-        const QString name = window->caption();
-        if (name.startsWith(term, Qt::CaseInsensitive) || appName.startsWith(term, Qt::CaseInsensitive)) {
-            matches << windowsMatch(window, action, 0.8, HighestCategoryRelevance);
-        } else if ((name.contains(term, Qt::CaseInsensitive) || appName.contains(term, Qt::CaseInsensitive)) && actionSupported(window, action)) {
-            matches << windowsMatch(window, action, 0.7, LowCategoryRelevance);
+        if (!window->isUnmanaged() && window->isNormalWindow()) {
+            listed.push_back({window, window->caption(), window->resourceClass()});
         }
     }
-
-    for (auto *desktop : VirtualDesktopManager::self()->desktops()) {
-        if (desktop->name().contains(term, Qt::CaseInsensitive)) {
-            if (!desktopAdded && desktop != VirtualDesktopManager::self()->currentDesktop()) {
-                matches << desktopMatch(desktop, ActivateDesktopAction, 0.8);
-            }
-            // search for windows on desktop and list them with less relevance
-            for (const Window *window : Workspace::self()->windows()) {
-                if (window->isUnmanaged()) {
-                    continue;
-                }
-                if (!window->isNormalWindow()) {
-                    continue;
-                }
-                if ((window->desktops().contains(desktop) || window->isOnAllDesktops()) && actionSupported(window, action)) {
-                    matches << windowsMatch(window, action, 0.5, LowCategoryRelevance);
-                }
-            }
+    std::vector<Facet::SearchWindow> windows;
+    for (const auto &[window, title, app] : listed) {
+        uint64_t on = 0;
+        for (int i = 0; i < desktops.size(); ++i) {
+            on |= uint64_t(window->isOnAllDesktops() || window->desktops().contains(desktops[i])) << i;
         }
+        uint32_t allows = 0;
+        for (int action = ActivateAction; action <= int(KeepBelowAction); ++action) {
+            allows |= uint32_t(actionSupported(window, WindowsRunnerAction(action))) << action;
+        }
+        windows.push_back({view(title), view(app), on, allows});
     }
 
+    Facet::Search all{
+        .words = {view(words[0]), view(words[1]), view(words[2]), view(words[3]), view(words[4]), view(words[5]), view(words[6]), view(words[7]), view(words[8]), view(words[9]), view(words[10]), view(words[11]), view(words[12]), view(words[13])},
+        .windows = windows.data(),
+        .windowsLen = windows.size(),
+        .desktops = places.data(),
+        .desktopsLen = places.size(),
+        .current = desktops.indexOf(manager->currentDesktop()),
+        .matches = [](Facet::Utf16 text, Facet::SearchHow how, Facet::Utf16 part) {
+            const QStringView whole(text.data, text.len), other(part.data, part.len);
+            switch (how) {
+            case Facet::SearchHow::Starts:
+                return whole.startsWith(other, Qt::CaseInsensitive);
+            case Facet::SearchHow::Ends:
+                return whole.endsWith(other, Qt::CaseInsensitive);
+            case Facet::SearchHow::Has:
+                return whole.contains(other, Qt::CaseInsensitive);
+            }
+            Q_UNREACHABLE();
+        },
+        .number = [](Facet::Utf16 text) {
+            return text.string().toUInt();
+        },
+    };
+    RemoteMatches matches;
+    auto add = [&](const Facet::SearchFound &found) {
+        const auto action = WindowsRunnerAction(found.action);
+        matches << (action == ActivateDesktopAction ? desktopMatch(desktops[found.place], action, found.relevance)
+                                                    : windowsMatch(listed[found.place].window, action, found.relevance, found.isBest ? HighestCategoryRelevance : LowCategoryRelevance));
+    };
+    Facet::facet_search(view(searchTerm), all, &add, [](void *context, const Facet::SearchFound &found) {
+        (*static_cast<decltype(&add)>(context))(found);
+    });
     return matches;
 }
 

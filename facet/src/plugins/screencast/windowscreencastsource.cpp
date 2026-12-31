@@ -109,18 +109,17 @@ void WindowScreenCastSource::setNextPresentationTimestamp(std::chrono::nanosecon
     // TODO use the timestamp for rendering, once we have a SceneView to do that with
 }
 
-Region WindowScreenCastSource::render(QImage *target, const Region &bufferDamage)
+std::optional<Region> WindowScreenCastSource::render(QImage *target, const Region &bufferDamage)
 {
     const auto offscreenTexture = GLTexture::allocate(GL_RGBA8, target->size());
     if (!offscreenTexture) {
-        return Region{};
+        return std::nullopt;
     }
     offscreenTexture->setContentTransform(OutputTransform::FlipY);
 
     GLFramebuffer offscreenTarget(offscreenTexture.get());
     render(&offscreenTarget, Region::infinite());
-    grabTexture(offscreenTexture.get(), target);
-    return Rect(QPoint(), target->size());
+    return grabTexture(offscreenTexture.get(), target) ? std::optional<Region>(Rect(QPoint(), target->size())) : std::nullopt;
 }
 
 Region WindowScreenCastSource::render(GLFramebuffer *target, const Region &bufferDamage)

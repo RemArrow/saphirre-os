@@ -26,7 +26,8 @@ static GLenum closestGLType(QImage::Format format)
     }
 }
 
-static void grabTexture(GLTexture *texture, QImage *target)
+// Returns whether the picture is there.
+static bool grabTexture(GLTexture *texture, QImage *target)
 {
     const QSize size = texture->size();
     EglContext *context = EglContext::currentContext();
@@ -34,8 +35,9 @@ static void grabTexture(GLTexture *texture, QImage *target)
     texture->bind();
     GLFramebuffer fbo(texture);
     context->pushFramebuffer(&fbo);
-    context->glReadnPixels(0, 0, size.width(), size.height(), closestGLType(target->format()), GL_UNSIGNED_BYTE, target->sizeInBytes(), target->bits());
+    const bool isRead = readPixels(size, closestGLType(target->format()), target->bits(), target->sizeInBytes());
     context->popFramebuffer();
+    return isRead;
 }
 
 static inline Region scaleRegion(const Region &region, qreal scale, const Rect &bounds)

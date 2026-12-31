@@ -96,6 +96,32 @@ bool InputDevice::isTouchpad() const
     return false;
 }
 
+ReleaseSpy::ReleaseSpy(ButtonRebindsFilter *filter)
+    : m_filter(filter)
+{
+}
+
+void ReleaseSpy::pointerButton(KWin::PointerButtonEvent *event)
+{
+    if (event->state == KWin::PointerButtonState::Released) {
+        m_filter->goesUp(RebindSource::Pointer, {}, event->button, event->timestamp);
+    }
+}
+
+void ReleaseSpy::tabletPadButtonEvent(KWin::TabletPadButtonEvent *event)
+{
+    if (!event->pressed) {
+        m_filter->goesUp(RebindSource::Pad, event->device->name(), event->button, event->time);
+    }
+}
+
+void ReleaseSpy::tabletToolButtonEvent(KWin::TabletToolButtonEvent *event)
+{
+    if (!event->pressed) {
+        m_filter->goesUp(RebindSource::Tool, event->device->name(), event->button, event->time);
+    }
+}
+
 ButtonRebindsFilter::ButtonRebindsFilter()
     : KWin::InputEventFilter(KWin::InputFilterOrder::ButtonRebind)
     , m_configWatcher(KConfigWatcher::create(KSharedConfig::openConfig("kcminputrc")))
@@ -140,6 +166,7 @@ void ButtonRebindsFilter::loadConfig(const KConfigGroup &group)
     Q_ASSERT(QLatin1StringView("ButtonRebinds") == group.name());
     removeDevice();
     KWin::input()->uninstallInputEventFilter(this);
+    KWin::input()->uninstallInputEventSpy(&m_spy);
     Facet::facet_rebinds_clear(m_rebinds.get());
 
     bool foundActions = false;
@@ -195,6 +222,7 @@ void ButtonRebindsFilter::loadConfig(const KConfigGroup &group)
 
     if (foundActions) {
         KWin::input()->installInputEventFilter(this);
+        KWin::input()->installInputEventSpy(&m_spy);
 
         m_inputDevice = std::make_unique<InputDevice>();
         KWin::input()->addInputDevice(m_inputDevice.get());
@@ -280,8 +308,33 @@ bool ButtonRebindsFilter::tabletPadRingEvent(KWin::TabletPadRingEvent *event)
     return sent;
 }
 
+void ButtonRebindsFilter::goesUp(RebindSource source, const QString &device, uint button, std::chrono::microseconds timestamp)
+{
+    if (RebindScope::isRebinding()) {
+        return;
+    }
+    if (m_missed.isEmpty()) {
+        // By then all filters have had it.
+        QMetaObject::invokeMethod(this, &ButtonRebindsFilter::letGoOfMissed, Qt::QueuedConnection);
+    }
+    m_missed.push_back({source, device, button, timestamp});
+}
+
+void ButtonRebindsFilter::letGoOfMissed()
+{
+    for (const auto &[source, device, button, time] : std::exchange(m_missed, {})) {
+        if (Facet::RebindAnswer held; Facet::facet_rebinds_release(m_rebinds.get(), source, device, button, held)) {
+            follow(held, m_heldTool, false, 0, time);
+        }
+    }
+}
+
 bool ButtonRebindsFilter::send(RebindSource source, const QString &device, uint button, uint mode, bool pressed, double delta, std::chrono::microseconds timestamp)
 {
+    m_missed.removeIf([&](const Release &release) {
+        return release.source == source && release.button == button && release.device == device;
+    });
+
     Facet::RebindAnswer held;
     if (Facet::facet_rebinds_release(m_rebinds.get(), source, device, button, held)) {
         // If it goes down once more, somebody before us kept the event with which it went up.

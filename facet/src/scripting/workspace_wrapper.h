@@ -293,7 +293,7 @@ public:
      * \value FullArea whole area (all screens together), ignore struts
      * \value ScreenArea one whole screen, ignore struts
      */
-    enum ClientAreaOption {
+    enum ClientAreaOption : uint {
         PlacementArea,
         MovementArea,
         MaximizeArea,
@@ -317,7 +317,7 @@ public:
      * \omitvalue ELECTRIC_COUNT
      * \value ElectricNone
      */
-    enum ElectricBorder {
+    enum ElectricBorder : uint {
         ElectricTop,
         ElectricTopRight,
         ElectricRight,

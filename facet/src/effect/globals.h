@@ -58,7 +58,7 @@ enum clientAreaOption {
  *
  * @note these values are written to session files, don't change the order
  */
-enum MaximizeMode {
+enum MaximizeMode : uint {
     MaximizeRestore = 0, ///< The window is not maximized in any direction.
     MaximizeVertical = 1, ///< The window is maximized vertically.
     MaximizeHorizontal = 2, ///< The window is maximized horizontally.
@@ -72,7 +72,7 @@ inline MaximizeMode operator^(MaximizeMode m1, MaximizeMode m2)
     return MaximizeMode(int(m1) ^ int(m2));
 }
 
-enum ElectricBorder {
+enum ElectricBorder : uint {
     ElectricTop,
     ElectricTopRight,
     ElectricRight,

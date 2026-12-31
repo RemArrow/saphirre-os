@@ -70,17 +70,16 @@ void OutputScreenCastSource::setNextPresentationTimestamp(std::chrono::nanosecon
     m_sceneView->setNextPresentationTimestamp(timestamp, refreshRate, nullptr);
 }
 
-Region OutputScreenCastSource::render(QImage *target, const Region &bufferRepair)
+std::optional<Region> OutputScreenCastSource::render(QImage *target, const Region &bufferRepair)
 {
     auto texture = GLTexture::allocate(GL_RGBA8, target->size());
     if (!texture) {
-        return Region{};
+        return std::nullopt;
     }
     texture->setContentTransform(OutputTransform::FlipY);
     GLFramebuffer buffer(texture.get());
     const Region ret = render(&buffer, Region::infinite());
-    grabTexture(texture.get(), target);
-    return ret;
+    return grabTexture(texture.get(), target) ? std::optional(ret) : std::nullopt;
 }
 
 Region OutputScreenCastSource::render(GLFramebuffer *target, const Region &bufferRepair)

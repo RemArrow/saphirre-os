@@ -9,6 +9,7 @@
 #include "screenedgeeffect.h"
 // KWin
 #include "effect/effecthandler.h"
+#include "facet/aside.h"
 #include "scene/imageitem.h"
 #include "scene/workspacescene.h"
 // KDE
@@ -147,7 +148,6 @@ QImage ScreenEdgeEffect::edgeGlowImage(ElectricBorder border, const QSize &size)
 
     const bool stretchBorder = m_glow->hasElement(QStringLiteral("hint-stretch-borders"));
 
-    QPoint pixmapPosition(0, 0);
     QPixmap l, r, c;
     switch (border) {
     case ElectricTop:
@@ -159,7 +159,6 @@ QImage ScreenEdgeEffect::edgeGlowImage(ElectricBorder border, const QSize &size)
         l = m_glow->pixmap(QStringLiteral("topleft"));
         r = m_glow->pixmap(QStringLiteral("topright"));
         c = m_glow->pixmap(QStringLiteral("top"));
-        pixmapPosition = QPoint(0, size.height() - c.height());
         break;
     case ElectricLeft:
         l = m_glow->pixmap(QStringLiteral("topright"));
@@ -170,7 +169,6 @@ QImage ScreenEdgeEffect::edgeGlowImage(ElectricBorder border, const QSize &size)
         l = m_glow->pixmap(QStringLiteral("topleft"));
         r = m_glow->pixmap(QStringLiteral("bottomleft"));
         c = m_glow->pixmap(QStringLiteral("left"));
-        pixmapPosition = QPoint(size.width() - c.width(), 0);
         break;
     default:
         return QImage{};
@@ -179,25 +177,15 @@ QImage ScreenEdgeEffect::edgeGlowImage(ElectricBorder border, const QSize &size)
     image.fill(Qt::transparent);
     QPainter p;
     p.begin(&image);
-    if (border == ElectricBottom || border == ElectricTop) {
-        p.drawPixmap(pixmapPosition, l);
-        const Rect cRect(l.width(), pixmapPosition.y(), size.width() - l.width() - r.width(), c.height());
-        if (stretchBorder) {
-            p.drawPixmap(cRect, c);
-        } else {
-            p.drawTiledPixmap(cRect, c);
-        }
-        p.drawPixmap(QPoint(size.width() - r.width(), pixmapPosition.y()), r);
+    const auto [first, between, last] = Facet::facet_glow(size, border == ElectricLeft || border == ElectricRight, border == ElectricBottom || border == ElectricRight,
+                                                          l.size(), r.size(), c.size());
+    p.drawPixmap(first, l);
+    if (stretchBorder) {
+        p.drawPixmap(between, c);
     } else {
-        p.drawPixmap(pixmapPosition, l);
-        const Rect cRect(pixmapPosition.x(), l.height(), c.width(), size.height() - l.height() - r.height());
-        if (stretchBorder) {
-            p.drawPixmap(cRect, c);
-        } else {
-            p.drawTiledPixmap(cRect, c);
-        }
-        p.drawPixmap(QPoint(pixmapPosition.x(), size.height() - r.height()), r);
+        p.drawTiledPixmap(between, c);
     }
+    p.drawPixmap(last, r);
     p.end();
     return image.toImage();
 }

@@ -26,7 +26,7 @@ namespace KWin
 
 // Whether to keep all windows mapped when compositing (i.e. whether to have
 // actively updated window pixmaps).
-enum XwaylandEavesdropsMode {
+enum XwaylandEavesdropsMode : uint {
     None,
     NonCharacterKeys,
     AllKeysWithModifier,
@@ -36,7 +36,7 @@ enum XwaylandEavesdropsMode {
 /**
  * This enum type specifies whether the Xwayland server must be restarted after a crash.
  */
-enum XwaylandCrashPolicy {
+enum XwaylandCrashPolicy : uint {
     Stop,
     Restart,
 };
@@ -47,7 +47,7 @@ enum XwaylandCrashPolicy {
  * Normally you don't have to worry. What the WM adds to the startup time
  * is nil compared to the creation of the window itself in the memory
  */
-enum PlacementPolicy {
+enum PlacementPolicy : uint {
     PlacementNone, // not really a placement
     PlacementDefault, // special, means to use the global default
     PlacementUnknown, // special, means the function should use its default
@@ -213,7 +213,7 @@ public:
      * particularly useful. They are only provided for old-fashined
      * die-hard UNIX people ;-)
      */
-    enum FocusPolicy {
+    enum FocusPolicy : uint {
         /**
          * Clicking into a window activates it. This is also the default.
          */
@@ -328,7 +328,7 @@ public:
         return m_focusPolicy == ClickToFocus || m_focusPolicy == FocusFollowsMouse;
     }
 
-    enum ActivationDesktopPolicy {
+    enum ActivationDesktopPolicy : uint {
         SwitchToOtherDesktop,
         BringToCurrentDesktop,
         DoNothing,
@@ -414,7 +414,7 @@ public:
         return m_focusStealingPreventionLevel;
     }
 
-    enum WindowOperation {
+    enum WindowOperation : uint {
         MaximizeOp = 5000,
         UntileOrRestoreOp,
         MinimizeOp,

@@ -2,7 +2,8 @@
 // filters it uses, what is copied where and how that is turned, and what errors are called. OpenGL is made up, and both use
 // the same types for rectangles and rotations, which have comparisons of their own.
 // Two crashes of the original are corrected, and the comparison doesn't go there: copying from the framebuffer that is in use
-// when there is none, and leaving a framebuffer when none is in use.
+// when there is none, and leaving a framebuffer when none is in use. One is corrected in the original too: if OpenGL can't
+// read a texture, it returns memory that nobody has set as a picture.
 #include "opengl.h"
 
 #include "core/output.h"
@@ -127,6 +128,7 @@ enum TextureCoordinateType {
         static inline EglContext *current = nullptr; \
         static EglContext *currentContext() { return current; } \
         bool isCompatibleWith(EglContext *) const { return true; } \
+        void glReadnPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei, void *) { told("read", x, y, width, height, format, type); } \
         bool supportsARGB32Textures() const { return bgra; } \
         bool supportsTextureSwizzle() const { return swizzle; } \
         bool supportsRGTextures() const { return swizzle; } \

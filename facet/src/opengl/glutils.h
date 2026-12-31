@@ -28,6 +28,9 @@ namespace KWin
 // detect OpenGL error (add to various places in code to pinpoint the place)
 bool KWIN_EXPORT checkGLError(const char *txt);
 
+// Copies what the current framebuffer shows, from its corner on. Returns false if OpenGL couldn't: then nobody has set that memory.
+bool KWIN_EXPORT readPixels(const QSize &size, GLenum format, void *pixels, GLsizei space);
+
 } // namespace
 
 /** @} */

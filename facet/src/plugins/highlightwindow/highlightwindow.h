@@ -10,6 +10,7 @@
 #pragma once
 
 #include "effect/animationeffect.h"
+#include "facet/aside.h"
 
 namespace KWin
 {
@@ -37,8 +38,7 @@ public Q_SLOTS:
     void slotWindowDeleted(KWin::EffectWindow *w);
 
 private:
-    quint64 startGhostAnimation(EffectWindow *window);
-    quint64 startHighlightAnimation(EffectWindow *window);
+    quint64 startAnimation(EffectWindow *window, Facet::Highlight highlight);
     void startRevertAnimation(EffectWindow *window);
 
     bool isHighlighted(EffectWindow *window) const;

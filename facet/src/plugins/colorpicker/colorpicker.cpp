@@ -140,10 +140,12 @@ QColor ColorPickerEffect::pick()
 
             GLFramebuffer::pushFramebuffer(target.get());
             QImage snapshot = QImage(offscreenTexture->size(), QImage::Format_RGBA8888);
-            context->glReadnPixels(0, 0, snapshot.width(), snapshot.height(), GL_RGBA, GL_UNSIGNED_BYTE, snapshot.sizeInBytes(), static_cast<GLvoid *>(snapshot.bits()));
+            const bool isRead = readPixels(snapshot.size(), GL_RGBA, snapshot.bits(), snapshot.sizeInBytes());
             GLFramebuffer::popFramebuffer();
 
-            reply = m_replyMessage.createReply(snapshot.pixelColor(0, 0));
+            if (isRead) {
+                reply = m_replyMessage.createReply(snapshot.pixelColor(0, 0));
+            }
         }
     });
     return QColor();

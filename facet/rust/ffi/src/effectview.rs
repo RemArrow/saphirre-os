@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Saphirre OS authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use facet_effects::overview::{self, Step, Way};
 use facet_effects::toggle::{self, Status, Toggled};
 use facet_effects::view::{self, Clicks, Fit, Wake};
 use facet_effects::zoom::Place;
@@ -32,3 +33,20 @@ extern "C" fn facet_effect_old_picture(expanded: &Rect<f64>, frame: &Rect<f64>, 
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_effect_fit(window: &Rect<f64>, place: &Rect<i32>, aspect: u32) -> Fit { view::fit(window, place, aspect) }
+
+/// Steps that are always there
+#[repr(C)]
+struct Steps {
+    data: *const Step,
+    len: usize,
+}
+
+impl From<&'static [Step]> for Steps {
+    fn from(steps: &'static [Step]) -> Steps { Steps { data: steps.as_ptr(), len: steps.len() } }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_overview_follow(way: Way, status: Status) -> Steps { overview::follow(way, status).into() }
+
+#[unsafe(no_mangle)]
+extern "C" fn facet_overview_cycle(overview: Status, between: Status, grid: Status, back: bool) -> Steps { overview::cycle(overview, between, grid, back).into() }

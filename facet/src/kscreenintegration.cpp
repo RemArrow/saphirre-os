@@ -143,14 +143,14 @@ static std::optional<QJsonObject> globalOutputConfig(BackendOutput *output)
 }
 
 /// See KScreen::BackendOutput::Rotation
-enum Rotation {
+enum Rotation : uint {
     None = 1,
     Left = 2,
     Inverted = 4,
     Right = 8,
 };
 
-OutputTransform toKWinTransform(int rotation)
+std::optional<OutputTransform> toKWinTransform(int rotation)
 {
     switch (Rotation(rotation)) {
     case None:
@@ -162,7 +162,7 @@ OutputTransform toKWinTransform(int rotation)
     case Right:
         return OutputTransform::Rotate270;
     default:
-        Q_UNREACHABLE();
+        return std::nullopt;
     }
 }
 
@@ -227,8 +227,10 @@ std::optional<OutputConfiguration> readOutputConfig(const QList<BackendOutput *>
                 props->scale = scale.toDouble(1.);
             }
             if (const QJsonValue rotation = globalInfo["rotation"]; !rotation.isUndefined()) {
-                props->transform = KScreenIntegration::toKWinTransform(rotation.toInt());
-                props->manualTransform = props->transform;
+                if (const auto transform = KScreenIntegration::toKWinTransform(rotation.toInt())) {
+                    props->transform = *transform;
+                    props->manualTransform = *transform;
+                }
             }
             if (const QJsonValue overscan = globalInfo["overscan"]; !overscan.isUndefined()) {
                 props->overscan = globalInfo["overscan"].toInt();
@@ -240,7 +242,9 @@ std::optional<OutputConfiguration> readOutputConfig(const QList<BackendOutput *>
                 }
             }
             if (const QJsonValue rgbrange = globalInfo["rgbrange"]; !rgbrange.isUndefined()) {
-                props->rgbRange = static_cast<BackendOutput::RgbRange>(rgbrange.toInt());
+                if (const int range = rgbrange.toInt(); range >= 0 && range <= int(BackendOutput::RgbRange::Limited)) {
+                    props->rgbRange = static_cast<BackendOutput::RgbRange>(range);
+                }
             }
 
             if (const QJsonObject modeInfo = globalInfo["mode"].toObject(); !modeInfo.isEmpty()) {

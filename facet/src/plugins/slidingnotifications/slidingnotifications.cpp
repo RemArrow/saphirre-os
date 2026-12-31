@@ -7,7 +7,6 @@
 #include "plugins/slidingnotifications/slidingnotifications.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
-#include "facet/motion.h"
 #include "scene/windowitem.h"
 #include "wayland/surface.h"
 #include "window.h"
@@ -44,166 +43,10 @@ static QPointF slideOffset(const EffectWindow *notification)
     return Facet::facet_notice_way_out(notification->frameGeometry(), notification->screen()->geometryF(), obstacles.data(), obstacles.size());
 }
 
-static qreal springConstantFactor()
+// How slowly notifications move at the moment, or 0 if they don't
+static double pace()
 {
-    const double factor = effects->animationTimeFactor();
-
-    // The animation duration factor is capped to avoid spring constants that can make SpringMotion unstable.
-    if (factor < 0.25) {
-        return 0.0;
-    } else {
-        return factor;
-    }
-}
-
-static SpringMotion makeSpring()
-{
-    return SpringMotion(900.0 / springConstantFactor(), 1.0);
-}
-
-static SpringMotion makeFadeSpring()
-{
-    // Stiffer than the motion spring, so the fade settles just before the slide does.
-    SpringMotion spring(2000.0 / springConstantFactor(), 1.0);
-    spring.setEpsilon(0.01); // opacity spans 0..1, so it needs a much finer stop threshold
-    return spring;
-}
-
-SlideNotificationAnimation::SlideNotificationAnimation(EffectWindow *window)
-    : window(window)
-{
-}
-
-void SlideNotificationAnimation::revert()
-{
-    fade.setAnchor(0.0); // fade back out
-    // Slide the notification back out the way it came in.
-    springX.setAnchor(slideTarget.x());
-    springY.setAnchor(slideTarget.y());
-}
-
-void SlideNotificationAnimation::advance(RenderView *view)
-{
-    const std::chrono::milliseconds delta = clock.tick(view);
-    springX.advance(delta);
-    springY.advance(delta);
-    fade.advance(delta);
-}
-
-bool SlideNotificationAnimation::done() const
-{
-    return !fade.isMoving() && !springX.isMoving() && !springY.isMoving();
-}
-
-QPointF SlideNotificationAnimation::offset() const
-{
-    return QPointF(springX.position(), springY.position());
-}
-
-qreal SlideNotificationAnimation::opacity() const
-{
-    return fade.position();
-}
-
-std::unique_ptr<SlideNotificationAnimation> SlideNotificationAnimation::intro(EffectWindow *window)
-{
-    auto animation = std::make_unique<SlideNotificationAnimation>(window);
-    const QPointF entry = slideOffset(window);
-    animation->slideTarget = entry;
-    animation->springX = makeSpring();
-    animation->springY = makeSpring();
-    animation->springX.setPosition(entry.x()); // spring in from the slid-away offset to 0
-    animation->springY.setPosition(entry.y());
-    animation->fade = makeFadeSpring();
-    animation->fade.setPosition(0.0); // fade in from transparent to opaque
-    animation->fade.setAnchor(1.0);
-    return animation;
-}
-
-std::unique_ptr<SlideNotificationAnimation> SlideNotificationAnimation::outro(EffectWindow *window)
-{
-    auto animation = std::make_unique<SlideNotificationAnimation>(window);
-    const QPointF exit = slideOffset(window);
-    animation->slideTarget = exit;
-    animation->springX = makeSpring();
-    animation->springY = makeSpring();
-    animation->springX.setAnchor(exit.x()); // slide away from 0 to the slid-away offset
-    animation->springY.setAnchor(exit.y());
-    animation->fade = makeFadeSpring();
-    animation->fade.setPosition(1.0); // fade out from opaque to transparent
-    animation->fade.setAnchor(0.0);
-    return animation;
-}
-
-RectF SlideNotificationAnimation::clipArea() const
-{
-    return window->screen()->geometryF();
-}
-
-RectF SlideNotificationAnimation::dirtyArea() const
-{
-    const RectF current = window->expandedGeometry().translated(offset());
-    const RectF target = window->expandedGeometry().translated(QPointF(springX.anchor(), springY.anchor()));
-    return current.united(target).intersected(clipArea());
-}
-
-void SlideNotificationAnimation::apply(WindowPaintData &data)
-{
-    data += offset();
-    data.multiplyOpacity(opacity());
-}
-
-DisplaceNotificationAnimation::DisplaceNotificationAnimation(EffectWindow *window)
-    : window(window)
-{
-}
-
-QPointF DisplaceNotificationAnimation::position() const
-{
-    return QPointF(springX.position(), springY.position());
-}
-
-RectF DisplaceNotificationAnimation::dirtyArea() const
-{
-    const RectF visibleRect = window->expandedGeometry().translated(-window->pos());
-    const RectF current = visibleRect.translated(position());
-    const RectF target = visibleRect.translated(QPointF(springX.anchor(), springY.anchor()));
-    return current.united(target);
-}
-
-void DisplaceNotificationAnimation::moveTo(const QPointF &point)
-{
-    springX.setAnchor(point.x());
-    springY.setAnchor(point.y());
-}
-
-void DisplaceNotificationAnimation::advance(RenderView *view)
-{
-    const std::chrono::milliseconds delta = clock.tick(view);
-    springX.advance(delta);
-    springY.advance(delta);
-}
-
-bool DisplaceNotificationAnimation::done() const
-{
-    return !springX.isMoving() && !springY.isMoving();
-}
-
-void DisplaceNotificationAnimation::apply(WindowPaintData &data)
-{
-    data += position() - window->pos();
-}
-
-std::unique_ptr<DisplaceNotificationAnimation> DisplaceNotificationAnimation::move(EffectWindow *window, const QPointF &initialPosition, const QPointF &finalPosition)
-{
-    auto animation = std::make_unique<DisplaceNotificationAnimation>(window);
-    animation->springX = makeSpring();
-    animation->springY = makeSpring();
-    animation->springX.setPosition(initialPosition.x());
-    animation->springY.setPosition(initialPosition.y());
-    animation->springX.setAnchor(finalPosition.x());
-    animation->springY.setAnchor(finalPosition.y());
-    return animation;
+    return effects->hasActiveFullScreenEffect() ? 0 : Facet::facet_notice_pace(effects->animationTimeFactor());
 }
 
 NotificationAnimation::NotificationAnimation(EffectWindow *window)
@@ -219,32 +62,16 @@ NotificationAnimation::~NotificationAnimation()
     window->setData(WindowForceBlurRole, QVariant());
 }
 
-bool NotificationAnimation::isFinished() const
-{
-    return (!slide || slide->done())
-        && (!displace || displace->done());
-}
-
 void NotificationAnimation::advance(RenderView *view)
 {
-    if (slide) {
-        slide->advance(view);
-    }
-    if (displace) {
-        displace->advance(view);
-    }
+    const auto slide = notice.isSliding ? slideClock.tick(view) : 0ms;
+    const auto way = notice.makesWay ? wayClock.tick(view) : 0ms;
+    Facet::facet_notice_advance(notice, slide.count(), way.count());
 }
 
 RectF NotificationAnimation::dirtyArea() const
 {
-    RectF dirtyArea;
-    if (slide) {
-        dirtyArea |= slide->dirtyArea();
-    }
-    if (displace) {
-        dirtyArea |= displace->dirtyArea();
-    }
-    return dirtyArea;
+    return Facet::facet_notice_damage(notice, window->expandedGeometry(), window->pos(), window->screen()->geometryF());
 }
 
 SlidingNotificationsEffect::SlidingNotificationsEffect()
@@ -287,17 +114,15 @@ bool SlidingNotificationsEffect::paintWindow(const RenderTarget &renderTarget, c
         return effects->paintWindow(renderTarget, viewport, window, mask, deviceGeometry, data);
     }
 
-    const auto &[_, animation] = *it;
+    const Facet::Notice &notice = it->second->notice;
     Region clipped = deviceGeometry;
-
-    if (animation->slide) {
-        clipped &= viewport.mapToDeviceCoordinates(animation->slide->clipArea()).rounded();
-        animation->slide->apply(data);
+    if (notice.isSliding) {
+        clipped &= viewport.mapToDeviceCoordinates(window->screen()->geometryF()).rounded();
     }
-
-    if (animation->displace) {
-        animation->displace->apply(data);
-    }
+    const auto [slide, way, opacity] = Facet::facet_notice_shown(notice, window->pos());
+    data += slide;
+    data += way;
+    data.multiplyOpacity(opacity);
 
     return effects->paintWindow(renderTarget, viewport, window, mask, clipped, data);
 }
@@ -306,7 +131,7 @@ void SlidingNotificationsEffect::postPaintScreen()
 {
     std::erase_if(m_animations, [](const auto &it) {
         const auto &[window, animation] = it;
-        return animation->isFinished();
+        return Facet::facet_notice_finished(animation->notice);
     });
 
     for (const auto &[window, animation] : m_animations) {
@@ -321,98 +146,54 @@ bool SlidingNotificationsEffect::supported()
     return effects->animationsSupported();
 }
 
-void SlidingNotificationsEffect::onWindowAdded(EffectWindow *window)
+static bool isNotice(const EffectWindow *window)
 {
-    if (!window->isNotification() && !window->isCriticalNotification()) {
-        return;
-    }
+    return window->isNotification() || window->isCriticalNotification();
+}
 
-    connect(window, &EffectWindow::windowFrameGeometryChanged, this, &SlidingNotificationsEffect::onWindowFrameGeometryChanged);
-
-    if (qFuzzyIsNull(springConstantFactor())) {
-        return;
-    }
-
-    if (effects->hasActiveFullScreenEffect()) {
-        return;
-    }
-
-    window->setData(WindowAddedGrabRole, QVariant::fromValue(static_cast<void *>(this)));
-
+NotificationAnimation &SlidingNotificationsEffect::animate(EffectWindow *window)
+{
     auto &animation = m_animations[window];
     if (!animation) {
         animation = std::make_unique<NotificationAnimation>(window);
     }
+    return *animation;
+}
 
-    animation->slide = SlideNotificationAnimation::intro(window);
-    window->addLayerRepaint(animation->dirtyArea());
+void SlidingNotificationsEffect::onWindowAdded(EffectWindow *window)
+{
+    if (!isNotice(window)) {
+        return;
+    }
+    connect(window, &EffectWindow::windowFrameGeometryChanged, this, &SlidingNotificationsEffect::onWindowFrameGeometryChanged);
+
+    if (const double slowly = pace()) {
+        window->setData(WindowAddedGrabRole, QVariant::fromValue(static_cast<void *>(this)));
+        NotificationAnimation &animation = animate(window);
+        Facet::facet_notice_appear(animation.notice, slideOffset(window), slowly);
+        animation.slideClock.reset();
+        window->addLayerRepaint(animation.dirtyArea());
+    }
 }
 
 void SlidingNotificationsEffect::onWindowClosed(EffectWindow *window)
 {
-    if (!window->isNotification() && !window->isCriticalNotification()) {
-        return;
+    if (const double slowly = isNotice(window) ? pace() : 0) {
+        window->setData(WindowClosedGrabRole, QVariant::fromValue(static_cast<void *>(this)));
+        NotificationAnimation &animation = animate(window);
+        Facet::facet_notice_leave(animation.notice, slideOffset(window), slowly);
+        window->addLayerRepaint(animation.dirtyArea());
     }
-
-    if (qFuzzyIsNull(springConstantFactor())) {
-        return;
-    }
-
-    if (effects->hasActiveFullScreenEffect()) {
-        return;
-    }
-
-    window->setData(WindowClosedGrabRole, QVariant::fromValue(static_cast<void *>(this)));
-
-    auto &animation = m_animations[window];
-    if (!animation) {
-        animation = std::make_unique<NotificationAnimation>(window);
-    }
-
-    if (animation->slide) {
-        // If the notification already has an animation, it's the intro animation.
-        animation->slide->revert();
-    } else {
-        animation->slide = SlideNotificationAnimation::outro(window);
-    }
-
-    window->addLayerRepaint(animation->dirtyArea());
 }
 
 void SlidingNotificationsEffect::onWindowFrameGeometryChanged(EffectWindow *window, const RectF &oldGeometry)
 {
-    if (effects->hasActiveFullScreenEffect()) {
-        return;
+    const double slowly = pace();
+    if (slowly && Facet::facet_notice_makes_way(oldGeometry, window->frameGeometry(), m_animations.contains(window))) {
+        NotificationAnimation &animation = animate(window);
+        Facet::facet_notice_make_way(animation.notice, oldGeometry.topLeft(), window->pos(), slowly);
+        window->addLayerRepaint(animation.dirtyArea());
     }
-
-    if (qFuzzyIsNull(springConstantFactor())) {
-        return;
-    }
-
-    if (window->pos() == oldGeometry.topLeft()) {
-        return;
-    }
-
-    // If the notification both resizes and moves (e.g. to accommodate for the new size), skip the
-    // displace animation unless the window is already animated (to avoid sudden jumps).
-    if (window->size() != oldGeometry.size() && !m_animations.contains(window)) {
-        return;
-    }
-
-    auto &animation = m_animations[window];
-    if (!animation) {
-        animation = std::make_unique<NotificationAnimation>(window);
-    }
-
-    if (animation->displace) {
-        // The notification has been moved while we're already playing another reposition animation.
-        // Move the window to the new position after the previous transition completes.
-        animation->displace->moveTo(window->pos());
-    } else {
-        animation->displace = DisplaceNotificationAnimation::move(window, oldGeometry.topLeft(), window->pos());
-    }
-
-    window->addLayerRepaint(animation->dirtyArea());
 }
 
 }

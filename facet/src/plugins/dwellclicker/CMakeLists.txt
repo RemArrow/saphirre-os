@@ -14,5 +14,6 @@ target_sources(dwellclicker PRIVATE
 
 target_link_libraries(dwellclicker PRIVATE
     kwin
+    facet
     KF6::ConfigGui
 )

@@ -7,7 +7,6 @@ use facet_geometry::{Point, Rect};
 
 type Circle = [Vertex; 80];
 type LensFrame = [Vertex; 24];
-type Arrow = [Point; 6];
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_ring(life: f32, count: i32, max: f32, time: i32, press: bool, index: i32) -> Ring { pointer::ring(life, count, max, time, press, index) }
@@ -26,12 +25,6 @@ extern "C" fn facet_circle(cx: f32, cy: f32, radius: f32, scale: f32, vertices: 
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_button(down: bool, before: bool, held: bool, time: i32, life: f32) -> Button { pointer::button(down, before, held, time, life) }
-
-#[unsafe(no_mangle)]
-extern "C" fn facet_mark_area(a: &Point, b: &Point, width: i32) -> Rect<i32> { pointer::mark_area(*a, *b, width) }
-
-#[unsafe(no_mangle)]
-extern "C" fn facet_arrow(head: &Point, tail: &Point, out: &mut Arrow) { *out = pointer::arrow(*head, *tail); }
 
 #[unsafe(no_mangle)]
 extern "C" fn facet_track(state: Tracking, toggle: bool, matches: bool) -> Tracking { state.next(toggle, matches) }

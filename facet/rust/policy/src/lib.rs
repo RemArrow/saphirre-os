@@ -14,6 +14,7 @@ pub mod next;
 pub mod permission;
 pub mod rules;
 pub mod scripts;
+pub mod search;
 pub mod session;
 pub mod shortcut;
 pub mod start;

@@ -112,8 +112,10 @@ int judge(const QString &file)
         for (const QString &group : config.groupList()) {
             const auto map = config.group(group).entryMap();
             for (auto entry = map.begin(); entry != map.end(); ++entry) {
-                if (entry.key() == "later" || entry.value() == "Dance" || entry.value().contains("42")) {
-                    entries << group + entry.key() + (entry.value().contains("42") ? QStringLiteral("42") : entry.value());
+                // Among the times, 42 is no edge.
+                const bool strange = group != "Windows" && entry.value().contains("42");
+                if (entry.key() == "later" || entry.value() == "Dance" || strange) {
+                    entries << group + entry.key() + (strange ? QStringLiteral("42") : entry.value());
                 }
             }
         }

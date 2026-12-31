@@ -94,7 +94,7 @@ void GlideEffect::apply(EffectWindow *window, int mask, WindowPaintData &data, W
     const qreal t = animationIt->second.timeLine.value();
 
     const RectF rect = window->expandedGeometry().translated(-window->pos());
-    const Facet::Glide glide{params.edge, {params.angle.from, params.angle.to}, {params.distance.from, params.distance.to}, {params.opacity.from, params.opacity.to}};
+    const Facet::Glide glide{int(params.edge), {params.angle.from, params.angle.to}, {params.distance.from, params.distance.to}, {params.opacity.from, params.opacity.to}};
     quads = quads.makeRegularGrid(20, 20);
     data.multiplyOpacity(Facet::facet_glide(quads.data(), quads.size(), rect, QPointF(window->width(), window->height()), glide, t));
 }

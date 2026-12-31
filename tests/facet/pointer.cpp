@@ -1,6 +1,5 @@
-// Pointer effects from git against the Rust border. Mouse Mark passed the bottom right as
-// a size. Use two points for the reference on integer strokes. Fractional strokes are rounded
-// out in Rust. Skip the tablet loop (its step can be zero) and check the step directly.
+// Pointer effects from git against the Rust border, except for drawing, which marks.cpp compares.
+// Skip the tablet loop (its step can be zero) and check the step directly.
 // Track Mouse now also tolerates missing images.
 #include <QtGui>
 #include "compare.h"
@@ -19,12 +18,6 @@ struct MouseClickEffect
     bool isReleased(Qt::MouseButtons, Qt::MouseButtons, Qt::MouseButtons);
 };
 #include "click.inc"
-struct MouseMarkEffect
-{
-    using Mark = QList<QPointF>;
-    static Mark createArrow(QPointF, QPointF);
-};
-#include "arrow.inc"
 struct MagnifierEffect
 {
     QSize m_magnifierSize;
@@ -61,13 +54,6 @@ int main()
 {
     for (int i = 0; i < 100000; ++i) {
         const QPointF pos(roll(3000) - 1500, roll(1600) - 800), pos2 = roll(25) ? QPointF(roll(3000) - 1500, roll(1600) - 800) : pos;
-        const int width = 1 + roll(15);
-#include "mark.inc"
-        check(repaint == Facet::facet_mark_area(pos, pos2, width), "stroke");
-        auto arrow = MouseMarkEffect::createArrow(pos, pos2);
-        Facet::Arrow other;
-        Facet::facet_arrow(pos, pos2, other);
-        check(std::equal(other.begin(), other.end(), arrow.begin(), arrow.end()), "arrow");
 
         const float m_ringLife = 1 + roll(1000), m_ringMaxSize = 1 + roll(80), m_lineWidth = roll(0.0, 10.0);
         MouseClickEffect mouse{m_ringLife, m_ringMaxSize, m_lineWidth, 1 + roll(6)};
@@ -125,7 +111,7 @@ int main()
 #include "track.inc"
         check(int(m_state) == Facet::facet_track(initial, false, modifiers == m_modifiers), "track");
     }
-    printf("100000 clicks, marks, lenses, bounces and rotating arcs: %d differ\n", differences);
+    printf("100000 clicks, lenses, bounces and rotating arcs: %d differ\n", differences);
     printTimesHeader();
     Facet::Circle vertices;
     printTimes("click circle", nanoseconds([] { keep(circle(15, 27, 30, 1.25)); }), nanoseconds([&] { Facet::facet_circle(15, 27, 30, 1.25, vertices); keep(vertices); }));

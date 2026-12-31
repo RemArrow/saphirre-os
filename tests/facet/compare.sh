@@ -270,14 +270,12 @@ case $name in
       sed -n "$functions" "$ours/plugins/$file/$file.cpp" >> "$out/fold-new.inc"
     done ;;
   pointer)
-    for effect in mouseclick mousemark magnifier trackmouse startupfeedback; do
+    for effect in mouseclick magnifier trackmouse startupfeedback; do
       git -C "$ROOT" show "$original:facet/src/plugins/$effect/$effect.cpp" > "$out/$effect"
     done
     sed -n '/^float MouseClickEffect::compute/,/^}/p; /^bool MouseClickEffect::is\(Pressed\|Released\)/,/^}/p' "$out/mouseclick" > "$out/click.inc"
     sed -n '/static const int num_segments/,/vbo->setVertices/{/GLVertexBuffer\|vbo->/!p}' "$out/mouseclick" > "$out/circle.inc"
     sed -n '/float frameAlpha = /,+1p; /const int step =/p; /const int radius = /,+2p' "$out/mouseclick" | head -6 | sed '/for (auto/d;s/dirtyRegion +=/dirtyRegion =/' > "$out/rings.inc"
-    sed -n '/^MouseMarkEffect::Mark MouseMarkEffect::createArrow/,/^}/p' "$out/mousemark" > "$out/arrow.inc"
-    sed -n '/Rect repaint = /,+2p' "$out/mousemark" | sed 's/Rect(std::min/Rect(QPointF(std::min/;s/pos2.y()),$/pos2.y())).toPoint(),/;s/std::max(pos.x/QPointF(std::max(pos.x/;s/pos2.y()));$/pos2.y())).toPoint());/' > "$out/mark.inc"
     sed -n '/^const int FRAME_WIDTH/p; /^Rect MagnifierEffect::/,/^}/p' "$out/magnifier" > "$out/lens.inc"
     sed -n '/double diff =/,/^    }$/{/^    }$/!p}; /RectF srcArea/,+2p; /RectF areaF/,/vbo->setVertices/{/vbo->/!p}' "$out/magnifier" > "$out/frame.inc"
     sed -n '/^static const int BOUNCE_DURATION/,/^    0, 1/p; /^QPointF StartupFeedbackEffect::feedbackOffset/,/^}/p' "$out/startupfeedback" > "$out/offset.inc"
@@ -354,6 +352,7 @@ case $name in
     # What is wrong with it is at the top of rebinds.cpp.
     sed -i 's/^\( *\)const auto keyboardModsRaw = entry.last().toInt(&ok);$/\1const bool valid = ok;\n&\n\1ok \&= valid;/' "$out/rebinds-old.inc"
     [[ $(grep -c 'ok &= valid;' "$out/rebinds-old.inc") == 1 ]] || die "the original is not what it was"
+    sed -i 's/^\( *\)QMetaObject::invokeMethod(this, .*/\1KWin::later = true;/' "$out/rebinds-new.inc"
     inside='flags+=" -I/usr/include/KF6/KConfig -I/usr/include/KF6/KConfigCore" libs=-lKF6ConfigCore' ;;
   screen)
     new="core/rect.cpp core/region.cpp"
@@ -398,7 +397,7 @@ case $name in
     mkdir -p "$out/effect"
     state() { sed -n '/^class KWIN_EXPORT EffectToggl/,/^};/p' "$1/effect/effecttogglablestate.h" | sed 's/KWIN_EXPORT //; s/public QObject/public Thing/; /Q_OBJECT\|Q_ENUM/d; s/^Q_SIGNALS:/public:/; s/^\(private\|protected\):/public:/'; }
     { printf '#pragma once\n#include <QtGui>\n#include <functional>\nnamespace KWin {\nstruct LogicalOutput;\nstruct Effect;\n'
-      sed -n '/^enum class \(Swipe\|Pinch\)Direction {/,/^};/p; /^enum ElectricBorder {/,/^};/p' "$ours/effect/globals.h"
+      sed -n '/^enum class \(Swipe\|Pinch\)Direction {/,/^};/p; /^enum ElectricBorder [:{]/,/^};/p' "$ours/effect/globals.h"
       cat << 'EOF'
 struct QAction
 {
@@ -420,7 +419,7 @@ namespace Facet { enum class Toggled; }
 EOF
       state "$ours" | sed 's/(Effect \*parent)/(Thing *parent)/'; echo '}'; } > "$out/effect/effecttogglablestate.h"
     { printf '#pragma once\nnamespace KWin {\n'; sed -n '/^class KWIN_EXPORT FPx2/,/^};/{s/KWIN_EXPORT//p;t;p}' "$ours/effect/animationeffect.h"
-      echo 'struct AnimationEffect {'; sed -n '/^    enum \(Anchor\|Attribute\|MetaType\) {/,/^    };/p' "$ours/effect/animationeffect.h"; printf '};\n}\n'; } > "$out/effect/animationeffect.h"
+      echo 'struct AnimationEffect {'; sed -n '/^    enum \(Anchor\|Attribute\|MetaType\) [:{]/,/^    };/p' "$ours/effect/animationeffect.h"; printf '};\n}\n'; } > "$out/effect/animationeffect.h"
     state "$out/original" | sed 's/(Effect \*parent)/(Thing *parent)/' > "$out/effectviews-state.inc"
     sed -n '/^struct Pointer\(Motion\|Button\|Axis\)Event/,/^};/p; /^struct TabletTool\(Proximity\|Tip\|Axis\)Event/,/^};/p' "$ours/input_event.h" > "$out/effectviews-events.inc"
     for side in old new; do
@@ -694,7 +693,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     done ;;
   plans)
     git -C "$ROOT" show "$original:facet/src/placement.cpp" > "$out/original/placement.cpp"
-    sed -n '/^enum PlacementPolicy {/,/^};/p' "$ours/options.h" > "$out/plans-policy.inc"
+    sed -n '/^enum PlacementPolicy [:{]/,/^};/p' "$ours/options.h" > "$out/plans-policy.inc"
     functions='/^static inline bool isIrrelevant(/,/^}/p; /^using Others/p; /^static Others others(/,/^}/p; /^std::optional<PlacementCommand> Placement::/,/^}/p; /^RectF Placement::cascadeIfCovering/,/^}/p'
     sed -n "$functions" "$out/original/placement.cpp" > "$out/plans-old.inc"
     sed -n "$functions" "$ours/placement.cpp" > "$out/plans-new.inc" ;;
@@ -1123,6 +1122,10 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     mkdir -p "$out/files" # instead of the files inside KWin
     command cp -f "$ours"/opengl/*.{frag,vert,glsl} "$out/files"
     git -C "$ROOT" archive "$original:facet/src" opengl | tar -x -C "$out/original"
+    # What is wrong with it is above mistakes() in shaders.cpp.
+    sed -i '/^bool GLShader::compile(/,/^}/{/glCreateShader/d; s/^    const char \*src = .*$/    GLuint shader = glCreateShader(shaderType); \/\/ mended\n&/}' "$out/original/opengl/glshader.cpp"
+    sed -i '/^    if (!profile) {$/,/^    }$/s/^        return false;$/        m_profile.reset(); \/\/ mended\n&/' "$out/original/opengl/icc_shader.cpp"
+    [[ $(cat "$out"/original/opengl/{glshader,icc_shader}.cpp | grep -c '// mended$') == 2 ]] || die "the original is not what it was"
     for side in old new; do
       from="$ours/opengl"; [[ $side == new ]] || from="$out/original/opengl"
       { sed -n '/^class KWIN_EXPORT GLShader$/,/^};/p' "$from/glshader.h"
@@ -1156,12 +1159,16 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     { printf '#pragma once\n#include "core/region.h"\n#include <QMatrix4x4>\nnamespace KWin {\n'
       sed -n '/^class KWIN_EXPORT OutputTransform/,/^};/p' "$ours/core/output.h"; echo '}'; } > "$out/core/output.h"
     sed -n '/^OutputTransform::Kind OutputTransform::kind/,/^LogicalOutput::LogicalOutput/{/^LogicalOutput/!p}' "$ours/core/output.cpp" > "$out/textures-turns.inc"
+    sed -i '/^QImage GLTexture::toImage/,/^}/{s/^    glReadPixels(.*$/    checkGLError("before reading pixels");\n&\n    const bool failed = checkGLError("reading pixels");/
+      s/^    return ret;$/    return failed ? QImage() : ret;/}' "$out/original/opengl/gltexture.cpp"
+    [[ $(grep -c 'checkGLError\|return failed' "$out/original/opengl/gltexture.cpp") == 3 ]] || die "the original is not what it was"
     for side in old new; do
       from="$ours/opengl"; [[ $side == new ]] || from="$out/original/opengl"
       { echo 'class GLTexturePrivate;'
         sed -n '/^class KWIN_EXPORT GLTexture$/,/^};/p' "$from/gltexture.h"
         sed -n '/^class KWIN_EXPORT GLTexturePrivate$/,/^};/p' "$from/gltexture_p.h"
         sed -n '/^class KWIN_EXPORT GLFramebuffer$/,/^};/p' "$from/glframebuffer.h"; } | sed 's/^\(private\|protected\):/public:/' > "$out/textures-$side-types.inc"
+      printf 'bool checkGLError(const char *);\nbool readPixels(const QSize &, GLenum, void *, GLsizei);\n' >> "$out/textures-$side-types.inc"
       for file in gltexture glframebuffer glutils; do sed '1,/^{$/d' "$from/$file.cpp" | tac | sed '0,/^}/{//d}' | tac; done | sed 's/KWin::GLVertexBuffer::/GLVertexBuffer::/' > "$out/textures-$side.inc"
     done ;;
   vertices)
@@ -1189,6 +1196,84 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -i 's/"effect\/springmotion.h"/"original\/effect\/springmotion.h"/' "$out/original/effect/springmotion.cpp"
     # All that a shaken pointer needs to know about events, once for each side.
     printf '#include <QPointF>\n#include <chrono>\nnamespace KWin {\nstruct PointerMotionEvent { QPointF position; std::chrono::microseconds timestamp; };\n}\n' > "$out/input_event.h" ;;
+  search)
+    git -C "$ROOT" archive "$original:facet/src/plugins" krunner-integration | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins/krunner-integration"; [[ $side == new ]] || from="$out/original/krunner-integration"
+      { sed -n '/^class WindowsRunner : /,/^};/p' "$from/windowsrunnerinterface.h" | sed 's/ : public Plugin.*//; /Q_OBJECT\|Q_CLASSINFO/d; s/explicit WindowsRunner();/WindowsRunner() = default;/'
+        sed -n '/^static Facet::Utf16 view(/,/^}/p; /^\(RemoteMatch\|RemoteMatches\|void\|bool\) WindowsRunner::/,/^}/p' "$from/windowsrunnerinterface.cpp"; } > "$out/search-$side.inc"
+    done ;;
+  views)
+    new=core/rect.cpp
+    git -C "$ROOT" archive "$original:facet/src/plugins" overview windowview | tar -x -C "$out/original"
+    mkdir -p "$out/effect"
+    command cp -f "$ROOT/tests/facet/views-state.h" "$out/effect/effecttogglablestate.h"
+    sed -i 's/ PresentWindowsMode m_mode;$/ PresentWindowsMode m_mode = ModeCurrentDesktop;/' "$out/original/windowview/windowvieweffect.h"
+    grep -q 'm_mode = Mode' "$out/original/windowview/windowvieweffect.h" || die "the original is not what it was"
+    for side in old new; do
+      from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
+      # Signals write down that they were sent.
+      { sed -n '/^class \(Overview\|WindowView\)Effect : /,/^};/p' "$from"/{overview/overview,windowview/windowview}effect.h |
+          sed '/Q_OBJECT\|Q_ENUM\|Q_PROPERTY\|Q_CLASSINFO/d; s/^private:/public:/; /^Q_SIGNALS:/,/^p[a-z]*.*:$/s/^    void \([a-zA-Z]*\)(\(.*\));$/    void \1(\2) { told("\1"); }/; s/KWin::LogicalOutput/LogicalOutput/; s/ override;/;/; s/^Q_SIGNALS:/public:/'
+        sed '1,/^{$/d; /^} .. namespace/,$d' "$from/overview/overvieweffect.cpp"
+        sed '1,/^{$/d; /^} .. namespace/,$d' "$from/windowview/windowvieweffect.cpp"; } > "$out/views-$side.inc"
+    done ;;
+  dwell)
+    git -C "$ROOT" archive "$original:facet/src" plugins/dwellclicker dpmsinputeventfilter.h dpmsinputeventfilter.cpp | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours"; [[ $side == new ]] || from="$out/original"
+      { sed -n '/^class DwellClickerEffect /,/^};/p' "$from/plugins/dwellclicker/dwellclicker.h"
+        sed -n '/^class KWIN_EXPORT DpmsInputEventFilter /,/^};/p' "$from/dpmsinputeventfilter.h" | sed 's/KWIN_EXPORT //; s/public QObject/public Thing/'; } |
+        sed '/Q_OBJECT\|Q_CLASSINFO\|Q_PROPERTY/d; s/^private\( Q_SLOTS\)\?:/public:/; s/ override;/;/' > "$out/dwell-$side.inc"
+      sed -n '/^[a-z0-9]* \?DwellClickerEffect::/,/^}/p' "$from/plugins/dwellclicker/dwellclicker.cpp" |
+        sed 's/std::chrono::steady_clock::now()/madeUpNow()/' >> "$out/dwell-$side.inc"
+      sed '1,/^{$/d; /^}$/{N;/moc_/,$d}' "$from/dpmsinputeventfilter.cpp" >> "$out/dwell-$side.inc"
+    done ;;
+  aside)
+    new=core/rect.cpp
+    effects="diminactive/diminactive highlightwindow/highlightwindow thumbnailaside/thumbnailaside kscreen/kscreen touchpoints/touchpoints"
+    git -C "$ROOT" archive "$original:facet/src/plugins" diminactive highlightwindow thumbnailaside kscreen touchpoints screenedge | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
+      { for effect in $effects; do sed '1,/^{$/d; /^} .. namespace/,$d' "$from/$effect.h"; done |
+          sed '/Q_OBJECT\|Q_CLASSINFO\|Q_PROPERTY\|^class [A-Za-z]*;$/d; s/^\(public\|private\)\( Q_SLOTS\)\?:/public:/; s/ override;/;/; s/ override$//'
+        for effect in $effects; do sed '1,/^{$/d; /^} .. namespace/,$d' "$from/$effect.cpp"; done | sed '/^void TouchPointsEffect::paintScreen\(Setup\|Finish\)Gl/,/^}/d; s/KWin::EffectWindow/EffectWindow/'
+        # Only where it goes
+        sed -n '/^QImage ScreenEdgeEffect::edgeGlowImage(/,/^}/p' "$from/screenedge/screenedgeeffect.cpp" |
+          sed 's/^QImage ScreenEdgeEffect::edgeGlowImage(/static void edgeGlow(/; /ensureGlowSvg\|QPixmap image\|image\.fill\|p\.begin\|p\.end\|image\.toImage/d; s/QPainter p/Painter p/; s/return QImage{}/return/; s/QPixmap l, r, c/Glow::Picture l, r, c/; s/m_glow->/glowNow./'
+      } > "$out/aside-$side.inc"
+      sed -i 's/^    void paintScreenSetupGl(.*;$/    void paintScreenSetupGl(const RenderTarget \&, int) { }/; s/^    void paintScreenFinishGl();$/    void paintScreenFinishGl() { }/' "$out/aside-$side.inc"
+    done ;;
+  marks)
+    new=core/rect.cpp
+    git -C "$ROOT" archive "$original:facet/src/plugins" mousemark | tar -x -C "$out/original"
+    sed -i 's/^    State state;$/    State state = State::NONE;/' "$out/original/mousemark/mousemark.h"
+    sed -i '/Rect repaint = Rect(std::min/,+1{s/Rect(std::min(pos.x(), pos2.x()), std::min(pos.y(), pos2.y()),/Rect(QPoint(std::floor(std::min(pos.x(), pos2.x())), std::floor(std::min(pos.y(), pos2.y()))),/;s/std::max(pos.x(), pos2.x()), std::max(pos.y(), pos2.y()));/QPoint(std::ceil(std::max(pos.x(), pos2.x())), std::ceil(std::max(pos.y(), pos2.y()))));/}' "$out/original/mousemark/mousemark.cpp"
+    [[ $(cat "$out/original/mousemark/"mousemark.{h,cpp} | grep -c 'state = State::NONE;$\|QPoint(std::floor\|QPoint(std::ceil') == 3 ]] || die "the original is not what it was"
+    for side in old new; do
+      from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
+      { [[ $side == new ]] || echo 'static int width_2 = 1;'
+        sed '1,/^{$/d; /^} .. namespace/,$d; /Q_OBJECT\|Q_PROPERTY/d; s/^private\( Q_SLOTS\)\?:/public:/; s/ override;/;/' "$from/mousemark/mousemark.h"
+        # The file and the line are in one of its messages.
+        sed '1,/^{$/d; /^} .. namespace/,$d; /^static int width_2/d; s/__FILE__ << __LINE__/"here"/' "$from/mousemark/mousemark.cpp"; } > "$out/marks-$side.inc"
+    done ;;
+  sight)
+    git -C "$ROOT" archive "$original:facet/src/plugins" colorblindnesscorrection | tar -x -C "$out/original"
+    for side in old new; do
+      from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
+      { sed '1,/^{$/d; /^} .. namespace/,$d; /Q_OBJECT/d; s/^private\( Q_SLOTS\)\?:/public:/; s/^public Q_SLOTS:/public:/; s/ override;/;/' "$from/colorblindnesscorrection/colorblindnesscorrection.h"
+        sed '1,/^namespace KWin/d; /^} .. namespace/,$d' "$from/colorblindnesscorrection/colorblindnesscorrection.cpp" | sed 1d; } > "$out/sight-$side.inc"
+    done ;;
+  notices)
+    new="core/rect.cpp core/region.cpp"
+    git -C "$ROOT" archive "$original:facet/src" plugins/slidingnotifications effect/springmotion.h effect/springmotion.cpp | tar -x -C "$out/original"
+    { sed '1,/^{$/d; /^} .. namespace/,$d; s/class KWIN_EXPORT/class/' "$out/original/effect/springmotion.h"
+      sed '1,/^{$/d; /^} .. namespace/,$d' "$out/original/effect/springmotion.cpp"; } > "$out/notices-spring.inc"
+    for side in old new; do
+      from="$ours/plugins"; [[ $side == new ]] || from="$out/original/plugins"
+      { sed '1,/^{$/d; /Q_OBJECT/d; s/^private:/public:/; s/ override;/;/' "$from/slidingnotifications/slidingnotifications.h" | sed '$d'
+        sed '1,/^{$/d' "$from/slidingnotifications/slidingnotifications.cpp" | sed '$d'; } > "$out/notices-$side.inc"
+    done ;;
   *) die "nothing to compare for $name, only for: $pieces" ;;
 esac
 "$ROOT/tools/cargo.sh" build --release --offline --quiet --manifest-path facet/rust/Cargo.toml --package facet

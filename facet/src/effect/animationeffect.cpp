@@ -18,6 +18,7 @@
 #include "scene/windowitem.h"
 
 #include <QDateTime>
+#include <QPointer>
 #include <QTimer>
 #include <QVector3D>
 #include <QtDebug>
@@ -125,6 +126,21 @@ quint64 AnimationEffect::p_animate(EffectWindow *w, Attribute a, uint meta, std:
     if (!d->m_isInitialized) {
         init(); // needs to ensure the window gets removed if deleted in the same event cycle
     }
+
+    std::shared_ptr<FullScreenEffectLock> fullscreen;
+    if (fullScreenEffect) {
+        fullscreen = d->m_fullScreenEffectLock.lock();
+        if (!fullscreen) {
+            // Whoever hears about that can start or cancel animations, or unload this effect.
+            const QPointer<AnimationEffect> self(this);
+            fullscreen = std::make_shared<FullScreenEffectLock>(this);
+            if (!self) {
+                return 0;
+            }
+            d->m_fullScreenEffectLock = fullscreen;
+        }
+    }
+
     AniMap::iterator it = d->m_animations.find(w);
     if (it == d->m_animations.end()) {
         connect(w, &EffectWindow::windowExpandedGeometryChanged,
@@ -132,15 +148,6 @@ quint64 AnimationEffect::p_animate(EffectWindow *w, Attribute a, uint meta, std:
         it = d->m_animations.emplace(std::make_pair(w, std::pair<std::vector<AniData>, RectF>{})).first;
     }
     auto &[animations, rect] = it->second;
-
-    std::shared_ptr<FullScreenEffectLock> fullscreen;
-    if (fullScreenEffect) {
-        fullscreen = d->m_fullScreenEffectLock.lock();
-        if (!fullscreen) {
-            fullscreen = std::make_shared<FullScreenEffectLock>(this);
-            d->m_fullScreenEffectLock = fullscreen;
-        }
-    }
 
     if (a == CrossFadePrevious) {
         CrossFadeEffect::redirect(w);
@@ -258,6 +265,7 @@ bool AnimationEffect::cancel(quint64 animationId)
         });
         if (anim != animations.end()) {
             EffectWindowDeletedRef ref = std::move(anim->deletedRef); // delete window once we're done updating m_animations
+            const auto lock = std::move(anim->fullScreenEffectLock); // the same goes for whoever waits for the whole screen
             if (std::ranges::none_of(animations, [animationId](const auto &anim) {
                 return anim.id != animationId && (anim.shader || anim.attribute == AnimationEffect::CrossFadePrevious);
             })) {
@@ -391,10 +399,16 @@ void AnimationEffect::postPaintScreen()
     d->m_animationsTouched = false;
     bool damageDirty = false;
     std::vector<EffectWindowDeletedRef> zombies;
+    const QPointer<AnimationEffect> self(this); // Whoever hears that an animation ended can unload this effect.
 
     for (auto entry = d->m_animations.begin(); entry != d->m_animations.end();) {
         bool invalidateLayerRect = false;
         EffectWindow *const window = entry->first;
+        const auto findWindow = [this, window] {
+            return std::ranges::find_if(d->m_animations, [window](const auto &pair) {
+                return pair.first == window;
+            });
+        };
         for (auto anim = entry->second.first.begin(); anim != entry->second.first.end();) {
             if (anim->isActive() || (anim->startTime > clock() && !anim->waitAtSource)) {
                 ++anim;
@@ -408,15 +422,16 @@ void AnimationEffect::postPaintScreen()
                 unredirect(window);
             }
             animationEnded(window, anim->attribute, anim->meta);
+            if (!self) {
+                return;
+            }
             d->m_justEndedAnimation = 0;
             // NOTICE animationEnded is an external call and might have called "::animate"
             // as a result our iterators could now point random junk on the heap
             // so we've to restore the former states, ie. find our window list and animation
             if (d->m_animationsTouched) {
                 d->m_animationsTouched = false;
-                entry = std::ranges::find_if(d->m_animations, [window](const auto &pair) {
-                    return pair.first == window;
-                });
+                entry = findWindow();
                 if (entry == d->m_animations.end()) {
                     break; // the window is gone
                 }
@@ -433,8 +448,22 @@ void AnimationEffect::postPaintScreen()
             if (!anim->deletedRef.isNull()) {
                 zombies.emplace_back(std::move(anim->deletedRef));
             }
+            auto lock = std::move(anim->fullScreenEffectLock);
             anim = entry->second.first.erase(anim);
             invalidateLayerRect = damageDirty = true;
+            // The last one gives the whole screen back, and whoever hears that can do the same things.
+            lock.reset();
+            if (!self) {
+                return;
+            }
+            if (d->m_animationsTouched) {
+                d->m_animationsTouched = false;
+                entry = findWindow();
+                if (entry == d->m_animations.end()) {
+                    break;
+                }
+                anim = entry->second.first.begin();
+            }
         }
         if (entry == d->m_animations.end()) {
             // Nobody knows which ones were already looked at. Those that ended are no longer there, so this doesn't take long.
@@ -596,7 +625,7 @@ void AnimationEffect::_windowClosed(EffectWindow *w)
 
 void AnimationEffect::_windowDeleted(EffectWindow *w)
 {
-    d->m_animations.erase(w);
+    const auto gone = d->m_animations.extract(w); // It can have the whole screen, and whoever hears about its end can unload this effect.
     d->m_animationsTouched = true; // could be called from animationEnded
 }
 

@@ -39,7 +39,7 @@ void KscreenEffect::dpmsChanged(std::chrono::milliseconds animationTime)
         for (LogicalOutput *screen : screens) {
             auto &state = m_states[screen];
             state.m_timeLine.setDuration(animationTime);
-            setState(state, StateFadingIn);
+            setState(state, Facet::ScreenLight::TurnsOn);
         }
         break;
     }
@@ -48,7 +48,7 @@ void KscreenEffect::dpmsChanged(std::chrono::milliseconds animationTime)
         for (LogicalOutput *screen : screens) {
             auto &state = m_states[screen];
             state.m_timeLine.setDuration(animationTime);
-            setState(state, StateFadingOut);
+            setState(state, Facet::ScreenLight::TurnsOff);
         }
         break;
     }
@@ -69,11 +69,11 @@ void KscreenEffect::prePaintScreen(ScreenPrePaintData &data)
         auto &state = m_states[data.screen];
         m_currentScreen = data.screen;
 
-        if (state.m_state == StateFadingIn || state.m_state == StateFadingOut) {
+        if (state.m_state == Facet::ScreenLight::TurnsOn || state.m_state == Facet::ScreenLight::TurnsOff) {
             state.m_timeLine.advance(data.view);
             if (state.m_timeLine.done()) {
-                switchState(state);
-                if (state.m_state == StateNormal) {
+                state.m_state = Facet::facet_screen_light_next(state.m_state);
+                if (state.m_state == Facet::ScreenLight::On) {
                     m_states.remove(data.screen);
                 }
             }
@@ -87,7 +87,7 @@ void KscreenEffect::postPaintScreen()
 {
     if (isScreenActive(m_currentScreen)) {
         auto &state = m_states[m_currentScreen];
-        if (state.m_state == StateFadingIn || state.m_state == StateFadingOut) {
+        if (state.m_state == Facet::ScreenLight::TurnsOn || state.m_state == Facet::ScreenLight::TurnsOff) {
             effects->addRepaintFull();
         }
     }
@@ -100,7 +100,7 @@ void KscreenEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPreP
     auto screen = w->screen();
     if (isScreenActive(screen)) {
         auto &state = m_states[screen];
-        if (state.m_state != StateNormal) {
+        if (state.m_state != Facet::ScreenLight::On) {
             data.setTranslucent();
         }
     }
@@ -112,29 +112,14 @@ bool KscreenEffect::paintWindow(const RenderTarget &renderTarget, const RenderVi
     auto screen = w->screen();
     if (isScreenActive(screen)) {
         auto &state = m_states[screen];
-        // fade to black and fully opaque
-        switch (state.m_state) {
-        case StateFadingOut:
-            data.setOpacity(data.opacity() + (1.0 - data.opacity()) * state.m_timeLine.value());
-            data.multiplyBrightness(1.0 - state.m_timeLine.value());
-            break;
-        case StateFadedOut:
-            data.multiplyOpacity(0.0);
-            data.multiplyBrightness(0.0);
-            break;
-        case StateFadingIn:
-            data.setOpacity(data.opacity() + (1.0 - data.opacity()) * (1.0 - state.m_timeLine.value()));
-            data.multiplyBrightness(state.m_timeLine.value());
-            break;
-        default:
-            // no adjustment
-            break;
-        }
+        const auto [opacity, brightness] = Facet::facet_screen_light_look(state.m_state, state.m_timeLine.value(), data.opacity());
+        data.setOpacity(opacity);
+        data.multiplyBrightness(brightness);
     }
     return effects->paintWindow(renderTarget, viewport, w, mask, deviceRegion, data);
 }
 
-void KscreenEffect::setState(ScreenState &state, FadeOutState newState)
+void KscreenEffect::setState(ScreenState &state, Facet::ScreenLight newState)
 {
     if (state.m_state == newState) {
         return;
@@ -143,15 +128,6 @@ void KscreenEffect::setState(ScreenState &state, FadeOutState newState)
     state.m_state = newState;
     state.m_timeLine.reset();
     effects->addRepaintFull();
-}
-
-void KscreenEffect::switchState(ScreenState &state)
-{
-    if (state.m_state == StateFadingOut) {
-        state.m_state = StateFadedOut;
-    } else if (state.m_state == StateFadingIn) {
-        state.m_state = StateNormal;
-    }
 }
 
 bool KscreenEffect::isActive() const

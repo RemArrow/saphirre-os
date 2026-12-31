@@ -406,11 +406,39 @@ struct Side
 using Before = Side<Original::EglContext, Original::ShaderManager, Original::GLShader, Original::IccShader, Original::ShaderTraits>;
 using After = Side<KWin::EglContext, KWin::ShaderManager, KWin::GLShader, KWin::IccShader, KWin::ShaderTraits>;
 
+// Two mistakes that the original makes and compare.sh takes out of it: a shader whose text includes a file that isn't there was
+// never deleted, and a colour profile that comes back after none was drawn without its curves and tables.
+template<typename Side>
+static int mistakes()
+{
+    Side side(1, Version(3, 0));
+    const auto count = [&](const char *start) { return std::ranges::count_if(side.gl.log, [&](const std::string &line) { return line.starts_with(start); }); };
+    side.load(0, 0, "#include \"none\"\n", "");
+    side.load(0, 0, "void main() {\n", "#include \"none\"\n");
+    const bool stays = count("shader ") != count("delete shader ");
+
+    auto profile = std::make_shared<IccProfile>();
+    profile->inverse = randomCurves();
+    const auto input = std::make_shared<ColorDescription>(Colorimetry::BT709, TransferFunction(TransferFunction::gamma22), 200, 0, 200, 200);
+    const auto draw = [&](const std::shared_ptr<IccProfile> &profile) {
+        const size_t start = side.gl.log.size();
+        side.profile(profile, input, Colorimetry::BT709, TransferFunction::gamma22, RenderingIntent::Perceptual);
+        return std::ranges::count_if(side.gl.log.begin() + start, side.gl.log.end(), [](const std::string &line) { return line.starts_with("bind curves "); });
+    };
+    for (int i = 0; i < 1000 && !draw(profile); ++i) { } // until no part of it fails by chance
+    draw(nullptr);
+    const bool forgets = !draw(profile) && !draw(profile) && !draw(profile);
+    return stays + 2 * forgets;
+}
+
 int main(int argc, char **argv)
 {
     const int rounds = argc > 1 ? atoi(argv[1]) : 1500;
     listen();
     QLoggingCategory::setFilterRules(QStringLiteral("opengl.debug=true"));
+    const int old = mistakes<Before>(), now = mistakes<After>();
+    printf("mistakes: %d in the original, %d in ours\n", old, now);
+    differences += now != 0;
     int calls = 0, made = 0, deep = 0, missing = 0, profiles = 0, refused = 0;
     for (int round = 0; round < rounds; ++round) {
         // Few of them include others, or there would be no end to it.

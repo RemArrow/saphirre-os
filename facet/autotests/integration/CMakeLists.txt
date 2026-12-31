@@ -144,6 +144,7 @@ integrationTest(NAME testDontCrashReinitializeCompositor SRCS dont_crash_reiniti
 integrationTest(NAME testNoGlobalShortcuts SRCS no_global_shortcuts_test.cpp LIBS KF6::GlobalAccel)
 integrationTest(NAME testPlacement SRCS placement_test.cpp)
 integrationTest(NAME testWindowRepairs SRCS window_repairs_test.cpp)
+integrationTest(NAME testPluginRepairs SRCS plugin_repairs_test.cpp OPTIONAL_LIBS XCB::ICCCM BUILTIN_EFFECTS)
 integrationTest(NAME testInputMethod SRCS inputmethod_test.cpp LIBS XKB::XKB)
 integrationTest(NAME testScreens SRCS screens_test.cpp)
 integrationTest(NAME testScreenEdges SRCS screenedges_test.cpp)

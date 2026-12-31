@@ -11,6 +11,7 @@
 #include "facet/rebinds.h"
 #include "input.h"
 #include "input_event.h"
+#include "input_event_spy.h"
 #include "plugin.h"
 
 class InputDevice : public KWin::InputDevice
@@ -30,6 +31,21 @@ class InputDevice : public KWin::InputDevice
     bool isLidSwitch() const override;
 };
 
+class ButtonRebindsFilter;
+
+// Other filters keep some events for themselves, such as the one for dark screens. This one sees every button that goes up.
+class ReleaseSpy : public KWin::InputEventSpy
+{
+public:
+    explicit ReleaseSpy(ButtonRebindsFilter *filter);
+    void pointerButton(KWin::PointerButtonEvent *event) override;
+    void tabletPadButtonEvent(KWin::TabletPadButtonEvent *event) override;
+    void tabletToolButtonEvent(KWin::TabletToolButtonEvent *event) override;
+
+private:
+    ButtonRebindsFilter *const m_filter;
+};
+
 class ButtonRebindsFilter : public KWin::Plugin, public KWin::InputEventFilter
 {
     Q_OBJECT
@@ -46,7 +62,10 @@ public:
     bool tabletPadDialEvent(KWin::TabletPadDialEvent *event) override;
     bool tabletPadRingEvent(KWin::TabletPadRingEvent *event) override;
 
+    void goesUp(KWin::Facet::RebindSource source, const QString &device, uint button, std::chrono::microseconds timestamp);
+
 private:
+    void letGoOfMissed();
     void loadConfig(const KConfigGroup &group);
     void removeDevice();
     bool send(KWin::Facet::RebindSource source, const QString &device, uint button, uint mode, bool pressed, double delta, std::chrono::microseconds timestamp);
@@ -59,11 +78,21 @@ private:
     bool sendTabletToolButton(quint32 button, bool pressed, KWin::InputDeviceTabletTool *tool, std::chrono::microseconds time);
     bool sendScrollWheel(double v120, std::chrono::microseconds time);
 
+    struct Release
+    {
+        KWin::Facet::RebindSource source;
+        QString device;
+        uint button;
+        std::chrono::microseconds time;
+    };
+
     std::unique_ptr<InputDevice> m_inputDevice;
     const std::unique_ptr<KWin::Facet::Rebinds, decltype(&KWin::Facet::facet_rebinds_free)> m_rebinds{KWin::Facet::facet_rebinds_new(), KWin::Facet::facet_rebinds_free};
     KConfigWatcher::Ptr m_configWatcher;
     QPointer<KWin::InputDeviceTabletTool> m_tabletTool;
     QPointer<KWin::InputDeviceTabletTool> m_heldTool; // whose button went down last because of another button
+    ReleaseSpy m_spy{this};
+    QList<Release> m_missed; // or not yet here
     QPointF m_tabletCursorPos;
     qreal m_initialRingPosition = -1;
 };

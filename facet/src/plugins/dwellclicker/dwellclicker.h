@@ -9,9 +9,9 @@
 #include "input_event_spy.h"
 #include "effect/effect.h"
 #include "scene/imageitem.h"
+#include "facet/dwell.h"
 
 #include <memory>
-#include <optional>
 
 #include <QTimer>
 #include <QVariantAnimation>
@@ -71,20 +71,9 @@ private:
     void cancelDrag();
     void emitButtonChangedSignal();
 
-    enum class Button {
-        None = 0,
-        LeftClick = 10,
-        DoubleClick = 11,
-        DragClick = 12,
-        MiddleClick = 13,
-        RightClick = 14
-    };
-
     std::unique_ptr<DwellClickerItem> m_item;
     std::unique_ptr<DwellClickerInputDevice> m_device;
-    std::optional<QPointF> m_position;
-    Button m_button = Button::LeftClick;
-    bool m_dragging = false;
+    Facet::Dwell m_dwell{.choice = 10}; // a click with the left button
 };
 
 }

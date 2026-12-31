@@ -68,15 +68,17 @@ void DimInactiveEffect::reconfigure(ReconfigureFlags flags)
 
     // TODO: Use normalized strength param.
     m_dimStrength = std::clamp(DimInactiveConfig::strength() / 100.0, 0.1, 0.9);
-    m_dimPanels = DimInactiveConfig::dimPanels();
-    m_dimDesktop = DimInactiveConfig::dimDesktop();
-    m_dimKeepAbove = DimInactiveConfig::dimKeepAbove();
-    m_dimByGroup = DimInactiveConfig::dimByGroup();
-    m_dimFullScreen = DimInactiveConfig::dimFullScreen();
+    m_dimmed = {
+        .panels = DimInactiveConfig::dimPanels(),
+        .desktop = DimInactiveConfig::dimDesktop(),
+        .above = DimInactiveConfig::dimKeepAbove(),
+        .fullScreen = DimInactiveConfig::dimFullScreen(),
+        .byGroup = DimInactiveConfig::dimByGroup(),
+    };
 
     updateActiveWindow(effects->activeWindow());
 
-    m_activeWindowGroup = (m_dimByGroup && m_activeWindow)
+    m_activeWindowGroup = (m_dimmed.byGroup && m_activeWindow)
         ? m_activeWindow->group()
         : nullptr;
 
@@ -148,58 +150,30 @@ void DimInactiveEffect::postPaintScreen()
 
 void DimInactiveEffect::dimWindow(WindowPaintData &data, qreal strength)
 {
-    qreal dimFactor;
-    if (m_fullScreenTransition.active) {
-        dimFactor = 1.0 - m_fullScreenTransition.timeLine.value();
-    } else if (effects->activeFullScreenEffect()) {
-        dimFactor = 0.0;
-    } else {
-        dimFactor = 1.0;
-    }
+    const double turning = m_fullScreenTransition.active ? m_fullScreenTransition.timeLine.value() : -1;
+    const double brightness = Facet::facet_dim_brightness(strength, turning, effects->activeFullScreenEffect());
+    data.multiplyBrightness(brightness);
+    data.multiplySaturation(brightness);
+}
 
-    data.multiplyBrightness(1.0 - strength * dimFactor);
-    data.multiplySaturation(1.0 - strength * dimFactor);
+Facet::DimKind DimInactiveEffect::kindOf(const EffectWindow *w) const
+{
+    return {
+        .isActive = m_activeWindow == w,
+        .isRelated = belongToSameGroup(m_activeWindow, w),
+        .isPanel = w->isDock(),
+        .isDesktop = w->isDesktop(),
+        .isAbove = w->keepAbove(),
+        .isFullScreen = w->isFullScreen(),
+        .isExtra = w->isPopupWindow() || w->isInputMethod(),
+        .isUnmanaged = w->isX11Client() && !w->isManaged(),
+        .isUsual = w->isNormalWindow() || w->isDialog() || w->isUtility(),
+    };
 }
 
 bool DimInactiveEffect::canDimWindow(const EffectWindow *w) const
 {
-    if (m_activeWindow == w) {
-        return false;
-    }
-
-    if (m_dimByGroup && belongToSameGroup(m_activeWindow, w)) {
-        return false;
-    }
-
-    if (w->isDock() && !m_dimPanels) {
-        return false;
-    }
-
-    if (w->isDesktop() && !m_dimDesktop) {
-        return false;
-    }
-
-    if (w->keepAbove() && !m_dimKeepAbove) {
-        return false;
-    }
-
-    if (w->isFullScreen() && !m_dimFullScreen) {
-        return false;
-    }
-
-    if (w->isPopupWindow() || w->isInputMethod()) {
-        return false;
-    }
-
-    if (w->isX11Client() && !w->isManaged()) {
-        return false;
-    }
-
-    return w->isNormalWindow()
-        || w->isDialog()
-        || w->isUtility()
-        || w->isDock()
-        || w->isDesktop();
+    return Facet::facet_dim(kindOf(w), m_dimmed);
 }
 
 void DimInactiveEffect::scheduleInTransition(EffectWindow *w)
@@ -220,7 +194,7 @@ void DimInactiveEffect::scheduleInTransition(EffectWindow *w)
 
 void DimInactiveEffect::scheduleGroupInTransition(EffectWindow *w)
 {
-    if (!m_dimByGroup) {
+    if (!m_dimmed.byGroup) {
         scheduleInTransition(w);
         return;
     }
@@ -249,7 +223,7 @@ void DimInactiveEffect::scheduleOutTransition(EffectWindow *w)
 
 void DimInactiveEffect::scheduleGroupOutTransition(EffectWindow *w)
 {
-    if (!m_dimByGroup) {
+    if (!m_dimmed.byGroup) {
         scheduleOutTransition(w);
         return;
     }
@@ -267,7 +241,7 @@ void DimInactiveEffect::scheduleGroupOutTransition(EffectWindow *w)
 
 void DimInactiveEffect::scheduleRepaint(EffectWindow *w)
 {
-    if (!m_dimByGroup) {
+    if (!m_dimmed.byGroup) {
         w->addRepaintFull();
         return;
     }
@@ -293,7 +267,7 @@ void DimInactiveEffect::windowActivated(EffectWindow *w)
         return;
     }
 
-    if (m_dimByGroup && belongToSameGroup(m_activeWindow, w)) {
+    if (m_dimmed.byGroup && belongToSameGroup(m_activeWindow, w)) {
         m_activeWindow = w;
         return;
     }
@@ -304,7 +278,7 @@ void DimInactiveEffect::windowActivated(EffectWindow *w)
     // to the active window, keep track of active window group so we can
     // tell whether "focus" moved from a closed window to some other window
     // in a window group.
-    if (m_dimByGroup && w->group() && w->group() == m_activeWindowGroup) {
+    if (m_dimmed.byGroup && w->group() && w->group() == m_activeWindowGroup) {
         m_activeWindow = w;
         return;
     }
@@ -312,7 +286,7 @@ void DimInactiveEffect::windowActivated(EffectWindow *w)
     EffectWindow *previousActiveWindow = m_activeWindow;
     m_activeWindow = canDimWindow(w) ? w : nullptr;
 
-    m_activeWindowGroup = (m_dimByGroup && m_activeWindow)
+    m_activeWindowGroup = (m_dimmed.byGroup && m_activeWindow)
         ? m_activeWindow->group()
         : nullptr;
 
@@ -341,27 +315,13 @@ void DimInactiveEffect::windowClosed(EffectWindow *w)
     // is applied to it to avoid flickering when some effect animates
     // the disappearing of the window. If there is no such effect then
     // it won't be dimmed.
-    qreal forcedStrength = 0.0;
-    bool shouldForceDim = false;
-
-    auto transitionIt = m_transitions.find(w);
-    if (transitionIt != m_transitions.end()) {
-        forcedStrength = m_dimStrength * (*transitionIt).value();
-        shouldForceDim = true;
-        m_transitions.erase(transitionIt);
-    } else if (m_activeWindow == w) {
-        forcedStrength = 0.0;
-        shouldForceDim = true;
-    } else if (m_dimByGroup && belongToSameGroup(m_activeWindow, w)) {
-        forcedStrength = 0.0;
-        shouldForceDim = true;
-    } else if (canDimWindow(w)) {
-        forcedStrength = m_dimStrength;
-        shouldForceDim = true;
+    double turning = -1;
+    if (const auto it = m_transitions.find(w); it != m_transitions.end()) {
+        turning = it->value();
+        m_transitions.erase(it);
     }
-
-    if (shouldForceDim) {
-        m_forceDim.insert(w, forcedStrength);
+    if (const double strength = Facet::facet_dim_last(kindOf(w), m_dimmed, turning, m_dimStrength); strength >= 0) {
+        m_forceDim.insert(w, strength);
     }
 
     if (m_activeWindow == w) {

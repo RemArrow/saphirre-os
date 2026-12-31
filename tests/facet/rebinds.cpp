@@ -60,9 +60,20 @@ struct InputEventFilter
     virtual bool tabletPadDialEvent(TabletPadDialEvent *) = 0;
     virtual bool tabletPadRingEvent(TabletPadRingEvent *) = 0;
 };
+// Ours also looks at events before the filters.
+struct InputEventSpy
+{
+    virtual ~InputEventSpy() = default;
+    virtual void pointerButton(PointerButtonEvent *) = 0;
+    virtual void tabletPadButtonEvent(TabletPadButtonEvent *) = 0;
+    virtual void tabletToolButtonEvent(TabletToolButtonEvent *) = 0;
+};
+static bool later = false; // whether it wants to do something after the filters
 struct Input
 {
     Xkb keys;
+    void installInputEventSpy(InputEventSpy *) { }
+    void uninstallInputEventSpy(InputEventSpy *) { }
     Xkb *keyboard() { return &keys; }
     void installInputEventFilter(InputEventFilter *) { notes.push_back(10); }
     void uninstallInputEventFilter(InputEventFilter *) { notes.push_back(11); }
@@ -311,7 +322,22 @@ int main()
                     }
                     }
                 };
+                if constexpr (requires { filter.m_spy; }) {
+                    if (KWin::PointerButtonEvent event{buttons[mouse], KWin::PointerButtonState(presses), time}; kind == 0) {
+                        filter.m_spy.pointerButton(&event);
+                    } else if (KWin::TabletPadButtonEvent event{device, uint(button), presses, time}; kind == 1) {
+                        filter.m_spy.tabletPadButtonEvent(&event);
+                    } else if (KWin::TabletToolButtonEvent event{device, uint(button), presses, tool, time}; kind == 2) {
+                        filter.m_spy.tabletToolButtonEvent(&event);
+                    }
+                }
                 const bool result = event(kind);
+                if constexpr (requires { filter.m_spy; }) {
+                    // Nothing was missed, so nothing happens.
+                    if (std::exchange(KWin::later, false)) {
+                        filter.letGoOfMissed();
+                    }
+                }
                 notes.push_back(result);
                 notes.push_back(filter.m_initialRingPosition);
                 notes.push_back(filter.m_tabletCursorPos.x());

@@ -10,6 +10,8 @@ pub mod filter;
 pub mod method;
 pub mod tablet;
 pub mod idle;
+pub mod dark;
+pub mod dwell;
 pub mod swipe;
 mod gestures;
 

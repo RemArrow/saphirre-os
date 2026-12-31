@@ -113,7 +113,7 @@ private:
     QString m_searchText;
     Status m_status = Status::Inactive;
     qreal m_partialActivationFactor = 0;
-    PresentWindowsMode m_mode;
+    PresentWindowsMode m_mode = ModeCurrentDesktop;
     int m_animationDuration = 400;
     bool m_gestureInProgress = false;
 };

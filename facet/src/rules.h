@@ -128,13 +128,13 @@ public:
         ApplyNow, // apply immediately, then forget the setting
         ForceTemporarily, // apply and force until the window is withdrawn
     };
-    enum BoolMatch {
+    enum BoolMatch : int {
         UnimportantBoolMatch,
         FirstBoolMatch = UnimportantBoolMatch,
         ExactBoolMatch,
         LastBoolMatch = ExactBoolMatch,
     };
-    enum StringMatch {
+    enum StringMatch : int {
         FirstStringMatch,
         UnimportantMatch = FirstStringMatch,
         ExactMatch,

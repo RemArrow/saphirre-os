@@ -13,13 +13,12 @@
 #include "core/rendertarget.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/pointer.h"
 #include "opengl/glutils.h"
 #include <QAction>
 
 #include <KConfigGroup>
 #include <KGlobalAccel>
-
-#include <cmath>
 
 namespace KWin
 {
@@ -123,8 +122,7 @@ bool TouchPointsEffect::paintScreen(const RenderTarget &renderTarget, const Rend
     paintScreenSetupGl(renderTarget, viewport.projectionMatrix());
     for (auto it = m_points.constBegin(), end = m_points.constEnd(); it != end; ++it) {
         for (int i = 0; i < m_ringCount; ++i) {
-            float alpha = computeAlpha(it->time, i);
-            float size = computeRadius(it->time, it->press, i);
+            const auto [size, alpha] = Facet::facet_ring(m_ringLife, m_ringCount, m_ringMaxSize, it->time, it->press, i);
             if (size > 0 && alpha > 0) {
                 QColor color = it->color;
                 color.setAlphaF(alpha);
@@ -140,21 +138,6 @@ void TouchPointsEffect::postPaintScreen()
 {
     effects->postPaintScreen();
     repaint();
-}
-
-float TouchPointsEffect::computeRadius(int time, bool press, int ring)
-{
-    float ringDistance = m_ringLife / (m_ringCount * 3);
-    if (press) {
-        return ((time - ringDistance * ring) / m_ringLife) * m_ringMaxSize;
-    }
-    return ((m_ringLife - time - ringDistance * ring) / m_ringLife) * m_ringMaxSize;
-}
-
-float TouchPointsEffect::computeAlpha(int time, int ring)
-{
-    float ringDistance = m_ringLife / (m_ringCount * 3);
-    return (m_ringLife - (float)time - ringDistance * (ring)) / m_ringLife;
 }
 
 void TouchPointsEffect::repaint()
@@ -195,29 +178,11 @@ void TouchPointsEffect::drawCircle(const RenderViewport &viewport, const QColor 
 
 void TouchPointsEffect::drawCircleGl(const RenderViewport &viewport, const QColor &color, float cx, float cy, float r)
 {
-    static const int num_segments = 80;
-    static const float theta = 2 * 3.1415926 / float(num_segments);
-    static const float c = cosf(theta); // precalculate the sine and cosine
-    static const float s = sinf(theta);
-    const auto scale = viewport.scale();
-    float t;
-
-    float x = r; // we start at angle = 0
-    float y = 0;
-
     GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
     vbo->reset();
     ShaderManager::instance()->getBoundShader()->setUniform(GLShader::ColorUniform::Color, color);
-    QList<QVector2D> verts;
-    verts.reserve(num_segments);
-
-    for (int ii = 0; ii < num_segments; ++ii) {
-        verts.push_back(QVector2D((x + cx) * scale, (y + cy) * scale));
-        // apply the rotation matrix
-        t = x;
-        x = c * x - s * y;
-        y = s * t + c * y;
-    }
+    Facet::Circle verts;
+    Facet::facet_circle(cx, cy, r, viewport.scale(), verts);
     vbo->setVertices(verts);
     vbo->render(GL_LINE_LOOP);
 }

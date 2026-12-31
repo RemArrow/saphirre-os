@@ -43,4 +43,11 @@ bool checkGLError(const char *txt)
     return hasError;
 }
 
+bool readPixels(const QSize &size, GLenum format, void *pixels, GLsizei space)
+{
+    checkGLError("before reading pixels"); // Those of others don't count.
+    EglContext::currentContext()->glReadnPixels(0, 0, size.width(), size.height(), format, GL_UNSIGNED_BYTE, space, pixels);
+    return !checkGLError("reading pixels");
+}
+
 } // namespace

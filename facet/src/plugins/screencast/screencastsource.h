@@ -37,7 +37,8 @@ public:
     virtual void setRenderCursor(bool enable) = 0;
     virtual void setNextPresentationTimestamp(std::chrono::nanoseconds timestamp, uint32_t refreshRate) = 0;
     virtual Region render(GLFramebuffer *target, const Region &bufferRepair) = 0;
-    virtual Region render(QImage *target, const Region &bufferRepair) = 0;
+    // What is new, or nothing if there is no picture
+    virtual std::optional<Region> render(QImage *target, const Region &bufferRepair) = 0;
 
     virtual void resume() = 0;
     virtual void pause() = 0;

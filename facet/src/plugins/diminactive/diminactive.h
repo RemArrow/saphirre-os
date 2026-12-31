@@ -14,6 +14,7 @@
 // kwineffects
 #include "effect/effect.h"
 #include "effect/timeline.h"
+#include "facet/aside.h"
 
 namespace KWin
 {
@@ -61,6 +62,7 @@ private Q_SLOTS:
 
 private:
     void dimWindow(WindowPaintData &data, qreal strength);
+    Facet::DimKind kindOf(const EffectWindow *w) const;
     bool canDimWindow(const EffectWindow *w) const;
     void scheduleInTransition(EffectWindow *w);
     void scheduleGroupInTransition(EffectWindow *w);
@@ -70,11 +72,7 @@ private:
 
 private:
     qreal m_dimStrength;
-    bool m_dimPanels;
-    bool m_dimDesktop;
-    bool m_dimKeepAbove;
-    bool m_dimByGroup;
-    bool m_dimFullScreen;
+    Facet::Dimmed m_dimmed;
 
     EffectWindow *m_activeWindow = nullptr;
     const EffectWindowGroup *m_activeWindowGroup;
@@ -105,27 +103,27 @@ inline int DimInactiveEffect::dimStrength() const
 
 inline bool DimInactiveEffect::dimPanels() const
 {
-    return m_dimPanels;
+    return m_dimmed.panels;
 }
 
 inline bool DimInactiveEffect::dimDesktop() const
 {
-    return m_dimDesktop;
+    return m_dimmed.desktop;
 }
 
 inline bool DimInactiveEffect::dimKeepAbove() const
 {
-    return m_dimKeepAbove;
+    return m_dimmed.above;
 }
 
 inline bool DimInactiveEffect::dimByGroup() const
 {
-    return m_dimByGroup;
+    return m_dimmed.byGroup;
 }
 
 inline bool DimInactiveEffect::dimFullScreen() const
 {
-    return m_dimFullScreen;
+    return m_dimmed.fullScreen;
 }
 
 } // namespace KWin

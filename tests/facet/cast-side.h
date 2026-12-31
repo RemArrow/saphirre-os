@@ -23,7 +23,11 @@ struct Source : ScreenCastSource
     void setRenderCursor(bool enable) override { did("draws the pointer", enable); }
     void setNextPresentationTimestamp(std::chrono::nanoseconds time, uint32_t rate) override { did("next", time.count(), rate); }
     Region render(GLFramebuffer *, const Region &repair) override { return draw("draw on the card", repair); }
-    Region render(QImage *, const Region &repair) override { return draw("draw in memory", repair); }
+    std::optional<Region> render(QImage *, const Region &repair) override
+    {
+        const Region changed = draw("draw in memory", repair);
+        return roll(12) ? std::optional(changed) : std::nullopt;
+    }
     void resume() override { did("resume"); }
     void pause() override { did("pause"); }
     bool includesCursor(Cursor *) const override { return world.pointerThere; }

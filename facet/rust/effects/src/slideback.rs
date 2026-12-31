@@ -24,7 +24,7 @@ fn near(a: f64, b: f64) -> bool {
     if a == 0.0 || b == 0.0 { (a-b).abs() <= 1e-12 } else { (a-b).abs() * 1e12 <= a.abs().min(b.abs()) }
 }
 
-fn same(a: Point, b: Point) -> bool { near(a.x, b.x) && near(a.y, b.y) }
+pub(crate) fn same(a: Point, b: Point) -> bool { near(a.x, b.x) && near(a.y, b.y) }
 
 impl Motion<f64> {
     pub fn advance(&mut self, time: i32) {

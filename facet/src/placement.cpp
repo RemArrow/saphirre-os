@@ -47,8 +47,8 @@ std::optional<PlacementCommand> Placement::place(const Window *c, const RectF &a
         parents.append({parent->isSpecialWindow(), parent->isOnCurrentDesktop(), parent->isDesktop()});
     }
     const auto plan = Facet::facet_plan({
-        .rule = c->rules()->checkPlacement(PlacementDefault),
-        .usual = options->placement(),
+        .rule = int(c->rules()->checkPlacement(PlacementDefault)),
+        .usual = int(options->placement()),
         .type = int(c->windowType()),
         .child = c->isTransient() && c->surface(),
         .picture = c->isPictureInPicture(),

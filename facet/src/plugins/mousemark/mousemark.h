@@ -11,6 +11,7 @@
 #pragma once
 
 #include "effect/effect.h"
+#include "facet/marks.h"
 #include "opengl/glutils.h"
 
 namespace KWin
@@ -23,12 +24,6 @@ class MouseMarkEffect
     Q_PROPERTY(int width READ configuredWidth)
     Q_PROPERTY(QColor color READ configuredColor)
     Q_PROPERTY(Qt::KeyboardModifiers modifiers READ freedraw_modifiers)
-
-    enum class State {
-        NONE,
-        FREEHAND,
-        ARROW,
-    };
 
 public:
     MouseMarkEffect();
@@ -63,23 +58,9 @@ private Q_SLOTS:
     void screenLockingChanged(bool locked);
 
 private:
-    typedef QList<QPointF> Mark;
-    static Mark createArrow(QPointF arrow_head, QPointF arrow_tail);
+    bool repaint(const Facet::MarkDrawn &drawn);
 
-    void setState(State newState);
-    void processPoint(qint32 channel, const QPointF &point); // ch0 is mouse, ch1+ is touch
-    void endDraw(qint32 channel);
-    void endDrawings();
-
-    QList<Mark> marks; // marks on screen
-    QMap<qint32, Mark> drawings; // marks currently being drawn
-    State state;
-
-    QSet<qint32> touchPoints; // touch points currently being consumed
-                              // we need this so if state switches to NONE mid-touch-draw,
-                              // the *entire* touch sequence is consumed, and none of it is leaked
-                              // until touch release
-
+    const std::unique_ptr<Facet::Marks, decltype(&Facet::facet_marks_free)> m_marks{Facet::facet_marks_new(), Facet::facet_marks_free};
     int width;
     QColor color;
     Qt::KeyboardModifiers m_freedraw_modifiers;

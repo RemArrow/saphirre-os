@@ -1125,8 +1125,10 @@ void EffectsHandler::unloadEffect(const QString &name)
     }
 
     qCDebug(KWIN_CORE) << "EffectsHandler::unloadEffect : Unloading Effect :" << name;
-    destroyEffect((*it).second);
+    // Whoever hears that it goes can want to unload it too, or another one.
+    Effect *const effect = it->second;
     effect_order.erase(it);
+    destroyEffect(effect);
     effectsChanged();
 
     m_scene->addRepaintFull();
@@ -1159,8 +1161,11 @@ void EffectsHandler::destroyEffect(Effect *effect)
 void EffectsHandler::reconfigureEffects()
 {
     makeOpenGLContextCurrent();
-    for (const EffectPair &pair : loaded_effects) {
-        pair.second->reconfigure(Effect::ReconfigureAll);
+    const auto all = loaded_effects; // Scripts can unload effects when they hear about new settings.
+    for (const EffectPair &pair : all) {
+        if (loaded_effects.contains(pair)) {
+            pair.second->reconfigure(Effect::ReconfigureAll);
+        }
     }
 }
 

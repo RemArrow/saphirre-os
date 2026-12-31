@@ -65,7 +65,11 @@ impl Pulled {
     fn between(&self, of: fn(&State) -> f64) -> f64 { of(&self.last[0]) * (1.0 - self.part) + of(&self.last[1]) * self.part }
     pub fn position(&self) -> f64 { self.between(|state| state.position) }
     fn velocity(&self) -> f64 { self.between(|state| state.velocity) }
-    pub fn is_moving(&self) -> bool { (self.position() - self.spring.anchor).abs() > 1.0 || self.velocity().abs() > 1.0 }
+    pub fn is_moving(&self) -> bool { self.is_off_by(1.0) }
+    /// Whether it's further from its anchor than that, or faster
+    pub fn is_off_by(&self, least: f64) -> bool { (self.position() - self.spring.anchor).abs() > least || self.velocity().abs() > least }
+    pub fn anchor(&self) -> f64 { self.spring.anchor }
+    pub fn aim(&mut self, to: f64) { self.spring.anchor = to; }
 
     /// It keeps its speed.
     pub fn pull(&mut self, from: f64, to: f64) {
@@ -73,8 +77,11 @@ impl Pulled {
         (self.part, self.spring.anchor) = (1.0, to);
     }
 
-    pub fn advance(&mut self, milliseconds: i64) {
-        if !self.is_moving() { return; }
+    pub fn advance(&mut self, milliseconds: i64) { self.advance_until(1.0, milliseconds) }
+
+    /// For numbers that aren't pixels. It rests once it's closer than `least`.
+    pub fn advance_until(&mut self, least: f64, milliseconds: i64) {
+        if !self.is_off_by(least) { return; }
         if self.spring.strength.is_infinite() {
             // Animations are off.
             self.last[1] = State { position: self.spring.anchor, velocity: 0.0 };

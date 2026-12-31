@@ -68,8 +68,7 @@ void HighlightWindowEffect::slotWindowAdded(EffectWindow *w)
 {
     if (!m_highlightedWindows.isEmpty()) {
         if (isHighlightWindow(w)) {
-            const quint64 animationId = startGhostAnimation(w); // this window is not currently highlighted
-            complete(animationId);
+            complete(startAnimation(w, Facet::Highlight::Faint)); // this window is not currently highlighted
         }
     }
 }
@@ -88,10 +87,8 @@ void HighlightWindowEffect::prepareHighlighting()
             continue;
         }
 
-        if (isHighlighted(window)) {
-            startHighlightAnimation(window);
-        } else if (window->isVisible()) {
-            startGhostAnimation(window);
+        if (const auto highlight = Facet::facet_highlight(isHighlighted(window), window->isVisible()); highlight != Facet::Highlight::Back) {
+            startAnimation(window, highlight);
         } else {
             startRevertAnimation(window);
         }
@@ -131,40 +128,23 @@ void HighlightWindowEffect::highlightWindows(const QList<KWin::EffectWindow *> &
     prepareHighlighting();
 }
 
-quint64 HighlightWindowEffect::startGhostAnimation(EffectWindow *window)
+quint64 HighlightWindowEffect::startAnimation(EffectWindow *window, Facet::Highlight highlight)
 {
+    const auto [from, to] = Facet::facet_highlight_fade(highlight, isHighlighted(window), isInitiallyHidden(window), m_ghostOpacity);
     quint64 &animationId = m_animations[window];
     if (animationId) {
-        retarget(animationId, FPx2(m_ghostOpacity, m_ghostOpacity), m_fadeDuration);
+        retarget(animationId, FPx2(to, to), m_fadeDuration);
     } else {
-        const qreal startOpacity = isInitiallyHidden(window) ? 0 : 1;
-        animationId = set(window, Opacity, 0, m_fadeDuration, FPx2(m_ghostOpacity, m_ghostOpacity),
-                          m_easingCurve, 0, FPx2(startOpacity, startOpacity), false, false);
-    }
-    return animationId;
-}
-
-quint64 HighlightWindowEffect::startHighlightAnimation(EffectWindow *window)
-{
-    quint64 &animationId = m_animations[window];
-    if (animationId) {
-        retarget(animationId, FPx2(1.0, 1.0), m_fadeDuration);
-    } else {
-        const qreal startOpacity = isInitiallyHidden(window) ? 0 : 1;
-        animationId = set(window, Opacity, 0, m_fadeDuration, FPx2(1.0, 1.0),
-                          m_easingCurve, 0, FPx2(startOpacity, startOpacity), false, false);
+        animationId = set(window, Opacity, 0, m_fadeDuration, FPx2(to, to), m_easingCurve, 0, FPx2(from, from), false, false);
     }
     return animationId;
 }
 
 void HighlightWindowEffect::startRevertAnimation(EffectWindow *window)
 {
-    const quint64 animationId = m_animations.take(window);
-    if (animationId) {
-        const qreal startOpacity = isHighlighted(window) ? 1 : m_ghostOpacity;
-        const qreal endOpacity = isInitiallyHidden(window) ? 0 : 1;
-        animate(window, Opacity, 0, m_fadeDuration, FPx2(endOpacity, endOpacity),
-                m_easingCurve, 0, FPx2(startOpacity, startOpacity), false, false);
+    if (const quint64 animationId = m_animations.take(window)) {
+        const auto [from, to] = Facet::facet_highlight_fade(Facet::Highlight::Back, isHighlighted(window), isInitiallyHidden(window), m_ghostOpacity);
+        animate(window, Opacity, 0, m_fadeDuration, FPx2(to, to), m_easingCurve, 0, FPx2(from, from), false, false);
         cancel(animationId);
     }
 }

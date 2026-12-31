@@ -112,17 +112,16 @@ Region RegionScreenCastSource::render(GLFramebuffer *target, const Region &buffe
     return bufferDamage;
 }
 
-Region RegionScreenCastSource::render(QImage *target, const Region &bufferRepair)
+std::optional<Region> RegionScreenCastSource::render(QImage *target, const Region &bufferRepair)
 {
     auto texture = GLTexture::allocate(GL_RGBA8, target->size());
     if (!texture) {
-        return Region{};
+        return std::nullopt;
     }
     texture->setContentTransform(OutputTransform::FlipY);
     GLFramebuffer buffer(texture.get());
     const Region ret = render(&buffer, Region::infinite());
-    grabTexture(texture.get(), target);
-    return ret;
+    return grabTexture(texture.get(), target) ? std::optional(ret) : std::nullopt;
 }
 
 uint RegionScreenCastSource::refreshRate() const

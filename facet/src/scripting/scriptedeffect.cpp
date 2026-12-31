@@ -156,7 +156,11 @@ ScriptedEffect::ScriptedEffect()
             return;
         }
         if (m_activeFullScreenEffect == this || fullScreenEffect == this) {
+            const QPointer<ScriptedEffect> self(this);
             Q_EMIT isActiveFullScreenEffectChanged();
+            if (!self) {
+                return; // The script has unloaded it.
+            }
         }
         m_activeFullScreenEffect = fullScreenEffect;
     });
@@ -360,6 +364,7 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
         settings.prepend(global);
     }
 
+    const QPointer<ScriptedEffect> self(this); // The script can unload it when an animation gets the whole screen.
     QJSValue array = m_engine->newArray(settings.length());
     for (int i = 0; i < settings.count(); i++) {
         const auto &[animation, from, to, frozenTime, metaData] = settings[i];
@@ -368,6 +373,9 @@ QJSValue ScriptedEffect::animate_helper(const QJSValue &object, AnimationType an
         };
         const int animationId = start(window, AnimationEffect::Attribute(animation.attribute), animation.duration, to, from, metaData, animation.curve,
                                       animation.delay, animation.fullScreen, animation.keepAlive, animation.shader);
+        if (!self) {
+            return QJSValue();
+        }
         if (frozenTime >= 0) {
             freezeInTime(animationId, frozenTime);
         }
@@ -491,8 +499,12 @@ bool ScriptedEffect::cancel(quint64 animationId)
 bool ScriptedEffect::cancel(const QList<quint64> &animationIds)
 {
     bool ret = false;
+    const QPointer<ScriptedEffect> self(this); // The script can unload it when the whole screen is free again.
     for (const quint64 &animationId : animationIds) {
         ret |= cancel(animationId);
+        if (!self) {
+            break;
+        }
     }
     return ret;
 }

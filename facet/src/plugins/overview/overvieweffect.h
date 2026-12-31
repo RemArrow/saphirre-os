@@ -8,6 +8,7 @@
 
 #include "effect/effecttogglablestate.h"
 #include "effect/quickeffect.h"
+#include "facet/effectview.h"
 #include <KRunner/RunnerManager>
 
 namespace KWin
@@ -82,6 +83,7 @@ private:
     void deactivateNow();
     void cycle();
     void reverseCycle();
+    void perform(const Facet::OverviewSteps &steps);
 
     EffectTogglableState *const m_overviewState;
     EffectTogglableState *const m_transitionState;

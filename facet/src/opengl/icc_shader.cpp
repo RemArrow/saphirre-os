@@ -85,6 +85,7 @@ bool IccShader::setProfile(const std::shared_ptr<IccProfile> &profile, const std
         m_M.reset();
         m_C.reset();
         m_A.reset();
+        m_profile.reset(); // so that it's read again if it comes back
         return false;
     }
     if (m_profile != profile || *m_inputColor != *inputColor || m_intent != intent) {

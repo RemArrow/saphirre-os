@@ -26,6 +26,25 @@ struct EffectFit
     QPointF by;
     Rect area;
 };
+// The ways into the overview, from it to the grid of desktops, and straight into the grid
+enum class OverviewWay { Overview, Between, Grid };
+enum class OverviewDeed {
+    Begin, // Show everything, with an empty search field.
+    Leave, // Everything goes back, and then it's over.
+    Stop, Open, Close, // one of the ways
+};
+struct OverviewStep
+{
+    OverviewDeed deed;
+    OverviewWay way;
+};
+struct OverviewSteps
+{
+    const OverviewStep *data;
+    size_t len;
+    const OverviewStep *begin() const { return data; }
+    const OverviewStep *end() const { return data + len; }
+};
 
 extern "C" {
 // What fingers that opened or closed an effect decide when they are gone
@@ -44,5 +63,10 @@ QPoint facet_effect_beside(const QPoint &at, const QSize &size, uint32_t alignme
 RectF facet_effect_old_picture(const RectF &expanded, const RectF &frame, const RectF &old);
 // How a window gets into a place, with a Qt::AspectRatioMode
 EffectFit facet_effect_fit(const RectF &window, const Rect &place, uint32_t aspect);
+
+// What to do, in this order, when one of the ways is somewhere else
+OverviewSteps facet_overview_follow(OverviewWay way, EffectTogglableState::Status status);
+// The shortcut that goes from the desktop to the overview, to the grid and to the desktop, or the other way around
+OverviewSteps facet_overview_cycle(EffectTogglableState::Status overview, EffectTogglableState::Status between, EffectTogglableState::Status grid, bool back);
 }
 }

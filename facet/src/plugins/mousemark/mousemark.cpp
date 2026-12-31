@@ -9,7 +9,6 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
-#include "facet/pointer.h"
 #include "mousemark.h"
 #include "mousemarklogging.h"
 
@@ -85,91 +84,15 @@ void MouseMarkEffect::reconfigure(ReconfigureFlags)
     }
 }
 
-void MouseMarkEffect::setState(State newState)
+// What a finger or the mouse has done to the drawing. Returns whether the finger belongs to it.
+bool MouseMarkEffect::repaint(const Facet::MarkDrawn &drawn)
 {
-    if (state == newState) {
-        return;
-    }
-
-    state = newState;
-    switch (state) {
-    case State::NONE:
-        // flush all
-        endDrawings();
-        break;
-    case State::ARROW:
-    case State::FREEHAND:
-        // Flush drawings, and continue new marks from there
-        for (Mark &mark : drawings) {
-            if (mark.size() >= 2) {
-                marks.append(mark);
-                mark = {mark.last()};
-            }
-        }
-        break;
-    }
-}
-
-void MouseMarkEffect::processPoint(qint32 id, const QPointF &pos)
-{
-    if (state == State::NONE) {
-        return;
-    }
-    Mark &drawing = drawings[id];
-    switch (state) {
-    case State::NONE:
-        return;
-    case State::FREEHAND: {
-        if (drawing.isEmpty()) {
-            drawing.append(pos);
-        }
-        if (drawing.last() == pos) {
-            return;
-        }
-        QPointF pos2 = drawing.last();
-        drawing.append(pos);
-        effects->addRepaint(Facet::facet_mark_area(pos, pos2, width));
-        break;
-    }
-    case State::ARROW: {
-        if (drawing.size() < 1) {
-            // New arrow
-            drawing.append(pos);
-        } else if (drawing.back() != pos) {
-            // update existing arrow
-            QPointF tail = drawing.front();
-            drawing = createArrow(pos, tail);
-            effects->addRepaintFull();
-        }
-        break;
-    }
-    }
-}
-
-void MouseMarkEffect::endDraw(qint32 channel)
-{
-    const auto it = drawings.find(channel);
-    if (it == drawings.end()) {
-        return;
-    }
-
-    if (it->size() >= 2) {
-        marks.append(std::move(*it));
+    if (drawn.what == Facet::MarkNew::All) {
         effects->addRepaintFull();
+    } else if (drawn.what == Facet::MarkNew::Area) {
+        effects->addRepaint(drawn.area);
     }
-
-    drawings.erase(it);
-}
-
-void MouseMarkEffect::endDrawings()
-{
-    for (Mark &drawing : drawings) {
-        if (drawing.size() >= 2) {
-            marks.append(std::move(drawing));
-        }
-    }
-    drawings.clear();
-    effects->addRepaintFull();
+    return drawn.isTaken;
 }
 
 bool MouseMarkEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen)
@@ -177,39 +100,21 @@ bool MouseMarkEffect::paintScreen(const RenderTarget &renderTarget, const Render
     if (!effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen)) { // paint normal screen
         return false;
     }
-    if (marks.isEmpty() && drawings.isEmpty()) {
+    if (Facet::facet_marks_empty(m_marks.get())) {
         return true;
     }
     if (effects->openglContext()) {
         glLineWidth(width);
         GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
         vbo->reset();
-        const auto scale = viewport.scale();
         ShaderBinder binder(ShaderTrait::UniformColor | ShaderTrait::TransformColorspace);
         binder.shader()->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix());
         binder.shader()->setColorspaceUniforms(ColorDescription::sRGB, renderTarget.colorDescription(), RenderingIntent::Perceptual);
         binder.shader()->setUniform(GLShader::ColorUniform::Color, color);
-        QList<QVector2D> verts;
-        for (const Mark &mark : std::as_const(marks)) {
-            verts.clear();
-            verts.reserve(mark.size());
-            for (const QPointF &p : std::as_const(mark)) {
-                verts.push_back(QVector2D(p.x() * scale, p.y() * scale));
-            }
-            vbo->setVertices(verts);
-            vbo->render(GL_LINE_STRIP);
-        }
-        for (const Mark &drawing : std::as_const(drawings)) {
-            if (!drawing.isEmpty()) {
-                verts.clear();
-                verts.reserve(drawing.size());
-                for (const QPointF &p : std::as_const(drawing)) {
-                    verts.push_back(QVector2D(p.x() * scale, p.y() * scale));
-                }
-                vbo->setVertices(verts);
-                vbo->render(GL_LINE_STRIP);
-            }
-        }
+        Facet::facet_marks_lines(m_marks.get(), viewport.scale(), vbo, [](void *vbo, const QVector2D *line, size_t len) {
+            static_cast<GLVertexBuffer *>(vbo)->setVertices(std::span(line, len));
+            static_cast<GLVertexBuffer *>(vbo)->render(GL_LINE_STRIP);
+        });
         glLineWidth(1.0);
     }
     return true;
@@ -218,49 +123,24 @@ bool MouseMarkEffect::paintScreen(const RenderTarget &renderTarget, const Render
 bool MouseMarkEffect::touchDown(qint32 id, const QPointF &pos, std::chrono::microseconds time)
 {
     qCDebug(KWIN_MOUSEMARK) << "touchDown id=" << id << " pos=" << pos;
-    if (state == State::NONE) {
-        return false;
-    }
-    if (touchPoints.contains(id)) {
+    const auto drawn = Facet::facet_marks_down(m_marks.get(), id, pos, width);
+    if (drawn.wasThere) {
         // Will this happen?
         qCWarning(KWIN_MOUSEMARK) << "WARNING: Touch started twice! " << __FILE__ << __LINE__;
-        return true;
     }
-    touchPoints.insert(id);
-    processPoint(id + 1, pos);
-    return true;
+    return repaint(drawn);
 }
 
 bool MouseMarkEffect::touchMotion(qint32 id, const QPointF &pos, std::chrono::microseconds time)
 {
     qCDebug(KWIN_MOUSEMARK) << "touchMotion id=" << id << " pos=" << pos;
-    if (state == State::NONE) {
-        if (touchPoints.contains(id)) {
-            return true;
-        }
-        return false;
-    }
-    processPoint(id + 1, pos);
-    return true;
+    return repaint(Facet::facet_marks_motion(m_marks.get(), id, pos, width));
 }
 
 bool MouseMarkEffect::touchUp(qint32 id, std::chrono::microseconds time)
 {
     qCDebug(KWIN_MOUSEMARK) << "touchUp id=" << id;
-    if (state == State::NONE) {
-        if (touchPoints.contains(id)) {
-            touchPoints.remove(id);
-            return true;
-        }
-        return false;
-    }
-    endDraw(id + 1);
-    if (!touchPoints.contains(id)) {
-        // touch began before drawing activation
-        return false;
-    }
-    touchPoints.remove(id);
-    return true;
+    return repaint(Facet::facet_marks_up(m_marks.get(), id));
 }
 
 void MouseMarkEffect::slotMouseChanged(const QPointF &pos, const QPointF &,
@@ -272,64 +152,33 @@ void MouseMarkEffect::slotMouseChanged(const QPointF &pos, const QPointF &,
     }
     qCDebug(KWIN_MOUSEMARK) << "MouseChanged pos=" << pos;
 
-    if (modifiers == m_freedraw_modifiers && modifiers != Qt::NoModifier) {
-        setState(State::FREEHAND);
-    } else if (modifiers == m_arrowdraw_modifiers && modifiers != Qt::NoModifier) {
-        setState(State::ARROW);
-    } else {
-        setState(State::NONE);
-    }
-    processPoint(0, pos);
+    const auto pen = Facet::facet_marks_pen(modifiers.toInt(), m_freedraw_modifiers.toInt(), m_arrowdraw_modifiers.toInt());
+    repaint(Facet::facet_marks_mouse(m_marks.get(), pen, pos, width));
 }
 
 void MouseMarkEffect::clear()
 {
-    drawings.clear();
-    marks.clear();
+    Facet::facet_marks_clear(m_marks.get());
     effects->addRepaintFull();
 }
 
 void MouseMarkEffect::clearLast()
 {
-    if (drawings.size() >= 1) { // clear anything currently being drawn first
-        drawings.clear();
-        effects->addRepaintFull();
-    } else if (!marks.isEmpty()) {
-        marks.pop_back();
+    if (Facet::facet_marks_clear_last(m_marks.get())) {
         effects->addRepaintFull();
     }
 }
 
-MouseMarkEffect::Mark MouseMarkEffect::createArrow(QPointF arrow_head, QPointF arrow_tail)
-{
-    Facet::Arrow arrow;
-    Facet::facet_arrow(arrow_head, arrow_tail, arrow);
-    return Mark(arrow.begin(), arrow.end());
-}
-
 void MouseMarkEffect::screenLockingChanged(bool locked)
 {
-    if (!marks.isEmpty() || !drawings.isEmpty()) {
+    if (!Facet::facet_marks_empty(m_marks.get())) {
         effects->addRepaintFull();
     }
 }
 
 bool MouseMarkEffect::isActive() const
 {
-    if (effects->isScreenLocked()) {
-        return false;
-    }
-    if (!marks.isEmpty()) {
-        return true;
-    }
-
-    // only active when stuff is actually drawn
-    for (const Mark &mark : drawings) {
-        if (mark.size() >= 2) {
-            return true;
-        }
-    }
-    return false;
+    return !effects->isScreenLocked() && Facet::facet_marks_visible(m_marks.get());
 }
 
 int MouseMarkEffect::requestedEffectChainPosition() const

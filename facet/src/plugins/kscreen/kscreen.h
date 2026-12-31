@@ -10,6 +10,7 @@
 
 #include "effect/effect.h"
 #include "effect/timeline.h"
+#include "facet/aside.h"
 
 namespace KWin
 {
@@ -35,21 +36,13 @@ public:
     }
 
 private:
-    enum FadeOutState {
-        StateNormal,
-        StateFadingOut,
-        StateFadedOut,
-        StateFadingIn,
-        LastState,
-    };
     struct ScreenState
     {
         TimeLine m_timeLine;
-        FadeOutState m_state = StateNormal;
+        Facet::ScreenLight m_state = Facet::ScreenLight::On;
     };
 
-    void switchState(ScreenState &state);
-    void setState(ScreenState &state, FadeOutState newState);
+    void setState(ScreenState &state, Facet::ScreenLight newState);
     void dpmsChanged(std::chrono::milliseconds animationTime);
     bool isScreenActive(LogicalOutput *screen) const;
 

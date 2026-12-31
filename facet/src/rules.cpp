@@ -156,11 +156,11 @@ Facet::RuleAsks Rules::asks() const
         .withName = wmclasscomplete,
         .parent = hastransientparentmatch == ExactBoolMatch ? (hastransientparent ? 1 : -1) : 0,
         .kinds = types,
-        .windowClass = {wmclass, wmclassmatch},
-        .role = {windowrole, windowrolematch},
-        .machine = {clientmachine, clientmachinematch},
-        .title = {title, titlematch},
-        .tag = {tag, tagmatch},
+        .windowClass = {wmclass, uint(wmclassmatch)},
+        .role = {windowrole, uint(windowrolematch)},
+        .machine = {clientmachine, uint(clientmachinematch)},
+        .title = {title, uint(titlematch)},
+        .tag = {tag, uint(tagmatch)},
     };
 }
 
@@ -402,8 +402,8 @@ MaximizeMode WindowRules::checkMaximize(MaximizeMode mode, bool init) const
 {
     const Rules *vertical = decisive(rules, Rules::Subject::Maximizevert, init);
     const Rules *horizontal = decisive(rules, Rules::Subject::Maximizehoriz, init);
-    return MaximizeMode(((vertical ? vertical->maximizevert : mode & MaximizeVertical) ? MaximizeVertical : 0)
-                        | ((horizontal ? horizontal->maximizehoriz : mode & MaximizeHorizontal) ? MaximizeHorizontal : 0));
+    return MaximizeMode(((vertical ? vertical->maximizevert : mode & MaximizeVertical) ? MaximizeVertical : MaximizeRestore)
+                        | ((horizontal ? horizontal->maximizehoriz : mode & MaximizeHorizontal) ? MaximizeHorizontal : MaximizeRestore));
 }
 
 LogicalOutput *WindowRules::checkOutput(LogicalOutput *output, bool init) const

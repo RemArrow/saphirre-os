@@ -231,49 +231,28 @@ void DwellClickerEffect::reconfigure(ReconfigureFlags)
 
 int DwellClickerEffect::button() const
 {
-    return static_cast<int>(m_button);
+    return m_dwell.choice;
 }
 
 void DwellClickerEffect::setButton(int button)
 {
-    if (static_cast<int>(m_button) == button && !m_dragging) {
+    if (m_dwell.choice == button && !m_dwell.isDragging) {
         return;
     }
 
     cancelDrag();
     m_item->stop();
 
-    m_button = static_cast<Button>(button);
-    m_position.reset();
+    m_dwell = {.choice = button};
 
     emitButtonChangedSignal();
 }
 
 void DwellClickerEffect::pointerMotion(PointerMotionEvent *event)
 {
-    if (m_button == Button::None) {
-        // No button means disable the dwell.
-        return;
+    if (Facet::facet_dwell_moves(m_dwell, event->position, DwellClickerConfig::motionThreshold())) {
+        m_item->start();
     }
-
-    if (!m_position.has_value()) {
-        // Require motion above threshold also after a click or changing buttons
-        m_position = event->position;
-        return;
-    }
-
-    const bool aboveMotionThreshold =
-        event->position.x() >= m_position->x() + DwellClickerConfig::motionThreshold() ||
-        event->position.x() <= m_position->x() - DwellClickerConfig::motionThreshold() ||
-        event->position.y() >= m_position->y() + DwellClickerConfig::motionThreshold() ||
-        event->position.y() <= m_position->y() - DwellClickerConfig::motionThreshold();
-
-    if (!aboveMotionThreshold) {
-        return;
-    }
-
-    m_position = event->position;
-    m_item->start();
 }
 
 void DwellClickerEffect::buttonPress(quint32 button, PointerButtonState state, std::chrono::milliseconds timeOffset)
@@ -285,38 +264,12 @@ void DwellClickerEffect::buttonPress(quint32 button, PointerButtonState state, s
 
 void DwellClickerEffect::onClicked()
 {
-    auto buttonClick = [this](quint32 button, std::chrono::milliseconds timeOffset = std::chrono::milliseconds(0)) {
-        buttonPress(button, PointerButtonState::Pressed, timeOffset);
-        buttonPress(button, PointerButtonState::Released, timeOffset);
-    };
-
-    switch (m_button) {
-    case Button::LeftClick:
-        buttonClick(BTN_LEFT);
-        break;
-    case Button::DoubleClick:
-        // Add a minimal time offset between the clicks so Wayland and target apps
-        // process two distinct clicks instead of dropping duplicate events.
-        buttonClick(BTN_LEFT, std::chrono::milliseconds(-1));
-        buttonClick(BTN_LEFT);
-        break;
-    case Button::DragClick:
-        buttonPress(BTN_LEFT, m_dragging ? PointerButtonState::Released : PointerButtonState::Pressed);
-        m_dragging = !m_dragging;
-        break;
-    case Button::MiddleClick:
-        buttonClick(BTN_MIDDLE);
-        break;
-    case Button::RightClick:
-        buttonClick(BTN_RIGHT);
-        break;
-    default:
-        break;
+    const Facet::DwellPresses presses = Facet::facet_dwell_presses(m_dwell);
+    for (const auto &[button, time, isDown] : std::span(presses.presses, presses.count)) {
+        buttonPress(button, isDown ? PointerButtonState::Pressed : PointerButtonState::Released, std::chrono::milliseconds(time));
     }
 
-    m_position.reset();
-
-    if (!DwellClickerConfig::buttonLocked() && !m_dragging) {
+    if (Facet::facet_dwell_pressed(m_dwell, DwellClickerConfig::buttonLocked())) {
         // After clicking activate the default button again.
         setButton(DwellClickerConfig::defaultButton());
     }
@@ -324,11 +277,11 @@ void DwellClickerEffect::onClicked()
 
 void DwellClickerEffect::cancelDrag()
 {
-    if (!m_dragging) {
+    if (!m_dwell.isDragging) {
         return;
     }
 
-    m_dragging = false;
+    m_dwell.isDragging = false;
 
     // To properly cancel a drag-and-drop operation without triggering a drop, Wayland applications
     // rely on an Escape key (KEY_ESC) press during the active drag grab. After that we send the
@@ -347,7 +300,7 @@ void DwellClickerEffect::emitButtonChangedSignal()
     // in the dbus PropertiesChanged being called. So send the signal ourself.
 
     const QVariantMap properties = {
-        {"button", static_cast<int>(m_button)}
+        {"button", m_dwell.choice}
     };
 
     QDBusMessage message = QDBusMessage::createSignal(

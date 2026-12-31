@@ -11,6 +11,7 @@
 #include "thumbnailaside.h"
 #include "core/renderviewport.h"
 #include "effect/effecthandler.h"
+#include "facet/aside.h"
 // KConfigSkeleton
 #include "thumbnailasideconfig.h"
 
@@ -163,35 +164,19 @@ void ThumbnailAsideEffect::arrange()
     if (windows.size() == 0) {
         return;
     }
-    int height = 0;
-    QList<int> pos(windows.size());
-    qreal mwidth = 0;
+    std::vector<QSizeF> sizes(windows.size());
     for (const Data &d : std::as_const(windows)) {
-        height += d.window->height();
-        mwidth = std::max(mwidth, d.window->width());
-        pos[d.index] = d.window->height();
+        sizes[d.index] = QSizeF(d.window->width(), d.window->height());
     }
     LogicalOutput *effectiveScreen = effects->findScreen(screen);
     if (!effectiveScreen) {
         effectiveScreen = effects->activeScreen();
     }
     RectF area = effects->clientArea(MaximizeArea, effectiveScreen);
-    double scale = area.height() / double(height);
-    scale = std::min(scale, maxwidth / double(mwidth)); // don't be wider than maxwidth pixels
-    int add = 0;
-    for (int i = 0;
-         i < windows.size();
-         ++i) {
-        pos[i] = int(pos[i] * scale);
-        pos[i] += spacing + add; // compute offset of each item
-        add = pos[i];
-    }
-    for (QHash<EffectWindow *, Data>::Iterator it = windows.begin();
-         it != windows.end();
-         ++it) {
-        Data &d = *it;
-        int width = int(d.window->width() * scale);
-        d.rect = Rect(area.right() - width, area.bottom() - pos[d.index], width, int(d.window->height() * scale));
+    std::vector<Rect> places(sizes.size());
+    Facet::facet_thumbnails(sizes.data(), sizes.size(), area, maxwidth, spacing, places.data());
+    for (Data &d : windows) {
+        d.rect = places[d.index];
     }
     repaintAll();
 }

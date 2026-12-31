@@ -16,6 +16,7 @@
 #include "pointer_input.h"
 #include "scripting/scriptedeffect.h"
 #include "scripting/scripting.h"
+#include "scripting/workspace_wrapper.h"
 #include "tiles/tilemanager.h"
 #include "virtualdesktops.h"
 #include "wayland_server.h"
@@ -31,6 +32,8 @@
 #include <QPointer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+
+#include <malloc.h>
 
 namespace KWin
 {
@@ -98,6 +101,8 @@ private Q_SLOTS:
     void listThatHasGone();
     void effectAndLostWindow();
     void effectThatUnloadsItself();
+    void effectThatGoesInTheMiddle_data();
+    void effectThatGoesInTheMiddle();
     void unknownNumbers();
     void typeForAllAnimations();
     void scriptsThatLeave();
@@ -110,6 +115,7 @@ private:
 
 void ScriptRepairsTest::initTestCase()
 {
+    mallopt(M_PERTURB, 0x5a); // so that nothing is left in memory that has been given back
     qRegisterMetaType<KWin::Effect *>();
     QVERIFY(waylandServer()->init(qAppName()));
 
@@ -467,8 +473,76 @@ void ScriptRepairsTest::effectThatUnloadsItself()
     QTest::qWait(10);
 }
 
+void ScriptRepairsTest::effectThatGoesInTheMiddle_data()
+{
+    QTest::addColumn<QByteArray>("script");
+
+    // A signal of the effect, on which it unloads itself, and what brings it about
+    QTest::newRow("an animation ends") << QByteArray("effect.animationEnded.connect(leave); play(false);");
+    QTest::newRow("it gets the whole screen") << QByteArray("effect.isActiveFullScreenEffectChanged.connect(leave); start = () => play(true);");
+    QTest::newRow("it gets the whole screen twice") << QByteArray(R"(effect.isActiveFullScreenEffectChanged.connect(leave);
+        start = () => animate({window: window, duration: 10, animations: [{type: Effect.Opacity, to: 0.5, fullScreen: true}, {type: Effect.Scale, to: 0.5}]});)");
+    QTest::newRow("the whole screen is free again") << QByteArray("effect.isActiveFullScreenEffectChanged.connect(() => { if (!effect.isActiveFullScreenEffect) { leave(); } }); play(true);");
+    QTest::newRow("it cancels what has the whole screen") << QByteArray(R"(effect.isActiveFullScreenEffectChanged.connect(() => { if (!effect.isActiveFullScreenEffect) { leave(); } });
+        const all = [effect.animate(window, Effect.Opacity, 100000, 0.5, 1, 0, 0, 0, true), effect.animate(window, Effect.Scale, 100000, 0.5)];
+        start = () => effect.cancel(all);)");
+    QTest::newRow("somebody else unloads it") << QByteArray(R"(effect.isActiveFullScreenEffectChanged.connect(() => { if (!effect.isActiveFullScreenEffect) { leave(); } });
+        effect.animate(window, Effect.Opacity, 100000, 0.5, 1, 0, 0, 0, true);)");
+    QTest::newRow("new settings") << QByteArray("effect.configChanged.connect(leave);");
+}
+
+void ScriptRepairsTest::effectThatGoesInTheMiddle()
+{
+    // What called the script isn't done then, and must not touch the effect any more.
+    Toplevel a;
+    QVERIFY(a.window);
+    QFETCH(QByteArray, script);
+    const QPointer<HostileEffect> effect = new HostileEffect;
+    QVERIFY(effect->load(R"(
+        const window = effects.stackingOrder[0];
+        const leave = () => effects.unloadEffect("hostile");
+        const play = whole => effect.animate(window, Effect.Opacity, 10, 0.5, 1, 0, 0, 0, whole);
+        var start = () => {};
+        effects.desktopAdded.connect(() => start());
+    )" + script));
+    QVERIFY(effect);
+    VirtualDesktopManager::self()->setCount(2);
+    if (qstrcmp(QTest::currentDataTag(), "somebody else unloads it") == 0) {
+        effects->unloadEffect(s_name);
+    } else if (qstrcmp(QTest::currentDataTag(), "new settings") == 0) {
+        Q_EMIT options->animationSpeedChanged();
+    }
+    QTRY_VERIFY(!effect);
+    QVERIFY(!effects->isEffectLoaded(s_name));
+    QVERIFY(!effects->activeFullScreenEffect());
+
+    // The others go on.
+    auto *const next = new HostileEffect;
+    QVERIFY(next->load("var ended = 0; effect.animationEnded.connect(() => { ++ended; }); effect.animate(effects.stackingOrder[0], Effect.Opacity, 10, 0.5);"));
+    QTRY_COMPARE(next->result("ended").toInt(), 1);
+}
+
+// Only an enum with a type of its own may hold a number that it has no name for. The compiler is free to believe that others
+// never do.
+template<typename Enum>
+concept HoldsAnyNumber = requires { Enum{99u}; };
+
 void ScriptRepairsTest::unknownNumbers()
 {
+    QVERIFY(HoldsAnyNumber<ElectricBorder>);
+    QVERIFY(HoldsAnyNumber<DataRole>);
+    QVERIFY(HoldsAnyNumber<AnimationEffect::Direction>);
+    QVERIFY(HoldsAnyNumber<ScriptedEffect::DataRole>);
+    QVERIFY(HoldsAnyNumber<QtScriptWorkspaceWrapper::ClientAreaOption>);
+    QVERIFY(HoldsAnyNumber<QtScriptWorkspaceWrapper::ElectricBorder>);
+    QVERIFY(HoldsAnyNumber<XwaylandEavesdropsMode>);
+    QVERIFY(HoldsAnyNumber<XwaylandCrashPolicy>);
+    QVERIFY(HoldsAnyNumber<PlacementPolicy>);
+    QVERIFY(HoldsAnyNumber<Options::FocusPolicy>);
+    QVERIFY(HoldsAnyNumber<Options::ActivationDesktopPolicy>);
+    QVERIFY(HoldsAnyNumber<Options::WindowOperation>);
+    QVERIFY(HoldsAnyNumber<MaximizeMode>);
+
     // Nothing that a script says for an enum has to be in it.
     const auto command = options->commandWindow1();
     const auto corner = options->pictureInPictureHomeCorner();

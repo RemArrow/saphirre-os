@@ -48,56 +48,12 @@ OverviewEffect::OverviewEffect()
     connect(m_overviewState, &EffectTogglableState::inProgressChanged, this, &OverviewEffect::overviewGestureInProgressChanged);
     connect(m_overviewState, &EffectTogglableState::partialActivationFactorChanged, this, &OverviewEffect::overviewPartialActivationFactorChanged);
 
-    connect(m_overviewState, &EffectTogglableState::statusChanged, this, [this](EffectTogglableState::Status status) {
-        if (status == EffectTogglableState::Status::Activating || status == EffectTogglableState::Status::Active) {
-            setSearchText(QString());
-            setRunning(true);
-            m_gridState->stop();
-        }
-        if (status == EffectTogglableState::Status::Active) {
-            m_transitionState->deactivate();
-        }
-        if (status == EffectTogglableState::Status::Inactive || status == EffectTogglableState::Status::Deactivating) {
-            m_transitionState->stop();
-        }
-        if (status == EffectTogglableState::Status::Inactive) {
-            m_gridState->deactivate();
-            deactivate();
-        }
-    });
-
-    connect(m_transitionState, &EffectTogglableState::statusChanged, this, [this](EffectTogglableState::Status status) {
-        if (status == EffectTogglableState::Status::Activating || status == EffectTogglableState::Status::Active) {
-            m_overviewState->stop();
-        }
-        if (status == EffectTogglableState::Status::Inactive) {
-            m_overviewState->activate();
-        }
-        if (status == EffectTogglableState::Status::Active) {
-            m_gridState->activate();
-        }
-        if (status == EffectTogglableState::Status::Inactive || status == EffectTogglableState::Status::Deactivating) {
-            m_gridState->stop();
-        }
-    });
-
-    connect(m_gridState, &EffectTogglableState::statusChanged, this, [this](EffectTogglableState::Status status) {
-        if (status == EffectTogglableState::Status::Activating || status == EffectTogglableState::Status::Active) {
-            setSearchText(QString());
-            setRunning(true);
-            m_overviewState->stop();
-        }
-        if (status == EffectTogglableState::Status::Inactive) {
-            m_overviewState->deactivate();
-            deactivate();
-        }
-        if (status == EffectTogglableState::Status::Active) {
-            m_transitionState->activate();
-        }
-        if (status == EffectTogglableState::Status::Inactive || status == EffectTogglableState::Status::Deactivating) {
-            m_transitionState->stop();
-        }
-    });
+    const auto ways = {std::pair(m_overviewState, Facet::OverviewWay::Overview), std::pair(m_transitionState, Facet::OverviewWay::Between), std::pair(m_gridState, Facet::OverviewWay::Grid)};
+    for (const auto &[state, way] : ways) {
+        connect(state, &EffectTogglableState::statusChanged, this, [this, way](EffectTogglableState::Status status) {
+            perform(Facet::facet_overview_follow(way, status));
+        });
+    }
 
     connect(m_transitionState, &EffectTogglableState::inProgressChanged, this, &OverviewEffect::transitionGestureInProgressChanged);
     connect(m_transitionState, &EffectTogglableState::partialActivationFactorChanged, this, &OverviewEffect::transitionPartialActivationFactorChanged);
@@ -319,7 +275,6 @@ void OverviewEffect::activate()
 
 void OverviewEffect::deactivate()
 {
-    const auto screens = effects->screens();
     m_shutdownTimer->start(animationDuration());
     m_overviewState->deactivate();
 }
@@ -333,23 +288,36 @@ void OverviewEffect::deactivateNow()
 
 void OverviewEffect::cycle()
 {
-    if (m_overviewState->status() == EffectTogglableState::Status::Inactive) {
-        m_overviewState->activate();
-    } else if (m_transitionState->status() == EffectTogglableState::Status::Inactive) {
-        m_transitionState->activate();
-    } else if (m_gridState->status() == EffectTogglableState::Status::Active) {
-        m_overviewState->deactivate();
-    }
+    perform(Facet::facet_overview_cycle(m_overviewState->status(), m_transitionState->status(), m_gridState->status(), false));
 }
 
 void OverviewEffect::reverseCycle()
 {
-    if (m_overviewState->status() == EffectTogglableState::Status::Active) {
-        m_overviewState->deactivate();
-    } else if (m_transitionState->status() == EffectTogglableState::Status::Active) {
-        m_transitionState->deactivate();
-    } else if (m_gridState->status() == EffectTogglableState::Status::Inactive) {
-        m_gridState->activate();
+    perform(Facet::facet_overview_cycle(m_overviewState->status(), m_transitionState->status(), m_gridState->status(), true));
+}
+
+void OverviewEffect::perform(const Facet::OverviewSteps &steps)
+{
+    EffectTogglableState *const states[] = {m_overviewState, m_transitionState, m_gridState};
+    for (const auto &[deed, way] : steps) {
+        switch (deed) {
+        case Facet::OverviewDeed::Begin:
+            setSearchText(QString());
+            setRunning(true);
+            break;
+        case Facet::OverviewDeed::Leave:
+            deactivate();
+            break;
+        case Facet::OverviewDeed::Stop:
+            states[int(way)]->stop();
+            break;
+        case Facet::OverviewDeed::Open:
+            states[int(way)]->activate();
+            break;
+        case Facet::OverviewDeed::Close:
+            states[int(way)]->deactivate();
+            break;
+        }
     }
 }
 

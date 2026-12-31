@@ -478,7 +478,7 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp)
 
     ScreenCastBuffer *buffer = static_cast<ScreenCastBuffer *>(pwBuffer->user_data);
 
-    const bool hasPicture = Facet::facet_cast_has_picture(*m_cast, m_cursorMode);
+    bool hasPicture = Facet::facet_cast_has_picture(*m_cast, m_cursorMode);
     switch (m_cursorMode) {
     case ScreencastV1Interface::Hidden:
         m_source->setRenderCursor(false);
@@ -508,7 +508,9 @@ void ScreenCastStream::record(std::chrono::nanoseconds timestamp)
     if (hasPicture) {
         const int age = Facet::facet_cast_draw(*m_cast, uintptr_t(buffer));
         if (auto memfd = dynamic_cast<MemFdScreenCastBuffer *>(buffer)) {
-            damage = m_source->render(memfd->view.image(), m_damageJournal.accumulate(age, Region::infinite()));
+            const auto drawn = m_source->render(memfd->view.image(), m_damageJournal.accumulate(age, Region::infinite()));
+            hasPicture = drawn.has_value();
+            damage = drawn.value_or(Region{});
         } else if (auto dmabuf = dynamic_cast<DmaBufScreenCastBuffer *>(buffer)) {
             if (dmabuf->synctimeline) {
                 synctmeta = static_cast<spa_meta_sync_timeline *>(spa_buffer_find_meta_data(spa_buffer,

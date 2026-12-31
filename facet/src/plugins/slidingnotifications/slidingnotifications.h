@@ -8,80 +8,28 @@
 
 #include "effect/effect.h"
 #include "effect/effecthandler.h"
-#include "effect/springmotion.h"
 #include "effect/timeline.h"
+#include "facet/notice.h"
 #include "scene/item.h"
 
 namespace KWin
 {
 
-class SlideNotificationAnimation
+// A notification that moves. It keeps a closed window for as long as it does.
+struct NotificationAnimation
 {
-public:
-    explicit SlideNotificationAnimation(EffectWindow *window);
-
-    void revert();
-    void advance(RenderView *view);
-    bool done() const;
-
-    QPointF offset() const;
-    qreal opacity() const;
-
-    RectF clipArea() const;
-    RectF dirtyArea() const;
-
-    void apply(WindowPaintData &data);
-
-    static std::unique_ptr<SlideNotificationAnimation> intro(EffectWindow *window);
-    static std::unique_ptr<SlideNotificationAnimation> outro(EffectWindow *window);
-
-    EffectWindow *window;
-    SpringMotion fade; // opacity spring, which is stiffer than the motion springs so it settles first
-    AnimationClock clock;
-    SpringMotion springX;
-    SpringMotion springY;
-    QPointF slideTarget;
-};
-
-class DisplaceNotificationAnimation
-{
-public:
-    explicit DisplaceNotificationAnimation(EffectWindow *window);
-
-    RectF dirtyArea() const;
-
-    void moveTo(const QPointF &point);
-    void advance(RenderView *view);
-    bool done() const;
-
-    QPointF position() const;
-
-    void apply(WindowPaintData &data);
-
-    static std::unique_ptr<DisplaceNotificationAnimation> move(EffectWindow *window, const QPointF &initialPosition, const QPointF &finalPosition);
-
-    EffectWindow *window;
-    AnimationClock clock;
-    SpringMotion springX;
-    SpringMotion springY;
-};
-
-class NotificationAnimation
-{
-public:
     explicit NotificationAnimation(EffectWindow *window);
     ~NotificationAnimation();
 
-    bool isFinished() const;
     void advance(RenderView *view);
     RectF dirtyArea() const;
 
     EffectWindow *window;
     ItemEffect effect;
     EffectWindowDeletedRef deletedRef;
-
-    std::unique_ptr<SlideNotificationAnimation> slide;
-    std::unique_ptr<DisplaceNotificationAnimation> displace;
+    Facet::Notice notice = Facet::facet_notice_new();
+    AnimationClock slideClock;
+    AnimationClock wayClock;
 };
 
 class SlidingNotificationsEffect : public Effect
@@ -105,6 +53,7 @@ private:
     void onWindowAdded(EffectWindow *window);
     void onWindowClosed(EffectWindow *window);
     void onWindowFrameGeometryChanged(EffectWindow *window, const RectF &oldGeometry);
+    NotificationAnimation &animate(EffectWindow *window);
 
     std::unordered_map<EffectWindow *, std::unique_ptr<NotificationAnimation>> m_animations;
 };

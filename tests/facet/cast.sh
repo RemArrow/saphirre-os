@@ -21,6 +21,9 @@ sed -i -e 's/^    spa_format_video_raw_parse(format, &m_videoFormat);$/    m_vid
   -e 's/^\( *if (damagedRegion.rects().size() > \)videoDamageRegionCount - 1) {$/\1std::min<size_t>(videoDamageRegionCount - 1, vdMeta->size \/ sizeof(spa_meta_region))) { \/\/ mended/' \
   -e 's/^\( *\)m_source->setRenderCursor(\(m_source->includesCursor(.*)\));$/\1m_cursor.visible = \2; \/\/ mended\n\1m_source->setRenderCursor(m_cursor.visible);/' "$out/original/cast/screencaststream.cpp"
 [[ $(grep -c '// mended$' "$out/original/cast/screencaststream.cpp") == 4 ]] || die "the original is not what it was"
+sed -i 's/virtual Region render(QImage \*/virtual std::optional<Region> render(QImage */' "$out/original/cast/screencastsource.h"
+sed -i 's/^\( *\)damage = \(m_source->render(memfd->view.image(), .*)\);$/\1if (const auto drawn = \2) { damage = *drawn; } else { effectiveContents = {}; }/' "$out/original/cast/screencaststream.cpp"
+[[ $(cat "$out"/original/cast/screencast{source.h,stream.cpp} | grep -c 'std::optional<Region> render\|const auto drawn') == 2 ]] || die "the original is not what it was"
 git -C "$ROOT" archive "$original:facet/src/plugins/screencast" regionscreencastsource.cpp screencastmanager.cpp | tar -x -C "$out/original/cast"
 functions='/^Facet::CastBest bestScreens(/,/^}/p; /^static qreal devicePixelRatioForRegion(/,/^}/p; /^uint RegionScreenCastSource::refreshRate(/,/^}/p'
 cat "$out"/original/cast/{regionscreencastsource,screencastmanager}.cpp | sed -n "$functions" > "$out/original/cast/area.inc"

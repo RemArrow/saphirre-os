@@ -106,12 +106,11 @@ std::optional<QByteArray> GLShader::preprocess(const QByteArray &src, GLenum sha
 
 bool GLShader::compile(GLuint program, GLenum shaderType, const QByteArray &source) const
 {
-    GLuint shader = glCreateShader(shaderType);
-
     const auto preparedSource = preprocess(source, shaderType);
     if (!preparedSource.has_value()) {
         return false;
     }
+    GLuint shader = glCreateShader(shaderType);
     const char *src = preparedSource->constData();
     glShaderSource(shader, 1, &src, nullptr);
 

@@ -58,7 +58,7 @@ void KWinScreenEdge::monitorItemSetEnabled(int index, bool enabled)
 KWinScreenEdge::Edges KWinScreenEdge::selected() const
 {
     Edges edges;
-    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+    for (int border = 0; border < int(ELECTRIC_COUNT); ++border) {
         edges[border] = monitor()->selectedEdgeItem(s_places[border]);
     }
     return edges;
@@ -66,7 +66,7 @@ KWinScreenEdge::Edges KWinScreenEdge::selected() const
 
 void KWinScreenEdge::select(const Edges &edges)
 {
-    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+    for (int border = 0; border < int(ELECTRIC_COUNT); ++border) {
         if (edges[border] >= 0) {
             monitor()->selectEdgeItem(s_places[border], edges[border]);
         }
@@ -95,7 +95,7 @@ void KWinScreenEdge::setDefaults()
 void KWinScreenEdge::onChanged()
 {
     const auto shows = [now = selected()](const Edges &edges) {
-        for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+        for (int border = 0; border < int(ELECTRIC_COUNT); ++border) {
             if (edges[border] >= 0 && edges[border] != now[border]) {
                 return false;
             }

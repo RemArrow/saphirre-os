@@ -25,7 +25,6 @@ struct Feedback
 };
 using Circle = std::array<QVector2D, 80>;
 using LensFrame = std::array<QVector2D, 24>;
-using Arrow = std::array<QPointF, 6>;
 
 extern "C" {
 Ring facet_ring(float life, int count, float max, int time, bool press, int index);
@@ -34,8 +33,6 @@ int facet_ring_spacing(float size, double pressure);
 Rect facet_click_area(const QPointF &pos, float size, float line);
 void facet_circle(float cx, float cy, float radius, float scale, Circle &vertices);
 ButtonChange facet_button(bool down, bool before, bool held, int time, float life);
-Rect facet_mark_area(const QPointF &a, const QPointF &b, int width);
-void facet_arrow(const QPointF &head, const QPointF &tail, Arrow &out);
 int facet_track(int state, bool toggle, bool matches);
 double facet_arc_angle(int second, int millis);
 Feedback facet_feedback(int progress, int elapsed);

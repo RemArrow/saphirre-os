@@ -6,6 +6,7 @@
 
 #include "windowvieweffect.h"
 #include "effect/effecthandler.h"
+#include "facet/effectview.h"
 #include "facet/screen.h"
 #include "windowview1adaptor.h"
 #include "windowviewconfig.h"
@@ -98,18 +99,16 @@ WindowViewEffect::WindowViewEffect()
 
     m_realtimeToggleAction = new QAction(this);
     connect(m_realtimeToggleAction, &QAction::triggered, this, [this]() {
-        if (m_status == Status::Deactivating) {
-            if (m_partialActivationFactor < 0.5) {
-                deactivate(animationDuration());
-            } else {
-                cancelPartialDeactivate();
-            }
-        } else if (m_status == Status::Activating) {
-            if (m_partialActivationFactor > 0.5) {
-                activate();
-            } else {
-                cancelPartialActivate();
-            }
+        const auto status = EffectTogglableState::Status(int(m_status)); // It has the same ones, but can't be stopped.
+        switch (Facet::facet_toggle_let_go(status, m_status == Status::Activating, m_partialActivationFactor, 0.5)) {
+        case Facet::Toggled::On:
+            activate();
+            break;
+        case Facet::Toggled::Off:
+            deactivate(animationDuration());
+            break;
+        case Facet::Toggled::Stays:
+            break;
         }
     });
 

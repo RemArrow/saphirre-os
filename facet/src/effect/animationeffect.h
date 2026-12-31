@@ -248,7 +248,7 @@ public:
      *
      * @since 5.15
      */
-    enum Direction {
+    enum Direction : uint {
         Forward, ///< The animation goes from source to target.
         Backward, ///< The animation goes from target to source.
     };

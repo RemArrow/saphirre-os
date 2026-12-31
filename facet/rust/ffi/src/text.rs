@@ -9,6 +9,10 @@ pub struct Utf16 {
 }
 
 impl Utf16 {
+    pub const NONE: Utf16 = Utf16 { data: std::ptr::null(), len: 0 };
+
+    pub fn is_there(&self) -> bool { !self.data.is_null() }
+
     /// # Safety
     /// The text must still be there, for as long as what comes back is used.
     pub unsafe fn letters<'a>(&self) -> &'a [u16] { unsafe { crate::slice(self.data, self.len) } }

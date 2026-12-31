@@ -366,9 +366,9 @@ QImage GLTexture::toImage()
 
     GLFramebuffer fbo(this);
     GLFramebuffer::pushFramebuffer(&fbo);
-    glReadPixels(0, 0, width(), height(), GL_RGBA, GL_UNSIGNED_BYTE, ret.bits());
+    const bool isRead = readPixels(size(), GL_RGBA, ret.bits(), ret.sizeInBytes());
     GLFramebuffer::popFramebuffer();
-    return ret;
+    return isRead ? ret : QImage();
 }
 
 std::unique_ptr<GLTexture> GLTexture::createNonOwningWrapper(GLuint textureId, GLenum internalFormat, const QSize &size)

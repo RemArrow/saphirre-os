@@ -8,6 +8,7 @@
 
 #include <unordered_set>
 
+#include "facet/sight.h"
 #include "effect/offscreeneffect.h"
 #include "opengl/glshadermanager.h"
 
@@ -22,13 +23,6 @@ class ColorBlindnessCorrectionEffect : public OffscreenEffect
     Q_OBJECT
 
 public:
-    enum Mode {
-        Protanopia = 0, //<Greatly reduced reds
-        Deuteranopia, //<Greatly reduced greens
-        Tritanopia, //<Greatly reduced blues
-        Monochrome, //<Monochrome
-    };
-
     explicit ColorBlindnessCorrectionEffect();
     ~ColorBlindnessCorrectionEffect() override;
 
@@ -54,8 +48,9 @@ private Q_SLOTS:
 private:
     void loadData();
 
-    Mode m_mode = Protanopia;
-    float m_intensity = 1.0f;
+    static Facet::Sight configured();
+
+    Facet::Sight m_sight;
 
     std::unordered_set<KWin::EffectWindow *> m_windows;
     std::unique_ptr<GLShader> m_shader;

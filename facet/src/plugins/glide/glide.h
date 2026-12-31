@@ -55,7 +55,7 @@ public:
 
     static bool supported();
 
-    enum RotationEdge {
+    enum RotationEdge : uint {
         Top = 0,
         Right = 1,
         Bottom = 2,
