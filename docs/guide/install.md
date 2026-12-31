@@ -10,13 +10,12 @@ If the computer has another Linux already, it works [without a stick](#without-a
 There is no finished release yet. You can get the image in two ways:
 
 - **Download a test build** from the [releases](https://github.com/RemArrow/saphirre-os/releases). It is only for virtual machines, and
-  it gets updates from Arch but not Saphirre's own. GitHub doesn't take files over 2 GB, so the image comes in two parts. The text of
-  the release says how to join them and check the result. In a virtual machine you don't need a stick: use the image as its DVD, turn
-  on UEFI, and go on with [step 4](#4-install).
+  it gets updates from Arch but not Saphirre's own. In a virtual machine you don't need a stick: use the image as its DVD, turn on
+  UEFI, and go on with [step 4](#4-install).
 - **Build it yourself** on a Linux computer, as in the [README](../../README.md#build-it). You get the `.iso` file and the `.sha256`
   file next to it in `out/`.
 
-If you move the files you built to another computer, check that they arrived whole:
+Check that the image arrived whole, with the `.sha256` file from the same place:
 
 - **Windows**, in Terminal: `Get-FileHash .\saphirre-20261216-x86_64.iso`, and compare with the text in the `.sha256` file
 - **macOS**, in Terminal: `shasum -a 256 -c saphirre-20261216-x86_64.iso.sha256`
