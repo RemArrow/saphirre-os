@@ -1220,6 +1220,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     done ;;
   dwell)
     git -C "$ROOT" archive "$original:facet/src" plugins/dwellclicker dpmsinputeventfilter.h dpmsinputeventfilter.cpp | tar -x -C "$out/original"
+    # On a locked screen the key that wakes it also belongs to the password, which the original swallowed.
+    sed -i '/::keyboardKey(KeyboardKeyEvent/,/^}/s/^        notify();$/        const bool counts = waylandServer()->isScreenLocked() \&\& event->key != Qt::Key_Escape;\n        notify();\n        return !counts || workspace()->dpmsState() != Workspace::DpmsState::On;/' "$out/original/dpmsinputeventfilter.cpp"
+    grep -q 'bool counts = waylandServer' "$out/original/dpmsinputeventfilter.cpp" || die "the original is not what it was"
     for side in old new; do
       from="$ours"; [[ $side == new ]] || from="$out/original"
       { sed -n '/^class DwellClickerEffect /,/^};/p' "$from/plugins/dwellclicker/dwellclicker.h"

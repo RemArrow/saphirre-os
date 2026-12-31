@@ -31,6 +31,8 @@ struct World
     // Of the dwell clicker
     int usual = 10, threshold = 5;
     bool isLocked = false;
+    // Of the screens: whether they are locked, and on the way to sleep, where they stay dark
+    bool screenLocked = false, sleeping = false;
     std::function<void()> putOut; // destroys the filter, as the real one is when the screens light up
 };
 static World *world = nullptr;
@@ -119,13 +121,24 @@ struct ProximitySensor : Thing
 };
 struct Workspace
 {
-    enum class DpmsState { On };
+    enum class DpmsState { Off, On };
     void requestDpmsState(DpmsState) { told("light"), world->putOut(); }
+    DpmsState dpmsState() const { return world->sleeping ? DpmsState::Off : DpmsState::On; }
 };
 static Workspace *workspace()
 {
     static Workspace all;
     return &all;
+}
+
+struct WaylandServer
+{
+    bool isScreenLocked() const { return world->screenLocked; }
+};
+static WaylandServer *waylandServer()
+{
+    static WaylandServer server;
+    return &server;
 }
 
 struct DwellClickerInputDevice
@@ -316,6 +329,7 @@ int main(int argc, char **argv)
                     TabletToolTipEvent tip{which & 0x100 ? TabletToolTipEvent::Press : TabletToolTipEvent::Release};
                     SwitchEvent lid{which & 0x100 ? SwitchState::On : SwitchState::Off, &device};
                     auto &filter = *side.filter;
+                    side.all.screenLocked = which & 0x400, side.all.sleeping = which & 0x800;
                     switch (which % 24) {
                     case 0:
                         told("took", filter.pointerMotion(&motion));
