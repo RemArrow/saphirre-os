@@ -14,7 +14,7 @@
 // - a lease can move the other screens to other CRTCs. When something can't be set up after that, they get their old ones back,
 //   which are in the lease now. In ours, they keep the new ones.
 // - a lease can take the CRTC of a screen that is on. Neither the program nor that screen can use anything of it then. In
-//   ours, the screen moves first, and the lease works when the program asks again.
+//   ours, the screen moves first, and the lease works when the program asks again after the modeset for that.
 // - what is in a lease is tested with the other screens and gets planes that aren't in the lease. In ours, only the
 //   program uses it, and it gets nothing but its main plane.
 // - the picture that a pulled out screen was waiting for stays, and screens that only waited for this one wait forever. In
@@ -277,8 +277,15 @@ static void checkOurs()
     After::Life life3(narrow(), true);
     const auto &movedAway = life3.gpu->m_pipelines;
     check("the first one alone", life3.configure({0, 0, 007, false, false}) && movedAway[0]->crtc()->number == 30);
+    movedAway[0]->m_pending.needsModeset = true;
+    life3.happen({6, 0, 0xffff | 1 << 20, false, false});
+    check("it's on the screen", !life3.gpu->needsModeset() && After::kernel.connectors[0].crtc == 30);
     check("no lease of a CRTC that is in use", !life3.gpu->leaseOutputs({life3.gpu->m_drmOutputs[1]}));
-    check("but it moves", movedAway[0]->crtc()->number == 31 && !movedAway[1]->crtc() && !movedAway[1]->enabled() && life3.gpu->needsModeset());
+    const auto isMoving = [&] {
+        return movedAway[0]->crtc()->number == 31 && !movedAway[1]->crtc() && !movedAway[1]->enabled() && life3.gpu->needsModeset();
+    };
+    check("but it moves", isMoving());
+    check("no lease before it has moved", !life3.gpu->leaseOutputs({life3.gpu->m_drmOutputs[1]}) && isMoving());
     life3.happen({6, 0, 0xffff | 1 << 20, false, false});
     check("with a modeset", !life3.gpu->needsModeset() && After::kernel.connectors[0].crtc == 31);
     const auto lease = life3.gpu->leaseOutputs({life3.gpu->m_drmOutputs[1]});

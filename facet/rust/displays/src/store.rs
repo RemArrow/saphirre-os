@@ -170,11 +170,14 @@ pub enum Answer {
     New,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Store {
     pub(crate) known: Vec<Known>,
     pub(crate) setups: Vec<Setup>,
     configs: Vec<Config>,
+    /// What it was before the settings that somebody is trying out. As long as nobody knows whether they work, only this gets
+    /// into the file.
+    pub(crate) working: Option<Box<Self>>,
 }
 
 /// Which display has which number in the store
@@ -446,6 +449,22 @@ impl Store {
         }).collect();
     }
 
+    /// What gets remembered from now on may not work.
+    pub fn try_out(&mut self) {
+        if self.working.is_none() {
+            self.working = Some(Box::new(self.clone()));
+        }
+    }
+
+    /// Now somebody knows. If it didn't work, it's forgotten. Says whether there is something to save.
+    pub fn settle(&mut self, has_worked: bool) -> bool {
+        let Some(working) = self.working.take() else { return false };
+        if !has_worked {
+            *self = *working;
+        }
+        has_worked
+    }
+
     /// Remembers how the displays are now. Says whether there is something to save.
     pub fn remember(&mut self, displays: &[Display], now: Vec<(Settings, Spot)>, is_lid_closed: bool, new_uuid: &dyn Fn() -> Text) -> bool {
         let (among, all) = (Self::relevant(displays), (0..displays.len()).collect::<Vec<_>>());
@@ -468,7 +487,7 @@ impl Store {
                 None => spots.push((number, spot)),
             }
         }
-        true
+        self.working.is_none()
     }
 }
 

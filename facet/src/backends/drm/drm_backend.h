@@ -9,6 +9,7 @@
 #pragma once
 #include "core/outputbackend.h"
 
+#include <QHash>
 #include <QList>
 #include <QPointer>
 #include <QSize>
@@ -30,6 +31,7 @@ class DrmAuthHandle;
 class DrmGpu;
 class DrmVirtualOutput;
 class DrmRenderBackend;
+class OutputChangeSet;
 
 class KWIN_EXPORT DrmBackend : public OutputBackend
 {
@@ -65,9 +67,23 @@ public:
 
     const std::vector<std::unique_ptr<DrmGpu>> &gpus() const;
 
+    /**
+     * Whether nobody knows yet if the last configuration works. The driver has accepted it in a test, but it can still refuse
+     * the modeset.
+     */
+    bool isOnTrial() const;
+
 Q_SIGNALS:
     void gpuAdded(DrmGpu *gpu);
     void gpuRemoved(DrmGpu *gpu);
+    /**
+     * The configuration that was on trial is on the screens
+     */
+    void configurationWorked();
+    /**
+     * The driver has refused the one on trial after all, and the outputs have the last one again that worked
+     */
+    void configurationRefused();
 
 protected:
     std::expected<void, OutputError> applyOutputChanges(const OutputConfiguration &config) override;
@@ -78,6 +94,10 @@ private:
     void removeOutput(BackendOutput *output);
     void handleUdevEvent();
     DrmGpu *addGpu(const QString &fileName);
+    std::expected<void, OutputError> changeOutputs(const OutputConfiguration &config);
+    bool hasWorked() const;
+    void checkTrial();
+    void goBack();
 
     std::unique_ptr<Udev> m_udev;
     std::unique_ptr<UdevMonitor> m_udevMonitor;
@@ -90,6 +110,9 @@ private:
     std::vector<std::unique_ptr<DrmGpu>> m_gpus;
     QList<DrmVirtualOutput *> m_virtualOutputs;
     DrmRenderBackend *m_renderBackend = nullptr;
+    QHash<BackendOutput *, std::shared_ptr<OutputChangeSet>> m_working; // the settings from before the trial
+    bool m_isOnTrial = false;
+    bool m_isBack = false; // at those, but they don't work anymore either if this gets refused, too
 };
 
 }

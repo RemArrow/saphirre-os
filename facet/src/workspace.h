@@ -638,6 +638,7 @@ private:
     void removeWindow(Window *window);
 
     void updateOutputConfiguration();
+    void outputConfigurationChanged();
     void updateOutputs();
     void assignBrightnessDevices(OutputConfiguration &outputConfig);
     void updateOutputOrder();

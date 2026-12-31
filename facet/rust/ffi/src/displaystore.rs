@@ -136,6 +136,14 @@ extern "C" fn facet_displays_save(store: &Store, context: *mut c_void, write: ex
     write(context, text.as_ptr(), text.len());
 }
 
+/// What gets remembered from now on may not work. It isn't saved until somebody knows.
+#[unsafe(no_mangle)]
+extern "C" fn facet_displays_try_out(store: &mut Store) { store.try_out(); }
+
+/// Says whether there is something to save.
+#[unsafe(no_mangle)]
+extern "C" fn facet_displays_settle(store: &mut Store, has_worked: bool) -> bool { store.settle(has_worked) }
+
 /// # Safety
 /// `connected` must point to `len` displays, and everything that they point to must be there.
 #[unsafe(no_mangle)]

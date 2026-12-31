@@ -176,6 +176,7 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
                 pipeline->m_refused.clear();
             }
             pipeline->m_next.needsModeset = pipeline->m_pending.needsModeset = false;
+            pipeline->m_shownCrtc = pipeline->activePending() ? pipeline->m_pending.crtc : nullptr;
         }
         commit->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
         return {};
@@ -524,7 +525,8 @@ bool DrmPipeline::needsModeset() const
 
 bool DrmPipeline::isActiveOn(const DrmCrtc *crtc) const
 {
-    return m_next.crtc == crtc && m_next.enabled && m_next.active;
+    // until a modeset has worked, the screen is still where it was before
+    return m_shownCrtc == crtc || (m_next.crtc == crtc && m_next.enabled && m_next.active);
 }
 
 bool DrmPipeline::activePending() const

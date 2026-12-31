@@ -176,6 +176,9 @@ impl Store {
     }
 
     pub fn write(&self) -> String {
+        if let Some(working) = &self.working {
+            return working.write();
+        }
         let displays: Vec<_> = self.known.iter().map(|k| write_display(k).into()).collect();
         let setups: Vec<_> = self.setups.iter().map(|s| write_setup(s).into()).collect();
         let part = |name: &str, data: Vec<Value>| {

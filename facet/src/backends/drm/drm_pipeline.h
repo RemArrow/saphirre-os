@@ -53,7 +53,7 @@ public:
 
     bool needsModeset() const;
     /**
-     * Whether the output is on this CRTC until the next modeset
+     * Whether the output is on this CRTC, now or after the next modeset
      */
     bool isActiveOn(const DrmCrtc *crtc) const;
     void applyPendingChanges();
@@ -80,6 +80,10 @@ public:
     bool modesetPresentPending() const;
     void resetModesetPresentPending();
     DrmCommitThread *commitThread() const;
+    /**
+     * With legacy modesetting, whoever has this CRTC gets a real modeset next, also if nothing changes
+     */
+    static void forgetShownCrtc(DrmGpu *gpu, const DrmCrtc *crtc);
 
     void setOutput(DrmOutput *output);
     DrmOutput *output() const;
@@ -127,7 +131,7 @@ private:
     // legacy only
     std::expected<void, OutputError> presentLegacy(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame);
     std::expected<void, OutputError> legacyModeset();
-    static void forgetLegacyCrtc(DrmGpu *gpu, const DrmCrtc *crtc);
+    void readLegacyState();
     std::expected<void, OutputError> setLegacyGamma();
     std::expected<void, OutputError> applyPendingChangesLegacy();
     std::expected<void, OutputError> setCursorLegacy(DrmPipelineLayer *layer);
@@ -147,7 +151,10 @@ private:
     bool m_modesetPresentPending = false;
     int m_failedCommits = 0; // since everything in them was on the screen
     std::unordered_set<DrmPlane *> m_refused; // what wasn't on it since
-    DrmCrtc *m_legacyCrtc = nullptr; // the one that shows this screen. With legacy modesetting, tests change that, too
+    DrmCrtc *m_shownCrtc = nullptr; // the one that shows this screen. With legacy modesetting, tests change that, too
+    // what the display was told to expect, also only for legacy modesetting
+    bool m_toldHdr = false;
+    bool m_toldWideColor = false;
     ColorPipeline m_currentLegacyGamma;
 
     struct State

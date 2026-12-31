@@ -12,6 +12,7 @@
 
 #include <QObject>
 #include <QThread>
+#include <QTimer>
 #include <condition_variable>
 #include <mutex>
 #include <unordered_set>
@@ -24,6 +25,7 @@ class DrmGpu;
 class DrmCommit;
 class DrmAtomicCommit;
 class DrmLegacyCommit;
+class DrmFramebuffer;
 class DrmPlane;
 
 using TimePoint = std::chrono::steady_clock::time_point;
@@ -54,6 +56,7 @@ private:
     void optimizeCommits(TimePoint pageflipTarget);
     void submit();
     void handlePing();
+    void checkLegacyPageflip();
     void giveUp();
 
     DrmGpu *const m_gpu;
@@ -66,6 +69,8 @@ private:
     Facet::Pace m_pace;
     std::vector<std::unique_ptr<DrmAtomicCommit>> m_commitsToDelete;
     std::unordered_set<DrmPlane *> m_refused; // what was in refused commits that the main thread hasn't heard of yet
+    std::vector<std::shared_ptr<DrmFramebuffer>> m_replaced; // by a lost commit, so they may still be on the screen
+    QTimer m_legacyTimer; // runs while a legacy page flip is underway, as there's no thread to wait for it
     bool m_ping = false;
     bool m_pageflipTimeoutDetected = false;
 };

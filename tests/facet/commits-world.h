@@ -63,6 +63,9 @@ public:
     void dispatchEvents();
     void addDefunctCommit(std::unique_ptr<DrmCommit> &&);
     void startOver();
+    void lookAgain() { note("looks again", {}); }
+    bool needsModeset() const { return false; }
+    void maybeModeset(std::nullptr_t, std::nullptr_t) { }
 };
 struct DrmPlane
 {
@@ -98,11 +101,7 @@ void DrmCommit::setDefunct() { m_defunct = true; }
 DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines) : DrmCommit(gpu), m_pipelines(pipelines) { }
 void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds) { }
 void DrmAtomicCommit::failed(const std::unordered_set<DrmPlane *> &planes) { failures += mainThread && !planes.empty() ? 1 : 1000; }
-void DrmAtomicCommit::lost()
-{
-    setDefunct();
-    m_frames.clear();
-}
+std::vector<std::shared_ptr<DrmFramebuffer>> DrmAtomicCommit::lost() { return {}; }
 static std::vector<int64_t> contents(const DrmAtomicCommit &commit)
 {
     std::map<std::pair<uint32_t, uint32_t>, uint64_t> all;
@@ -127,6 +126,7 @@ class DrmLegacyCommit : public DrmCommit
 {
 public:
     void pageFlipped(std::chrono::nanoseconds) override { }
+    std::vector<std::shared_ptr<DrmFramebuffer>> lost() override { return {}; }
 };
 
 #ifdef ORIGINAL

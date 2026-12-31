@@ -5,6 +5,8 @@
 // Fixed on purpose, and added to the original as well:
 // - A theme says how large its drawings are, so a tiny number there made KWin ask for a picture as large as the whole memory. Now
 //   all pictures of a cursor have at most 256 MiB together, and one that wants more is as broken as one that can't be drawn.
+// - A picture without any pixels, or with a side that is too long for Qt, counted as a cursor that nobody can see. Now it's
+//   broken too, and somebody looks for another cursor.
 #include <QtGui>
 
 #include <filesystem>
@@ -66,7 +68,7 @@ bool isTooMuch(const QSize &size)
 {
     pixels += uint64_t(std::max(size.width(), 0)) * std::max(size.height(), 0);
     tooMuch += pixels > 67108864;
-    return pixels > 67108864;
+    return pixels > 67108864 || size.isEmpty() || size.width() > (INT_MAX - 31) / 32; // Qt counts the bits of a line
 }
 
 }

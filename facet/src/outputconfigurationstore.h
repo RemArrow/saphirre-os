@@ -46,6 +46,11 @@ public:
     };
     std::optional<std::pair<OutputConfiguration, ConfigType>> queryConfig(const QList<BackendOutput *> &outputs, bool isLidClosed, AccelerometerOrientation orientation, bool isTabletMode);
     void storeConfig(const QList<BackendOutput *> &allOutputs, bool isLidClosed);
+    /**
+     * What gets stored from now on may not work. It's only saved with settle(true), and settle(false) forgets it.
+     */
+    void tryOut();
+    void settle(bool hasWorked);
 
     void applyMirroring(OutputConfiguration &config, const QList<BackendOutput *> &outputs);
     bool isAutoRotateActive(const QList<BackendOutput *> &outputs, bool isTabletMode) const;

@@ -47,6 +47,11 @@ public:
     void repairPresentation() override;
     bool recommendsOverlayUse() const override;
 
+    /**
+     * Everything that somebody can set as it is now, to go back to it later. Not what is only found out about the display, and
+     * not whether it's off to save power.
+     */
+    std::shared_ptr<OutputChangeSet> settings() const;
     bool queueChanges(const std::shared_ptr<OutputChangeSet> &properties);
     void applyQueuedChanges(const std::shared_ptr<OutputChangeSet> &properties);
     void revertQueuedChanges();

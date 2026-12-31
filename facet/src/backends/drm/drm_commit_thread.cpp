@@ -38,6 +38,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
     , m_pace{.target = nanoseconds(std::chrono::steady_clock::now())}
 {
     if (!gpu->atomicModeSetting()) {
+        connect(&m_legacyTimer, &QTimer::timeout, this, &DrmCommitThread::checkLegacyPageflip);
         return;
     }
 
@@ -46,6 +47,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
             return thread->isInterruptionRequested();
         };
         gainRealTime();
+        TimePoint lastCheck;
         while (true) {
             // The destructor asks for the end with the lock held. Whoever looks without it can get its wake-up between looking
             // and waiting, and then waits forever.
@@ -55,7 +57,10 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
             }
             bool timeout = false;
             if (m_committed) {
-                timeout = m_commitPending.wait_for(lock, DrmGpu::s_pageflipTimeout) == std::cv_status::timeout;
+                // Every new commit wakes this up. A pointer that keeps moving must not put off the check, so the time decides.
+                const auto nextCheck = std::max(timePoint(m_pace.underway), lastCheck) + DrmGpu::s_pageflipTimeout;
+                m_commitPending.wait_until(lock, nextCheck);
+                timeout = std::chrono::steady_clock::now() >= nextCheck;
             } else if (m_commits.empty()) {
                 m_commitPending.wait(lock);
             }
@@ -68,6 +73,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     while (!m_ping) {
                         m_pong.wait(lock);
                     }
+                    lastCheck = std::chrono::steady_clock::now();
                     if (m_committed) {
                         qCCritical(KWIN_DRM, "Pageflip timed out! This is a bug in the %s kernel driver", qPrintable(m_gpu->drmDevice()->driverName()));
                         if (m_gpu->drmDevice()->isAmdgpu()) {
@@ -318,6 +324,8 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
 void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit)
 {
     m_committed = std::move(commit);
+    m_pace.underway = nanoseconds(std::chrono::steady_clock::now());
+    m_legacyTimer.start(DrmGpu::s_pageflipTimeout);
 }
 
 void DrmCommitThread::clearDroppedCommits()
@@ -345,6 +353,8 @@ std::chrono::nanoseconds DrmCommitThread::setModeInfo(uint32_t maximum, std::chr
 
 std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds timestamp)
 {
+    m_legacyTimer.stop();
+    m_replaced.clear(); // now something newer is on the screen for sure
     std::unique_lock lock(m_mutex);
     if (m_pageflipTimeoutDetected) {
         qCCritical(KWIN_DRM, "Pageflip arrived after all, %lums after the commit", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - timePoint(m_pace.underway)).count());
@@ -373,25 +383,53 @@ void DrmCommitThread::handlePing()
     m_pong.notify_one();
 }
 
+void DrmCommitThread::checkLegacyPageflip()
+{
+    if (Facet::facet_pace_is_lost(m_pace, nanoseconds(std::chrono::steady_clock::now()))) {
+        // if the main thread just hung for a while, the event is already there
+        m_gpu->dispatchEvents();
+        giveUp();
+    }
+}
+
 void DrmCommitThread::giveUp()
 {
+    const bool isModesetWaiting = m_gpu->needsModeset();
     std::unique_ptr<DrmCommit> lost;
+    Facet::Loss loss;
     {
         std::unique_lock lock(m_mutex);
-        if (!Facet::facet_pace_give_up(m_pace, nanoseconds(std::chrono::steady_clock::now()))) {
+        loss = Facet::facet_pace_give_up(m_pace, nanoseconds(std::chrono::steady_clock::now()));
+        if (loss == Facet::Loss::None) {
             return; // it came after all
         }
         lost = std::move(m_committed);
         m_pageflipTimeoutDetected = false;
-        std::ranges::move(m_commits, std::back_inserter(m_commitsToDelete));
-        m_commits.clear();
+        if (loss == Facet::Loss::Modeset || isModesetWaiting) {
+            // the modeset shows what is in these, too
+            std::ranges::move(m_commits, std::back_inserter(m_commitsToDelete));
+            m_commits.clear();
+        }
+        m_commitPending.notify_all();
     }
-    qCWarning(KWIN_DRM, "Giving up on the pageflip, trying a modeset");
-    // the page flip may still come, but it doesn't belong to anything then
-    static_cast<DrmAtomicCommit *>(lost.get())->lost();
-    m_gpu->addDefunctCommit(std::move(lost));
+    m_legacyTimer.stop();
+    // The page flip may still come, but it doesn't belong to anything then.
+    m_replaced = lost->lost();
+    lost.reset();
     clearDroppedCommits();
-    m_gpu->startOver();
+    if (loss == Facet::Loss::Modeset) {
+        qCWarning(KWIN_DRM, "Giving up on the pageflip, trying a modeset");
+        m_gpu->startOver();
+        return;
+    }
+    qCWarning(KWIN_DRM, "Giving up on the pageflip");
+    if (loss == Facet::Loss::LookAgain) {
+        m_gpu->lookAgain();
+    }
+    if (isModesetWaiting) {
+        // maybe only for this commit
+        m_gpu->maybeModeset(nullptr, nullptr);
+    }
 }
 
 }

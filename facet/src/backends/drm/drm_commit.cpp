@@ -263,10 +263,14 @@ void DrmAtomicCommit::failed(const std::unordered_set<DrmPlane *> &planes)
     }
 }
 
-void DrmAtomicCommit::lost()
+std::vector<std::shared_ptr<DrmFramebuffer>> DrmAtomicCommit::lost()
 {
-    setDefunct();
-    m_frames.clear();
+    std::vector<std::shared_ptr<DrmFramebuffer>> replaced;
+    for (const auto &[plane, buffer] : m_buffers) {
+        replaced.push_back(plane->currentBuffer());
+        plane->setCurrentBuffer(buffer);
+    }
+    return replaced;
 }
 
 bool DrmAtomicCommit::areBuffersReadable() const
@@ -408,6 +412,13 @@ void DrmLegacyCommit::pageFlipped(std::chrono::nanoseconds timestamp)
         m_frame.reset();
     }
     m_pipeline->pageFlipped(timestamp);
+}
+
+std::vector<std::shared_ptr<DrmFramebuffer>> DrmLegacyCommit::lost()
+{
+    const auto replaced = m_crtc->current();
+    m_crtc->setCurrent(m_buffer);
+    return {replaced};
 }
 
 }

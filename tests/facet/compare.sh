@@ -74,7 +74,7 @@ case $name in
     sed -n '/^void DrmGpu::revertPendingConfiguration(/,/^}/p; /DrmGpu::unleasedPipelines(/,/^}/p' "$ours/backends/drm/drm_gpu.cpp" >> "$out/original/drm_gpu.cpp"
     sed -n '/^enum class OutputLayerType/,/^};/p' "$ours/core/outputlayer.h" > "$out/crtcs-types.inc"
     functions='/^static std::vector<Facet::Plane> describePlanes(/,/^}/p; /^DrmLease::/,/^}/p; /^[^ ]* DrmLease::/,/^}/p; /^FileDescriptor &DrmLease::/,/^}/p
-      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|revertPendingConfiguration\|keepPendingConfiguration\|unleasedPipelines\|startOver\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
+      /^[^ ].* \*\?DrmGpu::\(initDrmResources\|updateOutputs\|removeOutputs\?\|findOutput\|checkCrtcAssignment\|testPendingConfiguration\|revertPendingConfiguration\|keepPendingConfiguration\|unleasedPipelines\|startOver\|lookAgain\|testPipelines\|leaseOutputs\|releaseUnusedBuffers\|isIdle\|needsModeset\|maybeModeset\|doModeset\|unusedModesetObjects\|releaseBuffers\|createLayers\|assignOutputLayers\)(/,/^}/p'
     clock='s/std::chrono::steady_clock::now()/theClock.now()/'
     sed -n "$functions" "$out/original/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-old.inc"
     sed -n "$functions" "$ours/backends/drm/drm_gpu.cpp" | sed "$clock" > "$out/crtcs-new.inc" ;;
@@ -88,16 +88,17 @@ case $name in
         sed -n '/^DrmProperty::DrmProperty(/,$p' "$from/drm_property.cpp" | sed '$d'; } > "$out/modeset-property-$side.inc"
       [[ $side == new ]] || sed -i '/^std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(/,/^}/{
         s/^            pipeline->revertPendingChanges();$/            const State wanted = pipeline->m_pending;\n&/
-        s/^            (void)pipeline->applyPendingChangesLegacy();$/&\n            if (mode != CommitMode::CommitModeset) pipeline->m_pending = wanted;/
+        s/^            (void)pipeline->applyPendingChangesLegacy();$/            if (!pipeline->applyPendingChangesLegacy()) readAgain(pipeline->m_connector, pipeline->m_pending.crtc);\n            if (mode != CommitMode::CommitModeset) pipeline->m_pending = wanted;/
         s/^            pipeline->applyPendingChanges();$/            if (mode == CommitMode::CommitModeset) pipeline->applyPendingChanges();/
-        s/^ *drmModeSetCrtc(.*$/&\n                shownCrtc = crtc == shownCrtc ? nullptr : shownCrtc;/
+        /^        for (DrmObject \*obj : unusedObjects) {$/,/^        }$/d
+        s/^    if (!ret) {$/    switchOff(ret, unusedObjects);\n&/
       }
       /^std::expected<void, OutputError> DrmPipeline::legacyModeset/,/^}/s/^    return {};$/    shownCrtc = m_pending.crtc;\n&/
       s/m_pending.crtc != m_next.crtc/m_pending.crtc != shownCrtc/
-      s/^ *\(m_connector->hdrMetadata.setPropertyLegacy(.*)\);$/            if (!\1 \&\& m_pending.hdr) return DrmCommit::errnoToError();/
-      s/^ *\(m_connector->colorspace.setEnumLegacy(.*)\);$/            if (!\1 \&\& m_pending.wcg) return DrmCommit::errnoToError();/
+      s/^ *\(m_connector->hdrMetadata.setPropertyLegacy(.*)\);$/            if (!\1 \&\& (m_pending.hdr || toldHdr)) return DrmCommit::errnoToError();\n            toldHdr = blob != nullptr;/
+      s/^ *\(m_connector->colorspace.setEnumLegacy(.*)\);$/            if (!\1 \&\& (m_pending.wcg || toldWideColor)) return DrmCommit::errnoToError();\n            toldWideColor = m_pending.wcg;/
       s/if (m_connector->colorspace.isValid()) {/if (m_connector->colorspace.isValid() \&\& (!m_pending.wcg || m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB))) {/' "$from/drm_pipeline_legacy.cpp"
-      [[ $side == new || $(grep -c 'shownCrtc\|= wanted\|Modeset) pipeline->applyP\|(!m_connector->.* && m_pending' "$from/drm_pipeline_legacy.cpp") == 7 ]] || die "the original is not what it was"
+      [[ $side == new || $(grep -c 'shownCrtc\|= wanted\|Modeset) pipeline->applyP\|(!m_connector->.* && (m_pending\|readAgain(\|switchOff(\| told[HW].* = ' "$from/drm_pipeline_legacy.cpp") == 10 ]] || die "the original is not what it was"
       sed -n '/^    enum class UnderscanOptions/,/^private:/p' "$from/drm_connector.h" | sed '$d' > "$out/modeset-connector-$side.inc"
       sed -n '/^    enum class TypeIndex/,/^private:/p' "$from/drm_plane.h" | sed '$d' > "$out/modeset-plane-$side.inc"
       sed -n '/^    DrmProperty modeId;/,/^private:/p' "$from/drm_crtc.h" | sed '$d' > "$out/modeset-crtc-$side.inc"
@@ -113,6 +114,10 @@ case $name in
     done ;;
   commits)
     git -C "$ROOT" archive "$original:facet/src/backends" drm | tar -x -C "$out/original"
+    # What is wrong with it is at the top of commits.cpp.
+    sed -i 's/^        gainRealTime();$/&\n        TimePoint lastCheck;/; s/^                    if (m_committed) {$/                    lastCheck = std::chrono::steady_clock::now();\n&/
+      s/^\( *\)timeout = m_commitPending.wait_for(lock, DrmGpu::s_pageflipTimeout) == .*$/\1const auto nextCheck = std::max(m_lastCommitTime, lastCheck) + DrmGpu::s_pageflipTimeout;\n\1m_commitPending.wait_until(lock, nextCheck);\n\1timeout = std::chrono::steady_clock::now() >= nextCheck;/' "$out/original/drm/drm_commit_thread.cpp"
+    [[ $(grep -c 'lastCheck\|nextCheck' "$out/original/drm/drm_commit_thread.cpp") == 5 ]] || die "the original is not what it was"
     commit="$ours/backends/drm/drm_commit"
     clock='s/std::chrono::steady_clock::now()/theClock.now()/'
     { sed -n '/^class DrmCommit$/,/^};/p; /^class DrmAtomicCommit : /,/^};/p' "$commit.h" | sed 's/^\(private\|protected\):/public:/'
@@ -785,7 +790,8 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     # See displays.cpp for what is wrong with these.
     sed -i 's/= AutoBrightnessCurve::fromArray(/= curveFromFile(/; s/output.autoBrightnessCurve->toArray()/curveToFile(*output.autoBrightnessCurve)/' "$out/displays-old.inc"
     sed -i 's/ = \(read\(LegacyCustom\)\?Mode(obj\(ect\)\?)\))/ = possible(\1))/' "$out/displays-old.inc"
-    [[ $(grep -c 'curveFromFile\|curveToFile\| = possible(' "$out/displays-old.inc") == 5 ]] || die "the original is not what it was"
+    sed -i 's/^        const int hdisplay = cvt\["hdisplay"\].toInt();$/        if (!fits(cvt)) {\n            return std::nullopt;\n        }\n&/' "$out/displays-old.inc"
+    [[ $(grep -c 'curveFromFile\|curveToFile\| = possible(\|!fits(cvt)' "$out/displays-old.inc") == 6 ]] || die "the original is not what it was"
     sed -i 's/return closestSetup->globalOutputIndices.contains(output);/return closestSetup->globalOutputIndices.contains(output) \&\& std::ranges::contains(closestSetup->setup->outputs, closestSetup->globalOutputIndices.at(output), \&SetupState::outputIndex);/' "$out/displays-old.inc"
     curve() { sed -n '/^class KWIN_EXPORT AutoBrightnessCurve/,/^};/p' "$1.h"; sed -n '/^AutoBrightnessCurve::AutoBrightnessCurve()/,/^BackendOutput::BackendOutput(/{/^BackendOutput::/!p}' "$1.cpp"; }
     curve "$out/original/core/backendoutput" > "$out/displays-old-curve.inc"

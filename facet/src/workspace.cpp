@@ -20,6 +20,7 @@
 #include "activities.h"
 #endif
 #include "appmenu.h"
+#include "backends/drm/drm_backend.h"
 #include "core/outputbackend.h"
 #include "core/outputconfiguration.h"
 #include "cursor.h"
@@ -322,6 +323,16 @@ void Workspace::init()
     connect(m_lightSensor.get(), &LightSensor::availableChanged, this, updateSensorAvailability);
     connect(m_orientationSensor.get(), &OrientationSensor::availableChanged, this, updateSensorAvailability);
 
+    if (const auto drm = qobject_cast<DrmBackend *>(kwinApp()->outputBackend())) {
+        connect(drm, &DrmBackend::configurationWorked, this, [this]() {
+            m_outputConfigStore->settle(true);
+        });
+        connect(drm, &DrmBackend::configurationRefused, this, [this]() {
+            m_outputConfigStore->settle(false);
+            updateOutputs();
+            outputConfigurationChanged();
+        });
+    }
     slotOutputBackendOutputsQueried();
     connect(kwinApp()->outputBackend(), &OutputBackend::outputsQueried, this, &Workspace::slotOutputBackendOutputsQueried);
 
@@ -595,7 +606,17 @@ std::expected<void, OutputError> Workspace::applyOutputConfiguration(OutputConfi
         return result;
     }
     updateOutputs();
+    if (const auto drm = qobject_cast<DrmBackend *>(kwinApp()->outputBackend()); drm && drm->isOnTrial()) {
+        m_outputConfigStore->tryOut();
+    }
     m_outputConfigStore->storeConfig(backendOutputs, m_lidSwitchTracker->isLidClosed());
+    outputConfigurationChanged();
+    return {};
+}
+
+void Workspace::outputConfigurationChanged()
+{
+    const auto backendOutputs = kwinApp()->outputBackend()->outputs();
     m_orientationSensor->setEnabled(m_outputConfigStore->isAutoRotateActive(backendOutputs, kwinApp()->tabletModeManager()->effectiveTabletMode()));
     m_lightSensor->setEnabled(m_outputConfigStore->isAutoBrightnessActive(backendOutputs));
 
@@ -604,8 +625,6 @@ std::expected<void, OutputError> Workspace::applyOutputConfiguration(OutputConfi
     for (LogicalOutput *output : std::as_const(m_outputs)) {
         output->backendOutput()->renderLoop()->scheduleRepaint();
     }
-
-    return {};
 }
 
 void Workspace::requestDpmsState(DpmsState state)

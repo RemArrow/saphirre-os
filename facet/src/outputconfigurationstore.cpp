@@ -23,6 +23,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QUuid>
 #include <ranges>
 #include <span>
@@ -419,6 +420,18 @@ void OutputConfigurationStore::storeConfig(const QList<BackendOutput *> &allOutp
     }
 }
 
+void OutputConfigurationStore::tryOut()
+{
+    Facet::facet_displays_try_out(m_store.get());
+}
+
+void OutputConfigurationStore::settle(bool hasWorked)
+{
+    if (Facet::facet_displays_settle(m_store.get(), hasWorked)) {
+        save();
+    }
+}
+
 void OutputConfigurationStore::load(Facet::DisplayStore *store)
 {
     const QString jsonPath = QStandardPaths::locate(QStandardPaths::ConfigLocation, QStringLiteral("kwinoutputconfig.json"));
@@ -451,15 +464,21 @@ void OutputConfigurationStore::save()
         return;
     }
     const QString path = folderPath + "/kwinoutputconfig.json";
-    QFile f(path);
+    // The old file stays until the new one is complete: half a file would cost the settings of all displays.
+    QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {
         qCWarning(KWIN_OUTPUT_CONFIG, "Couldn't open output config file %s", qPrintable(path));
         return;
     }
-    Facet::facet_displays_save(m_store.get(), &f, [](void *file, const char *data, size_t len) {
-        static_cast<QFile *>(file)->write(data, len);
+    Facet::facet_displays_save(m_store.get(), &f, [](void *context, const char *data, size_t len) {
+        // On a full disk, only a part gets written, and that isn't an error for Qt.
+        if (auto file = static_cast<QSaveFile *>(context); file->write(data, len) != qint64(len)) {
+            file->cancelWriting();
+        }
     });
-    f.flush();
+    if (!f.commit()) {
+        qCWarning(KWIN_OUTPUT_CONFIG, "Couldn't write output config file %s", qPrintable(path));
+    }
 }
 
 static std::vector<Facet::HeldScreen> heldScreens(const QList<BackendOutput *> &outputs)

@@ -121,21 +121,22 @@ impl Modeline {
     pub fn read(from: &Object) -> Option<Self> {
         let flags = from.int("flags") as u32;
         let Some(timings) = from.object("cvt") else { return Self::read_plain(from.object("basic")?, flags) };
-        let short = |name| timings.int(name) as u16;
+        // One that is too large must not turn into another that looks fine.
+        let short = |name| u16::try_from(timings.int(name)).ok();
         let clock = Some(timings.int("clock")).filter(|clock| *clock > 0)?;
         Self::exact(
             Timings {
                 clock: clock as u32,
-                hdisplay: short("hdisplay"),
-                hsync_start: short("hsyncStart"),
-                hsync_end: short("hsyncEnd"),
-                htotal: short("htotal"),
-                hskew: short("hskew"),
-                vdisplay: short("vdisplay"),
-                vsync_start: short("vsyncStart"),
-                vsync_end: short("vsyncEnd"),
-                vtotal: short("vtotal"),
-                vscan: short("vscan"),
+                hdisplay: short("hdisplay")?,
+                hsync_start: short("hsyncStart")?,
+                hsync_end: short("hsyncEnd")?,
+                htotal: short("htotal")?,
+                hskew: short("hskew")?,
+                vdisplay: short("vdisplay")?,
+                vsync_start: short("vsyncStart")?,
+                vsync_end: short("vsyncEnd")?,
+                vtotal: short("vtotal")?,
+                vscan: short("vscan")?,
                 flags: timings.int("flags") as u32,
             },
             flags,

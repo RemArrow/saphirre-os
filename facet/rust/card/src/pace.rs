@@ -8,6 +8,19 @@ const MILLISECOND: i64 = 1_000_000;
 /// The kernel itself waits 10 seconds for a page flip. Before that, a modeset would have to wait too, and everything with it.
 const PATIENCE: i64 = 12_000 * MILLISECOND;
 
+/// What helps after a commit that never got to the screen.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loss {
+    /// It isn't lost.
+    None,
+    Modeset,
+    /// Modesets didn't help. Maybe something else is connected now.
+    LookAgain,
+    /// Nothing does. Each picture has its turn, and waits as long as this one did.
+    GoOn,
+}
+
 /// All times are nanoseconds of the monotonic clock.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -79,17 +92,23 @@ impl Pace {
         self.margin = self.fixed_margin + self.extra_margin;
     }
 
-    /// Nobody will say anymore that the last commit is on the screen. A modeset can help, but it may also stop everything for
-    /// a while. With a driver that never says anything, that isn't tried forever.
-    pub fn is_lost(&self, now: i64) -> bool { self.underway != 0 && now - self.underway >= PATIENCE && self.lost < 3 }
+    /// Nobody will say anymore that the last commit is on the screen.
+    pub fn is_lost(&self, now: i64) -> bool { self.underway != 0 && now - self.underway >= PATIENCE }
 
-    pub fn give_up(&mut self, now: i64) -> bool {
-        let is_lost = self.is_lost(now);
-        if is_lost {
-            self.underway = 0;
-            self.lost += 1;
+    /// Stops waiting for the last commit if it's lost, however many were lost before: as long as one is underway, there can't be
+    /// a modeset for any screen. One can help, but it may also stop everything for a while. With a driver that never says
+    /// anything, that isn't tried forever.
+    pub fn give_up(&mut self, now: i64) -> Loss {
+        if !self.is_lost(now) {
+            return Loss::None;
         }
-        is_lost
+        self.underway = 0;
+        self.lost = self.lost.saturating_add(1);
+        match self.lost {
+            ..=3 => Loss::Modeset,
+            4 => Loss::LookAgain,
+            _ => Loss::GoOn,
+        }
     }
 }
 
@@ -137,19 +156,25 @@ mod tests {
     #[test]
     fn commits_that_never_arrive() {
         let mut pace = pace();
-        assert!(!pace.give_up(PATIENCE));
-        for _ in 0..3 {
+        assert_eq!(pace.give_up(PATIENCE), Loss::None);
+        for expected in [Loss::Modeset, Loss::Modeset, Loss::Modeset, Loss::LookAgain, Loss::GoOn, Loss::GoOn] {
             pace.sent(5, None, false);
-            assert!(!pace.give_up(PATIENCE + 4) && pace.is_lost(PATIENCE + 5) && pace.give_up(PATIENCE + 5) && !pace.is_lost(PATIENCE + 5));
-            // The modeset works.
+            assert_eq!(pace.give_up(PATIENCE + 4), Loss::None);
+            assert!(pace.is_lost(PATIENCE + 5));
+            assert_eq!(pace.give_up(PATIENCE + 5), expected);
+            // Whatever comes next, nobody waits for this one.
+            assert_eq!((pace.underway, pace.is_lost(PATIENCE * 9)), (0, false));
+            // A modeset works.
             pace.flipped(PATIENCE + 6, false, PATIENCE + 6);
         }
+        // One came after all.
         pace.sent(5, None, false);
-        assert!(!pace.is_lost(PATIENCE * 9));
-        // It came after all.
         pace.flipped(PATIENCE * 9, false, PATIENCE * 9);
         pace.sent(5, None, false);
-        assert!(pace.is_lost(PATIENCE + 5));
+        assert_eq!(pace.give_up(PATIENCE + 5), Loss::Modeset);
+        pace.lost = u32::MAX;
+        pace.sent(5, None, false);
+        assert_eq!(pace.give_up(PATIENCE + 5), Loss::GoOn);
     }
 
     #[test]

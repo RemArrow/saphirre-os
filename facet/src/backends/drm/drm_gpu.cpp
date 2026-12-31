@@ -650,9 +650,20 @@ void DrmGpu::startOver()
     for (DrmPipeline *pipeline : pipelines) {
         if (pipeline->activePending()) {
             pipeline->claimLayers();
+            if (!m_atomicModeSetting) {
+                DrmPipeline::forgetShownCrtc(this, pipeline->crtc());
+            }
         }
     }
     maybeModeset(nullptr, nullptr);
+}
+
+void DrmGpu::lookAgain()
+{
+    // not right now, as this can delete whoever asks for it
+    QTimer::singleShot(0, m_platform, [backend = m_platform]() {
+        backend->updateOutputs();
+    });
 }
 
 void DrmGpu::addDefunctCommit(std::unique_ptr<DrmCommit> &&commit)
@@ -871,6 +882,8 @@ void DrmGpu::doModeset()
             const auto ret = DrmPipeline::commitPipelines(pipelines, this, DrmPipeline::CommitMode::CommitModeset, unusedModesetObjects());
             if (!ret) {
                 qCWarning(KWIN_DRM, "Failed to disable unused drm resources: %s", qPrintable(ret.error().message));
+            } else {
+                m_defunctCommits.clear();
             }
         }
         m_forceModeset = false;
@@ -888,14 +901,24 @@ void DrmGpu::doModeset()
         for (const auto &[pipeline, frame] : m_pendingModesetFrames) {
             frame->presented(std::chrono::steady_clock::now().time_since_epoch(), PresentationMode::VSync);
         }
+        // nothing from before this is on the screens, also if nobody has ever said that it was there
+        m_defunctCommits.clear();
     } else {
         qCCritical(KWIN_DRM, "Modeset failed: %s", qPrintable(ret.error().message));
-        QTimer::singleShot(0, m_platform, [backend = m_platform]() {
-            backend->updateOutputs();
-        });
+        if (ret.error().code == OutputErrorCode::NoPermission) {
+            // somebody else has the card now, which says nothing about the configuration
+            lookAgain();
+        } else {
+            QTimer::singleShot(0, m_platform, [backend = m_platform]() {
+                backend->goBack();
+            });
+        }
     }
     m_pendingModesetFrames.clear();
     m_inModeset = false;
+    if (ret) {
+        m_platform->checkTrial();
+    }
 }
 
 QList<DrmObject *> DrmGpu::unusedModesetObjects() const

@@ -79,6 +79,36 @@ fn which_ones_will_be_on() {
 }
 
 #[test]
+fn only_what_has_worked_is_saved() {
+    let modes = [mode(1920, 1080), mode(3840, 2160)];
+    let (one, both) = ([display("A", "eDP-1", &modes)], [display("A", "eDP-1", &modes), display("B", "DP-2", &modes)]);
+    let (mut store, names) = (Store::default(), names());
+    let (_, mut now) = connect(&mut store, &one, false);
+    now[0].0.values.mode = Maybe::Yes(modes[0].mode);
+    assert!(store.remember(&one, now.clone(), false, &names));
+    assert!(!store.settle(true), "nobody tries anything");
+
+    for has_worked in [false, true] {
+        let old = store.write();
+        store.try_out();
+        now[0].0.values.mode = Maybe::Yes(modes[1].mode);
+        assert!(!store.remember(&one, now.clone(), false, &names));
+        store.try_out();
+        let (answer, more) = connect(&mut store, &both, false);
+        assert_eq!(answer, Answer::New);
+        assert!(!store.remember(&both, more, false, &names));
+        // Who asks meanwhile hears of the new ones.
+        assert_eq!(connect(&mut store, &one, false).1[0].0.values.mode, Maybe::Yes(modes[1].mode));
+        assert_eq!(store.write(), old);
+        assert_eq!(store.settle(has_worked), has_worked);
+        assert_eq!(store.write() == old, !has_worked);
+        let expected = if has_worked { (modes[1].mode, Answer::Known) } else { (modes[0].mode, Answer::New) };
+        assert_eq!(connect(&mut store, &one, false).1[0].0.values.mode, Maybe::Yes(expected.0));
+        assert_eq!(connect(&mut store, &both, false).0, expected.1);
+    }
+}
+
+#[test]
 fn two_that_look_alike_are_told_apart_by_the_port() {
     let modes = [mode(1920, 1080)];
     let both = [display("A", "DP-1", &modes), display("A", "DP-2", &modes)];

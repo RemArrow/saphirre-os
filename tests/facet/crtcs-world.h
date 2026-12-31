@@ -214,6 +214,7 @@ public:
         std::shared_ptr<DrmConnectorMode> mode;
         QList<DrmPipelineLayer *> layers;
     } m_pending, m_next;
+    DrmCrtc *m_shownCrtc = nullptr;
     DrmConnector *m_connector;
     DrmOutput *m_output = nullptr;
     bool m_modesetPresentPending = false;
@@ -227,7 +228,8 @@ public:
     void setEnable(bool on) { m_pending.enabled = on; }
     void setActive(bool on) { m_pending.active = on; }
     bool activePending() const { return m_pending.crtc && m_pending.mode && m_pending.active; }
-    bool isActiveOn(const DrmCrtc *crtc) const { return m_next.crtc == crtc && m_next.enabled && m_next.active; }
+    bool isActiveOn(const DrmCrtc *crtc) const { return m_shownCrtc == crtc || (m_next.crtc == crtc && m_next.enabled && m_next.active); }
+    static void forgetShownCrtc(DrmGpu *gpu, const DrmCrtc *crtc);
     void setMode(const std::shared_ptr<DrmConnectorMode> &mode) { m_pending.mode = mode; }
     std::shared_ptr<DrmConnectorMode> mode() const { return m_pending.mode; }
     QList<DrmPipelineLayer *> layers() const { return m_pending.layers; }
@@ -344,6 +346,9 @@ struct DrmBackend
     bool wantsUpdate = false;
     DrmRenderBackend *renderBackend() { return &render; }
     void updateOutputs() { wantsUpdate = true; }
+    // Nothing here changes settings that have worked.
+    void goBack() { updateOutputs(); }
+    void checkTrial() { }
 };
 struct QTimer
 {
@@ -377,6 +382,7 @@ public:
     bool m_inModeset = false;
     QTimer m_delayedModesetTimer;
     std::vector<std::unique_ptr<DrmLease>> leases;
+    std::vector<int> m_defunctCommits;
 
     int fd() const { return m_fd; }
     void outputAdded(DrmOutput *output) { note("screen added", {int(output->m_connector->number)}); }
@@ -397,6 +403,7 @@ public:
     QList<DrmPipeline *> unleasedPipelines() const;
     bool leavesFor(const QList<DrmOutput *> &outputs);
     void startOver();
+    void lookAgain();
     std::expected<void, OutputError> testPipelines();
     std::unique_ptr<DrmLease> leaseOutputs(const QList<DrmOutput *> &outputs);
     void releaseUnusedBuffers();
@@ -410,6 +417,12 @@ public:
     void assignOutputLayers();
 };
 
+void DrmPipeline::forgetShownCrtc(DrmGpu *gpu, const DrmCrtc *crtc)
+{
+    for (DrmPipeline *pipeline : std::as_const(gpu->m_pipelines)) {
+        pipeline->m_shownCrtc = pipeline->m_shownCrtc == crtc ? nullptr : pipeline->m_shownCrtc;
+    }
+}
 void DrmPipeline::describe(std::vector<int> &into) const
 {
     into.insert(into.end(), {-9, int(m_connector->number), m_pending.crtc ? int(m_pending.crtc->number) : -1, m_pending.enabled, m_pending.active, m_pending.needsModeset});
@@ -465,6 +478,7 @@ std::expected<void, OutputError> DrmPipeline::commitPipelines(const QList<DrmPip
         }
         for (DrmPipeline *pipeline : pipelines) {
             pipeline->m_next.needsModeset = pipeline->m_pending.needsModeset = false;
+            pipeline->m_shownCrtc = pipeline->activePending() ? pipeline->crtc() : nullptr;
             kernel.connector(pipeline->m_connector->number).crtc = pipeline->activePending() ? pipeline->crtc()->number : 0;
             if (pipeline->activePending() && pipeline->crtc()->primary) {
                 kernel.plane(pipeline->crtc()->primary->number).crtc = pipeline->crtc()->number;
@@ -481,8 +495,8 @@ bool DrmGpu::leavesFor(const QList<DrmOutput *> &outputs)
     bool inUse = false;
     for (DrmOutput *output : outputs) {
         for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
-            const auto &last = pipeline->m_next;
-            inUse |= last.crtc && last.crtc == output->pipeline()->crtc() && last.enabled && last.active && !pipeline->output()->lease();
+            const DrmCrtc *const crtc = output->pipeline()->crtc();
+            inUse |= crtc && pipeline->isActiveOn(crtc) && !pipeline->output()->lease();
         }
     }
     if (!m_atomicModeSetting || !inUse) {

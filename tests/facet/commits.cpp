@@ -15,6 +15,9 @@
 // - When the driver refuses a commit, the output hears of it. The original keeps the old picture until something changes.
 // - When a page flip doesn't come for 12 seconds, ours stops waiting and starts over with a modeset. The original waits
 //   forever, and the screen shows the same picture until then. No plan is that long, so checkOurs() has this.
+// - After three of them in a row without any success, ours goes on without a modeset, so that no picture is underway forever.
+// - The thread looks for a lost page flip every 5 seconds. In the original, these begin again with every new commit, so it never
+//   looks while the pointer moves. compare.sh corrects this in the original too.
 // - With tearing, or with a screen that waits for pictures, a commit that joins others keeps saying so. This one isn't to be
 //   seen here, as both sides have our commits.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
@@ -233,9 +236,10 @@ static std::optional<PresentationMode> joined(std::optional<PresentationMode> fi
     return one->m_mode;
 }
 // One commit every 100 seconds, and only some of them get to the screen.
-static void checkLost(const std::set<int64_t> &arriving, long lost, long sent)
+static void checkLost(const std::set<int64_t> &arriving, long modesets, long sent)
 {
     Plan plan;
+    plan.events.push_back({.at = TimePoint(1700s), .commit = {}, .refresh = 60000}); // until then, all of them have had their time
     for (int i = 6; i > 0; --i) {
         plan.events.push_back({.at = TimePoint(1001s + i * 100s), .commit = {.number = 10 + i, .planes = 1}}); // waits for the other one
         plan.events.push_back({.at = TimePoint(1000s + i * 100s), .commit = {.number = i, .planes = 1}});
@@ -247,11 +251,31 @@ static void checkLost(const std::set<int64_t> &arriving, long lost, long sent)
         After::World world(plan);
         world.arriving = arriving;
         world.run();
+        check("no lost commit is underway forever", !world.thread->m_committed && world.thread->m_commits.empty() && !world.thread->pageflipsPending());
     }
     journal = nullptr;
     const auto count = [&](const char *what) { return std::ranges::count_if(list, [&](const Entry &entry) { return !strcmp(entry.what, what); }); };
-    printf("%ld commits, of which %ld got lost\n", count("commit"), count("starts over"));
-    check("lost commits are given up, but not more than three in a row", count("starts over") == lost && count("commit") == sent && !droppedByThread);
+    printf("%ld commits, %ld modesets for lost ones\n", count("commit"), count("starts over"));
+    check("a modeset for a lost commit, but not more than three in a row", count("starts over") == modesets && count("commit") == sent && !droppedByThread);
+    check("then the connectors are looked at once", count("looks again") == 1);
+}
+// The first commit gets lost, and the pointer goes on moving.
+static void checkLostWithPointer()
+{
+    Plan plan;
+    for (int i = 80; i > 0; --i) {
+        plan.events.push_back({.at = TimePoint(1000s + i * 500ms), .commit = {.number = i, .planes = 2}});
+    }
+    std::vector<Entry> list;
+    journal = &list;
+    {
+        After::World world(plan);
+        world.arriving.emplace();
+        world.run();
+    }
+    journal = nullptr;
+    const auto first = std::ranges::find_if(list, [](const Entry &entry) { return !strcmp(entry.what, "starts over"); });
+    check("a pointer that moves doesn't put off the modeset", first != list.end() && first->numbers[0] < number(TimePoint(1018s)));
 }
 
 static void checkOurs()
@@ -267,8 +291,9 @@ static void checkOurs()
     check("the output hears of a refused commit, once and in the main thread", failures == 1);
     live<After::World>({.events = {{.at = TimePoint(1000s + 5ms), .commit = {.number = 1, .planes = 1}}}});
     check("and only of refused ones", failures == 1);
-    checkLost({}, 3, 4);
-    checkLost({2, 12}, 4, 7);
+    checkLost({}, 3, 9);
+    checkLost({2, 12}, 4, 8);
+    checkLostWithPointer();
     using enum PresentationMode;
     check("a picture on top of a pointer keeps its mode", joined({}, AdaptiveSync) == AdaptiveSync && joined(VSync, AdaptiveSync) == AdaptiveSync && joined(AdaptiveSync, VSync) == VSync);
     check("a pointer on top of a picture changes nothing", joined(AdaptiveSync, {}) == AdaptiveSync && joined(Async, {}) == Async && !joined({}, {}));

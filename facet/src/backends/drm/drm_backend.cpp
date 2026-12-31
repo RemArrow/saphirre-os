@@ -275,6 +275,7 @@ void DrmBackend::addOutput(BackendOutput *o)
 void DrmBackend::removeOutput(BackendOutput *o)
 {
     m_outputs.removeOne(o);
+    m_working.remove(o);
     Q_EMIT outputRemoved(o);
 }
 
@@ -366,6 +367,90 @@ size_t DrmBackend::gpuCount() const
 }
 
 std::expected<void, OutputError> DrmBackend::applyOutputChanges(const OutputConfiguration &config)
+{
+    auto working = m_working;
+    if (!m_isOnTrial) {
+        working.clear();
+        for (const auto &gpu : m_gpus) {
+            const auto outputs = gpu->drmOutputs();
+            for (DrmOutput *output : outputs) {
+                working[output] = output->settings();
+            }
+        }
+        for (DrmVirtualOutput *output : std::as_const(m_virtualOutputs)) {
+            working[output] = output->settings();
+        }
+    }
+    const auto ret = changeOutputs(config);
+    if (ret) {
+        m_working = working;
+        m_isBack = false;
+        if (m_isOnTrial) {
+            checkTrial(); // maybe it doesn't need a modeset anymore
+        } else {
+            m_isOnTrial = !hasWorked();
+        }
+    }
+    return ret;
+}
+
+bool DrmBackend::isOnTrial() const
+{
+    return m_isOnTrial;
+}
+
+bool DrmBackend::hasWorked() const
+{
+    return std::ranges::none_of(m_gpus, [](const auto &gpu) {
+        const auto outputs = gpu->drmOutputs();
+        return std::ranges::any_of(outputs, [](const DrmOutput *output) {
+            // as long as a screen is off to save power, nobody knows
+            return !output->isNonDesktop() && output->isEnabled() && (output->pipeline()->needsModeset() || !output->pipeline()->active());
+        });
+    });
+}
+
+void DrmBackend::checkTrial()
+{
+    if (m_isOnTrial && hasWorked()) {
+        m_isOnTrial = false;
+        Q_EMIT configurationWorked();
+    }
+}
+
+// The test of the configuration had worked, but the modeset didn't.
+void DrmBackend::goBack()
+{
+    OutputConfiguration config;
+    bool isPossible = false;
+    for (const auto &gpu : m_gpus) {
+        const auto outputs = gpu->drmOutputs();
+        for (DrmOutput *output : outputs) {
+            if (const auto working = m_working.value(output)) {
+                *config.changeSet(output) = *working;
+                isPossible |= *working->enabled;
+            } else {
+                config.changeSet(output)->enabled = false; // it came later
+            }
+        }
+    }
+    for (DrmVirtualOutput *output : std::as_const(m_virtualOutputs)) {
+        if (const auto working = m_working.value(output)) {
+            *config.changeSet(output) = *working;
+        }
+    }
+    if (!m_isOnTrial || m_isBack || !isPossible || !changeOutputs(config)) {
+        // read back drm properties, most likely our info is out of date somehow
+        updateOutputs();
+        return;
+    }
+    qCWarning(KWIN_DRM, "Going back to the last output configuration that worked");
+    m_isBack = true;
+    m_isOnTrial = !hasWorked();
+    Q_EMIT configurationRefused();
+}
+
+std::expected<void, OutputError> DrmBackend::changeOutputs(const OutputConfiguration &config)
 {
     QList<DrmOutput *> toBeEnabled;
     QList<DrmOutput *> toBeDisabled;

@@ -10,16 +10,22 @@
 // - It reads past the end of a list if all modes are interlaced and none is preferred. Left out.
 // - It divides by zero if a file has timings without a length. Ours takes the refresh rate as 0. Left out.
 // - It takes timings from a file that no display can have, with a rate of 0 for example. Here the original is repaired.
+// - Timings in a file that are too large or below 0 become others that look fine. Here the original is repaired.
+// - It empties the old file and then writes the new one, without looking whether that works. On a full disk all settings are lost.
+//   In ours the old file stays then, and checkOurs() has this.
+// - It saves settings that the driver has only accepted in a test. Ours can wait until they have worked, see checkOurs().
 // - It also divides by zero for an old file with only one step of brightness, and takes a brightness from a file that no display
 //   can have. Here the original is repaired.
 #include <QtCore>
 #include <algorithm>
+#include <csignal>
 #include <deque>
 #include <drm_mode.h>
 #include <expected>
 #include <libxcvt/libxcvt.h>
 #include <ranges>
 #include <span>
+#include <sys/resource.h>
 
 #include "compare.h"
 #include "core/output.h"
@@ -235,6 +241,13 @@ static std::optional<AutoBrightnessCurve> curveFromFile(QJsonArray points)
         return AutoBrightnessCurve(std::move(all));
     });
 }
+static bool fits(const QJsonObject &cvt)
+{
+    return std::ranges::all_of(std::to_array({"hdisplay", "hsyncStart", "hsyncEnd", "htotal", "hskew", "vdisplay", "vsyncStart", "vsyncEnd", "vtotal", "vscan"}), [&cvt](const char *name) {
+        const int number = cvt[name].toInt();
+        return number >= 0 && number <= UINT16_MAX;
+    });
+}
 static std::optional<OutputModeline> possible(const std::optional<OutputModeline> &mode) { return mode && mode->cvt() && !isReal(*mode->cvt()) ? std::nullopt : mode; }
 #include "displays-old.inc"
 }
@@ -423,7 +436,7 @@ static QJsonValue someValue(int depth)
     case 0: return QJsonValue();
     case 1: return bool(roll(2));
     case 2: return one({0, 1, 2, 5, 6, 16, 17, 100, 101, -1, INT_MAX, INT_MIN, 60000, 1000001, -1000001});
-    case 3: return one<qint64>({1LL << 31, 1LL << 32, (1LL << 53) + 1, -(1LL << 40), INT64_MAX});
+    case 3: return one<qint64>({1LL << 31, 1LL << 32, (1LL << 53) + 1, -(1LL << 40), INT64_MAX, 65536 + 1920, 65536 + 1080, 1080 - 65536});
     case 4: return someNumber();
     case 5: return one<QString>({"", "outputs", "Rotated90", "Flipped", "Full", "Always", "always", "ICC", "EDID", "sRGB", "PreferAccuracy", "InTabletMode", "x", "a\u0000b", "/a/profile.icc"});
     case 6: {
@@ -641,6 +654,51 @@ static void live(int round)
     }
 }
 
+static void checkOurs()
+{
+    std::deque<BackendOutput> displays;
+    QList<BackendOutput *> connected;
+    for (int i = 0; i < 20; ++i) {
+        displays.push_back(someDisplay(i));
+        displays.back().m_edid.name = "NAME " + QByteArray::number(i);
+        connected.append(&displays.back());
+    }
+    writeFiles("[]");
+    KWin::OutputConfigurationStore store;
+    const auto save = [&](rlim_t most = RLIM_INFINITY) {
+        std::ranges::for_each(displays, change);
+        rlimit limit;
+        getrlimit(RLIMIT_FSIZE, &limit);
+        const rlimit small{std::min(most, limit.rlim_cur), limit.rlim_max};
+        setrlimit(RLIMIT_FSIZE, &small);
+        store.storeConfig(connected, false);
+        setrlimit(RLIMIT_FSIZE, &limit);
+        return readFile(1);
+    };
+    QByteArray last = save();
+    check("a file that doesn't get written at once", last.size() > 20000);
+    signal(SIGXFSZ, SIG_IGN); // then it's an error, as on a full disk
+    for (const rlim_t most : {0, 100, 20000}) {
+        warnings[1] = 0;
+        check("the old file stays when there is no room for the new one", save(most) == last);
+        check("and somebody hears of it", warnings[1] == 1);
+    }
+    const QByteArray now = save();
+    check("the next one is saved", now != last && QJsonDocument::fromJson(now).array().size() == 2);
+    check("nothing else is left there", QDir(FakePaths<1>::writableLocation({})).entryList(QDir::Files | QDir::Hidden).size() == 1);
+
+    last = now;
+    for (const bool hasWorked : {false, true}) {
+        store.tryOut();
+        check("settings that may not work aren't saved", save() == last);
+        store.settle(hasWorked);
+        check("until they have", (readFile(1) == last) == !hasWorked);
+    }
+    last = readFile(1);
+    store.settle(true);
+    check("nothing to save without a test", readFile(1) == last && save() != last);
+}
+
 int main(int count, char **arguments)
 {
     qInstallMessageHandler(::count);
@@ -675,6 +733,7 @@ int main(int count, char **arguments)
             check("curve", before.toArray() == Original::curveToFile(after));
         }
     }
+    checkOurs();
     printf("%d checks, %d differ\n", checks, differences);
 
     // A usual computer: one display of its own, and two others at work and at home.

@@ -19,6 +19,7 @@ struct OutputFrame
 static Driver driver; // what it has been asked on this side
 #ifdef ORIGINAL
 static const DrmCrtc *shownCrtc = nullptr; // where the only screen really is
+static bool toldHdr = false, toldWideColor = false; // what it was told to expect
 #endif
 static int answer(int result)
 {
@@ -36,7 +37,7 @@ static int drmModeObjectSetProperty(int, uint32_t object, uint32_t type, uint32_
     note("set at once", {object, type, property, value});
     return answer(driver.refuses());
 }
-static int drmModeSetCrtc(int, uint32_t crtc, uint32_t buffer, uint32_t x, uint32_t y, void *, int count, void *) { return note("CRTC off", {crtc, buffer, x, y, uint64_t(count)}), 0; }
+static int drmModeSetCrtc(int, uint32_t crtc, uint32_t buffer, uint32_t x, uint32_t y, void *, int count, void *) { return note("CRTC off", {crtc, buffer, x, y, uint64_t(count)}), answer(driver.refuses()); }
 static int drmModeSetCursor(int, uint32_t crtc, uint32_t buffer, uint32_t, uint32_t) { return note("no cursor", {crtc, buffer}), 0; }
 static int drmModeCrtcSetGamma(int, uint32_t crtc, uint32_t size, const uint16_t *red, const uint16_t *green, const uint16_t *blue)
 {
@@ -301,6 +302,7 @@ public:
             property->update(const_cast<DrmPropertyList &>(props));
         }
     }
+    bool updateProperties() { return note("connector read again", {}), update(), true; }
 };
 class DrmConnectorMode
 {
@@ -343,6 +345,7 @@ public:
         postBlendingPipeline = gammaLut.isValid() ? op(&gammaLut, nullptr) : nullptr;
         legacyPreBlendPipeline = degammaLut.isValid() ? op(&degammaLut, ctm.isValid() ? op(&ctm, nullptr) : nullptr) : nullptr;
     }
+    bool updateProperties() { return note("CRTC read again", {}), update(), true; }
 };
 DrmCrtc::DrmCrtc(DrmGpu *gpu, uint32_t crtcId)
     : DrmObject(gpu, crtcId, DRM_MODE_OBJECT_CRTC)
@@ -425,6 +428,28 @@ public:
 };
 
 #ifdef ORIGINAL
+// What the original doesn't do: it doesn't look at the answers.
+static void switchOff(std::expected<void, OutputError> &ret, const QList<DrmObject *> &unusedObjects)
+{
+    for (DrmObject *object : unusedObjects) {
+        if (const auto crtc = dynamic_cast<DrmCrtc *>(object); crtc && ret) {
+            if (drmModeSetCrtc(3, crtc->id(), 0, 0, 0, nullptr, 0, nullptr) == 0) {
+                shownCrtc = crtc == shownCrtc ? nullptr : shownCrtc;
+            } else if (crtc == shownCrtc) {
+                ret = DrmCommit::errnoToError();
+            }
+        }
+    }
+}
+static void readAgain(DrmConnector *connector, DrmCrtc *crtc)
+{
+    connector->updateProperties();
+    if (crtc) {
+        crtc->updateProperties();
+    }
+    shownCrtc = nullptr;
+    toldHdr = toldWideColor = false;
+}
 #include "modeset-old.inc"
 #else
 #include "modeset-new.inc"
@@ -448,6 +473,7 @@ struct Life
         driver = {card.seed, card.moody};
 #ifdef ORIGINAL
         shownCrtc = nullptr;
+        toldHdr = toldWideColor = false;
 #endif
         connector = std::make_unique<DrmConnector>(&gpu, 1);
         crtc = std::make_unique<DrmCrtc>(&gpu, 2);

@@ -31,12 +31,13 @@ QList<CursorSprite> SvgCursorReader::load(const QString &containerPath, int desi
         QSvgRenderer renderer(filePath);
         const QSize size = renderer.defaultSize();
         Facet::CursorDrawn drawn;
-        if (!renderer.isValid() || !Facet::facet_theme_drawn(size.width(), size.height(), drawing.nominalSize, desiredSize, devicePixelRatio, usedPixels, drawn)) {
+        const bool fits = renderer.isValid() && Facet::facet_theme_drawn(size.width(), size.height(), drawing.nominalSize, desiredSize, devicePixelRatio, usedPixels, drawn);
+        // Null if a side is too long for Qt. With such a picture, nobody would look for another cursor.
+        QImage image = fits ? QImage(drawn.width, drawn.height, QImage::Format_ARGB32_Premultiplied) : QImage();
+        if (image.isNull()) {
             qCWarning(KWIN_CORE) << "Failed to render" << filePath;
             return false;
         }
-
-        QImage image(drawn.width, drawn.height, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
 
         // Set the device pixel ratio only after rendering, QtSvg renders filtered content

@@ -413,6 +413,55 @@ std::shared_ptr<ColorDescription> DrmOutput::createColorDescription(const State 
     });
 }
 
+std::shared_ptr<OutputChangeSet> DrmOutput::settings() const
+{
+    const auto all = std::make_shared<OutputChangeSet>();
+    if (m_state.currentMode) {
+        all->currentMode = m_state.currentMode->modeline();
+    }
+    all->desiredMode = m_state.desiredMode;
+    all->customModes = m_state.customModes;
+    all->enabled = m_state.enabled;
+    all->pos = m_state.position;
+    all->scale = m_state.scale;
+    all->scaleSetting = m_state.scaleSetting;
+    all->transform = m_state.transform;
+    all->manualTransform = m_state.manualTransform;
+    all->overscan = m_state.overscan;
+    all->rgbRange = m_state.rgbRange;
+    all->vrrPolicy = m_state.vrrPolicy;
+    all->highDynamicRange = m_state.highDynamicRange;
+    all->referenceLuminance = m_state.referenceLuminance;
+    all->wideColorGamut = m_state.wideColorGamut;
+    all->autoRotationPolicy = m_state.autoRotatePolicy;
+    all->iccProfilePath = m_state.iccProfilePath;
+    all->iccProfile = m_state.iccProfile;
+    all->hdrIccProfilePath = m_state.hdrIccProfilePath;
+    all->hdrIccProfile = m_state.hdrIccProfile;
+    all->maxPeakBrightnessOverride = m_state.maxPeakBrightnessOverride;
+    all->maxAverageBrightnessOverride = m_state.maxAverageBrightnessOverride;
+    all->minBrightnessOverride = m_state.minBrightnessOverride;
+    all->sdrGamutWideness = m_state.sdrGamutWideness;
+    all->colorProfileSource = m_state.colorProfileSource;
+    all->hdrColorProfileSource = m_state.hdrColorProfileSource;
+    all->brightness = m_state.brightnessSetting;
+    all->allowSdrSoftwareBrightness = m_state.allowSdrSoftwareBrightness;
+    all->colorPowerTradeoff = m_state.colorPowerTradeoff;
+    all->dimming = m_state.dimming;
+    all->replicationSource = m_state.replicationSource;
+    all->allowDdcCi = m_state.allowDdcCi;
+    all->maxBitsPerColor = m_state.maxBitsPerColor;
+    all->edrPolicy = m_state.edrPolicy;
+    all->sharpness = m_state.sharpnessSetting;
+    all->priority = m_state.priority;
+    all->deviceOffset = m_state.deviceOffset;
+    all->automaticBrightness = m_state.automaticBrightness;
+    all->autoBrightnessCurve = m_state.autoBrightnessCurve;
+    all->brightnessReason = m_state.lastBrightnessAdjustmentReason;
+    all->abmLevel = m_state.abmLevel;
+    return all;
+}
+
 bool DrmOutput::queueChanges(const std::shared_ptr<OutputChangeSet> &props)
 {
     m_nextState = m_state;

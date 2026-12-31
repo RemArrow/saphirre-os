@@ -138,6 +138,10 @@ public:
      * Has all outputs painted again, and shows that with a modeset. For a driver that has lost track of what it shows.
      */
     void startOver();
+    /**
+     * Has the backend look for what is connected and set that up again, when a modeset isn't enough
+     */
+    void lookAgain();
 
 Q_SIGNALS:
     void outputAdded(BackendOutput *output);

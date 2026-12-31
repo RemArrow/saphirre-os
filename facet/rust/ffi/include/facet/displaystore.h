@@ -171,6 +171,10 @@ void facet_displays_free(DisplayStore *store);
 void facet_displays_clear(DisplayStore *store);
 bool facet_displays_load(DisplayStore *store, const char *data, size_t len, void (*timings)(int width, int height, uint32_t refresh, bool reduced, CvtModeline &timings), void (*complain)(const char *text, size_t len));
 void facet_displays_save(const DisplayStore *store, void *context, void (*write)(void *context, const char *data, size_t len));
+// What gets remembered from now on may not work. It isn't saved until somebody knows. Settle says whether there is something to
+// save then. What didn't work is forgotten.
+void facet_displays_try_out(DisplayStore *store);
+bool facet_displays_settle(DisplayStore *store, bool hasWorked);
 // Writes 36 letters.
 using NewUuid = void (*)(char16_t *);
 // New means that somebody has to call facet_displays_invent. After that, facet_displays_wanted has all answers.

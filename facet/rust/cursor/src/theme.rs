@@ -101,12 +101,16 @@ const MOST_PIXELS: u64 = 1 << 26;
 fn round(side: f64) -> i32 { (side + 0.5f64.copysign(side)) as i32 }
 
 /// How large to draw a picture that has this size when the cursor has its nominal one: the scale without the screen's, and the size
-/// in pixels. `used` is how many pixels the ones before it have. None if that is too much.
+/// in pixels. `used` is how many pixels the ones before it have. None if that is too much, or if nothing of it is left: a picture
+/// without pixels would count as a cursor, and nobody would look for another one.
 pub fn drawn(size: (i32, i32), nominal_size: f64, wanted_size: i32, ratio: f64, used: &mut u64) -> Option<(f64, (i32, i32))> {
     let scale = f64::from(wanted_size) / nominal_size;
     let side = |side: i32| round(f64::from(round(f64::from(side) * scale)) * ratio);
     let (width, height) = (side(size.0), side(size.1));
-    *used = used.saturating_add(u64::try_from(width).unwrap_or(0) * u64::try_from(height).unwrap_or(0));
+    if width < 1 || height < 1 {
+        return None;
+    }
+    *used = used.saturating_add(u64::from(width.unsigned_abs()) * u64::from(height.unsigned_abs()));
     (*used <= MOST_PIXELS).then_some((scale, (width, height)))
 }
 
@@ -172,7 +176,18 @@ mod tests {
         assert_eq!(drawn((32, 16), 24.0, 36, 1.5, &mut 0), Some((1.5, (72, 36))));
         // Each step rounds.
         assert_eq!(drawn((5, 5), 24.0, 36, 1.5, &mut 0).unwrap().1, (12, 12));
-        assert_eq!(drawn((-32, 32), 24.0, 24, 1.0, &mut 0).unwrap().1, (-32, 32));
+    }
+
+    #[test]
+    fn nothing_to_see() {
+        for size in [(-32, 32), (32, -32), (0, 32), (32, 0), (0, 0)] {
+            assert_eq!(drawn(size, 24.0, 24, 1.0, &mut 0), None, "{size:?}");
+        }
+        for nominal_size in [-24.0, 10_000.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(drawn((32, 32), nominal_size, 24, 1.0, &mut 0), None, "{nominal_size}");
+        }
+        assert_eq!([0, -24].map(|wanted_size| drawn((32, 32), 24.0, wanted_size, 1.0, &mut 0)), [None, None]);
+        assert_eq!(drawn((1, 1), 24.0, 24, 1.0, &mut 0).unwrap().1, (1, 1));
     }
 
     #[test]
@@ -181,8 +196,7 @@ mod tests {
         assert_eq!(drawn((32, 32), 1e-300, 24, 1.0, &mut 0), None);
         assert_eq!(drawn((i32::MAX, i32::MAX), 24.0, 24, 3.0, &mut 0), None);
         // Nothing times infinity
-        assert_eq!(drawn((0, 0), 0.0, 24, 1.0, &mut 0).unwrap().1, (0, 0));
-        assert_eq!(drawn((32, 32), f64::NAN, 24, 1.0, &mut 0).unwrap().1, (0, 0));
+        assert_eq!(drawn((0, 0), 0.0, 24, 1.0, &mut 0), None);
         // Many of a size that is fine by itself
         let mut used = 0;
         assert_eq!((0..100).take_while(|_| drawn((2048, 2048), 24.0, 24, 1.0, &mut used).is_some()).count(), 16);

@@ -30,6 +30,14 @@ struct Pace
     uint32_t lost = 0; // how many in a row never got there
 };
 
+// What helps after a commit that never got to the screen
+enum class Loss : uint32_t {
+    None, // it isn't lost
+    Modeset,
+    LookAgain, // for what is connected, as modesets didn't help
+    GoOn, // nothing does
+};
+
 struct Waiting
 {
     bool readable; // its buffers can be read
@@ -49,7 +57,7 @@ void facet_pace_postpone(Pace &pace);
 void facet_pace_sent(Pace &pace, int64_t now, int vrr, bool tearing);
 // The kernel will not say anymore that the last commit is on the screen. The second one also stops waiting for it.
 bool facet_pace_is_lost(const Pace &pace, int64_t now);
-bool facet_pace_give_up(Pace &pace, int64_t now);
+Loss facet_pace_give_up(Pace &pace, int64_t now);
 
 // Says for each commit whether it becomes one with those before it.
 void facet_queue_join(const Waiting *waiting, size_t len, bool *joined);

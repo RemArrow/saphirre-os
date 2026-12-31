@@ -14,8 +14,12 @@
 //   layers.
 // - When such a card says yes, the test alone doesn't make the wanted settings the last ones, so that everything can still
 //   go back. Whether the CRTC has to be set is asked of what is really on the screen.
-// - When such a card can't switch the display to HDR or to its colors, the settings are refused. The original goes on.
-//   compare.sh corrects these three in the original too.
+// - When such a card can't switch the display to HDR or to its colors, or back from what we have told it, the settings are
+//   refused. The original goes on.
+// - The same when it doesn't switch off a screen that isn't used anymore, which would go on with its last picture.
+// - When it doesn't even take back the last settings, the original doesn't notice. Ours reads again what it has, and sets the
+//   mode with the next picture in any case.
+//   compare.sh corrects these five in the original too.
 #define QT_NO_DEBUG // as KWin is built for use, without Q_ASSERT
 #include <QtCore>
 #include <drm_mode.h>
@@ -468,9 +472,12 @@ int main(int argc, char **argv)
             std::vector<Entry> there, here;
             journal = &there;
             before.want(wish);
+            // Some errors come without a call that failed. Then neither side may see what the other one left there.
+            errno = 0;
             const bool works = before.happen(event);
             journal = &here;
             after.want(wish);
+            errno = 0;
             after.happen(event);
             journal = nullptr;
             ++happened[event.what][works];

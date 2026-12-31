@@ -20,6 +20,7 @@ class VsyncSource;
 class VirtualBackend;
 class DrmBackend;
 class DrmOutputLayer;
+class OutputChangeSet;
 
 class DrmVirtualOutput : public BackendOutput
 {
@@ -32,6 +33,7 @@ public:
     std::expected<void, OutputError> testPresentation(const std::shared_ptr<OutputFrame> &frame) override;
     std::expected<void, OutputError> present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame) override;
     void applyChanges(const OutputConfiguration &config) override;
+    std::shared_ptr<OutputChangeSet> settings() const; // as DrmOutput::settings
 
     DrmOutputLayer *primaryLayer() const;
     void recreateLayer();

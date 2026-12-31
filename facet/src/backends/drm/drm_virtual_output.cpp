@@ -86,6 +86,25 @@ void DrmVirtualOutput::releaseLayer()
     m_layer.reset();
 }
 
+std::shared_ptr<OutputChangeSet> DrmVirtualOutput::settings() const
+{
+    const auto all = std::make_shared<OutputChangeSet>();
+    if (m_state.currentMode) {
+        all->currentMode = m_state.currentMode->modeline();
+    }
+    all->desiredMode = m_state.desiredMode;
+    all->customModes = m_state.customModes;
+    all->enabled = m_state.enabled;
+    all->pos = m_state.position;
+    all->scale = m_state.scale;
+    all->scaleSetting = m_state.scaleSetting;
+    all->transform = m_state.transform;
+    all->replicationSource = m_state.replicationSource;
+    all->priority = m_state.priority;
+    all->deviceOffset = m_state.deviceOffset;
+    return all;
+}
+
 void DrmVirtualOutput::applyChanges(const OutputConfiguration &config)
 {
     auto props = config.constChangeSet(this);

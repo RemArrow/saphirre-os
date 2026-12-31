@@ -86,4 +86,13 @@ fn impossible_timings() {
     let mode = read(r#"{"cvt":{"clock":148500,"hdisplay":1920,"htotal":2200,"vdisplay":1080,"vtotal":1125},"flags":8}"#);
     assert_eq!(mode, Modeline::exact(full_hd, 8));
     assert_eq!(mode.map(|mode| (mode.width, mode.height, mode.refresh)), Some((1920, 1080, 60_000)));
+
+    // Numbers that are too large by a multiple of 65536, or too small, don't become others that fit.
+    let all = r#"{"cvt":{"clock":148500,"hdisplay":1920,"hsyncStart":2008,"hsyncEnd":2052,"htotal":2200,"hskew":0,"vdisplay":1080,"vsyncStart":1084,"vsyncEnd":1089,"vtotal":1125,"vscan":0}}"#;
+    assert!(read(all).is_some());
+    for (name, value) in [("hdisplay", 1920), ("hsyncStart", 2008), ("hsyncEnd", 2052), ("htotal", 2200), ("hskew", 0), ("vdisplay", 1080), ("vsyncStart", 1084), ("vsyncEnd", 1089), ("vtotal", 1125), ("vscan", 0)] {
+        for wrong in [value + 65536, value - 65536] {
+            assert_eq!(read(&all.replace(&format!(r#""{name}":{value}"#), &format!(r#""{name}":{wrong}"#))), None, "{name} {wrong}");
+        }
+    }
 }

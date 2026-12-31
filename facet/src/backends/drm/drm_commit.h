@@ -44,6 +44,12 @@ public:
     DrmGpu *gpu() const;
     virtual void pageFlipped(std::chrono::nanoseconds timestamp) = 0;
     void setDefunct();
+    /**
+     * To be called in the main thread if the driver never said that this commit is on the screen, before it's deleted. The
+     * driver has its buffers all the same, so they are the current ones now.
+     * @return the ones before them, which may still be on the screen
+     */
+    virtual std::vector<std::shared_ptr<DrmFramebuffer>> lost() = 0;
 
     static DrmCommit *take(uintptr_t id);
 
@@ -89,11 +95,7 @@ public:
      * To be called in the main thread if the driver refused this commit for real, with everything that was lost with it
      */
     void failed(const std::unordered_set<DrmPlane *> &planes);
-    /**
-     * To be called in the main thread if the driver never said that this commit is on the screen. The buffers stay, as they
-     * may be there, but nobody waits for the pictures anymore.
-     */
-    void lost();
+    std::vector<std::shared_ptr<DrmFramebuffer>> lost() override;
 
     bool areBuffersReadable() const;
     void setDeadline(std::chrono::steady_clock::time_point deadline);
@@ -140,6 +142,7 @@ public:
     bool doModeset(DrmConnector *connector, DrmConnectorMode *mode);
     bool doPageflip(PresentationMode mode);
     void pageFlipped(std::chrono::nanoseconds timestamp) override;
+    std::vector<std::shared_ptr<DrmFramebuffer>> lost() override;
 
 private:
     DrmPipeline *const m_pipeline;

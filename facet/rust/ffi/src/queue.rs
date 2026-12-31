@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{room, slice};
-use facet_card::pace::Pace;
+use facet_card::pace::{Loss, Pace};
 use facet_card::queue::{self, Waiting};
 use std::ffi::c_void;
 
@@ -26,7 +26,7 @@ extern "C" fn facet_pace_sent(pace: &mut Pace, now: i64, vrr: i32, tearing: bool
 extern "C" fn facet_pace_is_lost(pace: &Pace, now: i64) -> bool { pace.is_lost(now) }
 
 #[unsafe(no_mangle)]
-extern "C" fn facet_pace_give_up(pace: &mut Pace, now: i64) -> bool { pace.give_up(now) }
+extern "C" fn facet_pace_give_up(pace: &mut Pace, now: i64) -> Loss { pace.give_up(now) }
 
 /// Says for each commit whether it becomes one with those before it.
 ///

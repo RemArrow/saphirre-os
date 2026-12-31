@@ -99,18 +99,30 @@ std::expected<void, OutputError> DrmPipeline::legacyModeset()
         return DrmCommit::errnoToError();
     }
     // the kernel has taken the CRTC away from whoever had it
-    forgetLegacyCrtc(gpu(), m_pending.crtc);
-    m_legacyCrtc = m_pending.crtc;
+    forgetShownCrtc(gpu(), m_pending.crtc);
+    m_shownCrtc = m_pending.crtc;
     return {};
 }
 
-void DrmPipeline::forgetLegacyCrtc(DrmGpu *gpu, const DrmCrtc *crtc)
+void DrmPipeline::forgetShownCrtc(DrmGpu *gpu, const DrmCrtc *crtc)
 {
     for (DrmPipeline *pipeline : gpu->pipelines()) {
-        if (pipeline->m_legacyCrtc == crtc) {
-            pipeline->m_legacyCrtc = nullptr;
+        if (pipeline->m_shownCrtc == crtc) {
+            pipeline->m_shownCrtc = nullptr;
         }
     }
+}
+
+// When the driver doesn't even take back the old settings, nobody knows anymore what it has. With what it says now, the next
+// picture brings everything that is different, and a modeset. Whatever is refused again doesn't stop it.
+void DrmPipeline::readLegacyState()
+{
+    m_connector->updateProperties();
+    if (m_pending.crtc) {
+        m_pending.crtc->updateProperties();
+    }
+    m_shownCrtc = nullptr;
+    m_toldHdr = m_toldWideColor = false;
 }
 
 std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(const QList<DrmPipeline *> &pipelines, DrmGpu *gpu, CommitMode mode, const QList<DrmObject *> &unusedObjects)
@@ -122,30 +134,41 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesLegacy(const QList<
             break;
         }
     }
+    for (DrmObject *obj : unusedObjects) {
+        const auto crtc = dynamic_cast<DrmCrtc *>(obj);
+        if (!ret || !crtc) {
+            continue;
+        }
+        if (drmModeSetCrtc(gpu->fd(), crtc->id(), 0, 0, 0, nullptr, 0, nullptr) == 0) {
+            forgetShownCrtc(gpu, crtc);
+            continue;
+        }
+        const auto refusal = DrmCommit::errnoToError();
+        qCWarning(KWIN_DRM, "Switching off CRTC %u failed: %s", crtc->id(), qPrintable(refusal.error().message));
+        if (std::ranges::contains(gpu->pipelines(), crtc, &DrmPipeline::m_shownCrtc)) {
+            // Its screen would go on with the last picture. What somebody else has left there doesn't matter.
+            ret = refusal;
+        }
+    }
     if (!ret) {
         // at least try to revert the config
         for (DrmPipeline *pipeline : pipelines) {
             const State wanted = pipeline->m_pending;
             pipeline->revertPendingChanges();
-            (void)pipeline->applyPendingChangesLegacy();
+            if (const auto reverted = pipeline->applyPendingChangesLegacy(); !reverted) {
+                qCWarning(KWIN_DRM, "The driver doesn't take back the old settings: %s", qPrintable(reverted.error().message));
+                pipeline->readLegacyState();
+            }
             if (mode != CommitMode::CommitModeset) {
                 // the next test only brings other CRTCs and layers. Whoever gives up reverts the rest
                 pipeline->m_pending = wanted;
             }
         }
-    } else {
-        if (mode == CommitMode::CommitModeset) { // after a test, somebody may still want the old state back
-            for (DrmPipeline *pipeline : pipelines) {
-                pipeline->applyPendingChanges();
-                if (pipeline->activePending()) {
-                    pipeline->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
-                }
-            }
-        }
-        for (DrmObject *obj : unusedObjects) {
-            if (auto crtc = dynamic_cast<DrmCrtc *>(obj)) {
-                drmModeSetCrtc(gpu->fd(), crtc->id(), 0, 0, 0, nullptr, 0, nullptr);
-                forgetLegacyCrtc(gpu, crtc);
+    } else if (mode == CommitMode::CommitModeset) { // after a test, somebody may still want the old state back
+        for (DrmPipeline *pipeline : pipelines) {
+            pipeline->applyPendingChanges();
+            if (pipeline->activePending()) {
+                pipeline->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
             }
         }
     }
@@ -191,10 +214,11 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
         if (m_connector->hdrMetadata.isValid()) {
             const auto blob = createHdrMetadata();
             const bool isMissing = !blob && m_pending.hdr && m_connector->edid()->supportsPQ();
-            if (isMissing || (!m_connector->hdrMetadata.setPropertyLegacy(blob ? blob->blobId() : 0) && m_pending.hdr)) {
-                // without it, the display would show the HDR picture as a normal one
+            if (isMissing || (!m_connector->hdrMetadata.setPropertyLegacy(blob ? blob->blobId() : 0) && (m_pending.hdr || m_toldHdr))) {
+                // without it, the display would show the HDR picture as a normal one, or a normal one as HDR
                 return DrmCommit::errnoToError();
             }
+            m_toldHdr = blob != nullptr;
         } else if (m_pending.hdr) {
             return std::unexpected(OutputError{
                 .code = OutputErrorCode::InvalidApiUsage,
@@ -202,9 +226,10 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
             });
         }
         if (m_connector->colorspace.isValid() && (!m_pending.wcg || m_connector->colorspace.hasEnum(DrmConnector::Colorspace::BT2020_RGB))) {
-            if (!m_connector->colorspace.setEnumLegacy(m_pending.wcg ? DrmConnector::Colorspace::BT2020_RGB : DrmConnector::Colorspace::Default) && m_pending.wcg) {
+            if (!m_connector->colorspace.setEnumLegacy(m_pending.wcg ? DrmConnector::Colorspace::BT2020_RGB : DrmConnector::Colorspace::Default) && (m_pending.wcg || m_toldWideColor)) {
                 return DrmCommit::errnoToError();
             }
+            m_toldWideColor = m_pending.wcg;
         } else if (m_pending.wcg) {
             return std::unexpected(OutputError{
                 .code = OutputErrorCode::InvalidApiUsage,
@@ -212,7 +237,7 @@ std::expected<void, OutputError> DrmPipeline::applyPendingChangesLegacy()
             });
         }
         const auto currentModeContent = m_pending.crtc->queryCurrentMode();
-        if (m_pending.crtc != m_legacyCrtc || *m_pending.mode != currentModeContent) {
+        if (m_pending.crtc != m_shownCrtc || *m_pending.mode != currentModeContent) {
             qCDebug(KWIN_DRM) << "Using legacy path to set mode" << m_pending.mode->nativeMode()->name;
             const auto ret = legacyModeset();
             if (!ret) {
