@@ -10,11 +10,15 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 what="${1:-build}"; shift || true
 inside() { "$ROOT/tools/ns.sh" bash -euc "$1" facet "${@:2}"; }
-# Mounts a /dev without input devices into a folder: one test would plug a game controller into the real computer.
+# Mounts a /dev without input devices and without the cards' display nodes into a folder: one test would plug
+# a game controller into the real computer, and none has any business with its screens. Rendering nodes stay.
 harmless_dev='harmless_dev() {
-  for device in null zero full random urandom tty ptmx udmabuf dri shm pts; do
-    [[ -e /dev/$device ]] || continue
-    rm -rf "$1/$device"; if [[ -d /dev/$device ]]; then mkdir "$1/$device"; else touch "$1/$device"; fi
+  rm -rf "$1/dri"
+  for path in /dev/{null,zero,full,random,urandom,tty,ptmx,udmabuf,shm,pts} /dev/dri/renderD*; do
+    [[ -e $path ]] || continue
+    device=${path#/dev/}
+    rm -rf "$1/$device"; mkdir -p "$(dirname "$1/$device")"
+    if [[ -d /dev/$device ]]; then mkdir "$1/$device"; else touch "$1/$device"; fi
     mount --rbind "/dev/$device" "$1/$device"
   done
 }'
@@ -27,7 +31,7 @@ desktop_tests() {
     mount -t overlay -o userxattr,lowerdir=/work/core:/work/builder,upperdir=$D/upper,workdir=$D/work overlay $R
     mount -t proc proc $R/proc; mount --rbind /sys $R/sys
     mount -t tmpfs tmpfs $R/run; mount -t tmpfs -o mode=1777 tmpfs $R/tmp; mkdir -m1777 $R/tmp/.X11-unix
-    harmless_dev $R/dev; ln -sf /proc/self/fd $R/dev/fd; [[ ! -e $R/dev/uinput && ! -e $R/dev/input ]]
+    harmless_dev $R/dev; ln -sf /proc/self/fd $R/dev/fd; [[ ! -e $R/dev/uinput && ! -e $R/dev/input ]] && ! compgen -G "$R/dev/dri/card*" > /dev/null
     mkdir -p $R/{src,work}; mount --rbind /src $R/src; mount --rbind /work $R/work
     chroot $R bash -euc "cd /work/facet; export XDG_RUNTIME_DIR=/run/user/0 HOME=/tmp/home QT_FORCE_STDERR_LOGGING=1
       export QT_QPA_PLATFORM=wayland-org.kde.kwin.qpa QML_IMPORT_PATH=/work/facet-root/usr/lib/qt6/qml
@@ -72,7 +76,7 @@ case $what in
       mkdir -p -m700 $XDG_RUNTIME_DIR; mkdir -m1777 /tmp/.X11-unix
       cp -a /src/facet/autotests /tmp/autotests; mount --bind /tmp/autotests /src/facet/autotests
       mkdir /tmp/dev; harmless_dev /tmp/dev; mount --rbind /tmp/dev /dev; ln -s /proc/self/fd /dev/fd
-      [[ ! -e /dev/uinput && ! -e /dev/input ]]
+      [[ ! -e /dev/uinput && ! -e /dev/input ]] && ! compgen -G "/dev/dri/card*" > /dev/null
       Xvfb :99 -screen 0 1280x1024x24 2> /dev/null &'
     # These want input devices, or a graphics card that is only pretend (vkms), and would try the real one without it.
     skip='^kwin-test(GameController|Drm|DrmLegacy|DrmNoModifiers|DrmNoRenderNodes)$'
