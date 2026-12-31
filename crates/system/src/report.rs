@@ -31,10 +31,9 @@ impl Cleaner {
             if let Some((len, instead)) = found {
                 out.push_str(&instead);
                 rest = &rest[len..];
-                // Names of files below the home directory say a lot. Those of settings are the same for everybody.
-                if instead == "<user>" && out.ends_with("/home/<user>") && rest.starts_with('/') && !rest.starts_with("/.") {
-                    out.push_str("/<file>");
-                    rest = &rest[rest.find(['\'', '"', '\n', ':', ',', ')']).unwrap_or(rest.len())..];
+                // Names of files say a lot. Those of settings are the same for everybody.
+                if instead == "<user>" {
+                    rest = hide_file(&mut out, rest);
                 }
                 continue;
             }
@@ -67,6 +66,32 @@ impl Cleaner {
             (!text[end..].starts_with(char::is_alphanumeric)).then(|| (end, instead.clone()))
         })
     }
+}
+
+/// After the name of the account in a path: replaces what follows by `<file>`, if that is the name of somebody's file.
+/// Such a name can have any sign in it, so it only ends where a message surely goes on.
+fn hide_file<'a>(out: &mut String, mut rest: &'a str) -> &'a str {
+    let home = out.ends_with("/home/<user>");
+    if !(home || out.ends_with("/media/<user>")) || !rest.starts_with('/') {
+        return rest;
+    }
+    // What was thrown away is in a hidden folder, but is as private as before.
+    const TRASH: &str = "/.local/share/Trash";
+    if home && rest.strip_prefix(TRASH).is_some_and(|after| after.starts_with('/')) {
+        out.push_str(TRASH);
+        rest = &rest[TRASH.len()..];
+    } else if home && rest.starts_with("/.") {
+        return rest;
+    }
+    // The quote that opened the path, if one did.
+    let before = &out[..out.rfind(if home { "/home/<user>" } else { "/run/media/<user>" }).unwrap_or(0)];
+    let before = before.strip_suffix("file://").unwrap_or(before);
+    let quote = before.chars().next_back().filter(|c| ['\'', '"'].contains(c));
+    let line = rest.trim_end_matches(['\r', '\n']);
+    // The last such quote, because the name itself can have some.
+    let end = quote.and_then(|quote| line.rfind(quote)).or_else(|| line.find(": ")).unwrap_or(line.len());
+    out.push_str("/<file>");
+    &rest[end..]
 }
 
 /// Leaves out lines that say the same as an earlier one, apart from times and other numbers, and says how many there were.
@@ -179,6 +204,20 @@ mod tests {
     fn files_at_home() {
         assert_eq!(clean("open /home/sam/Documents/My taxes.pdf: no such file"), "open /home/<user>/<file>: no such file");
         assert_eq!(clean("'/home/sam/a b' /home/sam/.config/kwinrc /home/sam"), "'/home/<user>/<file>' /home/<user>/.config/kwinrc /home/<user>");
+    }
+
+    #[test]
+    fn whole_file_names_go() {
+        for (text, expected) in [
+            ("open /home/sam/Sam's divorce.pdf: denied", "open /home/<user>/<file>: denied"),
+            ("open '/home/sam/Sam's divorce.pdf': denied", "open '/home/<user>/<file>': denied"),
+            ("open \"/home/sam/a \"secret\" plan\" failed", "open \"/home/<user>/<file>\" failed"),
+            ("read /home/sam/Letters, private (old) draft.odt", "read /home/<user>/<file>"),
+            ("/home/sam/.local/share/Trash/files/divorce.pdf: gone", "/home/<user>/.local/share/Trash/<file>: gone"),
+            ("mount /run/media/sam/Tax stick/2025.ods: bad", "mount /run/media/<user>/<file>: bad"),
+        ] {
+            assert_eq!(clean(text), expected);
+        }
     }
 
     #[test]
