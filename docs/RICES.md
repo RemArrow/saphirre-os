@@ -115,7 +115,7 @@ saphirre-rice check FOLDER         # mistakes and text that is hard to read
 saphirre-rice export mine          # one .rice file to share
 saphirre-rice install FILE
 ```
-In the Rices window: Meta+Alt+R opens it, Meta+Alt+N switches to the next rice, Meta+Alt+W changes only the wallpaper, Meta+Alt+B goes back.
+In the Rices window: Meta+Alt+R opens it, Meta+Alt+W or Meta+Alt+N switches to the next rice, Meta+Alt+B goes back.
 
 Tick **Keep my panels** in the gallery or use `saphirre-rice apply onyx --keep-panels` to try a look without changing your panel layout.
 The checkbox only affects switches from the gallery. **Save and use** applies the layout you designed.

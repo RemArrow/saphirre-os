@@ -46,8 +46,7 @@ A rice changes everything at once: colours, window shapes, panels, wallpaper, ap
 | Keys | What they do |
 |---|---|
 | Meta+Alt+R | Open the Rices window |
-| Meta+Alt+N | Next rice |
-| Meta+Alt+W | Next wallpaper |
+| Meta+Alt+W or Meta+Alt+N | Next rice |
 | Meta+Alt+B | Back to the look before |
 
 Open **Rices** and pick a look. To leave your panels and widgets in place, tick **Keep my panels** before you pick one.
