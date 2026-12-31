@@ -540,6 +540,9 @@ public:
 class RawSurfaceExtension
 {
 public:
+    // Counts up, so that a surface can tell which of its extensions was made later.
+    const quint64 number = ++s_made;
+
     virtual ~RawSurfaceExtension()
     {
     }
@@ -554,6 +557,9 @@ public:
      * when it applies new surface state.
      */
     virtual void applyState(RawSurfaceAttachedState *state) = 0;
+
+private:
+    static inline quint64 s_made = 0;
 };
 
 /**

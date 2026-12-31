@@ -367,18 +367,9 @@ void SurfaceInterface::removeExtension(RawSurfaceExtension *extension)
 {
     d->current->extensions.erase(extension);
     d->pending->extensions.erase(extension);
-
-    if (d->subsurface.transaction) {
-        d->subsurface.transaction->amend(this, [extension](SurfaceState *state) {
-            state->extensions.erase(extension);
-        });
-    }
-
-    for (auto transaction = d->firstTransaction; transaction; transaction = transaction->next(this)) {
-        transaction->amend(this, [extension](SurfaceState *state) {
-            state->extensions.erase(extension);
-        });
-    }
+    Transaction::amendAll(this, [extension](SurfaceState *state) {
+        state->extensions.erase(extension);
+    });
 }
 
 bool SurfaceInterface::tearingDown() const

@@ -18,6 +18,7 @@
 #include "qwayland-server-wayland.h"
 // C++
 #include <deque>
+#include <map>
 #include <optional>
 
 namespace KWin
@@ -129,7 +130,16 @@ struct SurfaceState
         QSizeF destinationSize = QSizeF();
     } viewport;
 
-    std::unordered_map<RawSurfaceExtension *, std::unique_ptr<RawSurfaceAttachedState>> extensions;
+    // The one that was made last is applied first. That is what KWin does with two of them, for example a window and its
+    // org_kde_plasma_surface. With more, for example several windows on one xdg_surface, it depended on their addresses.
+    struct MadeLater
+    {
+        bool operator()(const RawSurfaceExtension *a, const RawSurfaceExtension *b) const
+        {
+            return a->number > b->number;
+        }
+    };
+    std::map<RawSurfaceExtension *, std::unique_ptr<RawSurfaceAttachedState>, MadeLater> extensions;
 };
 
 class SurfaceInterfacePrivate : public QtWaylandServer::wl_surface

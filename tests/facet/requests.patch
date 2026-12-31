@@ -149,6 +149,59 @@
 +    uint32_t pendingOffset = -1;
 +    uint32_t currentOffset = -1;
      SlideInterface *q;
+--- wayland/surface.cpp
++++ wayland/surface.cpp
+@@ -453,13 +453,5 @@
+ 
+-    if (d->subsurface.transaction) {
+-        d->subsurface.transaction->amend(this, [extension](SurfaceState *state) {
+-            state->extensions.erase(extension);
+-        });
+-    }
+-
+-    for (auto transaction = d->firstTransaction; transaction; transaction = transaction->next(this)) {
+-        transaction->amend(this, [extension](SurfaceState *state) {
+-            state->extensions.erase(extension);
+-        });
+-    }
++    Transaction::amendAll(this, [extension](SurfaceState *state) {
++        state->extensions.erase(extension);
++    });
+ }
+--- wayland/surface.h
++++ wayland/surface.h
+@@ -542,2 +542,5 @@
+ public:
++    // Counts up, so that a surface can tell which of its extensions was made later.
++    const quint64 number = ++s_made;
++
+     virtual ~RawSurfaceExtension()
+@@ -556,2 +559,5 @@
+     virtual void applyState(RawSurfaceAttachedState *state) = 0;
++
++private:
++    static inline quint64 s_made = 0;
+ };
+--- wayland/surface_p.h
++++ wayland/surface_p.h
+@@ -20,2 +20,3 @@
+ #include <deque>
++#include <map>
+ #include <optional>
+@@ -131,3 +132,12 @@
+ 
+-    std::unordered_map<RawSurfaceExtension *, std::unique_ptr<RawSurfaceAttachedState>> extensions;
++    // The one that was made last is applied first. That is what KWin does with two of them, for example a window and its
++    // org_kde_plasma_surface. With more, for example several windows on one xdg_surface, it depended on their addresses.
++    struct MadeLater
++    {
++        bool operator()(const RawSurfaceExtension *a, const RawSurfaceExtension *b) const
++        {
++            return a->number > b->number;
++        }
++    };
++    std::map<RawSurfaceExtension *, std::unique_ptr<RawSurfaceAttachedState>, MadeLater> extensions;
+ };
 --- wayland/textinput_v2.cpp
 +++ wayland/textinput_v2.cpp
 @@ -366,2 +366,5 @@

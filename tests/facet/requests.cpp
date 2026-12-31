@@ -54,6 +54,12 @@
 // - A program that lets go of a screen and keeps its xdg_output: the original looked for the screen when the program's scale
 //   changed.
 // - A window that the panel sends to a screen that is just gone: the original passed on a null pointer. Both do nothing.
+// - A window, panel or the like that goes while what was committed for it waits with a surface further up (a surface in a
+//   surface in a surface): the original only forgot it where its own surface waited, and used where it had been when the
+//   outermost one committed. It is forgotten everywhere now, here in both, see waitsFurtherUp().
+// - Several windows on one xdg_surface that each get another geometry with the same commit: the original applied them in the
+//   order of their addresses, so which one stayed was chance. Both apply what was made last first, as the original does with
+//   two, see surface_p.h.
 // Not in both, or not seen here:
 // - An icon for a window with the scale 0: the original divides by it.
 // - A pool of shared memory that grows beyond the end of a sealed file: the original only watched for such errors if the file
@@ -570,12 +576,7 @@ static std::string inOrder(const std::string &told)
 {
     std::vector<std::string_view> lines;
     for (size_t at = 0, end; (end = told.find('\n', at)) != told.npos; at = end + 1) {
-        std::string_view line = std::string_view(told).substr(at, end + 1 - at);
-        // Of two windows on one xdg_surface only the first one wants to appear, and which one is first is by address too.
-        if (line.starts_with("Xdg") && line.ends_with(" says initializeRequested\n")) {
-            line = "Xdg says initializeRequested\n";
-        }
-        lines.push_back(line);
+        lines.push_back(std::string_view(told).substr(at, end + 1 - at));
     }
     const auto sort = [&](auto belongs, auto less) {
         for (auto it = lines.begin(); it != lines.end();) {
@@ -592,8 +593,6 @@ static std::string inOrder(const std::string &told)
     // that ends.
     const auto window = [](std::string_view line) { return line.starts_with("Xdg") ? line.substr(0, line.find(" says ")) : std::string_view(); };
     sort([&](std::string_view line) { return !window(line).empty(); }, [&](std::string_view a, std::string_view b) { return window(a) < window(b); });
-    // And for two windows on one xdg_surface, which both say what it acknowledged with the same commit.
-    sort([&](std::string_view line) { return !window(line).empty() && line.contains(" says configureAcknowledged "); }, std::less());
     std::string text;
     for (const auto line : lines) {
         text += line;
@@ -957,8 +956,8 @@ static const Area areas[]{
     {.name = "desktop",
      .globals = {&wl_compositor_interface, &org_kde_plasma_window_management_interface, &org_kde_plasma_activation_feedback_interface, &org_kde_plasma_virtual_desktop_management_interface,
                  &org_kde_kwin_server_decoration_manager_interface, &org_kde_kwin_server_decoration_palette_manager_interface, &org_kde_kwin_appmenu_manager_interface, &org_kde_kwin_slide_manager_interface,
-                 &org_kde_kwin_shadow_manager_interface, &org_kde_plasma_shell_interface, &zkde_screencast_unstable_v1_interface, &wl_output_interface},
-     .weights = {{"wl_display", 0}, {"wl_registry", 0}, {"wl_compositor", 5}, {"wl_region", 0}, {"wl_callback", 0}, {"wl_surface", 25}, {"wl_buffer", 1}, {"org_kde_plasma_window", 25}, {"org_kde_kwin_shadow", 25},
+                 &org_kde_kwin_shadow_manager_interface, &org_kde_plasma_shell_interface, &zkde_screencast_unstable_v1_interface, &wl_output_interface, &wl_subcompositor_interface},
+     .weights = {{"wl_display", 0}, {"wl_registry", 0}, {"wl_compositor", 5}, {"wl_region", 0}, {"wl_callback", 0}, {"wl_surface", 25}, {"wl_subcompositor", 5}, {"wl_subsurface", 3}, {"wl_buffer", 1}, {"org_kde_plasma_window", 25}, {"org_kde_kwin_shadow", 25},
                  {"org_kde_plasma_surface", 25}, {"org_kde_plasma_activation", 1}, {"org_kde_plasma_activation_feedback", 0}, {"zkde_screencast_unstable_v1", 4}, {"zkde_screencast_stream_unstable_v1", 1}, {"wl_output", 1}},
      .happens = desktopHappens},
     {.name = "colors",
@@ -1103,6 +1102,22 @@ static void everyPlace()
         }
     }
     printf("places of a screen: %d\n", tried);
+}
+
+// A surface in a surface in a surface. What the innermost one has committed waits with the middle one, when the program lets
+// go of its org_kde_plasma_surface.
+static void waitsFurtherUp()
+{
+    const uint32_t outer = fresh("desktop"), middle = outer + 1, inner = outer + 2, place = outer + 5;
+    std::vector<uint32_t> all;
+    say(all, 3, "wl_compositor.create_surface", {{middle}}), say(all, 3, "wl_compositor.create_surface", {{inner}});
+    say(all, 15, "wl_subcompositor.get_subsurface", {{outer + 3, middle, outer}}), say(all, 15, "wl_subcompositor.get_subsurface", {{outer + 4, inner, middle}});
+    say(all, 12, "org_kde_plasma_shell.get_surface", {{place, inner}}), say(all, place, "org_kde_plasma_surface.set_position", {{3, 4}});
+    say(all, inner, "wl_surface.commit"), say(all, middle, "wl_surface.commit"), say(all, place, "org_kde_plasma_surface.destroy"), say(all, outer, "wl_surface.commit");
+    for (const auto &side : sides) {
+        side->told.clear(), side->send(0, all, 0);
+    }
+    same(1);
 }
 
 // What the original doesn't survive, or what it does is undefined.
@@ -1448,6 +1463,9 @@ int main(int argc, char **argv)
     }
     if (argc < 3 || !strcmp(argv[2], "panels")) {
         longLives();
+    }
+    if (argc < 3 || !strcmp(argv[2], "desktop")) {
+        waitsFurtherUp();
     }
     onlyOurs();
     times();
