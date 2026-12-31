@@ -7,7 +7,8 @@ If the computer has another Linux already, it works [without a stick](#without-a
 
 ## 1. Make the USB stick
 
-Download the `.iso` file and the `.sha256` file next to it. Check that the download is complete:
+There is no ready-made download yet. Build the image yourself on a Linux computer, as in the [README](../../README.md#build-it); you get the
+`.iso` file and the `.sha256` file next to it in `out/`. If you move them to another computer, check that they arrived whole:
 
 - **Windows**, in Terminal: `Get-FileHash .\saphirre-20261216-x86_64.iso`, and compare with the text in the `.sha256` file
 - **macOS**, in Terminal: `shasum -a 256 -c saphirre-20261216-x86_64.iso.sha256`
