@@ -12,6 +12,7 @@ one_at_a_time light
 [[ $name != lock-window ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-lock-worker
 [[ $name != kiod ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-guests
 [[ $name != modules ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-menu-window -p saphirre-guests
+[[ $name != notices ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-panel-names
 [[ $name != facet-w* && $name != kwindowprop ]] || "$ROOT/tests/services/kwin-helpers.sh"
 # This builds the program, too.
 "$ROOT/tools/cargo.sh" test --release --offline --quiet --no-run -p "saphirre-$name" --test compare --features saphirre-kde/testing

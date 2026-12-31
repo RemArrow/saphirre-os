@@ -50,7 +50,7 @@ impl Program {
     pub fn name(&self) -> String { Some(self.text("Name")).filter(|n| !n.is_empty()).unwrap_or_else(|| self.short()) }
 
     /// Whether it is for this desktop
-    fn is_shown(&self) -> bool {
+    pub fn is_shown(&self) -> bool {
         let desktops = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let mut desktops: Vec<_> = desktops.split(':').filter(|d| !d.is_empty()).collect();
         if desktops.is_empty() {

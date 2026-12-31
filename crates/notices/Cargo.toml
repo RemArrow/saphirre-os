@@ -1,0 +1,21 @@
+[package]
+name = "saphirre-notices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Takes the notifications and the jobs of all programs, in place of the two servers inside KDE's plasmashell, and hands them to the panel"
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+async-io.workspace = true
+futures-lite.workspace = true
+jiff.workspace = true
+saphirre-kde = { workspace = true, features = ["gate"] }
+serde.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }
+serde_json.workspace = true

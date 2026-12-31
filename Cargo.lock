@@ -1823,6 +1823,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-notices"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "jiff",
+ "saphirre-kde",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-open"
 version = "0.1.0"
 dependencies = [
@@ -1832,6 +1847,10 @@ dependencies = [
  "saphirre-kde",
  "zbus",
 ]
+
+[[package]]
+name = "saphirre-panel-names"
+version = "0.1.0"
 
 [[package]]
 name = "saphirre-polkit-agent"

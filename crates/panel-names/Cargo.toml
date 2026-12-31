@@ -1,0 +1,12 @@
+[package]
+name = "saphirre-panel-names"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Gives the servers for notifications and jobs inside KDE's plasmashell other names, so that saphirre-notices can have theirs"
+
+[lib]
+name = "saphirre_panel_names"
+crate-type = ["cdylib"]
+test = false

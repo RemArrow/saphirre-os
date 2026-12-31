@@ -336,6 +336,14 @@ impl Config {
         all
     }
 
+    /// The groups right inside this one that have something in them, also further inside.
+    pub fn inside(&self, group: &str) -> Vec<String> {
+        let full = self.now.groups.iter().filter(|(_, g)| g.entries.values().any(|e| e.value.is_some()));
+        let mut all: Vec<_> = full.filter_map(|(name, _)| name.strip_prefix(group)?.strip_prefix(INSIDE)?.split(INSIDE).next()).map(str::to_owned).collect();
+        all.dedup();
+        all
+    }
+
     /// All keys of a group that have a value, without translations.
     pub fn keys(&self, group: &str) -> Vec<String> {
         let entries = self.now.groups.get(group).into_iter().flat_map(|g| &g.entries);

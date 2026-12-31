@@ -710,3 +710,63 @@ Counters:
 The first answer after a start takes 4 ms instead of 23 (processes), 14 instead of 33 (login screen) and 27 instead of 56 (fonts). The memory of their own is 0.4 to 0.6 MB instead of 2.5 to 4.1. The counters take 7 ms instead of 11, and as much memory as KDE's. All end after ten seconds without work, as KDE's do.
 
 How they are compared: `tests/services/compare.sh root-helpers`. Both helpers get folders of their own, a made-up polkit that says yes, no or nothing, and people who exist only there. KDE's page for the login screen, KDE's `fontinst` and KDE's library for processes call both, too. `tests/services/counters.c` is a made-up graphics card. `OURS=FOLDER` in front of the test program takes our programs from another folder, for planted mistakes.
+
+## In front of the notifications in plasmashell
+Every program that wants to say something calls `org.freedesktop.Notifications`, and a program that copies files shows how far it is through `org.kde.JobViewServer`. Both servers are inside KDE's plasmashell, next to the popups and the history. `crates/notices` takes their place. It isn't switched on yet: `packages/saphirre-services/notices.sh` puts it in, and `install.sh` leaves that out, because plasmashell has to start a little differently for it, and that start hasn't been tried with systemd on a running system yet. If it goes wrong, nobody takes notifications at all. `NO_SHELL=1 LIMIT=180 tools/preview.sh tests/shell/notices.sh` shows it with the real popups, but starts both by hand.
+
+KDE's library has a way for others to watch notifications (`RegisterWatcher`), and ours has it, too. But nothing in plasmashell uses it: its lists only listen to the server in their own process. If somebody else has the name, KDE's server says that it's broken, the panel shows a crossed-out bell, and nobody can switch on "Do not disturb". So the panel can't be fed as a watcher without changing plasmashell. What works is this:
+
+- Its two servers can be called under any name. `crates/panel-names` is a library of 100 lines that plasmashell loads before Qt (`LD_PRELOAD`). When plasmashell asks the bus for one of the three names, it gets `org.saphirre.panel.…` instead, and believes that all is well. The library takes itself out of the environment, so programs that plasmashell starts don't get it.
+- Ours has the real names, and sends the panel everything once more under those others. What people click comes back as the panel's signals, and ours passes it on with the number that the program knows.
+- The panel has to notice when a program ends: then the buttons go, and jobs have failed. So each program with buttons or a job has a connection of its own from ours to the panel, and that one closes when the program goes. A wish not to be disturbed has one, too.
+- Ours chooses the numbers for the panel itself, so that a click can't arrive before anybody knows what it belongs to. The panel writes a line about each into the journal, that a program wants to replace something that isn't there.
+- Somebody who starts plasmashell without the library loses nothing. It takes the names away from ours, as it does from everybody, and gives them back when it ends.
+
+| File | |
+|---|---|
+| `main.rs` | waits for whatever comes next: calls, the panel, programs that leave, settings, time |
+| `server.rs` | what happens with it, in the order in which it came |
+| `notice.rs`, `job.rs` | one notification, and one job |
+| `hint.rs` | what programs send along, read without trust in sizes and kinds |
+| `markup.rs` | takes out of a text what isn't allowed in it |
+| `programs.rs`, `sender.rs` | which program it is, what the menu says about it, and whether it's in a sandbox |
+| `settings.rs` | `plasmanotifyrc`: who may pop up, who stays in the history, "Do not disturb" |
+| `panel.rs` | the way to the panel and back |
+| `ids.rs`, `limits.rs`, `interfaces.rs` | numbers, limits, and what can be called |
+
+`org.saphirre.Notices1` at `/org/saphirre/Notices` says what is open, with the names that Plasma's lists have for everything, and whether it pops up and stays in the history. An applet of our own could be made from that alone. The tests use it.
+
+What stays KDE's, inside plasmashell: the popups, the history and the badge with their sounds, "Do not disturb" when a window has the whole screen or a screen is shared, who has asked for it and why, the notifications of programs in a sandbox that come through the portal, messages to all users from the system's bus (`kbroadcastnotification`), and progress bars in the task bar, also those of programs that use Unity's signal for it. All of these read the lists in the same process, and are drawn by QML.
+
+Limits that KDE's doesn't have (`limits.rs`):
+- Texts: a title has 4 KiB, a text 16 KiB, names and labels 1 KiB each, and 20 buttons and 64 hints are enough. Longer ones are cut.
+- One picture may have 4 MiB. All pictures that ours keeps together, or that wait for the panel, have 32 MiB; the oldest go first, or come without their picture.
+- A program can have 200 notifications, and all together 1000. Then the oldest one of that program goes, and it hears that its time is over.
+- A program can send 100 at once and 20 per second. After that it gets the error that KDE's has for programs that send the same twice.
+- 50 jobs of one program and 200 in all, 20 wishes not to be disturbed and 200 in all, and 32 watchers.
+- If the panel hangs, 2000 things can wait for it. Then nobody can send anything until it goes on.
+
+Different on purpose:
+- What isn't allowed in a text is taken out before anybody gets it. KDE's gives watchers the text as it came.
+- A program in a sandbox can only close, replace or answer what is its own, can't watch others, and can't say that it is another program. If it tries to replace something of somebody else, its notification is a new one. With KDE's, everybody can do everything.
+- A number that a program gives itself is never given to somebody else as long as it is in use, and after ours has started again, nobody gets one that another program may still have.
+- Numbers of jobs begin with 1 000 001, because the panel has jobs with small numbers under the same path.
+- An odd list of buttons is no list for watchers either.
+- A program can end only one of its two wishes not to be disturbed, and the other one still ends with the program.
+- If a program closes a notification and at once sends a new one with the same number, the new one stays.
+- The clock can be set back without all similar notifications counting as repeated.
+- If plasmashell crashes, what was open comes back, with buttons that work. Those whose time was over meanwhile don't pop up again, and their programs hear it.
+
+Mistakes in KDE's (not reported yet):
+- A program that has only changed a notification isn't watched. When it ends, the buttons stay there, and nobody is left who listens. Ours takes them out of its own list, but the popups are KDE's and keep them.
+- A program that has two wishes not to be disturbed and ends one of them isn't watched any more. If it then crashes, nobody is disturbed until the session ends.
+- A program can give its notification any number that isn't in use. Later somebody else gets the same one, and both hear what happens to it.
+- Closing a notification that doesn't exist is answered with a signal that it has been closed.
+- Further problems in KDE's matter for security and are left out here until KDE has heard of them.
+- A notification that comes less than 50 ms after one with the same number was closed is lost.
+- A notification that came while nobody wanted to be disturbed pops up afterwards, also if its program may never show popups. Ours says the same in its own list, because the popups are KDE's.
+- After the clock was set back, every notification like the last one counts as repeated.
+
+`tests/services/compare.sh notices` runs KDE's two servers, with the lists behind the popups and the history (`tests/services/notices.cpp`), next to ours, and lets made-up programs say the same random things to both: once with ours alone, and once with a panel of KDE behind ours. Every answer, signal and number, what a watcher is told, and every list have to be the same, apart from what stands at the top of `crates/notices/tests/compare.rs`. It also compares what is left of 20000 texts, and checks on ours alone what KDE's doesn't have: the limits, sandboxes, broken messages, and a restart of ours or of the panel. 25 mistakes planted in ours were all found.
+
+Ours needs 0.5 MB of memory of its own instead of 5 at the start, and 0.9 MB instead of 8 after 90 notifications. A notification takes 1.1 to 1.4 ms instead of 4.4 to 4.6, and news from a job 0.8 to 1.6 ms instead of 1.0 to 2.1. KDE's is measured as the small program of the comparison, not as the whole plasmashell, and plasmashell keeps its lists all the same, so with both together nothing is saved. What is gained are the limits and the sandboxes.
