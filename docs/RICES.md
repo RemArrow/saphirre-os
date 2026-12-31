@@ -117,6 +117,9 @@ saphirre-rice install FILE
 ```
 In the Rices window: Meta+Alt+R opens it, Meta+Alt+N switches to the next rice, Meta+Alt+W changes only the wallpaper, Meta+Alt+B goes back.
 
+Tick **Keep my panels** in the gallery or use `saphirre-rice apply onyx --keep-panels` to try a look without changing your panel layout.
+The checkbox only affects switches from the gallery. **Save and use** applies the layout you designed.
+
 When a rice brings its own panels, the new ones take over what you did to the old ones: pinned apps, settings of each widget, hidden tray icons, shortcuts and widgets you added. Panels you added yourself stay. A second screen that had a copy of the panel gets one again.
 
 Going back only takes back what the switch changed. Settings you changed since then stay.

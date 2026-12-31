@@ -50,7 +50,7 @@ for page in guide:
             bad.append(f"{name}: nothing listens to {keys}")
 # What people are told to click in the installer and in Rices has to be called that.
 labels = re.findall(r"\*\*([^*]+)\*\*", (ROOT / "docs/guide/install.md").read_text().split("## 4.")[1])
-labels += ["Make your own", "Add from file…", "Share", "Pin"]
+labels += ["Keep my panels", "Make your own", "Add from file…", "Share", "Pin"]
 for label in labels:
     if f'"{label}' not in everything:
         bad.append(f"the interface has no {label!r}")

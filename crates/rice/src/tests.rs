@@ -84,12 +84,36 @@ fn shared_rices_come_back_the_same() {
     let t = Temp::new();
     let p = t.places();
     let file = t.0.join("mine.rice");
-    share::export(&Rice::load(&t.rice("mine", GOOD)).unwrap(), &file).unwrap();
+    share::export(&Rice::load(&t.rice("mine", GOOD)).unwrap(), &file, false).unwrap();
     let rice = share::install(&p, &file, false).unwrap();
     assert_eq!((rice.id.as_str(), fs::read_to_string(rice.dir.join("rice.toml")).unwrap().as_str()), ("mine", GOOD));
     assert!(share::install(&p, &file, false).is_err(), "an existing rice was overwritten without asking");
     share::install(&p, &file, true).unwrap();
     assert_eq!(fs::read_dir(p.rices()).unwrap().count(), 1, "something was left behind");
+}
+
+#[test]
+fn only_a_finished_export_can_replace_an_earlier_one() {
+    let t = Temp::new();
+    let rice = Rice::load(&t.rice("mine", GOOD)).unwrap();
+    let file = t.0.join("mine.rice");
+    fs::write(&file, "previous copy").unwrap();
+    let error = share::export(&rice, &file, false).unwrap_err();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "previous copy");
+    // The command exits while it still has the error. The temporary file must be gone by then.
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 2, "left a temporary file after {error:#}");
+    share::export(&rice, &file, true).unwrap();
+    assert_eq!(share::install(&t.places(), &file, false).unwrap().id, "mine");
+}
+
+#[test]
+fn saving_inside_the_rice_would_break_it() {
+    let t = Temp::new();
+    let rice = Rice::load(&t.rice("mine", GOOD)).unwrap();
+    let link = t.0.join("link");
+    std::os::unix::fs::symlink(&rice.dir, &link).unwrap();
+    assert!(share::export(&rice, &link.join("mine.rice"), true).is_err());
+    assert!(Rice::load(&rice.dir).is_ok());
 }
 
 #[test]
@@ -215,8 +239,11 @@ fn what_is_too_big_to_install_is_not_shared() {
     fs::create_dir_all(dir.join("widgets/w")).unwrap();
     for i in 0..2000 { fs::write(dir.join(format!("widgets/w/{i}")), "").unwrap(); }
     let rice = Rice::load(&dir).unwrap();
-    let e = share::export(&rice, &t.0.join("big.rice")).unwrap_err().to_string();
-    assert!(e.contains("2000 at most") && !t.0.join("big.rice").exists(), "{e}");
+    let file = t.0.join("big.rice");
+    fs::write(&file, "previous copy").unwrap();
+    let e = share::export(&rice, &file, true).unwrap_err().to_string();
+    assert!(e.contains("2000 at most"), "{e}");
+    assert_eq!(fs::read_to_string(file).unwrap(), "previous copy");
 }
 
 #[test]

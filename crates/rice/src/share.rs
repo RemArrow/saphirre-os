@@ -22,15 +22,24 @@ fn measure(dir: &Path) -> Result<(u64, usize)> {
     Ok((bytes, files))
 }
 
-pub fn export(rice: &Rice, to: &Path) -> Result<()> {
+/// Only replace a previous export when the file dialog has asked first.
+pub fn export(rice: &Rice, to: &Path, replace: bool) -> Result<()> {
+    let folder = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // The archive would contain itself, and the extra file would make a theme unusable.
+    ensure!(!folder.canonicalize()?.starts_with(rice.dir.canonicalize()?), "save the file outside the rice's own folder");
     let (bytes, files) = measure(&rice.dir)?;
     ensure!(bytes <= MOST_BYTES, "{} is {} MiB, and a rice to share can be {} at most", rice.dir.display(), bytes >> 20, MOST_BYTES >> 20);
     ensure!(files <= MOST_FILES, "{} contains {files} files and folders, and a rice to share can have {MOST_FILES} at most", rice.dir.display());
-    let mut tar = tar::Builder::new(GzEncoder::new(File::create_new(to).with_context(|| format!("could not create {}", to.display()))?, Compression::default()));
+    // Finish beside the destination so a failed write leaves the previous copy intact.
+    let file = tempfile::NamedTempFile::new_in(folder).with_context(|| format!("could not save in {}", folder.display()))?;
+    let mut tar = tar::Builder::new(GzEncoder::new(file, Compression::default()));
     // Links would point somewhere else on another computer.
     tar.follow_symlinks(false);
     tar.append_dir_all(&rice.id, &rice.dir)?;
-    tar.into_inner()?.finish()?.sync_all()?;
+    let file = tar.into_inner()?.finish()?;
+    file.as_file().sync_all()?;
+    let saved = if replace { file.persist(to) } else { file.persist_noclobber(to) };
+    saved.map_err(|e| e.error).with_context(|| format!("could not save {}", to.display()))?;
     Ok(())
 }
 

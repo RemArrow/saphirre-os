@@ -71,8 +71,7 @@ fn act(action: &str, details: &str) -> Result<String> {
         "export" => {
             let to = PathBuf::from(text("path")?);
             // The file dialog already asked about overwriting.
-            let _ = std::fs::remove_file(&to);
-            share::export(&apply::find(&p, text("id")?)?, &to)?;
+            share::export(&apply::find(&p, text("id")?)?, &to, true)?;
             text("id")?.into()
         }
         "make" => {

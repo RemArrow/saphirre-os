@@ -77,7 +77,7 @@ fn run() -> Result<()> {
         "export" => {
             let r = apply::find(&Places::new()?, word(1, "rice")?)?;
             let file = words.get(2).map_or_else(|| format!("{}.rice", r.id), |f| f.to_string());
-            share::export(&r, Path::new(&file))?;
+            share::export(&r, Path::new(&file), false)?;
             println!("Saved {file}");
         }
         "remove" => apply::remove(&Places::new()?, word(1, "rice")?)?,

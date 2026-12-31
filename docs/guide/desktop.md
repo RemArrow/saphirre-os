@@ -50,7 +50,11 @@ A rice changes everything at once: colours, window shapes, panels, wallpaper, ap
 | Meta+Alt+W | Next wallpaper |
 | Meta+Alt+B | Back to the look before |
 
-**Make your own** starts from one colour. **Add from file…** and the **Share** button on each rice trade them with others.
+Open **Rices** and pick a look. To leave your panels and widgets in place, tick **Keep my panels** before you pick one.
+It stays ticked until you untick it or close the window.
+
+**Make your own** starts from one colour. Use **Share** on a rice of your own to save a copy as a `.rice` file.
+Open it on another computer with **Add from file…**.
 Going back only takes back what the switch changed; what you set yourself stays. Some rices contain programs. Saphirre says so before it uses one; only
 agree if you trust who made it. [How a rice is made](../RICES.md)
 

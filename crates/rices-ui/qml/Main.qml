@@ -24,15 +24,16 @@ T.ApplicationWindow {
         if (rice.error || engine.busy) {
             return;
         }
+        const apply = allowCode => act("apply", { id: rice.id, keepPanels: keepPanels.checked, allowCode });
         if (rice.code.length === 0) {
-            act("apply", { id: rice.id });
+            apply(false);
             return;
         }
         question = {
             text: qsTr("%1 contains programs").arg(rice.name),
             detail: qsTr("They can do anything you can do, like reading and deleting your files. Only use it if you trust %1.").arg(rice.author || qsTr("whoever made it")),
             button: qsTr("Use it anyway"),
-            run: () => act("apply", { id: rice.id, allowCode: true }),
+            run: () => apply(true),
         };
     }
 
@@ -87,22 +88,72 @@ T.ApplicationWindow {
         spacing: 16
         enabled: !window.question
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 8
-            Text {
+            columns: width >= heading.implicitWidth + keepPanels.implicitWidth + actions.implicitWidth + 48 ? 2 : 1
+            columnSpacing: 20
+            rowSpacing: 8
+            RowLayout {
                 Layout.fillWidth: true
-                text: window.making ? qsTr("Make your own") : qsTr("Rices")
-                color: Rice.text
-                elide: Text.ElideRight
-                font.family: Application.font.family
-                font.pointSize: Application.font.pointSize * 1.9
-                font.weight: Font.DemiBold
-                Accessible.role: Accessible.Heading
+                spacing: 12
+                Text {
+                    id: heading
+                    Layout.fillWidth: true
+                    text: window.making ? qsTr("Make your own") : qsTr("Rices")
+                    color: Rice.text
+                    elide: Text.ElideRight
+                    font.family: Application.font.family
+                    font.pointSize: Application.font.pointSize * 1.9
+                    font.weight: Font.DemiBold
+                    Accessible.role: Accessible.Heading
+                }
+                T.CheckBox {
+                    id: keepPanels
+                    visible: !window.making
+                    enabled: !engine.busy
+                    text: qsTr("Keep my panels")
+                    Accessible.name: text
+                    Accessible.description: qsTr("Keep the current panel layout when choosing a rice.")
+                    implicitWidth: mark.width + spacing + implicitContentWidth
+                    implicitHeight: Math.max(mark.height, implicitContentHeight) + 16
+                    spacing: 8
+                    leftPadding: mark.width + spacing
+                    hoverEnabled: true
+                    focusPolicy: Qt.StrongFocus
+                    indicator: Facet {
+                        id: mark
+                        y: (keepPanels.height - height) / 2
+                        width: 20
+                        height: 20
+                        size: Rice.sizeSmall
+                        color: keepPanels.checked ? Rice.accent : Rice.surface
+                        borderColor: keepPanels.visualFocus || keepPanels.hovered ? Rice.focusColor : keepPanels.checked ? Rice.accent : Rice.line
+                        borderWidth: keepPanels.visualFocus ? 2 : 1
+                        Text {
+                            anchors.centerIn: parent
+                            visible: keepPanels.checked
+                            text: "✓"
+                            font.bold: true
+                            color: Rice.accentText
+                        }
+                    }
+                    contentItem: Text {
+                        text: keepPanels.text
+                        font: keepPanels.font
+                        color: keepPanels.enabled ? Rice.text : Rice.muted
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
             }
-            GemButton { visible: !window.making; text: qsTr("Undo last switch"); enabled: !engine.busy; onClicked: window.act("back") }
-            GemButton { visible: !window.making; text: qsTr("Add from file…"); enabled: !engine.busy; onClicked: openFile.open() }
-            GemButton { visible: !window.making; text: qsTr("Make your own"); main: true; onClicked: window.making = true }
+            RowLayout {
+                id: actions
+                visible: !window.making
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                GemButton { text: qsTr("Undo last switch"); enabled: !engine.busy; onClicked: window.act("back") }
+                GemButton { text: qsTr("Add from file…"); enabled: !engine.busy; onClicked: openFile.open() }
+                GemButton { text: qsTr("Make your own"); main: true; onClicked: window.making = true }
+            }
         }
 
         Facet {
