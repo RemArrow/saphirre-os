@@ -4,8 +4,9 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QUrl};
 use saphirre_rice::apply::{self, Options, Places};
 use saphirre_rice::design::{self, Design};
-use saphirre_rice::{listing, share};
-use serde_json::Value;
+use saphirre_rice::share::{self, Ask};
+use saphirre_rice::listing;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::pin::Pin;
 
@@ -30,7 +31,7 @@ pub mod qobject {
         /// apply, back, install, replace, remove, export or make, with what it needs as JSON.
         #[qinvokable]
         fn run(self: Pin<&mut Self>, action: &QString, details: &QString);
-        /// `problem` is empty when it worked; `result` is the id of the rice.
+        /// `problem` is empty when it worked; `result` is the id of the rice, or what has to be asked.
         #[qsignal]
         fn finished(self: Pin<&mut Self>, action: QString, result: QString, problem: QString);
         /// The colours a rice would get, for the preview.
@@ -63,15 +64,15 @@ fn act(action: &str, details: &str) -> Result<String> {
             apply::back(&p)?;
             String::new()
         }
-        "install" | "replace" => share::install(&p, &PathBuf::from(text("path")?), action == "replace")?.id,
+        "install" | "replace" => share::install(&p, &PathBuf::from(text("path")?), action == "replace", options.allow_code)?.id,
         "remove" => {
             apply::remove(&p, text("id")?)?;
             String::new()
         }
         "export" => {
             let to = PathBuf::from(text("path")?);
-            // The file dialog already asked about overwriting.
-            share::export(&apply::find(&p, text("id")?)?, &to, true)?;
+            // The window asks, not the file dialog: a file may appear while the rice is packed.
+            share::export(&apply::find(&p, text("id")?)?, &to, d["replace"] == true)?;
             text("id")?.into()
         }
         "make" => {
@@ -81,6 +82,15 @@ fn act(action: &str, details: &str) -> Result<String> {
         }
         other => bail!("unknown action {other}"),
     })
+}
+
+/// What the window has to ask before trying again, as JSON. Empty for other problems.
+fn question(err: &anyhow::Error) -> String {
+    match err.downcast_ref::<Ask>() {
+        Some(Ask::Code { name, author, .. }) => json!({ "ask": "code", "name": name, "author": author }).to_string(),
+        Some(Ask::Overwrite(file)) => json!({ "ask": "overwrite", "name": file.file_name().unwrap_or_default().to_string_lossy() }).to_string(),
+        None => String::new(),
+    }
 }
 
 impl qobject::Engine {
@@ -105,7 +115,7 @@ impl qobject::Engine {
             let _ = ui.queue(move |mut e| {
                 e.as_mut().set_busy(false);
                 e.as_mut().set_rices(QString::from(list));
-                let (id, problem) = match result { Ok(id) => (id, String::new()), Err(err) => (String::new(), format!("{err:#}")) };
+                let (id, problem) = match result { Ok(id) => (id, String::new()), Err(err) => (question(&err), format!("{err:#}")) };
                 e.finished(QString::from(action), QString::from(id), QString::from(problem));
             });
         });

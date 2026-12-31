@@ -113,11 +113,12 @@ saphirre-rice back                 # undo the last switch; again to redo it
 saphirre-rice new mine             # a copy of the one in use, to change by hand
 saphirre-rice check FOLDER         # mistakes and text that is hard to read
 saphirre-rice export mine          # one .rice file to share
-saphirre-rice install FILE
+saphirre-rice install FILE         # --allow-code for a full rice
 ```
 In the Rices window: Meta+Alt+R opens it, Meta+Alt+W or Meta+Alt+N switches to the next rice, Meta+Alt+B goes back.
 
 Tick **Keep my panels** in the gallery or use `saphirre-rice apply onyx --keep-panels` to try a look without changing your panel layout.
+Widgets of a full rice stay as long as a panel or the desktop has them, or going back would bring them back; a rice whose widget is in use that way can't be deleted.
 The checkbox only affects switches from the gallery. **Save and use** applies the layout you designed.
 
 When a rice brings its own panels, the new ones take over what you did to the old ones: pinned apps, settings of each widget, hidden tray icons, shortcuts and widgets you added. Panels you added yourself stay. A second screen that had a copy of the panel gets one again.

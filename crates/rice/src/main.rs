@@ -15,6 +15,7 @@ saphirre-rice: change the whole look of the desktop
   wallpaper [prev]    only change the wallpaper, to the next or previous one
   back                return to the look before the last switch
   install FILE        add a .rice file or a folder; --replace overwrites
+      --allow-code    needed for full rices, which contain programs
   export NAME [FILE]  save a rice as one file, to share it
   remove NAME         delete one of your rices
   check FOLDER        find mistakes and text that is hard to read
@@ -70,9 +71,8 @@ fn run() -> Result<()> {
             println!("{}", saphirre_rice::wallpaper::step(&Places::new()?, forward)?.display());
         }
         "install" => {
-            let r = share::install(&Places::new()?, Path::new(word(1, "file")?), flag("--replace"))?;
+            let r = share::install(&Places::new()?, Path::new(word(1, "file")?), flag("--replace"), options.allow_code)?;
             println!("Added {}. To use it: saphirre-rice apply {}", r.m.name, r.id);
-            if !r.code().is_empty() { println!("This is a full rice: it contains programs. Look at who made it before you use it."); }
         }
         "export" => {
             let r = apply::find(&Places::new()?, word(1, "rice")?)?;

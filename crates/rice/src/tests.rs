@@ -85,10 +85,10 @@ fn shared_rices_come_back_the_same() {
     let p = t.places();
     let file = t.0.join("mine.rice");
     share::export(&Rice::load(&t.rice("mine", GOOD)).unwrap(), &file, false).unwrap();
-    let rice = share::install(&p, &file, false).unwrap();
+    let rice = share::install(&p, &file, false, false).unwrap();
     assert_eq!((rice.id.as_str(), fs::read_to_string(rice.dir.join("rice.toml")).unwrap().as_str()), ("mine", GOOD));
-    assert!(share::install(&p, &file, false).is_err(), "an existing rice was overwritten without asking");
-    share::install(&p, &file, true).unwrap();
+    assert!(share::install(&p, &file, false, false).is_err(), "an existing rice was overwritten without asking");
+    share::install(&p, &file, true, false).unwrap();
     assert_eq!(fs::read_dir(p.rices()).unwrap().count(), 1, "something was left behind");
 }
 
@@ -103,7 +103,7 @@ fn only_a_finished_export_can_replace_an_earlier_one() {
     // The command exits while it still has the error. The temporary file must be gone by then.
     assert_eq!(fs::read_dir(&t.0).unwrap().count(), 2, "left a temporary file after {error:#}");
     share::export(&rice, &file, true).unwrap();
-    assert_eq!(share::install(&t.places(), &file, false).unwrap().id, "mine");
+    assert_eq!(share::install(&t.places(), &file, false, false).unwrap().id, "mine");
 }
 
 #[test]
@@ -136,12 +136,12 @@ fn dangerous_archives_are_refused_and_leave_nothing() {
         ("empty", &[]),
     ];
     for (what, entries) in cases {
-        assert!(share::install(&p, &t.archive(entries), false).is_err(), "{what} was accepted");
+        assert!(share::install(&p, &t.archive(entries), false, true).is_err(), "{what} was accepted");
         assert_eq!(fs::read_dir(p.rices()).unwrap().count(), 0, "{what} left something behind");
     }
     assert!(!t.0.join("out").exists() && !Path::new("/tmp/out").exists());
     // Permissions in the archive, such as setuid, don't come along.
-    let rice = share::install(&p, &t.archive(&[("x/rice.toml", E::Regular, good)]), false).unwrap();
+    let rice = share::install(&p, &t.archive(&[("x/rice.toml", E::Regular, good)]), false, false).unwrap();
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(fs::metadata(rice.dir.join("rice.toml")).unwrap().permissions().mode() & 0o7111, 0);
 }
@@ -265,4 +265,104 @@ fn what_is_in_the_way_stops_a_switch_before_it_begins() {
     fs::remove_dir(at("b")).unwrap();
     crate::apply::link_code(&p, Some(&two)).unwrap();
     assert!(at("b").is_symlink() && !at("a").is_symlink());
+}
+
+/// A full rice with one widget, among the user's rices.
+fn with_widget(t: &Temp, id: &str, widget: &str) -> Rice {
+    let dir = t.places().rices().join(id);
+    fs::create_dir_all(dir.join("widgets").join(widget)).unwrap();
+    fs::write(dir.join("widgets").join(widget).join("main.qml"), "").unwrap();
+    fs::write(dir.join("rice.toml"), GOOD.replacen("kind = \"theme\"", "kind = \"full\"", 1)).unwrap();
+    Rice::load(&dir).unwrap()
+}
+
+#[test]
+fn programs_only_get_in_when_agreed_to() {
+    let t = Temp::new();
+    let p = t.places();
+    let file = t.0.join("gift.rice");
+    share::export(&with_widget(&t, "gift", "w"), &file, false).unwrap();
+    let other = Temp::new();
+    let p2 = other.places();
+    for replace in [false, true] {
+        let e = share::install(&p2, &file, replace, false).unwrap_err();
+        assert!(matches!(e.downcast_ref(), Some(share::Ask::Code { .. })), "{e:#}");
+        assert!(e.to_string().contains("widgets") && e.to_string().contains("--allow-code"), "{e}");
+        assert_eq!(fs::read_dir(p2.rices()).unwrap().count(), 0, "something got in");
+    }
+    share::install(&p2, &file, false, true).unwrap();
+    // A folder is no way around it, and the one that is there stays.
+    let e = share::install(&p2, &p.rices().join("gift"), true, false).unwrap_err();
+    assert!(e.downcast_ref::<share::Ask>().is_some() && p2.rices().join("gift/widgets/w").is_dir(), "{e:#}");
+}
+
+#[test]
+fn what_could_not_be_added_is_not_shared() {
+    let t = Temp::new();
+    let rice = with_widget(&t, "mine", "w");
+    let file = t.0.join("mine.rice");
+    fs::write(&file, "previous copy").unwrap();
+    std::os::unix::fs::symlink("main.qml", rice.dir.join("widgets/w/link.qml")).unwrap();
+    let e = share::export(&rice, &file, true).unwrap_err().to_string();
+    assert!(e.contains("link.qml is not a normal file"), "{e}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "previous copy");
+    // A file with a hole in it is a normal one, and comes back whole.
+    fs::remove_file(rice.dir.join("widgets/w/link.qml")).unwrap();
+    File::create(rice.dir.join("widgets/w/holes")).unwrap().set_len(1 << 20).unwrap();
+    share::export(&rice, &file, true).unwrap();
+    let other = Temp::new();
+    let added = share::install(&other.places(), &file, false, true).unwrap();
+    assert_eq!(fs::read(added.dir.join("widgets/w/holes")).unwrap(), vec![0; 1 << 20]);
+}
+
+#[test]
+fn saving_asks_before_replacing_and_never_replaces_a_link() {
+    let t = Temp::new();
+    let rice = Rice::load(&t.rice("mine", GOOD)).unwrap();
+    let (file, target, link) = (t.0.join("there.rice"), t.0.join("target"), t.0.join("link.rice"));
+    fs::write(&file, "previous copy").unwrap();
+    let e = share::export(&rice, &file, false).unwrap_err();
+    assert!(matches!(e.downcast_ref(), Some(share::Ask::Overwrite(f)) if *f == file), "{e:#}");
+    fs::write(&target, "kept").unwrap();
+    for to in [&target, &t.0.join("nothing")] {
+        std::os::unix::fs::symlink(to, &link).unwrap();
+        for replace in [false, true] {
+            let e = share::export(&rice, &link, replace).unwrap_err();
+            assert!(e.to_string().contains("is a link"), "{e:#}");
+        }
+        assert!(link.is_symlink());
+        fs::remove_file(&link).unwrap();
+    }
+    assert_eq!(fs::read_to_string(target).unwrap(), "kept");
+}
+
+#[test]
+fn widgets_stay_while_something_uses_them() {
+    let t = Temp::new();
+    let p = t.places();
+    let (one, two) = (with_widget(&t, "one", "org.demo.clock"), with_widget(&t, "two", "org.demo.other"));
+    let at = |widget: &str| p.data.join("plasma/plasmoids").join(widget);
+    let layout = crate::undo::Undo::of(&p).layout(&p);
+    fs::create_dir_all(&p.config).unwrap();
+    let clock = "[Containments][2][Applets][3]\nplugin=org.demo.clock\n";
+    let theme = Rice::load(&t.rice("plain", GOOD)).unwrap();
+    crate::apply::link_code(&p, Some(&one)).unwrap();
+    fs::write(&layout, clock).unwrap();
+    for next in [&theme, &two] {
+        crate::apply::link_code(&p, Some(next)).unwrap();
+        assert!(at("org.demo.clock").join("main.qml").is_file(), "the panel lost its widget to {}", next.id);
+    }
+    assert!(at("org.demo.other").is_symlink());
+    let e = crate::apply::remove(&p, "one").unwrap_err().to_string();
+    assert!(e.contains("still on a panel") && one.dir.is_dir(), "{e}");
+    // Gone from the panel, but going back would bring it.
+    let before = p.state.join("undo/before").join(layout.file_name().unwrap());
+    fs::create_dir_all(before.parent().unwrap()).unwrap();
+    fs::rename(&layout, &before).unwrap();
+    crate::apply::link_code(&p, Some(&theme)).unwrap();
+    assert!(at("org.demo.clock").is_symlink() && !at("org.demo.other").is_symlink());
+    fs::remove_file(before).unwrap();
+    crate::apply::link_code(&p, Some(&theme)).unwrap();
+    assert!(!at("org.demo.clock").is_symlink());
+    crate::apply::remove(&p, "one").unwrap();
 }

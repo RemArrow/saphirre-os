@@ -18,7 +18,7 @@ const MARKER: &str = "kdedefaults/package";
 
 fn layout() -> String { format!("plasma-{SHELL}-appletsrc") }
 
-fn read(file: &Path) -> Result<Option<String>> {
+pub(crate) fn read(file: &Path) -> Result<Option<String>> {
     match fs::read_to_string(file) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -135,6 +135,15 @@ impl Undo {
     fn is_unfinished(&self) -> bool { self.new.join("before").is_dir() }
 
     pub fn possible(&self) -> bool { self.is_unfinished() || self.dir.join("before").is_dir() && self.dir.join("after").is_dir() }
+
+    /// Where Plasma writes down its panels and desktops.
+    pub fn layout(&self, p: &Places) -> PathBuf { p.config.join(layout()) }
+
+    /// That file, and the copies of it that going back would bring back.
+    pub fn layouts(&self, p: &Places) -> Vec<PathBuf> {
+        let copies = [&self.dir, &self.new].into_iter().flat_map(|d| [d.join("before"), d.join("after")]);
+        [self.layout(p)].into_iter().chain(copies.map(|d| d.join(layout()))).collect()
+    }
 
     /// Names of the generated files that going back, or going back again, needs.
     pub fn names(&self) -> Vec<String> {

@@ -1,5 +1,6 @@
 //! Finding rices and switching to them.
 use crate::model::{Kind, Rice};
+use crate::share::Ask;
 use crate::theme::{self, SHELL};
 use crate::undo::Undo;
 use crate::{build, fingerprint};
@@ -166,10 +167,7 @@ fn start_plasma(managed: bool) -> Result<()> {
 pub struct Options { pub allow_code: bool, pub keep_panels: bool }
 
 pub fn apply(p: &Places, rice: &Rice, o: &Options) -> Result<()> {
-    let code = rice.code();
-    ensure!(rice.m.kind == Kind::Theme || code.is_empty() || o.allow_code,
-        "{} is a full rice: it contains programs ({}) that can do anything you can do. If you trust {}, run this again with --allow-code",
-        rice.m.name, code.join(", "), if rice.m.author.is_empty() { "its author" } else { &rice.m.author });
+    ensure!(rice.m.kind == Kind::Theme || rice.code().is_empty() || o.allow_code, Ask::code(rice));
     let name = prepare(p, rice)?;
     let package = theme::package(&name);
     let look = Package::find(&package).with_context(|| format!("{package} is not there"))?;
@@ -183,6 +181,8 @@ pub fn apply(p: &Places, rice: &Rice, o: &Options) -> Result<()> {
     write_layout();
     undo.finish(p)?;
     result.context("something went wrong halfway; to return to the look from before: saphirre-rice back")?;
+    // Now that the panels are written down, widgets that nothing uses any more can go.
+    link_code(p, Some(rice))?;
     tidy(p, &[undo.names(), vec![name]].concat());
     Ok(())
 }
@@ -215,7 +215,18 @@ fn announce() {
     for what in [0, 2, 3] { let _ = say::tell("/KGlobalSettings", "org.kde.KGlobalSettings", "notifyChange", &(what, 0i32)); }
 }
 
+/// The widgets that panels and desktops in these layout files use.
+fn placed(files: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for file in files {
+        let text = crate::undo::read(file)?.unwrap_or_default();
+        found.extend(text.lines().filter_map(|l| l.strip_prefix("plugin=")).map(String::from));
+    }
+    Ok(found)
+}
+
 /// Widgets and shell files of a full rice are linked into place, and those of the rice before are taken away.
+/// A widget stays while a panel or desktop has it, or going back would bring one that has it.
 pub(crate) fn link_code(p: &Places, rice: Option<&Rice>) -> Result<()> {
     let (widgets, shells) = (p.data.join("plasma/plasmoids"), p.data.join("plasma/shells"));
     let is_ours = |link: &Path| fs::read_link(link).is_ok_and(|to| to.starts_with(p.rices()) || to.starts_with(SYSTEM));
@@ -226,8 +237,12 @@ pub(crate) fn link_code(p: &Places, rice: Option<&Rice>) -> Result<()> {
     }
     // Before those of the rice in use go away.
     for (_, to) in &links { ensure!(fs::symlink_metadata(to).is_err() || is_ours(to), "{} is in the way; it was not made by a rice, so it stays", to.display()); }
+    let used = placed(&Undo::of(p).layouts(p))?;
     for dir in [&widgets, &shells] {
-        for e in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| is_ours(&e.path())) { fs::remove_file(e.path())?; }
+        for e in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| is_ours(&e.path())) {
+            let stays = *dir == widgets && e.file_name().to_str().is_some_and(|n| used.contains(n)) && !links.iter().any(|(_, to)| *to == e.path());
+            if !stays { fs::remove_file(e.path())?; }
+        }
     }
     for (from, to) in links {
         fs::create_dir_all(to.parent().context("no folder")?)?;
@@ -258,6 +273,9 @@ pub fn remove(p: &Places, id: &str) -> Result<()> {
     let dir = p.rices().join(id);
     ensure!(dir.is_dir(), "{id} is not one of your own rices");
     ensure!(current().is_none_or(|(now, _)| now != id), "{id} is in use; switch to another rice first");
+    let widgets = p.data.join("plasma/plasmoids");
+    let needed = placed(&[Undo::of(p).layout(p)])?.iter().any(|w| fs::read_link(widgets.join(w)).is_ok_and(|to| to.starts_with(&dir)));
+    ensure!(!needed, "a widget of {id} is still on a panel or the desktop; remove it there, or switch to a rice with panels of its own first");
     fs::remove_dir_all(&dir)?;
     // Going back to it still works: what was made from it stays until the next switch.
     let mut keep = Undo::of(p).names();

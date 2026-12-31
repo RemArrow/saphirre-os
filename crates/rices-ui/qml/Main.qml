@@ -50,13 +50,31 @@ T.ApplicationWindow {
         Component.onCompleted: load()
         onFinished: (action, result, problem) => {
             window.problem = problem;
+            const ask = problem && result ? JSON.parse(result) : null;
             if (action === "make" && !problem) {
                 window.making = false;
+            } else if (ask?.ask === "code") {
+                window.problem = "";
+                window.question = {
+                    text: qsTr("%1 contains programs").arg(ask.name),
+                    detail: qsTr("They can do anything you can do, like reading and deleting your files. Only add it if you trust %1.").arg(ask.author || qsTr("whoever made it")),
+                    button: qsTr("Add it anyway"),
+                    run: () => {
+                        openFile.allowCode = true;
+                        window.act(action, { path: openFile.path, allowCode: true });
+                    },
+                };
+            } else if (ask?.ask === "overwrite") {
+                window.problem = "";
+                window.question = {
+                    text: qsTr("%1 is already there").arg(ask.name), detail: qsTr("Replace that file with this rice?"), button: qsTr("Replace"),
+                    run: () => window.act("export", { id: saveFile.rice, path: saveFile.path, replace: true }),
+                };
             } else if (action === "install" && /--replace/.test(problem)) {
                 window.problem = "";
                 window.question = {
                     text: qsTr("You already have this rice"), detail: qsTr("Replace your version with the one from the file?"), button: qsTr("Replace"),
-                    run: () => window.act("replace", { path: openFile.path }),
+                    run: () => window.act("replace", { path: openFile.path, allowCode: openFile.allowCode }),
                 };
             }
         }
@@ -67,8 +85,10 @@ T.ApplicationWindow {
         title: qsTr("Add a rice")
         currentFolder: StandardPaths.writableLocation(StandardPaths.HomeLocation)
         property string path
+        property bool allowCode
         nameFilters: [qsTr("Rices (*.rice)")]
         onAccepted: {
+            allowCode = false;
             path = engine.path_of(selectedFile);
             window.act("install", { path });
         }
@@ -77,10 +97,15 @@ T.ApplicationWindow {
         id: saveFile
         title: qsTr("Share this rice")
         property string rice
+        property string path
         fileMode: FileDialog.SaveFile
+        options: FileDialog.DontConfirmOverwrite
         defaultSuffix: "rice"
         nameFilters: [qsTr("Rices (*.rice)")]
-        onAccepted: window.act("export", { id: rice, path: engine.path_of(selectedFile) })
+        onAccepted: {
+            path = engine.path_of(selectedFile);
+            window.act("export", { id: rice, path });
+        }
     }
 
     ColumnLayout {
