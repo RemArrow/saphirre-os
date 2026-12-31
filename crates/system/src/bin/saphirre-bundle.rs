@@ -27,7 +27,10 @@ fn main() -> Result<()> {
         Some("add") => {
             require_root()?;
             let mut wanted: Vec<String> = Vec::new();
-            // Used by the installer: also add the graphics driver this machine needs.
+            // Used by the installer: also add what this machine needs, such as its graphics driver.
+            let guest = flag("--hardware").then(|| std::fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default());
+            let guest = guest.and_then(|product| bundle::guest_tools(&product));
+            wanted.extend(guest.map(|(package, _)| package.to_string()));
             if flag("--hardware") {
                 wanted.extend(bundle::driver_packages(&bundle::display_devices()).iter().map(|s| s.to_string()));
             }
@@ -58,6 +61,9 @@ fn main() -> Result<()> {
             }
             if !ours.is_empty() {
                 packages::add_ours(&ours, noconfirm)?;
+            }
+            if let Some((_, service)) = guest {
+                run("systemctl", &["enable", service])?;
             }
             online.into_iter().try_for_each(&mut done)?;
         }

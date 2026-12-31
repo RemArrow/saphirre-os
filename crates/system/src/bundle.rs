@@ -108,6 +108,12 @@ pub fn driver_packages(modalias_vendor_ids: &[(String, String)]) -> Vec<&'static
     }
 }
 
+/// What a virtual machine needs to work with the computer it runs on, such as a shared clipboard, and the service to
+/// switch on for it. `product` is what the firmware calls the machine.
+pub fn guest_tools(product: &str) -> Option<(&'static str, &'static str)> {
+    (product.trim() == "VirtualBox").then_some(("virtualbox-guest-utils", "vboxservice.service"))
+}
+
 /// (vendor, device) of every display controller.
 pub fn display_devices() -> Vec<(String, String)> {
     let read = |p: &Path, f: &str| fs::read_to_string(p.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
@@ -135,6 +141,13 @@ mod tests {
             id: id.into(), name: id.into(), detail: String::new(), default: false, parent: None,
             packages: p.iter().map(|s| s.to_string()).collect(), groups: vec![], notes: vec![],
         }
+    }
+
+    #[test]
+    fn only_virtualbox_gets_its_guest_tools() {
+        assert_eq!(guest_tools("VirtualBox\n"), Some(("virtualbox-guest-utils", "vboxservice.service")));
+        assert_eq!(guest_tools("ThinkPad T480"), None);
+        assert_eq!(guest_tools(""), None);
     }
 
     #[test]
