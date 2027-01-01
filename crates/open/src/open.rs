@@ -7,7 +7,6 @@
 //! `kioclient` does with files is in another place.
 use crate::address::{self, Address};
 use crate::files;
-use crate::line::{self, Command};
 use crate::start::{self, Outcome, Start};
 use crate::recent;
 use rustix::fs::{Access, access, statfs};
@@ -67,12 +66,6 @@ const STEPS: usize = 9;
 
 /// Whether somebody wants to know who has written it. KDE's program knows that.
 pub fn asks_for_authors(given: &Given) -> bool { given.has("author") || given.has("license") }
-
-/// What the administrator doesn't allow only KDE's program can tell, and everything is different in a sandbox.
-pub fn is_usual(settings: &Config) -> bool {
-    let is_restricted = settings.groups().iter().any(|g| g == "KDE Action Restrictions" || g == "KDE URL Restrictions");
-    !is_restricted && !Path::new("/.flatpak-info").exists() && std::env::var_os("SNAP").is_none()
-}
 
 fn wrong_count(given: &Given, text: &str) -> Option<End> {
     let complaint = Texts::load(DOMAIN).get(SHELL, text).replace("%1", given.name());
@@ -141,9 +134,9 @@ enum Way<'a> {
 }
 
 fn go(given: &Given, typed: &str, kind: &str, may_run: bool) -> Option<End> {
-    let is_wayland = start::is_wayland(given)?;
+    let is_wayland = start::is_wayland(given.platform.as_deref())?;
     let settings = Config::open(&format!("{}rc", given.name()));
-    if !is_usual(&settings) {
+    if !start::is_usual(&settings) {
         return None;
     }
     let mut address = address::read(typed)?;
@@ -251,12 +244,7 @@ fn guess(address: &Address, types: &Types) -> String {
 
 /// Starts a program, maybe with something to open, which also gets into the list of what was opened
 pub fn run(program: &Program, address: Option<&Address>, kind: &str, types: &Types, settings: &Config, is_wayland: bool) -> Outcome {
-    let started = || -> Option<(Command, String)> { Some((line::command(program, address)?, line::folder(program, address)?)) };
-    let Some((command, folder)) = started() else { return Outcome::Refused };
-    if address.is_none() && start::is_on_bus(program) {
-        return start::activate(&program.short(), is_wayland);
-    }
-    let outcome = Start::program(program, command, folder).run();
+    let outcome = start::entry(program, address, is_wayland);
     if let Some(address) = address.filter(|_| !matches!(outcome, Outcome::Refused)) {
         let kind = if kind.is_empty() { guess(address, types) } else { kind.into() };
         if let Err(e) = recent::add(address, program, &kind, settings) {

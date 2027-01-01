@@ -24,6 +24,11 @@ install -Dm755 "$programs/saphirre-polkit-window" "$dest/usr/lib/saphirre/polkit
 for name in modules guests ask-window menu-window space-window; do
   install -Dm755 "$programs/saphirre-$name" "$dest/usr/lib/saphirre/$name"
 done
+# The modules start these in place of kconf_update and "kded6 --check": new names for old settings, and the list of programs.
+for name in settings-update program-cache; do install -Dm755 "$programs/saphirre-$name" "$dest/usr/lib/saphirre/$name"; done
+# People and packages call the second one by KDE's name. It still starts KDE's for a few odd files and languages.
+mkdir -p "$dest/usr/local/bin"
+ln -sf /usr/lib/saphirre/program-cache "$dest/usr/local/bin/kbuildsycoca6"
 mkdir -p "$dest/usr/lib/systemd/user/plasma-kded6.service.d"
 # Programs that start with the session look for the tray. At the end, first the modules and then the settings have five seconds.
 printf '[Unit]\nBefore=xdg-desktop-autostart.target\n\n[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/modules\nTimeoutStopSec=15\n' > "$dest/usr/lib/systemd/user/plasma-kded6.service.d/saphirre.conf"
@@ -32,6 +37,13 @@ mkdir -p "$dest/usr/local/share/dbus-1/services"
 on_bus() { printf '[D-BUS Service]\nName=%s\nExec=/usr/lib/saphirre/%s\n' "$1" "$2" > "$dest/usr/local/share/dbus-1/services/$1.service"; }
 install -Dm755 "$programs/saphirre-shutdown" "$dest/usr/lib/saphirre/shutdown"
 on_bus org.kde.Shutdown shutdown
+# It lets this write down which programs are open. At the next login, this starts those again that don't know about sessions.
+install -Dm755 "$programs/saphirre-last-session" "$dest/usr/lib/saphirre/last-session"
+restore='app-org.kde.plasma\x2dfallback\x2dsession\x2drestore@autostart.service'
+mkdir -p "$dest/usr/lib/systemd/user/$restore.d" "$dest/usr/lib/systemd/user/plasma-restoresession.service.d"
+printf '[Service]\nExecStart=\nExecStart=/usr/lib/saphirre/last-session restore\n' > "$dest/usr/lib/systemd/user/$restore.d/saphirre.conf"
+# KDE's unit asks with a program of Qt's, from the tools for developers.
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/busctl --user call org.kde.ksmserver /KSMServer org.kde.KSMServerInterface restoreSession\n' > "$dest/usr/lib/systemd/user/plasma-restoresession.service.d/saphirre.conf"
 # Asks before that. The compositor knows it by this name.
 install -Dm755 "$programs/saphirre-logout-window" "$dest/usr/lib/saphirre/ksmserver-logout-greeter"
 on_bus org.kde.LogoutPrompt ksmserver-logout-greeter

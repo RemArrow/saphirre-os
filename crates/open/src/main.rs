@@ -4,19 +4,17 @@
 //! KDE's command-line tools that open files and links, start programs and empty the trash, and a few smaller ones. It is
 //! one program for all of them, which looks at the name it is called by. What needs a window, the network or a decision is
 //! left to KDE's own program: each piece of work first finds out whether it can do everything, and only then does anything.
-mod address;
 mod copy;
 mod files;
 mod kinds;
-mod line;
 mod open;
 mod recent;
 mod run;
 mod small;
-mod start;
 mod trash;
 
 use saphirre_kde::options::{End, Given, Tool};
+use saphirre_open::{address, line, start};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Write};

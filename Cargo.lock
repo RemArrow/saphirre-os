@@ -1697,6 +1697,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-last-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "saphirre-kde",
+ "saphirre-open",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
+ "wayland-server",
+ "zbus",
+]
+
+[[package]]
 name = "saphirre-lock-window"
 version = "0.1.0"
 dependencies = [
@@ -1955,6 +1970,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphirre-program-cache"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "saphirre-kde",
+ "sha1",
+]
+
+[[package]]
 name = "saphirre-rice"
 version = "0.1.0"
 dependencies = [
@@ -2067,6 +2092,16 @@ dependencies = [
  "saphirre-kde",
  "serde_json",
  "signal-hook",
+ "zbus",
+]
+
+[[package]]
+name = "saphirre-settings-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "saphirre-kde",
  "zbus",
 ]
 

@@ -1,0 +1,16 @@
+[package]
+name = "saphirre-settings-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Changes the user's settings when a new version of a program calls them differently, like KDE's kconf_update"
+
+[dependencies]
+rustix = { workspace = true, features = ["process"] }
+saphirre-kde.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+saphirre-kde = { workspace = true, features = ["testing"] }
+zbus.workspace = true

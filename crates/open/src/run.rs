@@ -41,9 +41,9 @@ pub fn run(given: &Given) -> Option<End> {
         return None;
     }
     let settings = Config::open("kstartrc");
-    let is_wayland = start::is_wayland(given);
+    let is_wayland = start::is_wayland(given.platform.as_deref());
     let outcome = if let Some(name) = given.value("application") {
-        if name.is_empty() || !open::is_usual(&settings) {
+        if name.is_empty() || !start::is_usual(&settings) {
             return None;
         }
         let types = Types::load();
@@ -64,7 +64,7 @@ pub fn run(given: &Given) -> Option<End> {
             return Some(End { complaint, ..given.help(1) });
         };
         is_wayland?;
-        if name.is_empty() || name.contains('/') && !name.starts_with('/') || !open::is_usual(&settings) {
+        if name.is_empty() || name.contains('/') && !name.starts_with('/') || !start::is_usual(&settings) {
             return None;
         }
         let Some(file) = executable(name) else { return Some(End::complains(format!("Could not find an executable named: \"{name}\""), 0)) };
@@ -85,10 +85,10 @@ pub fn settings(given: &Given) -> Option<End> {
     let (page, more) = page(given.words.last()?)?;
     let settings = Config::open("plasma-open-settingsrc");
     // Phones have another program for it.
-    if !open::is_usual(&settings) || std::env::var_os("PLASMA_PLATFORM").is_some() {
+    if !start::is_usual(&settings) || std::env::var_os("PLASMA_PLATFORM").is_some() {
         return None;
     }
-    start::is_wayland(given)?;
+    start::is_wayland(given.platform.as_deref())?;
     let all = Openers::load(&Types::load());
     let program = &all.all[all.named("org.kde.systemsettings")?];
     let file = executable(SHOWS_SETTINGS)?.into_os_string().into_string().ok()?;

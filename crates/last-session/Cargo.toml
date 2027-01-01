@@ -1,0 +1,21 @@
+[package]
+name = "saphirre-last-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Writes down which programs are open at the end of a session, and starts them again after the next login"
+
+[dependencies]
+anyhow.workspace = true
+saphirre-kde.workspace = true
+saphirre-open.workspace = true
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+
+[dev-dependencies]
+bitflags = "2"
+saphirre-kde = { workspace = true, features = ["testing"] }
+wayland-server = "0.31"
+zbus.workspace = true

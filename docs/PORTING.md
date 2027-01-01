@@ -132,7 +132,7 @@ KDE's `kded6` is one program with 29 modules. `crates/modules` has the same name
 | statusnotifierwatcher | `tray.rs` | the list of tray icons |
 | wpad_detector | `proxy.rs` | a slow search for a proxy |
 
-- `host.rs` starts and stops modules. `gate.rs` holds a call for a module that doesn't run until it does: some only start when a program needs them. Each module gets its calls in the order in which they came. `fresh.rs` keeps KDE's list of programs fresh, with KDE's `kbuildsycoca6`.
+- `host.rs` starts and stops modules. `gate.rs` holds a call for a module that doesn't run until it does: some only start when a program needs them. Each module gets its calls in the order in which they came. `fresh.rs` keeps KDE's list of programs fresh, see "The last session, old settings and the list of programs".
 - Modules of other packages, like Plasma Vault's, are written for Qt. `guests.rs` starts `crates/guests` for them, a small program in C++ that loads them, and everybody still finds them at `org.kde.kded6`. It only runs if there are any. If one of them crashes, ours go on. A package that comes or goes is noticed at once.
 - `kded_accounts` is KDE's own and counts as one of those. It does nothing with the accounts that KDE has, so it's only loaded when a package adds an account with files.
 - Windows are programs of their own that only run while they are open: `crates/ask-window` for passwords, `crates/space-window` for the settings of the disk warning, `crates/menu-window` for menus from a title bar. That one stays five minutes after the last menu.
@@ -788,3 +788,60 @@ Mistakes in KDE's (not reported yet):
 `tests/services/compare.sh notices` runs KDE's two servers, with the lists behind the popups and the history (`tests/services/notices.cpp`), next to ours, and lets made-up programs say the same random things to both: once with ours alone, and once with a panel of KDE behind ours. Every answer, signal and number, what a watcher is told, and every list have to be the same, apart from what stands at the top of `crates/notices/tests/compare.rs`. It also compares what is left of 20000 texts, and checks on ours alone what KDE's doesn't have: the limits, sandboxes, broken messages, and a restart of ours or of the panel. 25 mistakes planted in ours were all found.
 
 Ours needs 0.5 MB of memory of its own instead of 5 at the start, and 0.9 MB instead of 8 after 90 notifications. A notification takes 1.1 to 1.4 ms instead of 4.4 to 4.6, and news from a job 0.8 to 1.6 ms instead of 1.0 to 2.1. KDE's is measured as the small program of the comparison, not as the whole plasmashell, and plasmashell keeps its lists all the same, so with both together nothing is saved. What is gained are the limits and the sandboxes.
+
+## The last session, old settings and the list of programs
+Three small programs that KDE starts at every login or logout. Nobody sees them, but a mistake in them loses settings or keeps somebody from logging in.
+
+| KDE's | ours | What it does |
+|---|---|---|
+| plasma-fallback-session-save, plasma-fallback-session-restore | `crates/last-session` | writes down which programs have windows at the end of a session, and starts them again after the next login |
+| kconf_update | `crates/settings-update` | changes the user's settings when a new version of a program calls them differently |
+| kbuildsycoca6, `kded6 --check` | `crates/program-cache` | writes the file in which KDE's programs look up programs, menus and kinds of files |
+
+**The last session.** `crates/shutdown` calls `last-session save` before it asks the session server to end, and systemd's unit for autostart calls `last-session restore`. This is for all programs that the session server doesn't know, which are nearly all on Wayland. The list is KDE's (`plasmasessionrestorestaterc`), so either can read what the other has written.
+- `windows.rs` asks the compositor for its windows, without Qt. It tells this to everybody who isn't in a sandbox, so there is no entry in the menu for it.
+- `save.rs` finds the entry in the menu that belongs to each window, by its name, its class, and the process that it belongs to.
+- `restore.rs` starts them with `crates/open`, whose code for this is a library now. What that leaves to KDE's `kstart` is left to it here as well.
+- KDE's `plasma-restoresession.service` calls the session server with `qdbus`, from Qt's tools for developers. Ours takes `busctl`.
+
+Different on purpose:
+- A window belongs to the entry that has its name, before others which say that such windows are theirs. KDE's writes down `org.kde.gwenview_importer` for a window of Gwenview, and so it doesn't come back.
+- If several entries fit, it is always the first one that the menu shows. KDE's takes any of them. Two entries with the same name in different folders aren't mixed up.
+- Names with `#`, `?` or `%` aren't lost, and nothing of the old list stays in the new one.
+- What the session server starts is compared by its whole name. With KDE's, `k` doesn't come back if `gitk` is open.
+- Autostart that somebody has turned off doesn't count. With KDE's, such a program never comes back.
+- Nothing starts twice, and never more than 100 programs.
+- A program whose entry is in a folder of the menu can be asked over the bus to show itself. KDE's puts the folder into the name that it asks for, and nobody has that one.
+- A program that is only called `perl` makes KDE's end at once, and so nothing is saved. A wrong number or a `loginMode` that doesn't exist in the settings of the session server does the same to the other one. If the compositor says nothing, ours ends after 10 seconds, and the old list stays. KDE's waits, and the logout with it.
+
+**Old settings.** Packages put lists (`*.upd`) into `/usr/share/kconf_update`, which say what has to run once for each user. `kconf_updaterc` says what has run. It has the options of KDE's: `--check`, `--testmode` and `--debug`, and files as arguments. Scripts get the same variables, folder and arguments.
+
+Different on purpose:
+- KDE's writes down that the last update of one file was also done for the next file. If that has one with the same name, it never runs.
+- A script that reads something finds an end at once. With KDE's it waits for a minute, and then counts as not done.
+- If a script hangs for a minute, everything that it has started ends with it. All of them together have 100 seconds, and what is left waits for the next login. With KDE's, ten that hang take ten minutes.
+- Whatever isn't a file, or has more than a megabyte, is refused.
+
+**The list of programs.** Every program of KDE's reads `~/.cache/ksycoca6_*` when it looks for a program, a menu or who opens what. The name has the language and a checksum of the folders in it. KDE's library writes this file itself if it finds that something has changed, so a mistake here would be in all programs. Therefore ours writes every byte as KDE's does.
+- `menu.rs` puts the menu together from all files that take in each other, as freedesktop.org describes it. `xml.rs` reads them as Qt does: of a broken file, what comes before the mistake counts.
+- `service.rs` reads entries, `cache.rs` finds out who opens what and writes everything, `dict.rs` makes the tables by name, which have checksums whose places depend on all names.
+- `table.rs` has things in the order of Qt's tables. Any order is right, and with KDE's it is another one each time. In the test, KDE's program gets the same order by a small library, which also makes it notice when it uses something that it has deleted.
+- `fresh.rs` finds out whether the file is still good, like KDE's library. `crates/modules` starts it with `--check` after the login. If something changes later, it starts it without.
+- It never reads only what is new. That is quicker than KDE's when nothing is new, and it leaves nothing old in the file.
+- A few things are left to KDE's program, which ours starts then: languages with more than one alphabet (`zh_Hant`), menus with rules of their own (`<!DOCTYPE Menu [`), in other letters than UTF-8 and Latin-1 or with odd names of elements, kinds of files for which nobody has called `update-mime-database`, `--author` and `--license`.
+
+Different on purpose:
+- KDE's keeps a program in the file after what its `TryExec` names has gone. Ours doesn't.
+- A menu that takes in itself fills the memory with KDE's. So does a file in `applications-merged` that takes in one that isn't there: KDE's takes the usual menu in its place, and that takes in all of `applications-merged` again. Every program of KDE's hangs or crashes then as soon as it looks for something. Ours leaves out a file inside itself and takes no more than 500 files, and KDE's library is content with the result.
+- If a menu and one inside it name the same old folder (`LegacyDir`), KDE's uses a menu that it has deleted already, and never ends. With ours, both have what is in the folder.
+- After 8000 menus, 4000 of them for old folders, or 200 menus inside each other, ours takes no more. Two links to a folder above would never end. A name of a menu has 4096 bytes at most, with those of the menus around it, and all layouts together have eight megabytes. Ours has two gigabytes of address space and a minute of work, also for what it leaves to KDE's program, which has to end after a minute in any case: a small menu that shows all of 2000 programs 8000 times would make a file larger than that. Then ours ends, and the old file stays.
+- `--menutest` also says where the file of each program is. KDE's looks for it in the wrong place, and says nothing there.
+- Pipes, devices and entries of more than 4 megabytes count as broken files. If somebody else holds the lock, ours gives up after a minute, and what was there stays.
+
+Writing down the last session takes 69 ms instead of 274, and starting it again 93 ms instead of 256, with 3 MB of its own instead of 5 or 6. Running what is new for the settings takes 2 ms instead of 27 and 0.2 MB instead of 1.3. Writing the list of the system's programs takes 180 ms instead of 236 (327 when KDE's finds nothing new), with 2 MB of its own instead of 4. These were measured while the computer was busy.
+
+`tests/services/compare.sh last-session`, `settings-update` and `program-cache` run KDE's programs and ours in made-up homes with private buses. The output, the exit code, every file with its rights and all that was said have to be the same.
+- For the last session, a made-up compositor has windows of real processes, and a made-up systemd writes down what it is asked to start. One test does it with real programs in the real compositor.
+- For old settings there are random lists with scripts that fail, hang and read, and all lists of the system with random old settings of twelve programs.
+- For the list of programs, every byte of the file is compared, except the time when it was written: with random entries, menus, kinds of files and lists of who opens what, many of them broken, with all programs of the system, and with every language that the system has a name for. Then a small program asks KDE's library about everything that is in our file. It has to say the same as with KDE's, and must not write a new one.
+- `xml.rs` alone reads 40 000 short files with mistakes, and Qt has to find the same in them.

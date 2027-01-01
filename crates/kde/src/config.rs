@@ -400,6 +400,21 @@ impl Config {
 
     pub fn delete(&mut self, group: &str, key: &str) { self.change(group, key, None, false); }
 
+    /// With everything in it, in all languages, and the groups inside
+    pub fn delete_group(&mut self, group: &str) {
+        let inside = |n: &str| n.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with(INSIDE));
+        let all: Vec<_> = self.now.groups.iter().filter(|(n, _)| inside(n)).flat_map(|(n, g)| g.entries.keys().map(|k| (n.clone(), k.clone()))).collect();
+        for (group, name) in all {
+            if self.is_fixed(&group, &String::from_utf8_lossy(&name.key)) {
+                continue;
+            }
+            let entry = Entry::default();
+            self.now.groups.get_mut(&group).map(|g| g.entries.insert(name.clone(), entry.clone()));
+            self.reverted.remove(&(group.clone(), name.clone()));
+            self.changes.insert((group, name), entry);
+        }
+    }
+
     fn change(&mut self, group: &str, key: &str, value: Option<String>, expand: bool) {
         if key.is_empty() || self.is_fixed(group, key) {
             return;
@@ -436,7 +451,7 @@ impl Config {
     pub fn local(&self, group: &str, key: &str) -> Option<String> { self.now.groups.get(group)?.find(key)?.text() }
 
     /// What is in the file for everybody, also if there is something for the user's language
-    pub(crate) fn plain(&self, group: &str, key: &str) -> Option<(Vec<u8>, bool)> { self.now.groups.get(group)?.entries.get(&key.into())?.raw().map(|(value, has_variables)| (value.into(), has_variables)) }
+    pub fn plain(&self, group: &str, key: &str) -> Option<(Vec<u8>, bool)> { self.now.groups.get(group)?.entries.get(&key.into())?.raw().map(|(value, has_variables)| (value.into(), has_variables)) }
 
     /// Groups with all that is in them, for people. Only the outer ones, as in KDE's. With `usual`, only what the system has,
     /// and its value.
@@ -446,6 +461,20 @@ impl Config {
             let outer = name.split(INSIDE).next().unwrap_or_default();
             if group.entries.iter().any(|(n, e)| n.language != Language::Other && e.value.is_some()) && !["", NO_GROUP, VERSION].contains(&&**name) {
                 all.entry(outer.encode_utf16().collect()).or_insert_with(|| (outer.into(), self.pairs(outer, usual)));
+            }
+        }
+        all.into_values().collect()
+    }
+
+    /// All that is in a group, for the user's language if there is something. Here, a byte with the number zero is the end, and
+    /// the first of two keys counts that are the same as text.
+    pub fn entries(&self, group: &str) -> Vec<(String, String)> {
+        let cut = |text: String| text.split('\0').next().unwrap_or_default().to_owned();
+        let mut all = BTreeMap::new();
+        for (name, entry) in self.now.groups.get(group).into_iter().flat_map(|g| &g.entries).filter(|(n, _)| n.language != Language::Other) {
+            if let Some(text) = entry.text() {
+                let key = cut(qt::text(&name.key));
+                all.entry(key.encode_utf16().collect::<Vec<_>>()).or_insert((key, cut(text)));
             }
         }
         all.into_values().collect()
@@ -740,7 +769,9 @@ impl Group {
 impl Map {
     /// `system` if it isn't the user's file. Then the system's other files may still change what it locks.
     fn read(&mut self, file: &Path, system: bool) {
-        if self.immutable {
+        // A pipe or a link to a device in one of the folders would make everybody wait for good.
+        let is_endless = !["/dev/stdin", "/dev/fd", "/proc/self/fd"].iter().any(|f| file.starts_with(f)) && file.metadata().is_ok_and(|m| !m.is_file());
+        if self.immutable || is_endless {
             return;
         }
         if let Ok(bytes) = fs::read(file) {

@@ -11,7 +11,7 @@ one_at_a_time light
 [[ $name != polkit-agent ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-polkit-window
 [[ $name != lock-window ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-lock-worker
 [[ $name != kiod ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-guests
-[[ $name != modules ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-menu-window -p saphirre-guests
+[[ $name != modules ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-menu-window -p saphirre-guests -p saphirre-program-cache -p saphirre-settings-update
 [[ $name != notices ]] || "$ROOT/tools/cargo.sh" build --release --offline --quiet -p saphirre-panel-names
 [[ $name != facet-w* && $name != kwindowprop ]] || "$ROOT/tests/services/kwin-helpers.sh"
 # This builds the program, too.

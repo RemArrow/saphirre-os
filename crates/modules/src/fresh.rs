@@ -12,16 +12,18 @@ use futures_lite::future;
 use saphirre_kde::config::{Config, system_folders, user_folder};
 use saphirre_kde::mime::data_folders;
 use saphirre_kde::{service, watch};
+use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use zbus::Connection;
 
-/// KDE's daemon can do only this and end: both of the others, but only what is needed.
-const ALL: &[&str] = &["/usr/bin/kded6", "--check"];
-/// It doesn't look whether something is new. KDE's own look misses new files in folders inside `applications`.
-const PROGRAMS: &[&str] = &["/usr/bin/kbuildsycoca6"];
-const SETTINGS: &[&str] = &["/usr/lib/kf6/kconf_update"];
+/// These are beside this program.
+const PROGRAMS: &str = "program-cache";
+const SETTINGS: &str = "settings-update";
+/// With this, the first one only does something if there is something new. It misses new files in folders inside
+/// `applications`, as KDE's does.
+const CHECK: &[&str] = &["--check"];
 /// Installing a program changes many files.
 const PAUSE: Duration = Duration::from_secs(1);
 const LIMIT: Duration = Duration::from_secs(120);
@@ -37,13 +39,13 @@ enum What {
 }
 
 /// If it fails, there will be another time.
-async fn renew(program: &[&str]) {
-    let mut command = Command::new(program[0]);
-    command.args(&program[1..]).env("QT_QPA_PLATFORM", "offscreen").stdin(Stdio::null());
+async fn renew(program: &str, arguments: &[&str]) {
+    let mut command = Command::new(env::current_exe().unwrap_or_default().with_file_name(program));
+    command.args(arguments).stdin(Stdio::null());
     match service::wait(command, LIMIT).await {
         Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("{} ended with {status}", program[0]),
-        Err(e) => eprintln!("{}: {e}", program[0]),
+        Ok(status) => eprintln!("{program} ended with {status}"),
+        Err(e) => eprintln!("{program}: {e}"),
     }
 }
 
@@ -74,10 +76,9 @@ pub async fn run(bus: Connection, host: Host) -> Result<()> {
         there = look(&mut watched);
     }
     if wanted("CheckSycoca") {
-        renew(ALL).await;
-    } else {
-        renew(SETTINGS).await;
+        renew(PROGRAMS, CHECK).await;
     }
+    renew(SETTINGS, &[]).await;
     loop {
         watched.wait().await?;
         let mut changed = Vec::new();
@@ -99,7 +100,7 @@ pub async fn run(bus: Connection, host: Host) -> Result<()> {
         }
         for (what, program) in [(What::Programs, PROGRAMS), (What::Settings, SETTINGS)] {
             if changed.contains(&what) {
-                renew(program).await;
+                renew(program, &[]).await;
             }
         }
     }

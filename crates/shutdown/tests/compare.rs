@@ -17,7 +17,8 @@ use zbus::zvariant::OwnedObjectPath;
 
 const NAME: &str = "org.kde.Shutdown";
 const PROGRAMS: [&str; 2] = ["/usr/bin/plasma-shutdown", "/work/target/release/saphirre-shutdown"];
-const SAVE_WINDOWS: &str = "/usr/lib/plasma-fallback-session-save";
+/// KDE's program for that, and ours
+const SAVE_WINDOWS: [&str; 2] = ["/usr/lib/plasma-fallback-session-save", "/usr/lib/saphirre/last-session"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
@@ -217,7 +218,12 @@ fn write_script(path: &Path, line: &str, starts: bool) -> Result<()> {
 }
 
 /// The real one looks for a window manager. This is thrown away after the test.
-fn prepare() -> Result<()> { write_script(Path::new(SAVE_WINDOWS), "saves windows", true) }
+fn prepare() -> Result<()> {
+    fs::create_dir_all("/usr/lib/saphirre")?;
+    write_script(Path::new(SAVE_WINDOWS[0]), "saves windows", true)?;
+    // Ours can do two things.
+    write_script(Path::new(SAVE_WINDOWS[1]), "'$(test \"$*\" = save && echo saves windows)'", true)
+}
 
 fn any(r: &mut Random) -> Case {
     let yes = [Answer::Yes, Answer::Yes, Answer::Yes, Answer::Yes, Answer::No, Answer::Error, Answer::Absent];

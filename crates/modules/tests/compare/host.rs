@@ -6,6 +6,7 @@ use super::{Log, PROGRAMS, begin_with, listen, world_with};
 use anyhow::{Result, ensure};
 use saphirre_kde::testing::{Random, World, interface};
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::thread;
 use std::time::{Duration, Instant};
 use zbus::MatchRule;
@@ -158,6 +159,9 @@ fn fresh(program: &str) -> Result<()> {
 #[test]
 #[ignore = "needs KDE's program"]
 fn same_news() -> Result<()> {
+    for name in ["program-cache", "settings-update"] {
+        let _ = symlink(format!("saphirre-{name}"), format!("/work/target/release/{name}"));
+    }
     thread::scope(|s| PROGRAMS.map(|p| s.spawn(move || fresh(p))).into_iter().try_for_each(|t| t.join().expect("side")))
 }
 

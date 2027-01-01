@@ -6,7 +6,7 @@
 
 //! What `kioclient` does with files and folders of this computer: it shows, lists, describes, makes and removes them. What
 //! is anywhere else is left to KDE's program.
-use crate::{address, copy};
+use crate::{address, copy, start};
 use crate::open::{self, DOMAIN, SHELL};
 use crate::trash::{link, tell};
 use jiff::tz::TimeZone;
@@ -50,7 +50,7 @@ pub type Problem = (&'static str, PathBuf);
 
 /// Nothing if this isn't only about files of this computer
 pub fn work(given: &Given, command: &str, words: &[&str]) -> Option<End> {
-    if given.has("interactive") || !open::is_usual(&Config::open(&format!("{}rc", given.name()))) {
+    if given.has("interactive") || !start::is_usual(&Config::open(&format!("{}rc", given.name()))) {
         return None;
     }
     let places: Vec<_> = words.iter().map(|w| address::place(w)).collect::<Option<_>>()?;

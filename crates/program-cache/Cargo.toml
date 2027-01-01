@@ -1,0 +1,16 @@
+[package]
+name = "saphirre-program-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Writes the file in which KDE's programs look up which programs there are, like kbuildsycoca6"
+
+[dependencies]
+anyhow.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+saphirre-kde.workspace = true
+sha1 = "0.10"
+
+[dev-dependencies]
+saphirre-kde = { workspace = true, features = ["testing"] }

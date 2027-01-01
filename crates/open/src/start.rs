@@ -5,17 +5,19 @@
 
 //! Starts a program as KDE does it: as a service of systemd named after its entry in the menu, so that everything it
 //! starts belongs to it. Or asks it over the bus to show itself, if its entry says that it can do that.
-use crate::line::{Command, is_plain};
-use anyhow::{Context, Result};
+use crate::address::Address;
+use crate::line::{self, Command, is_plain};
+use anyhow::{Context, Result, bail};
 use rustix::fs::{Access, access};
 use rustix::rand::{GetRandomFlags, getrandom};
+use saphirre_kde::config::Config;
 use saphirre_kde::openers::{Program, short};
-use saphirre_kde::options::Given;
 use saphirre_kde::text::Texts;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::Duration;
-use std::{env, process, thread};
+use std::{env, thread};
 use zbus::blocking::{Connection, MessageIterator, connection};
 use zbus::message::Type;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -50,15 +52,28 @@ pub enum Outcome {
     Refused,
 }
 
-/// Only on Wayland, or without any screen as in our tests, everything is as we know it.
-pub fn is_wayland(given: &Given) -> Option<bool> {
+/// Only on Wayland, or without any screen as in our tests, everything is as we know it. Somebody may have said what it is.
+pub fn is_wayland(platform: Option<&str>) -> Option<bool> {
     let set = |name| env::var(name).ok().filter(|v| !v.is_empty());
-    let name = given.platform.clone().or_else(|| set("QT_QPA_PLATFORM")).or_else(|| set("WAYLAND_DISPLAY").map(|_| "wayland".into()))?;
+    let name = platform.map(str::to_owned).or_else(|| set("QT_QPA_PLATFORM")).or_else(|| set("WAYLAND_DISPLAY").map(|_| "wayland".into()))?;
     match name.split([';', ':']).next()? {
         "wayland" => Some(true),
         "offscreen" | "minimal" => Some(false),
         _ => None,
     }
+}
+
+/// What the administrator doesn't allow only KDE's program can tell, and everything is different in a sandbox.
+pub fn is_usual(settings: &Config) -> bool {
+    let is_restricted = settings.groups().iter().any(|g| g == "KDE Action Restrictions" || g == "KDE URL Restrictions");
+    !is_restricted && !Path::new("/.flatpak-info").exists() && env::var_os("SNAP").is_none()
+}
+
+/// Starts what an entry says, maybe with something to open, or asks the program to show itself
+pub fn entry(program: &Program, address: Option<&Address>, is_wayland: bool) -> Outcome {
+    let started = || -> Option<(Command, String)> { Some((line::command(program, address)?, line::folder(program, address)?)) };
+    let Some((command, folder)) = started() else { return Outcome::Refused };
+    if address.is_none() && is_on_bus(program) { activate(&program.short(), is_wayland) } else { Start::program(program, command, folder).run() }
 }
 
 impl Start {
@@ -97,7 +112,7 @@ impl Start {
                 _ => Outcome::Refused,
             },
             Err(e) => Outcome::Failed(format!("systemd doesn't answer: {e}")),
-            Ok(job) => wait(bus, &service, &job, news).unwrap_or_else(|e| Outcome::Failed(format!("{e:#}"))),
+            Ok(job) => wait(bus, &service, job, news).unwrap_or_else(|e| Outcome::Failed(format!("{e:#}"))),
         }
     }
 
@@ -156,14 +171,16 @@ fn knows_services(bus: &Connection) -> bool {
     !is_set("_KDE_APPLICATIONS_AS_SCOPE") && !is_set("_KDE_APPLICATIONS_AS_FORKING") && version().is_ok_and(|v| v >= VERSION)
 }
 
-/// Until systemd has started it, or has given up
-fn wait(bus: &Connection, service: &str, job: &OwnedObjectPath, news: MessageIterator) -> Result<Outcome> {
-    let name = service.to_owned();
-    thread::spawn(move || {
-        thread::sleep(PATIENCE);
-        eprintln!("systemd doesn't say whether {name} runs");
-        process::exit(1);
-    });
+/// Until systemd has started it, or has given up. If it says nothing, only this one start has failed: somebody else in here may
+/// be starting other programs.
+fn wait(bus: &Connection, service: &str, job: OwnedObjectPath, news: MessageIterator) -> Result<Outcome> {
+    let (tell, answer) = mpsc::channel();
+    let (bus, name) = (bus.clone(), service.to_owned());
+    thread::spawn(move || tell.send(follow(&bus, &name, &job, news)));
+    answer.recv_timeout(PATIENCE).unwrap_or_else(|_| bail!("systemd doesn't say whether {service} runs"))
+}
+
+fn follow(bus: &Connection, service: &str, job: &OwnedObjectPath, news: MessageIterator) -> Result<Outcome> {
     for message in news {
         let Ok((_, path, _, result)) = message?.body().deserialize::<(u32, OwnedObjectPath, String, String)>() else { continue };
         if path != *job {
@@ -195,10 +212,10 @@ fn environment() -> Vec<String> {
 }
 
 /// Whether to ask the program itself. Those with a file or link always start anew, as KDE does it.
-pub fn is_on_bus(program: &Program) -> bool { program.is("DBusActivatable") && program.text("Type") == "Application" && program.short().matches('.').count() >= 2 }
+fn is_on_bus(program: &Program) -> bool { program.is("DBusActivatable") && program.text("Type") == "Application" && program.short().matches('.').count() >= 2 }
 
 /// Asks it to show itself. The bus starts it for that.
-pub fn activate(name: &str, is_wayland: bool) -> Outcome {
+fn activate(name: &str, is_wayland: bool) -> Outcome {
     let call = || -> Result<Option<String>> {
         let bus = session()?;
         let place = format!("/{}", name.replace('.', "/").replace('-', "_"));

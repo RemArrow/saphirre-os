@@ -258,6 +258,15 @@ fn odd_lines() {
     assert!(map.immutable && !map.groups["A"].immutable);
 }
 
+/// What isn't text in a key is another key then, and that has the value all the same.
+#[test]
+fn everything_in_a_group() {
+    let f = Folder::new("entries");
+    fs::write(f.0.join("user/testrc"), b"[A]\nb=1\nSt\xffrt=;;\nSt\xfert=later\na[fr]=no\ngone[$d]\nzero=x\\0y\n[A][in]\nc=2\n").unwrap();
+    let all: Vec<_> = f.open(false).entries("A").into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    assert_eq!(all, ["St\u{fffd}rt=later", "b=1", "zero=x\\0y"]);
+}
+
 #[test]
 fn variables() {
     let find = |name: &str| (name == "HOME").then(|| String::from("/home/me"));

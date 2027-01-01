@@ -17,6 +17,8 @@ const GROUP: &str = "Desktop Entry";
 /// Kinds that stand for the beginning of a link. No list has their names.
 pub const SCHEME: &str = "x-scheme-handler/";
 const ENDING: &str = ".desktop";
+/// No entry has so many bytes.
+const MOST: u64 = 4 << 20;
 
 /// An entry in the menu, or a file like that somewhere else
 pub struct Program {
@@ -29,6 +31,8 @@ pub struct Program {
 impl Program {
     /// Nothing if it is no program, somebody took it away, or what it starts isn't there
     pub fn read(file: &Path, id: String) -> Option<Self> {
+        // Reading something else with this name could take forever.
+        file.metadata().ok().filter(|m| m.is_file() && m.len() < MOST)?;
         let program = Self { file: file.into(), id, settings: Config::of(&[file.into()]) };
         let is_kind = program.settings.local(GROUP, "Type").is_none_or(|t| matches!(&*t, "" | "Application" | "Service"));
         let is_there = |name: &str| name.is_empty() || executable(name).is_some();
@@ -141,15 +145,20 @@ pub struct Openers {
 }
 
 impl Openers {
+    /// Only the programs, without what they open
+    pub fn programs() -> Self {
+        let mut all = Vec::new();
+        data_folders().iter().for_each(|f| collect(&f.join("applications"), "", &mut all));
+        Self { all, kinds: HashMap::new(), known: HashSet::new(), links: HashSet::new() }
+    }
+
     pub fn load(types: &Types) -> Self {
         let folders = data_folders();
         let mut known = HashSet::new();
         for text in folders.iter().filter_map(|f| fs::read_to_string(f.join("mime/types")).ok()) {
             known.extend(text.lines().map(str::to_owned));
         }
-        let mut all = Vec::new();
-        folders.iter().for_each(|f| collect(&f.join("applications"), "", &mut all));
-        let mut openers = Self { all, kinds: HashMap::new(), known, links: HashSet::new() };
+        let mut openers = Self { known, ..Self::programs() };
         openers.offer(types);
         for (n, file) in lists().iter().rev().enumerate() {
             openers.read(file, 1000 + 50 * n as i32, types);
@@ -214,7 +223,8 @@ impl Openers {
         let place = |fits: &dyn Fn(&Program) -> bool| self.all.iter().position(fits);
         place(&|p| p.id == id).or_else(|| place(&|p| p.file.as_os_str() == id)).or_else(|| {
             let name = id.rsplit('/').next().unwrap_or_default();
-            self.named(name.strip_suffix(ENDING).unwrap_or(name))
+            // They had another ending once.
+            self.named([ENDING, ".kdelnk"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name))
         })
     }
 
