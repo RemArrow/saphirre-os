@@ -38,6 +38,13 @@ Item {
         if (!msg) {
             return;
         }
+        if (!lockScreenRoot.uiVisible) {
+            // It's for whoever comes next, unless somebody sees it on another screen.
+            if (!PasswordSync.cards && !PasswordSync.missed.includes(msg)) {
+                PasswordSync.missed += (PasswordSync.missed ? "\n" : "") + msg;
+            }
+            return;
+        }
         if (!root.notification) {
             root.notification += msg;
         } else if (root.notification.includes(msg)) {
@@ -45,7 +52,11 @@ Item {
         } else {
             root.notification += "\n" + msg
         }
-        lockScreenRoot.uiVisible = true
+    }
+
+    function check(password) {
+        PasswordSync.isChecking = true;
+        authenticator.respond(password);
     }
 
     property string pendingPassword
@@ -60,11 +71,23 @@ Item {
                 return;
             }
             const msg = i18ndc("plasma_shell_org.kde.plasma.desktop", "@info:status", "Unlocking failed");
+            PasswordSync.isChecking = false;
             lockScreenUi.handleMessage(msg);
             root.clearPassword();
-            authenticator.startAuthenticating();
-            notificationRemoveTimer.restart();
-            rejectPasswordAnimation.start();
+            if (lockScreenRoot.uiVisible) {
+                authenticator.startAuthenticating();
+                notificationRemoveTimer.restart();
+                rejectPasswordAnimation.start();
+            } else if (!PasswordSync.cards) {
+                authenticator.stopAuthenticating();
+            }
+        }
+
+        // Something else has stopped it, for example a second request to lock the screen.
+        function onStateChanged() {
+            if (authenticator.state === ScreenLocker.Authenticators.Idle) {
+                PasswordSync.isChecking = false;
+            }
         }
 
         function onSucceeded() {
@@ -96,9 +119,11 @@ Item {
         }
 
         function onPromptChanged() {
+            PasswordSync.isChecking = false;
             lockScreenUi.handleMessage(authenticator.prompt);
         }
         function onPromptForSecretChanged() {
+            PasswordSync.isChecking = false;
             mainBlock.showPassword = false;
             mainBlock.mainPasswordBox.forceActiveFocus();
             if (lockScreenUi.showPrompt) {
@@ -123,6 +148,7 @@ Item {
     Connections {
         target: sessionManagement
         function onAboutToSuspend() {
+            authenticator.stopAuthenticating();
             root.clearPassword();
         }
     }
@@ -153,14 +179,14 @@ Item {
             Window.window.requestActivate();
         }
         onPositionChanged: {
-            // The first change can come from a mouse that nobody moves. It doesn't show the card, but it must not hide one
-            // either: that would stop the check of a password.
+            // The first change can come from a mouse that nobody moves. It doesn't show the card, but it must not hide one either.
             if (seenPositionChange) {
                 uiVisible = true;
             }
             seenPositionChange = true;
         }
         onUiVisibleChanged: {
+            PasswordSync.cards += uiVisible ? 1 : -1;
             if (blockUI) {
                 fadeoutTimer.running = false;
             } else if (uiVisible) {
@@ -168,8 +194,18 @@ Item {
             }
             if (uiVisible) {
                 authenticator.startAuthenticating();
-            } else {
+                if (PasswordSync.missed) {
+                    lockScreenUi.handleMessage(PasswordSync.missed);
+                    PasswordSync.missed = "";
+                    notificationRemoveTimer.restart();
+                }
+            } else if (!PasswordSync.cards && !PasswordSync.isChecking) {
                 authenticator.stopAuthenticating();
+            }
+        }
+        Component.onDestruction: {
+            if (uiVisible) {
+                --PasswordSync.cards;
             }
         }
 
@@ -206,12 +242,15 @@ Item {
                 if (Keyboards.KWinVirtualKeyboard.visible) {
                     Keyboards.KWinVirtualKeyboard.active = false;
                 }
-                root.clearPassword();
             }
+            // Whoever presses it doesn't want the screen to open any more, also if the card is gone and PAM still thinking.
+            PasswordSync.isChecking = false;
+            authenticator.stopAuthenticating();
+            root.clearPassword();
         }
         Keys.onPressed: event => {
             uiVisible = true;
-            event.accepted = false;
+            event.accepted = mainBlock.startsOver(event);
         }
         Timer {
             id: fadeoutTimer
@@ -285,7 +324,7 @@ Item {
             ignoreUnknownSignals: true
             function onPamTimeoutChanged(): void {
                 if (!authenticator.pamTimeout && lockScreenUi.pendingPassword.length > 0) {
-                    authenticator.respond(lockScreenUi.pendingPassword);
+                    lockScreenUi.check(lockScreenUi.pendingPassword);
                     lockScreenUi.pendingPassword = "";
                     mainBlock.enabled = true;
                 }
@@ -397,7 +436,7 @@ Item {
                         lockScreenUi.pendingPassword = password
                         mainBlock.enabled = false
                     } else {
-                        authenticator.respond(password)
+                        lockScreenUi.check(password)
                     }
                 }
 

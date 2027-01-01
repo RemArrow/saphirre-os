@@ -115,7 +115,7 @@ QtObject {
         onTriggered: root.sleep()
     }
 
-    // Nobody looks at the clock any more. The key that turns the screens on again doesn't come here, so it goes on.
+    // Nobody looks at the clock any more. Escape and the mouse only turn the screens on again and don't come here, so it goes on.
     readonly property Timer dark: Timer {
         interval: 5 * 60000
         running: !root.active && !root.isDone

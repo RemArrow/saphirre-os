@@ -542,6 +542,8 @@ fn own_ways_in() -> Result<()> {
         let mut screen = Screen::new(OURS, Scene { script: &early, ..SCENE })?;
         // This theme doesn't end the program by itself either.
         ensure!(screen.end()? == 0);
+        // The question has its answer, so nobody has to hear it.
+        ensure!(screen.said("main had true").len() == 1 && screen.said("main secret P").is_empty(), "{}", screen.log());
         // But not a password that was wrong before
         let late = "if (name === 'visible') { on = true; authenticator.respond('wrong') }\nif (name === 'failed') on = true";
         let mut screen = Screen::new(OURS, Scene { script: late, ..SCENE })?;
@@ -558,6 +560,17 @@ fn own_ways_in() -> Result<()> {
         screen.signal("USR1")?;
         let code = screen.end()?;
         ensure!(code == 1, "{code}: {}", screen.log());
+    }
+    {
+        // The lid closes while PAM still thinks about the right password.
+        let _turn = rules(&format!("{QUICK}auth required questions.so slow\n"), ABSENT)?;
+        let once = format!("if (name === 'visible') authenticator.startAuthenticating()\nif (name === 'secret' && value) authenticator.respond({})", serde_json::to_string(PASSWORD)?);
+        let mut screen = Screen::new(OURS, Scene { script: &once, ..SCENE })?;
+        screen.wait_for("main secret P")?;
+        thread::sleep(Duration::from_millis(200));
+        screen.signal("USR1")?;
+        thread::sleep(Duration::from_millis(1500));
+        ensure!(screen.is_running() && screen.said("main succeeded").is_empty(), "{}", screen.log());
     }
     {
         // PAM says no without a question, and then it's fine again. KDE's gives up after a few times.

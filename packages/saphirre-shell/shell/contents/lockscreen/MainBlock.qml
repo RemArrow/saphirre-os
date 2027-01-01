@@ -70,6 +70,29 @@ SignInCard {
         passwordResult(password);
     }
 
+    /// Not in the pause after a wrong password: that has its answer, and nobody may skip the pause by typing.
+    readonly property bool canTakeBack: PasswordSync.isChecking && !authenticator.inPasswordDelay
+
+    /// Somebody changes the password while PAM still thinks about it, so it must not open the screen any more.
+    function takeBack() {
+        PasswordSync.isChecking = false;
+        authenticator.cancel();
+        authenticator.startAuthenticating();
+    }
+
+    /// Is it the first letter of a new password, while PAM still thinks about the last one? After Enter the button has the keyboard,
+    /// or a field on another screen, with the old letters in it.
+    function startsOver(event): bool {
+        const isLetter = event.text.length === 1 && event.text > " " && event.text !== "\x7f" && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+        if (!isLetter || !canTakeBack) {
+            return false;
+        }
+        takeBack();
+        passwordBox.forceActiveFocus();
+        PasswordSync.password = event.text;
+        return true;
+    }
+
     RowLayout {
         id: passwordLayout
         // Leave room for the Plasma line edit’s outer focus ring.
@@ -97,7 +120,12 @@ SignInCard {
             cursorVisible: visible
 
             // The field keeps the letters to itself. Without a mouse over this screen, nobody else would show the card.
-            onTextEdited: sessionManager.wakeRequested()
+            onTextEdited: {
+                sessionManager.wakeRequested();
+                if (sessionManager.canTakeBack) {
+                    sessionManager.takeBack();
+                }
+            }
 
             onAccepted: {
                 // Enter alone only wakes it up. Letters can be there from another screen.
@@ -110,7 +138,11 @@ SignInCard {
             //this cannot be in keys.onLeftPressed as then it doesn't reach the password box
             Keys.onPressed: event => {
                 // A space that wakes up the hidden lock screen shouldn't become the first character of the password
-                if (event.key === Qt.Key_Space && !text && !sessionManager.lockScreenUiVisible) {
+                if (event.key === Qt.Key_Space && (!text || PasswordSync.isChecking) && !sessionManager.lockScreenUiVisible) {
+                    sessionManager.wakeRequested();
+                    event.accepted = true
+                }
+                if (sessionManager.startsOver(event)) {
                     sessionManager.wakeRequested();
                     event.accepted = true
                 }

@@ -103,6 +103,7 @@ enum Action {
     Select(usize),
     Start,
     Stop(Option<usize>),
+    Drop,
     Answer(i32, Zeroizing<Vec<u8>>),
     Read(usize),
     Retry(usize, u64),
@@ -156,6 +157,8 @@ pub fn select(kind: i32) { dispatch(Action::Select(kind as usize)); }
 pub fn start() { dispatch(Action::Start); }
 /// Only this one, or all with a negative number
 pub fn stop(kind: i32) { dispatch(Action::Stop(usize::try_from(kind).ok())); }
+/// Only an answer that PAM is still thinking about. Without one, nothing changes, as with KDE's.
+pub fn drop_answer() { dispatch(Action::Drop); }
 pub fn received(kind: i32) { dispatch(Action::Read(kind as usize)); }
 pub fn expired(kind: i32, generation: u64) { dispatch(Action::Retry(kind as usize, generation)); }
 pub fn unlocked() -> bool { SUCCESS.get() }
@@ -200,6 +203,13 @@ impl Lock {
                 self.cancel(self.active);
                 self.cancel(FINGER);
                 self.state(false);
+            }
+            Action::Drop => {
+                let m = &self.methods[self.active];
+                if m.early.is_some() || m.worker.as_ref().is_some_and(|w| w.answered && !w.waiting) {
+                    self.cancel(self.active);
+                    self.state(false);
+                }
             }
             Action::Answer(kind, answer) if kind == self.active as i32 => {
                 let i = self.active;
@@ -292,8 +302,9 @@ impl Lock {
             }
             Some(Message::Question(text) | Message::Secret(text)) => {
                 worker.waiting = true;
-                if let Some(bytes) = m.early.take() && worker.respond(&bytes).is_err() {
-                    self.failure(i, false, true);
+                if let Some(bytes) = m.early.take() {
+                    // The theme would take the question for the next one, and think that PAM waits for somebody.
+                    if worker.respond(&bytes).is_ok() { notify(i, Change::Answered, 0); } else { self.failure(i, false, true); }
                     return;
                 }
                 notify(i, Change::Busy, 0);

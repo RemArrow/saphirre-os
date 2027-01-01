@@ -105,6 +105,9 @@ void changed(int kind, Change change, unsigned value, const QString &text)
             if (active) Q_EMIT a.busyChanged();
         }
         break;
+    case Change::Answered:
+        if (active) hadPrompt();
+        break;
     case Change::Secret:
         m.MaskedPrompt(text);
         if (active) { hadPrompt(); Q_EMIT a.promptForSecretChanged(); }
@@ -429,6 +432,8 @@ void setup(const Order &order)
             if (signal.ssi_signo == SIGUSR1) {
                 // A yes from before this request must not open what was locked after it, for example on the way to sleep.
                 if (unlocked()) _exit(1);
+                // Nor may one that PAM is still thinking about.
+                drop_answer();
                 windows->lock();
             }
         }

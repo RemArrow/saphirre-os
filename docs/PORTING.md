@@ -52,7 +52,8 @@ The locker of the screen isn't KWin's: it was KDE's library `libKScreenLocker`, 
 - Each try to start the lock window gets twice the time of the one before (30, 60, 120 and 240 seconds), and after the text that is shown when nothing can be started, waking up from sleep tries once more. A computer that is slow or out of memory for a moment doesn't shut its owner out for good.
 - KDE's tells a program that has just started to lock at once with a signal that ends it, for example when the lid closes right after `loginctl lock-session`, and counts that as a crash. Ours waits for the window. With the text for emergencies on the screen, KDE's sends that signal to the compositor itself, which ends.
 - When the power service or logind ends and starts again, locking after a while goes on, signals come once, and logind hears that the screen is locked.
-- On a dark, locked screen, the key that turns the screens on is the first letter of the password, too (`dpmsinputeventfilter.cpp`). KWin's keeps it, and the password is wrong. Escape only turns them on, because the lock window would turn them off again.
+- On a dark, locked screen, the key that turns the screens on is the first letter of the password, too (`dpmsinputeventfilter.cpp`). KWin's keeps it, and the password is wrong. Escape only turns them on, because the lock window would turn them off again. The compositor of the login screen does the same: it knows itself by the class of its session, `XDG_SESSION_CLASS=greeter`.
+- While somebody types, the mouse doesn't take the keyboard to the lock window on another screen, because letters get lost on the way (`LockScreenFilter` in `input.cpp`). It does with the first move after a second without a key, and a click always does.
 
 ## Style
 Like the code that is there: short, plain names, comments that say why. No abbreviations in comments, no em dashes. One struct or function per idea. Fewer lines are better than more.
@@ -438,13 +439,13 @@ Different on purpose:
 
 **The window** (`crates/login-window`) is in place of `plasma-login-greeter` and `plasma-login-wallpaper`: one program for the password and the picture behind it. It looks like the lock screen, and both have the same card, people, tiles and button from `qml/Saphirre/Desktop`. It takes 65 MB of its own; KDE's two programs take 134 together. `facts.rs` finds the users, the sessions, and who was here last; KDE's settings for the login screen stay valid, with every wallpaper plugin. What is new:
 - The card is there from the beginning, on the first screen. After a minute without a key, only the clock stays, and five minutes later the screens go dark.
-- Whoever types wakes it up, and the first letter counts.
+- Whoever types wakes it up, and the first letter counts, also in front of dark screens.
 - If a program doesn't let the computer shut down, it says which one and why.
 - With the keyboard on the screen, the card moves up.
 - The wallpaper can be any of KDE's plugins, but they run in the same program as the password. Only root chooses them.
 - KDE reads `/etc/plasmalogin.conf.d` before its own defaults, which then win. Ours reads it after them.
 
-`tests/shell/login.sh` presses keys in both windows, with a made-up service behind them. `tests/shell/lock.sh` shows the lock screen; look at it, too, after a change to the parts they share.
+`tests/shell/login.sh` presses keys in both windows, with a made-up service behind them. `LOGIN=1` gives it the compositor of the login screen. `tests/shell/lock.sh` shows the lock screen; look at it, too, after a change to the parts they share.
 
 The comparison (`tests/services/compare.sh login`) has real users and passwords and a made-up logind. A script that says what it got takes the place of the login screen and of the sessions. Terminals and everything else are tested in the virtual machines, where every test begins with a login.
 
@@ -466,7 +467,8 @@ With our theme, the window needs 55 to 60 MB. KDE's needs 54 MB at best and 95 M
 Different on purpose:
 - Any exit of the program but the one after PAM's yes counts as locked, also if a library calls `exit(0)`.
 - Whoever knows the password gets in, also after PAM has failed a few times without asking, or after the worker has crashed. KDE's gives up on the password then, until the next time the screen locks. Ours asks again after a second.
-- A password that somebody has typed before PAM asks for it counts. KDE's loses it.
+- A password that somebody has typed before PAM asks for it counts. KDE's loses it. Themes don't hear the question then, because it has its answer.
+- A second request to lock ends what PAM is still thinking about, for example when the lid closes. With KDE's, the screen can open after that.
 - If the way that somebody has chosen doesn't work, the password is back. Not every theme has a list to choose from.
 - After a right password, the program ends after 1.5 seconds even if the theme forgets to. Without a question, for somebody who has no password, the theme's button decides, as with KDE's.
 - Ctrl+F10 brings the plain lock screen, for a theme that loads and then doesn't work.
@@ -474,7 +476,8 @@ Different on purpose:
 - Themes hear when the pause after a wrong password begins and ends (`inPasswordDelay`).
 - A theme may answer or choose another way in the same moment in which it hears the question. KDE's loses such an answer, and crashes with the other.
 - Each screen has its own `wallpaper`. With KDE's, all of them get the last one's.
-- Our theme shows the card on the screen that has the keyboard as soon as somebody types, and Enter counts there if letters are in the field. With KDE's, letters only show the card on the screen with the mouse, and the first Enter on another one does nothing. The keyboard only goes to another screen when the mouse does or somebody touches it, because Qt loses letters on the way. The first move of the mouse doesn't hide the card and stop the check of a password. `tests/shell/locked.sh` tries all of this with one screen and with two.
+- Our theme shows the card on the screen that has the keyboard as soon as somebody types, and Enter counts there if letters are in the field. With KDE's, letters only show the card on the screen with the mouse, and the first Enter on another one does nothing. The keyboard only goes to another screen when the mouse does or somebody touches it, because Qt loses letters on the way. The first move of the mouse doesn't hide the card.
+- With our theme, PAM goes on when the card hides after Enter, because the mouse went to another screen or ten seconds are over. A yes opens the screen, and a no is there with the next card. Escape or a letter takes the password back, and the letter is the first one of the new password. With KDE's, hiding the card throws the password away, and letters after Enter do nothing. `tests/shell/locked.sh` tries all of this with one screen and with two.
 
 The comparison (`tests/services/compare.sh lock-window`) has real users and passwords, and a theme that writes down what it hears. `own_random` does everything in any order and looks whether the screen opens. `tests/shell/lock.sh` presses the same keys in both programs and compares the pictures. `OUTPUTS=2` adds a second screen that goes away and comes back.
 

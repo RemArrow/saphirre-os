@@ -1,4 +1,4 @@
-# The lock screen, ours and KDE's, with the same keys and passwords. Run with NO_SHELL=1 LIMIT=190. The pictures have to be the same.
+# The lock screen, ours and KDE's, with the same keys and passwords. Run with NO_SHELL=1 OWN_FACET=1 LIMIT=400. The pictures have to be the same.
 #   WHO=ours|kde    only one of them      OUTPUTS=2    two screens, and one of them goes away and comes back
 ok() { local what=$1; shift; if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fi; }
 until_ok() { for _ in $(seq 80); do "$@" && return; sleep 0.1; done; return 1; }
@@ -45,6 +45,8 @@ python3 -c 'open("/tmp/clock", "wb").write((1800000000 * 10**9).to_bytes(8, "lit
 echo root:right | chpasswd
 # A cursor that blinks is a different one in each picture.
 kwriteconfig6 --file kdeglobals --group KDE --key CursorBlinkRate 0
+# The compositor isn't locked here, so Ctrl+F10 is its own shortcut too: it shows all windows, and that view takes the keys.
+qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.unloadEffect windowview
 # No pause after a wrong password, so that both show the message at the same time.
 quick='auth required pam_unix.so nodelay nullok'; echo "$quick" > /etc/pam.d/kde; echo 'auth required questions.so unavailable' > /etc/pam.d/kde-fingerprint
 program() { [[ $1 == ours ]] && echo /usr/lib/saphirre/lock-window || echo /usr/lib/kscreenlocker_greet; }
@@ -63,7 +65,8 @@ memory() { # WHAT
 for who in ${WHO:-ours kde}; do
   echo "== $who"
   start $who; shot $who-idle; memory "$who, nobody there"
-  input key ctrl; sleep 1; shot $who-awake; memory "$who, awake"
+  # The click brings the keyboard along: nothing is locked here, and KDE's window sometimes doesn't have it by itself.
+  input click 100 100 -- key ctrl; sleep 1; shot $who-awake; memory "$who, awake"
   input type wrong; sleep 0.5; shot $who-typed; input key enter; sleep 1.2; shot $who-refused
   stays "$who: a wrong password"; sleep 2.5
   input type right -- key enter; opens "$who: the right password after a wrong one"; complaints $who
@@ -95,11 +98,13 @@ if [[ ${WHO:-ours} == ours ]]; then
 fi
 if [[ ${OUTPUTS:-1} == 2 ]]; then
   for who in ${WHO:-ours kde}; do
-    start $who; input key ctrl; sleep 1; shot $who-two
+    # With the mouse on it and a letter in the field, the card stays. Without, it goes after ten seconds, and on a busy
+    # computer that is before the last picture.
+    start $who; input move $((W / 2)) 200 -- move $((W / 2 + 9)) 200 -- type x; sleep 1; shot $who-two
     kscreen-doctor output.Virtual-1.disable > /dev/null 2>&1; sleep 1.5; shot $who-one; kscreen-doctor output.Virtual-1.enable > /dev/null 2>&1; sleep 2; shot $who-back
     stays "$who: a screen goes and comes"
     # Here, the compositor isn't locked, and KDE's window doesn't ask for the keyboard again. The desktop may get the keys.
-    if [[ $who == ours ]]; then input type right -- key enter; opens "$who: the right password after that"; else kill $pid; wait $pid; fi
+    if [[ $who == ours ]]; then input key ctrl+a -- type right -- key enter; opens "$who: the right password after that"; else kill $pid; wait $pid; fi
   done
   [[ -n ${WHO:-} ]] || for picture in two one back; do ok "the same picture: $picture" python3 /tmp/look.py same "$OUT/$TAG-ours-$picture.png" "$OUT/$TAG-kde-$picture.png"; done
 fi

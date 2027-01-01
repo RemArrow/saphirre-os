@@ -1,4 +1,4 @@
-# The window of the login screen, ours and KDE's. Run with NO_SHELL=1. The service behind it is made up, and so is the login service.
+# The window of the login screen, ours and KDE's. Run with LOGIN=1 NO_SHELL=1 OWN_FACET=1 LIMIT=300. The service behind it is made up, and so is the login service.
 #   WHO=ours|kde    only one of them
 ok() { local what=$1; shift; if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fi; }
 until_ok() { for _ in $(seq 80); do "$@" && return; sleep 0.1; done; return 1; }
@@ -75,6 +75,8 @@ wishes() { tr '\n' ';' < /tmp/wishes; : > /tmp/wishes; }
 expect() { # NAME WISH
   until_ok grep -qF -- "$2" /tmp/wishes; ok "$1: $(tr '\n' ';' < /tmp/wishes)" grep -qF -- "$2" /tmp/wishes; : > /tmp/wishes
 }
+# The window turns the screens off itself, five minutes after the last key.
+dark() { kscreen-doctor --dpms off > /dev/null 2>&1; sleep 1; }
 start() { : > /tmp/wishes; "$@" > /tmp/log 2>&1 & pid=$!; until_ok grep -q hello /tmp/wishes || { echo "FAIL  it doesn't start"; cat /tmp/log; }; sleep "${WAIT:-1.5}"; : > /tmp/wishes; }
 stop() { kill $pid; wait $pid 2>/dev/null; grep -v "^$" /tmp/log | cut -c1-220 | sort | uniq -c | head -20; }
 memory() { awk '/^Private/ {p += $2} /^Pss:/ {s = $2} END {print p " kB of its own, " s " kB with its part of what it shares"}' /proc/$1/smaps_rollup; }
@@ -92,6 +94,15 @@ if [[ ${WHO:-ours} == ours ]]; then
   input key esc; sleep 1; shot ours-clock; input move 300 300; sleep 0.5; input move 340 300; sleep 0.8; shot ours-moved; input key esc; sleep 1
   input type right; sleep 0.5; shot ours-typed; input key ctrl+a -- type right -- key enter; expect "typing wakes it up" "login ben right"
   stop
+  # A right password is the last thing that the window hears, so these are wrong ones. Ben is the one who was here last.
+  start /usr/lib/saphirre/login-window
+  in_dark() { dark; input "$@" -- type wrong -- key enter; expect "$what" "login ben wrong"; sleep 2; }
+  clock() { input key esc; sleep 1; }
+  clock; what="typing wakes the screens up, and the first letter counts" in_dark wait 0
+  what="also with the card behind the dark" in_dark wait 0
+  clock; what="Escape in the dark, the password" in_dark key esc -- wait 0.5
+  clock; what="a space in the dark, the password" in_dark key space -- wait 0.5
+  stop
   touch /tmp/busy; start /usr/lib/saphirre/login-window; input click 705 605; sleep 1; shot ours-blocked; ok "nothing happens while it is blocked: $(cat /tmp/wishes)" test ! -s /tmp/wishes; rm /tmp/busy
   stop
   printf '[Greeter]\nPreselectedUser=anna\nPreselectedSession=another.desktop\nShowClock=false\n[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Next/\n' > /etc/plasmalogin.conf
@@ -101,6 +112,8 @@ if [[ ${WHO:-ours} == ours ]]; then
   start /usr/lib/saphirre/login-window; shot ours-many; input type right -- key enter; expect "many users" "login ben right"
   stop; rm "$XDG_STATE_HOME/plasma-login-greeterstaterc"
   start /usr/lib/saphirre/login-window; input key esc; sleep 0.5; input type ben -- key enter -- type right -- key enter; expect "many users, and nobody was here" "login ben right"
+  stop; rm -f "$XDG_STATE_HOME/plasma-login-greeterstaterc"
+  start /usr/lib/saphirre/login-window; input key esc; sleep 1; dark; input type ben -- key enter -- type right -- key enter; expect "a name in the dark" "login ben right"
   stop
   printf '[Greeter]\nPreselectedUser=anna\n' > /etc/plasmalogin.conf
   mkdir -p /home/more1; mkfifo /home/more1/.face.icon

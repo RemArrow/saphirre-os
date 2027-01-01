@@ -70,6 +70,7 @@
 #endif
 // Qt
 #include <QAction>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QThread>
 #include <qpa/qwindowsysteminterface.h>
@@ -311,7 +312,11 @@ public:
             ScreenLocker::Locker::self()->userActivity();
         }
 
-        activateAt(event->position);
+        // Letters on the way from one lock window to another get lost. While somebody types, the keyboard stays where it is,
+        // and goes along with the first move after a second without a key. A click takes it along at once.
+        if (!m_lastKey.isValid() || m_lastKey.hasExpired(1000)) {
+            activateAt(event->position);
+        }
 
         auto seat = waylandServer()->seat();
         if (pointerSurfaceAllowed()) {
@@ -382,6 +387,7 @@ public:
 
         if (event->state == KeyboardKeyState::Pressed) {
             ScreenLocker::Locker::self()->userActivity();
+            m_lastKey.start();
         }
 
         // send event to Locker for global accel
@@ -535,6 +541,8 @@ private:
     {
         return surfaceAllowed(waylandServer()->seat()->focusedKeyboardSurface());
     }
+
+    QElapsedTimer m_lastKey;
 };
 #endif
 

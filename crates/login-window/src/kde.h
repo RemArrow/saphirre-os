@@ -22,7 +22,7 @@ inline KScreen::Dpms &screens()
     return *all;
 }
 
-/// Turns all of them off. The compositor turns them on again when somebody touches something.
+/// Turns all of them off. The compositor turns them on again when somebody touches something, and a letter counts at once.
 inline void darken()
 {
     if (screens().isSupported()) {

@@ -15,11 +15,11 @@ use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::time::{SystemTime, UNIX_EPOCH};
-use auth::{select, start, stop, answer, received, unlocked, expired};
+use auth::{select, start, stop, drop_answer, answer, received, unlocked, expired};
 
 #[cxx_qt::bridge]
 mod qt {
-    enum Change { Chosen, State, Busy, Ready, Secret, Question, Info, Error, Delay, Failed, Success, Absent, Types, Clear }
+    enum Change { Chosen, State, Busy, Ready, Secret, Question, Info, Error, Delay, Failed, Success, Absent, Types, Clear, Answered }
 
     struct Order {
         shell: QString,
@@ -49,6 +49,7 @@ mod qt {
         fn select(kind: i32);
         fn start();
         fn stop(kind: i32);
+        fn drop_answer();
         fn answer(kind: i32, bytes: &[u8]);
         fn received(kind: i32);
         fn expired(kind: i32, generation: u64);

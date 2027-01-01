@@ -77,6 +77,15 @@ bool DpmsInputEventFilter::pointerAxis(PointerAxisEvent *event)
     return true;
 }
 
+/// Is there nothing to type but a password or a name? The login screen has a compositor of its own, which can't lock. Its session
+/// has systemd's class for login screens, from saphirre-login as from KDE's. Everywhere else, the waking key could do something
+/// in a window that nobody sees yet.
+static bool asksForPassword()
+{
+    static const bool isLoginScreen = qgetenv("XDG_SESSION_CLASS") == "greeter";
+    return isLoginScreen || waylandServer()->isScreenLocked();
+}
+
 bool DpmsInputEventFilter::keyboardKey(KeyboardKeyEvent *event)
 {
     // Wakeup key is sent by either ACPI driver or other drivers when
@@ -86,10 +95,10 @@ bool DpmsInputEventFilter::keyboardKey(KeyboardKeyEvent *event)
     const auto answer = Facet::facet_dark_key(isMediaKey(event->key), event->key == Qt::Key::Key_WakeUp,
                                               event->state == KeyboardKeyState::Pressed, event->state == KeyboardKeyState::Released);
     if (answer == Facet::FilterAnswer::Act) {
-        // Whoever types in front of a dark, locked screen types the password, and it's wrong without its first letter.
+        // Whoever types in front of a dark lock or login screen types the password, and it's wrong without its first letter.
         // Escape only wakes: the lock window would turn the screens off again. On the way to sleep they stay dark, and
         // nothing gets through.
-        const bool counts = waylandServer()->isScreenLocked() && event->key != Qt::Key_Escape;
+        const bool counts = asksForPassword() && event->key != Qt::Key_Escape;
         notify(); // this filter is gone if the screens are on now
         return !counts || workspace()->dpmsState() != Workspace::DpmsState::On;
     }
