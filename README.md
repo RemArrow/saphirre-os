@@ -8,7 +8,7 @@ An Arch-based desktop OS for development and gaming, built to be riced.
 | --- | --- | --- |
 | ![A green look with a floating dock](docs/pictures/emerald.png) | ![A red look with the launcher open](docs/pictures/ruby.png) | ![A light look](docs/pictures/saphirre-light.png) |
 
-**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. There is a [test build](https://github.com/RemArrow/saphirre-os/releases) for virtual machines, which gets no updates of Saphirre's own packages, or you [build it](#build-it) yourself. [The guide](docs/guide/README.md) explains installing and using it. The desktop is Saphirre's own on KDE Plasma's engine. The window manager, Facet, is KDE's KWin being ported to Rust piece by piece; most of it is still C++.
+**Status: early development.** The ISO boots, installs and updates in virtual machines. It has not been tried on real hardware yet, so don't install it on a machine you care about. [Download it](https://github.com/RemArrow/saphirre-os/releases/latest) to try in a virtual machine, or [build it](#build-it) yourself. The download gets updates from Arch, but not yet of Saphirre's own packages. [The guide](docs/guide/README.md) explains installing and using it. The desktop is Saphirre's own on KDE Plasma's engine. The window manager, Facet, is KDE's KWin being ported to Rust piece by piece; most of it is still C++.
 
 ## What works
 

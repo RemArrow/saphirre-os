@@ -7,11 +7,11 @@ If the computer has another Linux already, it works [without a stick](#without-a
 
 ## 1. Make the USB stick
 
-There is no finished release yet. You can get the image in two ways:
+You can get the image in two ways:
 
-- **Download a test build** from the [releases](https://github.com/RemArrow/saphirre-os/releases). It is only for virtual machines, and
-  it gets updates from Arch but not Saphirre's own. In a virtual machine you don't need a stick: use the image as its DVD, turn on
-  UEFI, and go on with [step 4](#4-install).
+- **Download it** from the [latest release](https://github.com/RemArrow/saphirre-os/releases/latest). It is an early release, only for virtual machines, and it gets updates
+  from Arch but not yet Saphirre's own. In a virtual machine you don't need a stick: use the image as its DVD, turn on UEFI, and go
+  on with [step 4](#4-install).
 - **Build it yourself** on a Linux computer, as in the [README](../../README.md#build-it). You get the `.iso` file and the `.sha256`
   file next to it in `out/`.
 
