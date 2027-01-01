@@ -46,7 +46,7 @@ for page in pages:
 for page in guide:
     text, name = page.read_text(), page.relative_to(ROOT)
     for keys in re.findall(r"Meta\+Alt\+\w", text):
-        if f"X-KDE-Shortcuts={keys}" not in everything:
+        if not re.search(rf"X-KDE-Shortcuts=(?:.*,)?{re.escape(keys)}\b", everything):
             bad.append(f"{name}: nothing listens to {keys}")
 # What people are told to click in the installer and in Rices has to be called that.
 labels = re.findall(r"\*\*([^*]+)\*\*", (ROOT / "docs/guide/install.md").read_text().split("## 4.")[1])
