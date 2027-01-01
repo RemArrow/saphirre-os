@@ -7,6 +7,9 @@
 
 #include "compare.h"
 #include "facet/search.h"
+// Not used here: all three have to fit into one file, and two of them once had names that the third has too.
+#include "facet/sight.h"
+#include "facet/target.h"
 
 #include <ranges>
 #include <string>
@@ -173,7 +176,8 @@ static QString randomTerm()
             parts << word("appname") + "=" + part();
             break;
         case 2:
-            parts << word("desktop") + "=" + (roll(2) ? part() : QString::number(roll(6)));
+            // Also numbers that are too large to be any.
+            parts << word("desktop") + "=" + (roll(2) ? part() : QString::number(roll(8) ? roll(6) : Q_UINT64_C(4294967296) + roll(6)));
             break;
         case 3:
             parts << word(words[10 + roll(4)]) + "=" + (roll(2) ? "" : "=" + part());

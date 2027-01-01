@@ -21,11 +21,6 @@ QDebug operator<<(QDebug dbg, const KWin::AniData &a)
     return dbg.space();
 }
 
-FullScreenEffectLock::FullScreenEffectLock(Effect *effect)
-{
-    effects->setActiveFullScreenEffect(effect);
-}
-
 FullScreenEffectLock::~FullScreenEffectLock()
 {
     effects->setActiveFullScreenEffect(nullptr);

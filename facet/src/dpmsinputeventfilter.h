@@ -36,6 +36,7 @@ public:
     bool touchDown(TouchDownEvent *event) override;
     bool touchMotion(TouchMotionEvent *event) override;
     bool touchUp(TouchUpEvent *event) override;
+    bool touchCancel() override;
     bool tabletToolProximityEvent(TabletToolProximityEvent *event) override;
     bool tabletToolAxisEvent(TabletToolAxisEvent *event) override;
     bool tabletToolTipEvent(TabletToolTipEvent *event) override;

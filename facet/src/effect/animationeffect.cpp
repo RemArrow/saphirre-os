@@ -133,11 +133,12 @@ quint64 AnimationEffect::p_animate(EffectWindow *w, Attribute a, uint meta, std:
         if (!fullscreen) {
             // Whoever hears about that can start or cancel animations, or unload this effect.
             const QPointer<AnimationEffect> self(this);
-            fullscreen = std::make_shared<FullScreenEffectLock>(this);
+            fullscreen = std::make_shared<FullScreenEffectLock>();
+            d->m_fullScreenEffectLock = fullscreen; // another one that starts now shares it
+            effects->setActiveFullScreenEffect(this);
             if (!self) {
                 return 0;
             }
-            d->m_fullScreenEffectLock = fullscreen;
         }
     }
 

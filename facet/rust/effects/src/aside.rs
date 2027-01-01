@@ -154,7 +154,9 @@ pub struct Size {
 pub fn thumbnails<'a>(windows: &'a [Size], area: &Rect<f64>, max_width: i32, spacing: i32) -> impl Iterator<Item = Rect<i32>> + use<'a> {
     let height = windows.iter().fold(0, |sum, window| (f64::from(sum) + window.height) as i32);
     let width = windows.iter().fold(0.0, |most: f64, window| if most < window.width { window.width } else { most });
-    let (tall, wide) = ((area.bottom - area.top) / f64::from(height), f64::from(max_width) / width);
+    // The space between them doesn't shrink with them.
+    let free = (area.bottom - area.top - f64::from(spacing) * windows.len() as f64).max(0.0);
+    let (tall, wide) = (free / f64::from(height), f64::from(max_width) / width);
     let scale = if wide < tall { wide } else { tall };
     let (right, bottom) = (area.right, area.bottom);
     windows.iter().scan(0i32, move |above, window| {
@@ -236,5 +238,9 @@ mod tests {
         let many: Vec<_> = thumbnails(&[windows[0]; 4], &area, 200, 0).collect();
         assert_eq!((many[0], many[3]), (Rect::new(800, 450, 1000, 600), Rect::new(800, 0, 1000, 150)));
         assert_eq!(thumbnails(&[], &area, 200, 10).count(), 0);
+        // With space between them they still stay on the screen.
+        let tall = [Size { width: 200.0, height: 768.0 }; 2];
+        let places: Vec<_> = thumbnails(&tall, &Rect::new(0.0, 0.0, 1024.0, 768.0), 200, 10).collect();
+        assert!(places[1].top >= 0 && places[1].bottom < places[0].top, "{places:?}");
     }
 }

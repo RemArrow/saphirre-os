@@ -31,7 +31,7 @@ ColorBlindnessCorrectionEffect::ColorBlindnessCorrectionEffect()
     loadData();
 }
 
-Facet::Sight ColorBlindnessCorrectionEffect::configured()
+Facet::ColorSight ColorBlindnessCorrectionEffect::configured()
 {
     return Facet::facet_sight(ColorBlindnessCorrectionSettings::mode(), ColorBlindnessCorrectionSettings::intensity());
 }

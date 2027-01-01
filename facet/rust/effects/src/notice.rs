@@ -52,8 +52,9 @@ pub fn way_out(notice: &Rect<f64>, screen: &Rect<f64>, obstacles: &[Obstacle]) -
     if vertical { Point { x: 0.0, y: way } } else { Point { x: way, y: 0.0 } }
 }
 
-/// How slowly everything moves, or 0 if nothing does: springs that are too hard never come to rest.
-pub fn pace(factor: f64) -> f64 { if factor < 0.25 { 0.0 } else { factor } }
+/// How slowly everything moves, or 0 if nothing does: springs that are too hard never come to rest, and neither do those without
+/// any strength, which an endlessly slow one would have.
+pub fn pace(factor: f64) -> f64 { if factor >= 0.25 && factor.is_finite() { factor } else { 0.0 } }
 
 /// Whether one that is somewhere else now slides there. If it also got another size, it only does so if it was moving already,
 /// because it would jump then.
@@ -174,8 +175,17 @@ impl Notice {
             let (now, then) = (position(springs), end(springs));
             area.translated(now.x, now.y).united(&area.translated(then.x, then.y))
         };
-        let slide = if self.is_sliding { both(area, &self.slide).intersected(screen) } else { Rect::default() };
-        if self.makes_way { slide.united(&both(&area.translated(-place.x, -place.y), &self.way)) } else { slide }
+        if !self.makes_way {
+            return if self.is_sliding { both(area, &self.slide).intersected(screen) } else { Rect::default() };
+        }
+        let area = area.translated(-place.x, -place.y);
+        if !self.is_sliding {
+            return both(&area, &self.way);
+        }
+        // It's moved by both at once, and each of them is anywhere between here and its end.
+        [position(&self.way), end(&self.way)].iter()
+            .fold(Rect::default(), |all: Rect<f64>, way| all.united(&both(&area.translated(way.x, way.y), &self.slide)))
+            .intersected(screen)
     }
 }
 
@@ -221,11 +231,28 @@ mod tests {
     }
 
     #[test]
+    fn all_of_it_gets_painted_again_while_both_move_it() {
+        let place = at(100.0, 70.0);
+        let area = AREA.translated(0.0, 60.0);
+        let mut notice = Notice::default();
+        notice.appear(at(0.0, 130.0), 1.0);
+        notice.make_way(at(100.0, 130.0), place, 1.0);
+        let screen = Rect { bottom: 1000.0, ..SCREEN };
+        for _ in 0..100 {
+            let damage = notice.damage(&area, place, &screen);
+            notice.advance(16, 16);
+            let Shown { slide, way, .. } = notice.shown(place);
+            let painted = area.translated(slide.x + way.x, slide.y + way.y).intersected(&screen);
+            assert!(painted.is_empty() || damage.united(&painted) == damage, "{painted:?} is not in {damage:?}");
+        }
+    }
+
+    #[test]
     fn who_makes_way() {
         let moved = AREA.translated(0.0, 50.0);
         let larger = Rect { bottom: 300.0, ..moved };
         assert_eq!([(&AREA, false), (&AREA, true), (&moved, false), (&larger, false), (&larger, true)].map(|(now, moves)| makes_way(&AREA, now, moves)),
             [false, false, true, false, true]);
-        assert_eq!([0.0, 0.2, 0.25, 3.0].map(pace), [0.0, 0.0, 0.25, 3.0]);
+        assert_eq!([0.0, 0.2, 0.25, 3.0, f64::INFINITY, f64::NAN].map(pace), [0.0, 0.0, 0.25, 3.0, 0.0, 0.0]);
     }
 }

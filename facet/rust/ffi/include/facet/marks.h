@@ -32,6 +32,8 @@ MarkDrawn facet_marks_mouse(Marks *marks, MarkPen pen, const QPointF &at, int wi
 MarkDrawn facet_marks_down(Marks *marks, int finger, const QPointF &at, int width);
 MarkDrawn facet_marks_motion(Marks *marks, int finger, const QPointF &at, int width);
 MarkDrawn facet_marks_up(Marks *marks, int finger);
+// No finger will be heard of again.
+MarkDrawn facet_marks_cancel(Marks *marks);
 void facet_marks_clear(Marks *marks);
 // What is being drawn, or else the last one. Returns whether there was any.
 bool facet_marks_clear_last(Marks *marks);

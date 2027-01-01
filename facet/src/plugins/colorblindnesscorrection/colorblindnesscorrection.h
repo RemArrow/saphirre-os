@@ -48,9 +48,9 @@ private Q_SLOTS:
 private:
     void loadData();
 
-    static Facet::Sight configured();
+    static Facet::ColorSight configured();
 
-    Facet::Sight m_sight;
+    Facet::ColorSight m_sight;
 
     std::unordered_set<KWin::EffectWindow *> m_windows;
     std::unique_ptr<GLShader> m_shader;

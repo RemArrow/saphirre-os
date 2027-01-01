@@ -139,6 +139,15 @@ bool DpmsInputEventFilter::touchMotion(TouchMotionEvent *event)
     return true;
 }
 
+bool DpmsInputEventFilter::touchCancel()
+{
+    // These fingers never leave, and a tap that was cancelled isn't one of two.
+    m_touchPoints.clear();
+    m_doubleTapTimer.invalidate();
+    m_secondTap = false;
+    return false;
+}
+
 bool DpmsInputEventFilter::tabletToolProximityEvent(TabletToolProximityEvent *event)
 {
     return true;

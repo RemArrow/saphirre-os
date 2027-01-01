@@ -2,7 +2,9 @@
 // for shortcuts, screen edges, gestures, other programs and settings that change. The whole effects take part, without QML. Qt's
 // signals and the rest of KWin are made up and write down what they are told.
 // Ours corrects one mistake of the original, and it isn't compared: which windows the window view is about was never set
-// before it was first asked. Kept: the window view goes on to listen to some screen edges after the settings no longer have them.
+// before it was first asked.
+// It also corrects this, and compare.sh does the same there: the window view went on to listen to screen edges, for the pointer
+// and for fingers, after the settings no longer had them.
 #include "effect/effecttogglablestate.h"
 
 #include "facet/effectview.h"
@@ -77,6 +79,11 @@ struct EffectsHandler : Thing
     {
         told("touch border", border);
         touches.push_back({border, action, pull});
+    }
+    void unregisterTouchBorder(ElectricBorder border, QAction *action)
+    {
+        told("give back touch border", border);
+        std::erase_if(touches, [&](const auto &touch) { return touch.border == border && touch.action == action; });
     }
     EffectWindow *findWindow(const QUuid &id)
     {

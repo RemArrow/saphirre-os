@@ -19,7 +19,8 @@ pub struct Sight {
 }
 
 impl Sight {
-    pub fn new(kind: u32, strength: f32) -> Sight { Sight { kind, strength: strength.clamp(0.0, 1.0) } }
+    /// Everything is done if the settings don't say a number.
+    pub fn new(kind: u32, strength: f32) -> Sight { Sight { kind, strength: if strength.is_nan() { 1.0 } else { strength.clamp(0.0, 1.0) } } }
 
     pub fn is_same(self, other: Sight) -> bool {
         let (a, b) = (self.strength, other.strength);
@@ -55,6 +56,7 @@ mod tests {
     fn a_change_that_nobody_sees_is_none() {
         let sight = Sight::new(0, 0.5);
         assert!(sight.is_same(Sight::new(0, 0.500001)) && !sight.is_same(Sight::new(0, 0.5001)) && !sight.is_same(Sight::new(1, 0.5)));
-        assert!(Sight::new(0, -3.0).is_same(Sight::new(0, 0.0)) && !Sight::new(0, f32::NAN).is_same(Sight::new(0, f32::NAN)));
+        assert!(Sight::new(0, -3.0).is_same(Sight::new(0, 0.0)) && Sight::new(0, f32::NAN).is_same(Sight::new(0, 1.0)));
+        assert_eq!(Sight::new(3, f32::NAN).saturation(0.5), 0.0);
     }
 }

@@ -25,7 +25,7 @@ struct SearchDesktop
     Utf16 name;
     uint32_t number;
 };
-struct Search
+struct RunnerSearch
 {
     // In the language of whoever searches: activate, close, min, minimize, max, maximize, fullscreen, shade, keep above,
     // keep below, window, name, appname and desktop
@@ -49,6 +49,6 @@ struct SearchFound
 };
 
 extern "C" {
-void facet_search(Utf16 term, const Search &all, void *context, void (*found)(void *context, const SearchFound &found));
+void facet_search(Utf16 term, const RunnerSearch &all, void *context, void (*found)(void *context, const SearchFound &found));
 }
 }

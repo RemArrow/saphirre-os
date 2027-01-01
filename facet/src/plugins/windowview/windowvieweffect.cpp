@@ -149,16 +149,19 @@ void WindowViewEffect::reconfigure(ReconfigureFlags)
     WindowViewConfig::self()->read();
     setAnimationDuration(animationTime(300ms).count());
 
-    for (ElectricBorder border : std::as_const(m_borderActivate)) {
-        effects->unreserveElectricBorder(border, this);
+    for (auto *borders : {&m_borderActivate, &m_borderActivateAll, &m_borderActivateClass, &m_borderActivateClassCurrentDesktop}) {
+        for (ElectricBorder border : std::as_const(*borders)) {
+            effects->unreserveElectricBorder(border, this);
+        }
+        borders->clear();
     }
-    for (ElectricBorder border : std::as_const(m_borderActivateAll)) {
-        effects->unreserveElectricBorder(border, this);
+    // What a finger does there is told apart by these lists, the first one that has the edge.
+    for (auto *borders : {&m_touchBorderActivate, &m_touchBorderActivateAll, &m_touchBorderActivateClass, &m_touchBorderActivateClassCurrentDesktop}) {
+        for (ElectricBorder border : std::as_const(*borders)) {
+            effects->unregisterTouchBorder(border, m_realtimeToggleAction);
+        }
+        borders->clear();
     }
-
-    m_borderActivate.clear();
-    m_borderActivateAll.clear();
-    m_borderActivateClass.clear();
 
     const auto borderActivate = WindowViewConfig::borderActivate();
     for (int i : borderActivate) {

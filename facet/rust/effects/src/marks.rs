@@ -136,6 +136,14 @@ impl Marks {
         drawn
     }
 
+    /// No finger will be heard of again, and what they were drawing wasn't meant. The mouse goes on.
+    pub fn cancel(&mut self) -> Drawn {
+        let before = self.now.len();
+        self.now.retain(|&who, _| who == MOUSE);
+        self.fingers.clear();
+        if self.now.len() < before { Drawn::all(false) } else { Drawn::none(false) }
+    }
+
     pub fn clear(&mut self) {
         self.done.clear();
         self.now.clear();
@@ -214,5 +222,21 @@ mod tests {
         assert_eq!(lines(&marks), [[(0.0, 0.0), (18.0, 0.0)]]);
         marks.clear();
         assert!(marks.is_empty());
+    }
+
+    #[test]
+    fn cancelled_fingers_leave_nothing() {
+        let mut marks = Marks::default();
+        marks.mouse(Pen::Free, at(0.0, 0.0), 1);
+        marks.mouse(Pen::Free, at(1.0, 0.0), 1);
+        marks.down(1, at(5.0, 5.0), 1);
+        marks.motion(1, at(9.0, 5.0), 1);
+        assert_eq!(marks.cancel(), Drawn::all(false));
+        assert_eq!(marks.cancel(), Drawn::none(false));
+        // The same finger begins anew, and what the mouse draws is still there.
+        assert!(!marks.down(1, at(20.0, 20.0), 1).was_there);
+        marks.motion(1, at(21.0, 20.0), 1);
+        marks.up(1);
+        assert_eq!(lines(&marks), [vec![(40.0, 40.0), (42.0, 40.0)], vec![(0.0, 0.0), (2.0, 0.0)]]);
     }
 }

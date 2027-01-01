@@ -2,6 +2,8 @@
 // out some and making the others faint, small pictures in the corner, and turning black with the screens. So do the rings
 // around fingers and where the glow at an edge of the screen goes. Nearly all of these effects takes part. What is around them
 // is made up and writes down what it is told.
+// Ours corrects one mistake, and compare.sh does the same there: the space between the small pictures pushed the upper ones off
+// the screen.
 // Not compared: small pictures of windows that all have no size at all. The original divides by zero there and makes an int of
 // the result, which can be anything. Here every window is at least half a pixel wide.
 #include "opengl.h"

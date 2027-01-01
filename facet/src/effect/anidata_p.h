@@ -21,12 +21,12 @@ namespace KWin
 {
 
 /**
- * Wraps effects->setActiveFullScreenEffect for the duration of it's lifespan
+ * Gives the whole screen back when the last one lets go. Whoever makes the first one takes it, once the others can find it.
  */
 class FullScreenEffectLock
 {
 public:
-    FullScreenEffectLock(Effect *effect);
+    FullScreenEffectLock() = default;
     ~FullScreenEffectLock();
 
 private:

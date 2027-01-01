@@ -28,6 +28,9 @@ extern "C" fn facet_marks_motion(marks: &mut Marks, finger: i32, at: &Point, wid
 extern "C" fn facet_marks_up(marks: &mut Marks, finger: i32) -> Drawn { marks.up(finger) }
 
 #[unsafe(no_mangle)]
+extern "C" fn facet_marks_cancel(marks: &mut Marks) -> Drawn { marks.cancel() }
+
+#[unsafe(no_mangle)]
 extern "C" fn facet_marks_clear(marks: &mut Marks) { marks.clear() }
 
 #[unsafe(no_mangle)]

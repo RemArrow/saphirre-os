@@ -119,6 +119,7 @@ private Q_SLOTS:
     void cleanup();
     void buttonInTheDark_data();
     void buttonInTheDark();
+    void tapsAfterACancelledTouch();
     void buttonInTheLight_data();
     void buttonInTheLight();
     void buttonWithoutScreens();
@@ -245,6 +246,20 @@ void PluginRepairsTest::buttonInTheDark()
     press(source, true), press(source, false);
     QTest::qWait(20);
     QCOMPARE(diary.lines, lines(source, true) << s_down << lines(source, false) << s_up);
+}
+
+void PluginRepairsTest::tapsAfterACancelledTouch()
+{
+    // A finger whose touch was cancelled never leaves, and counted as lying on the screen.
+    workspace()->requestDpmsState(Workspace::DpmsState::Off);
+    Test::touchDown(1, QPointF(100, 100), m_time++);
+    Test::touchCancel();
+    QVERIFY(workspace()->dpmsState() != Workspace::DpmsState::On);
+    for (const qint32 id : {2, 3}) {
+        Test::touchDown(id, QPointF(100, 100), m_time++);
+        Test::touchUp(id, m_time++);
+    }
+    QCOMPARE(workspace()->dpmsState(), Workspace::DpmsState::On);
 }
 
 void PluginRepairsTest::buttonInTheLight_data()

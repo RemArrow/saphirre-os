@@ -1,9 +1,10 @@
 // Compares how KWin's original draws on the screen with the mouse and with fingers, free or as arrows, with how ours does. The
 // whole effect takes part. The rest of KWin and the graphics card are made up and write down what they are told.
-// Ours corrects two mistakes of the original, and compare.sh does the same there:
+// Ours corrects three mistakes of the original, and compare.sh does the same there:
 // - Whether something was being drawn was never set before the mouse moved for the first time, so what a finger did until then
 //   was up to chance.
 // - The far corner of a stroke was taken for its size, so far too much was painted again. Now it's the stroke, rounded outwards.
+// - A width that the settings don't offer was taken as it was. Without any width, strokes weren't painted again.
 #include "opengl.h"
 #include "things.h"
 

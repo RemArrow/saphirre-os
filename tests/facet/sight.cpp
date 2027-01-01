@@ -1,5 +1,6 @@
 // Compares how KWin's original changes colors for people who see some of them less with how ours does. The whole effect takes part.
 // The rest of KWin and the graphics card are made up and write down what they are told.
+// Ours corrects one mistake, and compare.sh does the same there: a strength that is no number went to the screen as it was.
 #include "opengl.h"
 #include "things.h"
 

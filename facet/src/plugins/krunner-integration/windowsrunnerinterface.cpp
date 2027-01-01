@@ -92,7 +92,7 @@ RemoteMatches WindowsRunner::Match(const QString &searchTerm)
         windows.push_back({view(title), view(app), on, allows});
     }
 
-    Facet::Search all{
+    Facet::RunnerSearch all{
         .words = {view(words[0]), view(words[1]), view(words[2]), view(words[3]), view(words[4]), view(words[5]), view(words[6]), view(words[7]), view(words[8]), view(words[9]), view(words[10]), view(words[11]), view(words[12]), view(words[13])},
         .windows = windows.data(),
         .windowsLen = windows.size(),
@@ -112,7 +112,8 @@ RemoteMatches WindowsRunner::Match(const QString &searchTerm)
             Q_UNREACHABLE();
         },
         .number = [](Facet::Utf16 text) {
-            return text.string().toUInt();
+            // As KWin reads it: a number that is too large loses its higher bits.
+            return QVariant(text.string()).toUInt();
         },
     };
     RemoteMatches matches;

@@ -54,7 +54,8 @@ void MouseMarkEffect::reconfigure(ReconfigureFlags)
     m_freedraw_modifiers = Qt::KeyboardModifiers();
     m_arrowdraw_modifiers = Qt::KeyboardModifiers();
     MouseMarkConfig::self()->read();
-    width = MouseMarkConfig::lineWidth();
+    // What the settings offer. Without any width nothing gets painted again.
+    width = std::clamp<qint64>(MouseMarkConfig::lineWidth(), 1, 10);
     color = MouseMarkConfig::color();
     color.setAlphaF(1.0);
     if (MouseMarkConfig::freedrawshift()) {
@@ -141,6 +142,11 @@ bool MouseMarkEffect::touchUp(qint32 id, std::chrono::microseconds time)
 {
     qCDebug(KWIN_MOUSEMARK) << "touchUp id=" << id;
     return repaint(Facet::facet_marks_up(m_marks.get(), id));
+}
+
+void MouseMarkEffect::touchCancel()
+{
+    repaint(Facet::facet_marks_cancel(m_marks.get()));
 }
 
 void MouseMarkEffect::slotMouseChanged(const QPointF &pos, const QPointF &,

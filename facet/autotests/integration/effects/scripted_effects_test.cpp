@@ -50,6 +50,7 @@ private Q_SLOTS:
     void testScreenEdgeTouch();
     void testFullScreenEffect_data();
     void testFullScreenEffect();
+    void testFullScreenEffectNested();
     void testKeepAlive_data();
     void testKeepAlive();
     void testGrab();
@@ -417,6 +418,22 @@ void ScriptedEffectsTest::testFullScreenEffect()
     QCOMPARE(isActiveFullScreenEffectSpyOther.count(), 0);
 
     QTRY_VERIFY(!effectMain->isActiveFullScreenEffect());
+}
+
+void ScriptedEffectsTest::testFullScreenEffectNested()
+{
+    // Whoever hears that the whole screen is taken can start and stop another animation that wants it too.
+    auto *effect = new ScriptedEffectWithDebugSpy; // cleaned up in ::clean
+    QVERIFY(effect->load(QStringLiteral("fullScreenEffectTestNested")));
+
+    std::unique_ptr<KWayland::Client::Surface> surface = Test::createSurface();
+    std::unique_ptr<Test::XdgToplevel> shellSurface = Test::createXdgToplevelSurface(surface.get());
+    QVERIFY(Test::renderAndWaitForShown(surface.get(), QSize(100, 50), Qt::blue));
+
+    KWin::VirtualDesktopManager::self()->setCurrent(2);
+
+    QCOMPARE(effects->activeFullScreenEffect(), effect);
+    QTRY_VERIFY(!effects->hasActiveFullScreenEffect());
 }
 
 void ScriptedEffectsTest::testKeepAlive_data()

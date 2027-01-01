@@ -1216,6 +1216,21 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     command cp -f "$ROOT/tests/facet/views-state.h" "$out/effect/effecttogglablestate.h"
     sed -i 's/ PresentWindowsMode m_mode;$/ PresentWindowsMode m_mode = ModeCurrentDesktop;/' "$out/original/windowview/windowvieweffect.h"
     grep -q 'm_mode = Mode' "$out/original/windowview/windowvieweffect.h" || die "the original is not what it was"
+    # It kept some edges when the settings were read again, and every edge for fingers.
+    sed -i '/^void WindowViewEffect::reconfigure(/,/WindowViewConfig::borderActivate();/{
+      /^    for (ElectricBorder border : std::as_const(m_borderActivate)) {/,/^    m_borderActivateClass.clear();/{
+        /m_borderActivateClass.clear/!d
+        s/.*/    for (auto *borders : {\&m_borderActivate, \&m_borderActivateAll, \&m_borderActivateClass, \&m_borderActivateClassCurrentDesktop}) {\
+        for (ElectricBorder border : std::as_const(*borders)) effects->unreserveElectricBorder(border, this);\
+        borders->clear();\
+    }\
+    for (auto *borders : {\&m_touchBorderActivate, \&m_touchBorderActivateAll, \&m_touchBorderActivateClass, \&m_touchBorderActivateClassCurrentDesktop}) {\
+        for (ElectricBorder border : std::as_const(*borders)) effects->unregisterTouchBorder(border, m_realtimeToggleAction);\
+        borders->clear();\
+    }/
+      }
+    }' "$out/original/windowview/windowvieweffect.cpp"
+    [[ $(grep -c 'effects->unregisterTouchBorder(border, m_realtime' "$out/original/windowview/windowvieweffect.cpp") == 1 ]] || die "the original is not what it was"
     for side in old new; do
       from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
       # Signals write down that they were sent.
@@ -1242,6 +1257,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     new=core/rect.cpp
     effects="diminactive/diminactive highlightwindow/highlightwindow thumbnailaside/thumbnailaside kscreen/kscreen touchpoints/touchpoints"
     git -C "$ROOT" archive "$original:facet/src/plugins" diminactive highlightwindow thumbnailaside kscreen touchpoints screenedge | tar -x -C "$out/original"
+    # The space between the small pictures pushed the upper ones off the screen.
+    sed -i 's/^    double scale = area.height() \/ double(height);$/    double scale = std::max(area.height() - spacing * double(windows.size()), 0.0) \/ double(height);/' "$out/original/thumbnailaside/thumbnailaside.cpp"
+    grep -q 'spacing \* double(windows.size())' "$out/original/thumbnailaside/thumbnailaside.cpp" || die "the original is not what it was"
     for side in old new; do
       from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
       { for effect in $effects; do sed '1,/^{$/d; /^} .. namespace/,$d' "$from/$effect.h"; done |
@@ -1258,6 +1276,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     git -C "$ROOT" archive "$original:facet/src/plugins" mousemark | tar -x -C "$out/original"
     sed -i 's/^    State state;$/    State state = State::NONE;/' "$out/original/mousemark/mousemark.h"
     sed -i '/Rect repaint = Rect(std::min/,+1{s/Rect(std::min(pos.x(), pos2.x()), std::min(pos.y(), pos2.y()),/Rect(QPoint(std::floor(std::min(pos.x(), pos2.x())), std::floor(std::min(pos.y(), pos2.y()))),/;s/std::max(pos.x(), pos2.x()), std::max(pos.y(), pos2.y()));/QPoint(std::ceil(std::max(pos.x(), pos2.x())), std::ceil(std::max(pos.y(), pos2.y()))));/}' "$out/original/mousemark/mousemark.cpp"
+    # A width that the settings don't offer was taken as it was.
+    sed -i 's/^    width = MouseMarkConfig::lineWidth();$/    width = std::clamp<qint64>(MouseMarkConfig::lineWidth(), 1, 10);/' "$out/original/mousemark/mousemark.cpp"
+    grep -q 'clamp<qint64>' "$out/original/mousemark/mousemark.cpp" || die "the original is not what it was"
     [[ $(cat "$out/original/mousemark/"mousemark.{h,cpp} | grep -c 'state = State::NONE;$\|QPoint(std::floor\|QPoint(std::ceil') == 3 ]] || die "the original is not what it was"
     for side in old new; do
       from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
@@ -1268,6 +1289,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     done ;;
   sight)
     git -C "$ROOT" archive "$original:facet/src/plugins" colorblindnesscorrection | tar -x -C "$out/original"
+    # An intensity that is no number went to the screen as it was.
+    sed -i 's/std::clamp<float>(ColorBlindnessCorrectionSettings::intensity(), 0.0f, 1.0f)/(std::isnan(ColorBlindnessCorrectionSettings::intensity()) ? 1.0f : &)/' "$out/original/colorblindnesscorrection/colorblindnesscorrection.cpp"
+    [[ $(grep -c 'isnan(ColorBlindness' "$out/original/colorblindnesscorrection/colorblindnesscorrection.cpp") == 2 ]] || die "the original is not what it was"
     for side in old new; do
       from="$ours/plugins"; [[ $side == new ]] || from="$out/original"
       { sed '1,/^{$/d; /^} .. namespace/,$d; /Q_OBJECT/d; s/^private\( Q_SLOTS\)\?:/public:/; s/^public Q_SLOTS:/public:/; s/ override;/;/' "$from/colorblindnesscorrection/colorblindnesscorrection.h"
@@ -1276,6 +1300,17 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
   notices)
     new="core/rect.cpp core/region.cpp"
     git -C "$ROOT" archive "$original:facet/src" plugins/slidingnotifications effect/springmotion.h effect/springmotion.cpp | tar -x -C "$out/original"
+    # While a notification both slid and made way, only where each of the two takes it was painted again.
+    sed -i '/^RectF NotificationAnimation::dirtyArea() const/,/^}/s/^    RectF dirtyArea;$/    if (slide \&\& displace) {\
+        RectF area;\
+        for (const QPointF \&way : {displace->position(), QPointF(displace->springX.anchor(), displace->springY.anchor())}) {\
+            const RectF at = window->expandedGeometry().translated(-window->pos()).translated(way);\
+            area |= at.translated(slide->offset()).united(at.translated(QPointF(slide->springX.anchor(), slide->springY.anchor())));\
+        }\
+        return area.intersected(slide->clipArea());\
+    }\
+&/' "$out/original/plugins/slidingnotifications/slidingnotifications.cpp"
+    [[ $(grep -c 'if (slide && displace) {' "$out/original/plugins/slidingnotifications/slidingnotifications.cpp") == 1 ]] || die "the original is not what it was"
     { sed '1,/^{$/d; /^} .. namespace/,$d; s/class KWIN_EXPORT/class/' "$out/original/effect/springmotion.h"
       sed '1,/^{$/d; /^} .. namespace/,$d' "$out/original/effect/springmotion.cpp"; } > "$out/notices-spring.inc"
     for side in old new; do

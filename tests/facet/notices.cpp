@@ -1,6 +1,8 @@
 // Compares how notifications slide in and out and make way for each other in KWin's original with how they do in ours. The whole
 // effect takes part, and the original has its springs with it. The windows and everything else are made up and write down what
 // they are told. Where a notification slides to is what notice.cpp compares.
+// Ours corrects one mistake, and compare.sh does the same there: while a notification both slid and made way, only where each of
+// the two takes it was painted again, and not where both take it together.
 #include "opengl.h"
 #include "things.h"
 
