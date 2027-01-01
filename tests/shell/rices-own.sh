@@ -5,7 +5,7 @@ expect() { local got; for _ in $(seq 60); do got="$(eval "$2")"; [[ "$got" == "$
 
 sleep 1; saphirre-rices 2>"$OUT/$TAG-window.log" &
 sleep 2.5; input click 1244 144; sleep 1
-input key tab -- wait 0.2; input type "Neon Night"
+input type "Neon Night"  # the Name field has the keyboard when the page opens
 input click 637 302 -- wait 0.1 -- click 385 523 -- wait 0.1 -- click 468 674; shot design 0.5
 input click 1252 780
 expect "made and in use" in_use neon-night

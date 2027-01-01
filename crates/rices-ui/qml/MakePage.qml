@@ -78,7 +78,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 6
                     Label { text: qsTr("Name") }
-                    GemField { id: name; Layout.fillWidth: true; placeholderText: qsTr("My rice"); maximumLength: 40 }
+                    GemField { id: name; Layout.fillWidth: true; placeholderText: qsTr("My rice"); maximumLength: 40; Component.onCompleted: forceActiveFocus() }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
