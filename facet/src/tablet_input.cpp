@@ -360,7 +360,11 @@ void TabletInputRedirection::tabletToolTipEvent(const QPointF &pos, qreal pressu
     };
 
     input()->processSpies(&InputEventSpy::tabletToolTipEvent, &ev);
-    input()->processFilters(&InputEventFilter::tabletToolTipEvent, &ev);
+    // The release of a press that only woke dark screens is for nobody but the spies.
+    const bool tipWoke = std::exchange(m_tipWoke, false);
+    if (tipDown || !tipWoke) {
+        input()->processFilters(&InputEventFilter::tabletToolTipEvent, &ev);
+    }
     input()->setLastInputHandler(this);
     if (tipDown) {
         const uint32_t serial = waylandServer()->seat()->display()->serial();
@@ -388,7 +392,9 @@ void KWin::TabletInputRedirection::tabletToolButtonEvent(uint button, bool isPre
     m_buttonDown = isPressed;
 
     input()->processSpies(&InputEventSpy::tabletToolButtonEvent, &event);
-    input()->processFilters(&InputEventFilter::tabletToolButtonEvent, &event);
+    if (!m_wakeToolButtons.removeOne(button) || isPressed) {
+        input()->processFilters(&InputEventFilter::tabletToolButtonEvent, &event);
+    }
     input()->setLastInputHandler(this);
     if (isPressed) {
         const uint32_t serial = waylandServer()->seat()->display()->serial();
@@ -413,7 +419,9 @@ void KWin::TabletInputRedirection::tabletPadButtonEvent(uint button, bool isPres
         .time = time,
     };
     input()->processSpies(&InputEventSpy::tabletPadButtonEvent, &event);
-    input()->processFilters(&InputEventFilter::tabletPadButtonEvent, &event);
+    if (!m_wakePadButtons.removeOne(button) || isPressed) {
+        input()->processFilters(&InputEventFilter::tabletPadButtonEvent, &event);
+    }
     input()->setLastInputHandler(this);
     if (isPressed) {
         const uint32_t serial = waylandServer()->seat()->display()->serial();

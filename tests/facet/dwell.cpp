@@ -99,6 +99,7 @@ struct Finger
 struct Pressed
 {
     bool pressed;
+    quint32 button = 0;
 };
 struct TabletToolTipEvent
 {
@@ -170,6 +171,10 @@ struct Input
     // Which release to keep to itself: the original keeps every one.
     Input *pointer() { return this; }
     void onlyWoke(quint32) { }
+    Input *tablet() { return this; }
+    void tipOnlyWoke() { }
+    void toolButtonOnlyWoke(quint32) { }
+    void padButtonOnlyWoke(quint32) { }
     void addInputDevice(DwellClickerInputDevice *) { }
     void removeInputDevice(DwellClickerInputDevice *) { }
     void installInputEventSpy(InputEventSpy *) { }

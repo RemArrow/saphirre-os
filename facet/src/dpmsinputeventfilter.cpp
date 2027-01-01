@@ -13,6 +13,7 @@
 #include "input_event.h"
 #include "main.h"
 #include "pointer_input.h"
+#include "tablet_input.h"
 #include "touch_input.h"
 #include "utils/keys.h"
 #include "utils/proximitysensor.h"
@@ -178,25 +179,32 @@ bool DpmsInputEventFilter::tabletToolTipEvent(TabletToolTipEvent *event)
 {
     if (event->type == TabletToolTipEvent::Press) {
         // Only wake when the tool is actually pressed down not just hovered over the tablet
+        input()->tablet()->tipOnlyWoke();
         notify();
+        return true;
     }
-    return true;
+    // As with the mouse: whoever heard that it went down has to hear that it went up.
+    return false;
 }
 
 bool DpmsInputEventFilter::tabletToolButtonEvent(TabletToolButtonEvent *event)
 {
-    if (event->pressed) {
+    const bool isPress = event->pressed;
+    if (isPress) {
+        input()->tablet()->toolButtonOnlyWoke(event->button);
         notify();
     }
-    return true;
+    return isPress;
 }
 
 bool DpmsInputEventFilter::tabletPadButtonEvent(TabletPadButtonEvent *event)
 {
-    if (event->pressed) {
+    const bool isPress = event->pressed;
+    if (isPress) {
+        input()->tablet()->padButtonOnlyWoke(event->button);
         notify();
     }
-    return true;
+    return isPress;
 }
 
 bool DpmsInputEventFilter::tabletPadStripEvent(TabletPadStripEvent *event)

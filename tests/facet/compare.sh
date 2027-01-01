@@ -1243,9 +1243,12 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     git -C "$ROOT" archive "$original:facet/src" plugins/dwellclicker dpmsinputeventfilter.h dpmsinputeventfilter.cpp | tar -x -C "$out/original"
     # On a locked screen the key that wakes it also belongs to the password, which the original swallowed, if it types a
     # letter or helps to (belongsToPassword in dwell.cpp says the same once more). And the release of a button that went down
-    # before the screens turned off goes on to whoever heard of the press.
+    # before the screens turned off goes on to whoever heard of the press, for the pen and the tablet's buttons too.
     sed -i '/::keyboardKey(KeyboardKeyEvent/,/^}/s/^        notify();$/        const bool counts = waylandServer()->isScreenLocked() \&\& belongsToPassword(event);\n        notify();\n        return !counts || workspace()->dpmsState() != Workspace::DpmsState::On;/' "$out/original/dpmsinputeventfilter.cpp"
     sed -i '/::pointerButton(PointerButtonEvent/,/^}/s/^    return true;$/    return event->state == PointerButtonState::Pressed;/' "$out/original/dpmsinputeventfilter.cpp"
+    sed -i '/::tabletToolTipEvent(TabletToolTipEvent/,/^}/s/^    return true;$/    return event->type == TabletToolTipEvent::Press;/
+      /::tablet\(Tool\|Pad\)ButtonEvent(/,/^}/s/^    return true;$/    return event->pressed;/' "$out/original/dpmsinputeventfilter.cpp"
+    [[ $(grep -c 'return event->pressed;\|return event->type == TabletToolTipEvent::Press;' "$out/original/dpmsinputeventfilter.cpp") == 3 ]] &&
     grep -q 'bool counts = waylandServer' "$out/original/dpmsinputeventfilter.cpp" &&
       grep -q 'return event->state == PointerButtonState::Pressed;' "$out/original/dpmsinputeventfilter.cpp" || die "the original is not what it was"
     for side in old new; do

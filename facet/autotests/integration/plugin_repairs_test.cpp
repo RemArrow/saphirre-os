@@ -86,6 +86,37 @@ private:
     }
 };
 
+// What gets past the filter for dark screens
+class Past : public InputEventFilter
+{
+public:
+    Past()
+        : InputEventFilter(InputFilterOrder::ButtonRebind)
+    {
+        input()->installInputEventFilter(this);
+    }
+    QStringList lines;
+    bool tabletToolTipEvent(TabletToolTipEvent *event) override
+    {
+        return note("tip", event->type == TabletToolTipEvent::Press);
+    }
+    bool tabletToolButtonEvent(TabletToolButtonEvent *event) override
+    {
+        return note("tool", event->pressed);
+    }
+    bool tabletPadButtonEvent(TabletPadButtonEvent *event) override
+    {
+        return note("pad", event->pressed);
+    }
+
+private:
+    bool note(const char *what, bool pressed)
+    {
+        lines << QStringLiteral("%1 %2").arg(QLatin1StringView(what), QLatin1StringView(pressed ? "down" : "up"));
+        return false;
+    }
+};
+
 // As long as this lives, there is no room for any picture that somebody wants to have back from the graphics card.
 class NoRoom
 {
@@ -127,6 +158,8 @@ private Q_SLOTS:
     void keyInTheDark_data();
     void keyInTheDark();
     void clickInTheDark();
+    void penAndPadInTheDark_data();
+    void penAndPadInTheDark();
     void tapsAfterACancelledTouch();
     void buttonInTheLight_data();
     void buttonInTheLight();
@@ -360,6 +393,49 @@ void PluginRepairsTest::clickInTheDark()
     Test::pointerButtonPressed(BTN_LEFT, m_time++);
     Test::pointerButtonReleased(BTN_LEFT, m_time++);
     QTRY_COMPARE(heard.size(), 4);
+}
+
+void PluginRepairsTest::penAndPadInTheDark_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::newRow("tip") << QByteArray("tip");
+    QTest::newRow("tool") << QByteArray("tool");
+    QTest::newRow("pad") << QByteArray("pad");
+}
+
+void PluginRepairsTest::penAndPadInTheDark()
+{
+    // As with the mouse, but nothing here is rebound.
+    QFETCH(QByteArray, source);
+    const auto press = [this, &source](bool down) {
+        if (source == "tip") {
+            down ? Test::tabletToolTipEvent(QPointF(640, 512), 1, 0, 0, 0, 0, true, 0, m_time++)
+                 : Test::tabletToolTipEvent(QPointF(640, 512), 0, 0, 0, 0, 0, false, 0, m_time++);
+        } else if (source == "tool") {
+            down ? Test::tabletToolButtonPressed(BTN_STYLUS, m_time++) : Test::tabletToolButtonReleased(BTN_STYLUS, m_time++);
+        } else {
+            down ? Test::tabletPadButtonPressed(1, m_time++) : Test::tabletPadButtonReleased(1, m_time++);
+        }
+    };
+    const QString went = QString::fromLatin1(source) + QStringLiteral(" down"), came = QString::fromLatin1(source) + QStringLiteral(" up");
+    Test::tabletToolProximityEvent(QPointF(640, 512), 0, 0, 0, 0, false, 0, m_time++);
+    Past past;
+
+    press(true);
+    workspace()->requestDpmsState(Workspace::DpmsState::Off);
+    press(false);
+    QCOMPARE(past.lines, QStringList({went, came}));
+
+    workspace()->requestDpmsState(Workspace::DpmsState::Off);
+    past.lines.clear();
+    press(true);
+    QCOMPARE(workspace()->dpmsState(), Workspace::DpmsState::On);
+    press(false);
+    QCOMPARE(past.lines, QStringList());
+
+    press(true);
+    press(false);
+    QCOMPARE(past.lines, QStringList({went, came}));
 }
 
 void PluginRepairsTest::tapsAfterACancelledTouch()

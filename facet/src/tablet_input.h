@@ -67,6 +67,20 @@ public:
 
     bool haveImplicitGrab() const;
 
+    /// These presses woke dark screens, and their releases are nobody's business either.
+    void tipOnlyWoke()
+    {
+        m_tipWoke = true;
+    }
+    void toolButtonOnlyWoke(uint button)
+    {
+        m_wakeToolButtons.append(button);
+    }
+    void padButtonOnlyWoke(uint button)
+    {
+        m_wakePadButtons.append(button);
+    }
+
 private:
     void cleanupDecoration(Decoration::DecoratedWindowImpl *old,
                            Decoration::DecoratedWindowImpl *now) override;
@@ -82,6 +96,10 @@ private:
     QMetaObject::Connection m_decorationDestroyedConnection;
     QHash<InputDeviceTabletTool *, Cursor *> m_cursorByTool;
     bool m_tipDown = false;
+    /// The tip and buttons whose press woke dark screens
+    bool m_tipWoke = false;
+    QList<uint> m_wakeToolButtons;
+    QList<uint> m_wakePadButtons;
     bool m_buttonDown = false;
 };
 
