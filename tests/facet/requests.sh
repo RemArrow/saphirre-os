@@ -34,6 +34,11 @@ sed -i "s#= \\(gamut_wideness\\|brightness\\|multiplier\\|sharpness\\) / 10'000.
 [ "$(grep -c "std::min(.* / 10'000.0, 1.0)" "$out/original/wayland/outputmanagement_v2.cpp")" = 4 ] || { echo "the original's four limits did not go in"; exit 1; }
 # What else the original doesn't survive, see requests.cpp.
 patch --quiet --strip 0 --directory "$out/original" < "$ROOT/tests/facet/requests.patch"
+# Ours tells a window list only what its version of the protocol knows.
+f="$out/original/wayland/plasmawindowmanagement.cpp"
+sed -i -e 's/^\( *\)\(d->\)\?send_\(virtual_desktop_entered\|virtual_desktop_left\|pid_changed\|application_menu\|parent_window\)(resource->handle, .*;$/\1if (resource->version() >= ORG_KDE_PLASMA_WINDOW_\U\3\E_SINCE_VERSION) {\n&\n\1}/' \
+  -e '/tellAll(\*d, 1, /{N;s/tellAll(\*d, 1,\(.*\n.*send_\)\(pid_changed\|virtual_desktop_entered\|virtual_desktop_left\)(/tellAll(*d, ORG_KDE_PLASMA_WINDOW_\U\2\E_SINCE_VERSION,\1\2(/}' "$f"
+[[ $(grep -c "resource->version() >= ORG_KDE_PLASMA_WINDOW_\(VIRTUAL_DESKTOP_ENTERED\|VIRTUAL_DESKTOP_LEFT\|PID_CHANGED\|APPLICATION_MENU\|PARENT_WINDOW\)_SINCE\|tellAll(\*d, ORG_KDE_PLASMA_WINDOW_\(PID_CHANGED\|VIRTUAL_DESKTOP\)" "$f") -ge 9 ]] || { echo "the original's version checks did not go in"; exit 1; }
 # These two call something of their own `version`, like half of what is in the headers.
 for side in old new; do
   from="$ours"; [[ $side == new ]] || from="$out/original"
