@@ -15,10 +15,11 @@
 Right-click an app in the launcher and choose **Pin** to keep it at the top. Right-click the panel to change it. Everything
 else is in **System Settings**. Wi-Fi, Bluetooth and sound are at the right end of the panel.
 
-## Printers, fingerprints and docks
+## Printers, fingerprints, Wi-Fi and docks
 
 - **Printers** in your network and on USB show up by themselves when you print, if they are from the last ten years or so. For older ones open **System Settings > Printers**. Some need a driver: `sudo pacman -S gutenprint` or `hplip`.
 - **Fingerprint**: **System Settings > Users > Configure Fingerprint Authentication**. It unlocks the screen; the login screen and `sudo` still ask for the password.
+- **Wi-Fi is slow or misses networks**: each country has its own rules for it. The installer sets yours if your time zone and language make it clear. `grep ^WIRELESS /etc/conf.d/wireless-regdom` shows it. If nothing comes or you have moved, open that file with `sudo nano`, take the `#` away in front of the country you are in, put one in front of any other, and restart.
 - **Thunderbolt docks** ask once whether you trust them.
 - **Updates for the computer's own firmware**: `sudo pacman -S fwupd`, then `fwupdmgr update`.
 

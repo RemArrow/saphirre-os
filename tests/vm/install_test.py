@@ -140,6 +140,7 @@ def check_system(vm, scenario):
         "language": ("cat /etc/locale.conf", "LANG=de_DE.UTF-8"),
         "keymap": ("grep KEYMAP /etc/vconsole.conf", "KEYMAP=de-latin1" ),
         "time zone": ("readlink /etc/localtime", "../usr/share/zoneinfo/Europe/Berlin"),
+        "rules for Wi-Fi": ("grep '^WIRELESS' /etc/conf.d/wireless-regdom", 'WIRELESS_REGDOM="DE"'),
         "no live user": ("getent passwd live | wc -l", "0"),
         "no installer": ("ls /usr/bin/saphirre-install* 2>/dev/null | wc -l", "0"),
         "no passwordless sudo": ("ls /etc/sudoers.d", "10-wheel"),

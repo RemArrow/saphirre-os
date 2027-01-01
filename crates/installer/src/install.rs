@@ -250,6 +250,22 @@ pub fn console_keymap(table: &str, layout: &str, variant: &str) -> String {
         .unwrap_or_else(|| "us".into())
 }
 
+/// The country whose rules for Wi-Fi count here, from the table of time zones. Many zones are for several countries. Then
+/// the language decides, and if that is from elsewhere, nothing does: the rules of another country can break the law.
+pub fn wifi_country<'a>(zones: &'a str, zone: &str, locale: &str) -> Option<&'a str> {
+    let row = zones.lines().filter(|l| !l.starts_with('#')).find(|l| l.split('\t').nth(2) == Some(zone))?;
+    let countries: Vec<&str> = row.split('\t').next()?.split(',').collect();
+    let spoken = locale.split(['.', '@']).next()?.split('_').nth(1);
+    countries.iter().find(|c| countries.len() == 1 || Some(**c) == spoken).copied()
+}
+
+/// Arch's list of countries for Wi-Fi with this one switched on, or nothing if it isn't there.
+pub fn wifi_rules(list: &str, country: &str) -> Option<String> {
+    let line = format!("WIRELESS_REGDOM=\"{country}\"");
+    let off = format!("#{line}");
+    list.lines().any(|l| l == off).then(|| list.lines().map(|l| if l == off { &*line } else { l }).map(|l| format!("{l}\n")).collect())
+}
+
 pub fn cmdline(root_uuid: &str, luks_uuid: Option<&str>, extra: &str) -> String {
     let root = match luks_uuid {
         Some(l) => format!("cryptdevice=UUID={l}:{CRYPT}:allow-discards root=/dev/mapper/{CRYPT}"),
@@ -343,6 +359,12 @@ fn configure(c: &Config, st: &State) -> Result<()> {
     let link = target("etc/localtime");
     let _ = fs::remove_file(&link);
     std::os::unix::fs::symlink(format!("../{zone}"), &link)?;
+    // Without it, many cards use only what is allowed everywhere, and are slow or miss networks.
+    const WIFI: &str = "etc/conf.d/wireless-regdom";
+    let [zones, rules] = ["usr/share/zoneinfo/zone1970.tab", WIFI].map(|f| fs::read_to_string(target(f)).unwrap_or_default());
+    if let Some(rules) = wifi_country(&zones, &c.timezone, &c.locale).and_then(|country| wifi_rules(&rules, country)) {
+        write(WIFI, &rules)?;
+    }
     write("etc/hostname", &format!("{}\n", c.hostname))?;
     write("etc/hosts", &format!("127.0.0.1 localhost\n::1 localhost\n127.0.1.1 {}\n", c.hostname))?;
     if let Ok(list) = fs::read_to_string(target("etc/pacman.d/saphirre-mirrorlist")) {
@@ -484,6 +506,26 @@ mod tests {
         assert_eq!(console_keymap(t, "de", "nodeadkeys"), "de-latin1-nodeadkeys");
         assert_eq!(console_keymap(t, "ru", ""), "ru");
         assert_eq!(console_keymap(t, "xx", ""), "us");
+    }
+
+    #[test]
+    fn wifi_rules_only_of_a_country_that_is_certain() {
+        let zones = "# comment\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\nDE,DK,NO,SE,SJ\t+5230+01322\tEurope/Berlin\tmost of Germany\nSG,AQ,MY\t+0117+10351\tAsia/Singapore\n";
+        for (zone, locale, country) in [
+            ("America/New_York", "de_DE.UTF-8", Some("US")),
+            ("Europe/Berlin", "de_DE.UTF-8", Some("DE")),
+            ("Europe/Berlin", "da_DK.UTF-8", Some("DK")),
+            ("Europe/Berlin", "en_US.UTF-8", None),
+            ("Europe/Berlin", "C.UTF-8", None),
+            ("Asia/Singapore", "ms_MY", Some("MY")),
+            ("UTC", "en_US.UTF-8", None),
+        ] {
+            assert_eq!(wifi_country(zones, zone, locale), country, "{zone} {locale}");
+        }
+        let list = "# Countries\n#WIRELESS_REGDOM=\"DE\"\n#WIRELESS_REGDOM=\"DK\"\n";
+        assert_eq!(wifi_rules(list, "DK").as_deref(), Some("# Countries\n#WIRELESS_REGDOM=\"DE\"\nWIRELESS_REGDOM=\"DK\"\n"));
+        assert_eq!(wifi_rules(list, "AQ"), None);
+        assert_eq!(wifi_rules("", "DE"), None);
     }
 
     #[test]
