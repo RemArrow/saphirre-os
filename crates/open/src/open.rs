@@ -15,6 +15,7 @@ use saphirre_kde::mime::Types;
 use saphirre_kde::openers::{Openers, Program, SCHEME, is_trusted};
 use saphirre_kde::options::{AUTHOR, ENTRY, End, Given, HELP, HELP_ALL, LICENSE, Option as Choice, Tool, VERSION, flag};
 use saphirre_kde::text::{Texts, fill};
+use std::mem;
 use std::path::Path;
 
 pub const VERSION_OF_KDE: &str = "6.8.4";
@@ -81,6 +82,19 @@ pub fn open(given: &Given) -> Option<End> {
         // It has never said anything about more than one.
         [address, ..] => go(given, address, "", false),
     }
+}
+
+/// Writes the whole path of where something is to go in the place of a new name, and says what was there and what is now.
+/// KDE's takes such a name for that of a computer, so it has to get the path, too.
+pub fn complete(given: &mut Given) -> Option<(String, String)> {
+    let least = match given.name() {
+        name if name.starts_with("kdecp") || name.starts_with("kdemv") => 2,
+        name if name.starts_with("kioclient") && given.words.first().is_some_and(|w| ["copy", "cp", "move", "mv"].contains(&&**w)) => 3,
+        _ => return None,
+    };
+    let goal = given.words.get_mut(least - 1..)?.last_mut()?;
+    let path = address::new_place(goal)?;
+    Some((mem::replace(goal, path.clone()), path))
 }
 
 /// `kdecp` and `kdemv`

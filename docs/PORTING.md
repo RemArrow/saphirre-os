@@ -640,7 +640,7 @@ KDE's `plasma-apply-lookandfeel` stays: nearly all of it is a library that the s
 | kde-inhibit, kbroadcastnotification, kde-systemd-start-condition | `small.rs` | keeps the screen on while a command runs; tells all users something; asks a setting whether a service may start |
 | kinfo | `small.rs` | says that the Info Center is missing, unless somebody has installed it |
 
-What needs a window, the network or a decision is left to KDE's program of the same name in `/usr/bin`, which gets the same arguments. Each of ours finds that out before it does anything, so nothing happens twice. That is so for what else `kioclient` can do, addresses that are no files of this computer, `--interactive`, disks that can be taken out or are far away, a file system that has no files without names, a file that KDE would ask about before it runs it, a missing file, a new name without its whole path (KDE's takes that for a web address and fails), a kind of file without a program, programs in a terminal or as another user, lines in `Exec` that need a shell, files on other computers, X11, and a trash with links in the place of its folders.
+What needs a window, the network or a decision is left to KDE's program of the same name in `/usr/bin`, which gets the same arguments. Each of ours finds that out before it does anything, so nothing happens twice. That is so for what else `kioclient` can do, addresses that are no files of this computer, `--interactive`, disks that can be taken out or are far away, a file system that has no files without names, a file that KDE would ask about before it runs it, a missing file, a kind of file without a program, programs in a terminal or as another user, lines in `Exec` that need a shell, files on other computers, X11, and a trash with links in the place of its folders.
 
 - `address.rs` reads what somebody typed: a file, a link, or neither. `line.rs` makes the words to start from the line `Exec` in an entry.
 - `start.rs` asks systemd to start a program as a service of its own, called as KDE calls it. A program that can be asked over the bus to show itself is asked. Only if systemd clearly says no is the program started in another way: without an answer it may run already, and that is an error.
@@ -670,6 +670,7 @@ Different on purpose:
 - `kioclient cat` says so if the disk is full. KDE's says that all is well.
 - Two things that would get the same new name are refused, and so are several things with one new name that isn't a folder. With KDE's, only the last one is left.
 - A link never takes the place of the file that it leads to.
+- Where something goes can be a new name without its whole path, as in `kdecp a.txt b`. KDE's takes that for a web address and fails. When it has to do the work, it gets the whole path.
 - A folder with a slash after it, as the shell completes it, is the same folder. KDE's copies what is in it, and makes a folder with a strange name.
 - If something in a folder can't be read, it is said. KDE's leaves it out and says that all is well. Then nothing of what was moved is deleted.
 - Moved folders keep their rights and the exact time.

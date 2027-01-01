@@ -70,7 +70,9 @@ fn transfer(r: &mut Random, folder: &str) -> (&'static str, Case) {
         3 => r.one(&files).0.to_string_lossy().into_owned(),
         _ => base.into(),
     };
-    arguments.push(typed(r, &to).into());
+    // KDE's takes a new name without its whole path for a web address.
+    let is_there = files.iter().any(|(n, what, _)| n.to_str().is_some_and(|n| n == to && !matches!(what, What::Link(_)) || n.starts_with(&format!("{to}/"))));
+    arguments.push(if is_there { typed(r, &to) } else { Some(typed(r, &to)).filter(|t| t.starts_with('/') || t.starts_with("file:")).unwrap_or_else(|| format!("{folder}/{to}")) }.into());
     let variables = vec![("LANG".into(), r.one(&LANGUAGES).into())];
     (name, Case { files, arguments, variables, is_somebody: r.below(2) == 0, is_exact: true, ..Case::default() })
 }
@@ -241,6 +243,25 @@ fn better_than_kde() -> Result<()> {
         let seen = run(name, &files, &["--overwrite", "l", "a"])?;
         ensure!(seen.code == Some(1) && has(&seen, &[("home/a", "1"), ("home/l", "a")]), "{:?}", seen.complaints);
     }
+    // A new name without its whole path
+    let files = [file("home/a", "1"), file("home/d/b", "2")];
+    for (name, before, is_move) in [("kdecp", &[] as &[&str], false), ("kdemv", &[], true), ("kioclient", &["copy"], false), ("kioclient", &["mv"], true)] {
+        for (from, to, there) in [("a", "new", "home/new"), ("a", "./new.org", "home/new.org"), ("a", "d/new", "home/d/new"), ("a", "../disk/new", "disk/new"), ("d", "new one", "home/new one/b")] {
+            let seen = run(name, &files, &[before, &[from, to]].concat())?;
+            let (old, is) = if from == "a" { ("home/a", "1") } else { ("home/d/b", "2") };
+            ensure!(seen.code == Some(0) && text(&seen, there).as_deref() == Some(is) && text(&seen, old).is_none() == is_move, "{name} {from} {to}: {:?} {:?}", seen.complaints, seen.files.keys());
+        }
+        let seen = run(name, &files, &[before, &["a", "no/new"]].concat())?;
+        ensure!(seen.code == Some(1) && has(&seen, &[("home/a", "1")]), "{name}: {:?}", seen.complaints);
+    }
+    // KDE's gets the whole path, too.
+    let script = Path::new("/usr/bin/kdecp");
+    let usual = fs::read(script)?;
+    fs::write(script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit {HANDED}\n"))?;
+    let seen = run("kdecp", &files, &["--interactive", "a", "new"]);
+    fs::write(script, usual)?;
+    let seen = seen?;
+    ensure!(seen.code == Some(HANDED) && seen.out == format!("--interactive\na\n{folder}/home/new\n").into_bytes(), "{}", String::from_utf8_lossy(&seen.out));
     // As the shell completes it
     let files = [file("home/d/a", "1"), ("home/e".into(), What::Folder, 0)];
     let seen = run("kdecp", &files, &["d/", "e/"])?;

@@ -96,6 +96,22 @@ pub fn place(typed: &str) -> Option<String> {
     (path == clean || is_there && about(&path) == about(&clean)).then_some(clean)
 }
 
+/// The whole path of something that is not there yet, if somebody has typed its name without that. Only for where something
+/// goes: anywhere else such a name is that of a computer. With a colon it can be a link, and stays as it is.
+pub fn new_place(typed: &str) -> Option<String> {
+    if typed.is_empty() || typed.starts_with('/') || typed.contains(':') || Path::new(typed).exists() {
+        return None;
+    }
+    let here = env::current_dir().ok()?.into_os_string().into_string().ok()?;
+    place(&format!("{}/{typed}", here.trim_end_matches('/'))).or_else(|| {
+        // With dots in it. Only the system knows where `..` leads after a link.
+        let plain = typed.trim_end_matches('/');
+        let (folder, name) = plain.rsplit_once('/').unwrap_or((".", plain));
+        let folder = fs::canonicalize(folder).ok().filter(|_| name != "." && name != "..")?;
+        place(&format!("{}/{name}{}", folder.to_str()?.trim_end_matches('/'), &typed[plain.len()..]))
+    })
+}
+
 /// Without dots and double slashes
 fn cleaned(path: &str) -> String {
     let mut parts = Vec::new();
@@ -298,6 +314,18 @@ mod tests {
         assert_eq!(place(&format!("file://{}", at("new%20one"))), Some(at("new one")));
         assert!(["", "nofile.txt", "http://h.org/a", "trash:/a", "//h/a", "file:a"].iter().all(|t| place(t).is_none()));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn new_places() {
+        // Tests start in the folder of their crate.
+        let here = env!("CARGO_MANIFEST_DIR");
+        let above = Path::new(here).parent().unwrap().display();
+        for (typed, wanted) in [("new", "new"), ("new.org", "new.org"), ("new one/", "new one/"), ("./new", "new"), ("src/new", "src/new"), ("src/../new", "new"), ("no/new", "no/new")] {
+            assert_eq!(new_place(typed), Some(format!("{here}/{wanted}")), "{typed}");
+        }
+        assert_eq!(new_place("../new"), Some(format!("{above}/new")));
+        assert!(["", "src", "/new", "new:80/a", "http://h.org/a", "file:new", "trash:/", "no/..", "no/../new", "new "].iter().all(|t| new_place(t).is_none()));
     }
 
     #[test]

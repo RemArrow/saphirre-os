@@ -43,7 +43,7 @@ const TOOLS: [(&str, &Tool, Work); 12] = [
 const THEIRS: &str = "/usr/bin";
 
 fn main() -> ExitCode {
-    let all: Vec<OsString> = env::args_os().collect();
+    let mut all: Vec<OsString> = env::args_os().collect();
     let name = all.first().map(|n| n.to_string_lossy().rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default();
     // Some have a second name from the time of KDE 5.
     let Some((_, tool, work)) = TOOLS.iter().find(|(n, ..)| *n == name || name.strip_suffix('5') == Some(*n)) else {
@@ -55,7 +55,21 @@ fn main() -> ExitCode {
     }
     // Bytes that are no text would be changed on the way.
     let is_text = all.iter().all(|a| a.to_str().is_some());
-    let end = if is_text { tool.read(all.iter().cloned()).map_or_else(Some, |given| work(&given)) } else { None };
+    let given = is_text.then(|| tool.read(all.iter().cloned()));
+    let end = match given {
+        Some(Ok(mut given)) => {
+            if let Some((typed, path)) = open::complete(&mut given) {
+                // Twice only if it is also something else.
+                let mut same = all.iter_mut().skip(1).filter(|a| **a == *typed);
+                if let (Some(goal), None) = (same.next(), same.next()) {
+                    *goal = path.into();
+                }
+            }
+            work(&given)
+        }
+        Some(Err(end)) => Some(end),
+        None => None,
+    };
     let Some(end) = end else { return hand_over(&name, &all) };
     if let Err(e) = io::stdout().write_all(&end.text).and_then(|()| io::stdout().flush())
         && e.kind() == ErrorKind::BrokenPipe
