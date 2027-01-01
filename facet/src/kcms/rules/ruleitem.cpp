@@ -28,7 +28,14 @@ RuleItem::RuleItem(const Facet::RuleProperty &property)
     // Nothing is there before the settings are.
     m_flags = QFlags<Flags>::fromInt(property.flags);
     if (property.list) {
-        setOptionsData(OptionsModel::choices(Facet::facet_rulepage_choice, property.list));
+        QList<OptionsModel::Data> choices = OptionsModel::choices(Facet::facet_rulepage_choice, property.list);
+        // Placements are numbered without a sign, as PlacementPolicy is, and whoever reads the value gets that type.
+        if (qstrcmp(property.key, "placement") == 0) {
+            for (OptionsModel::Data &choice : choices) {
+                choice.value = choice.value.toUInt();
+            }
+        }
+        setOptionsData(choices);
     }
 }
 
