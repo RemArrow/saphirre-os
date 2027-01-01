@@ -43,7 +43,9 @@ package saphirre-one 1-6 a; package saphirre-two 1-6 changed
 works "build the next release" tools/repo.sh build 2026/12/23
 ls "$box/releases/packages-2026.12.23" | grep -c '^saphirre-one-1-5.*\|^saphirre-two-1-6' | grep -qx 4 && ok "keep what did not change, take what did" || bad "keep what did not change, take what did"
 works "pacman takes that, too" tools/repo.sh check "$box/releases/packages-2026.12.23"
+works "a folder with everything is current, also with an older version of what did not change" tools/repo.sh current "$box/releases/packages-2026.12.23"
 package saphirre-two 1-6 "changed again"
+refused "notice a folder that is older than the packages" tools/repo.sh current "$box/releases/packages-2026.12.23"
 refused "a change needs a new version" tools/repo.sh build 2026/12/30
 
 works "show what would be uploaded" tools/repo.sh publish "$first"

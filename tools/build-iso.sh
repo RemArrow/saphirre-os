@@ -8,9 +8,9 @@
 # installed), live (only what the live session adds).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-PACK="zstd -Xcompression-level 3" name=""
+PACK="zstd -Xcompression-level 3" name="" release=""
 for a in "$@"; do case $a in
-  --release) PACK="xz -Xbcj x86" ;;
+  --release) PACK="xz -Xbcj x86" release=yes ;;
   --next) name=-next ;;
   --clean) rm -f "$WORK/base.key" "$WORK/core.key" ;;
   *) die "unknown option $a" ;;
@@ -36,6 +36,11 @@ LIST
 SIGNED="$OUT/packages-${SNAPSHOT//\//.}"
 rm -rf "$WORK/signed"; mkdir -p "$WORK/signed"
 if [[ -f "$SIGNED/saphirre.db.sig" ]]; then
+  # An older list names packages that are not the ones in the image, and lacks new ones.
+  if ! "$ROOT/tools/repo.sh" current "$SIGNED"; then
+    [[ -z $release ]] || die "the image would carry an old list; run tools/repo.sh build first"
+    msg "The image carries an old list of our packages. Fine for a test, not for giving it out"
+  fi
   cp "$SIGNED"/saphirre.db{,.sig} "$WORK/signed"; cp "$ROOT/iso/pacman.conf" "$WORK/pacman-image.conf"
 else
   msg "No signed packages (tools/repo.sh build). Systems installed from this image get updates from Arch, but not ours"
@@ -85,7 +90,7 @@ fi
 
 # Without our key there is nothing in here.
 signed=("$WORK/signed"/*); [[ -e "${signed[0]}" ]] || signed=()
-core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "${signed[@]}" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,shell,rices,pip,console,coding-agents},paru}-*.zst)-$PACK"
+core_key="$base_key-$(hash_of "$ROOT/tools/build-iso.sh" "$WORK/pacman-image.conf" "${signed[@]}" "$WORK/repo"/{saphirre-{base,branding,facet,keyring,services,shell,rices,pip,console,coding-agents},paru}-*.zst)-$PACK"
 if [[ "$(cat "$WORK/core.key" 2>/dev/null)" != "$core_key" ]]; then
   rm -f "$WORK/core.key"
   layer core '

@@ -4,6 +4,7 @@
 #   tools/repo.sh key               once: make the key that signs everything
 #   tools/repo.sh build [STAMP]     sign the packages in .build/repo and put them into out/packages-STAMP. Default: the
 #                                   date in iso/snapshot. Do this before tools/build-iso.sh: the image carries the list
+#   tools/repo.sh current FOLDER    does a finished folder hold what is in .build/repo now? Names what it doesn't
 #   tools/repo.sh check FOLDER      look at a finished folder the way pacman on someone's computer does
 #   tools/repo.sh publish FOLDER [--yes]   show what would be uploaded to GitHub, and with --yes do it
 # The private key stays in SAPHIRRE_KEYS, by default ~/.local/share/saphirre-keys. Whoever has it can put software on
@@ -66,6 +67,16 @@ case $what in
     for list in db files; do gpg --detach-sign --no-armor "$unfinished/saphirre.$list"; done
     mv "$unfinished" "$folder"
     msg "$(ls "$folder"/*.zst | wc -l) packages, $(du -sh "$folder" | cut -f1): $folder" ;;
+  current)
+    folder="$(realpath "${1:?which folder?}")"; missing=()
+    for file in "$WORK"/repo/*.pkg.tar.zst; do
+      name=$(name_of "$file")
+      [[ ! $name =~ $only_image ]] || continue
+      # An older version is fine if nothing in it changed, see build.
+      old=$(ls "$folder/$name"-[0-9]*.pkg.tar.zst 2>/dev/null | head -1 || true)
+      [[ -n $old ]] && { cmp -s "$old" "$file" || [[ "$(contents "$old")" == "$(contents "$file")" ]]; } || missing+=("$name")
+    done
+    [[ ${#missing[@]} -eq 0 ]] || die "$(basename "$folder") is older than the packages in .build/repo: ${missing[*]}" ;;
   check)
     folder="$(realpath "${1:?which folder?}")"
     rm -rf "$WORK/check-keyring"; mkdir -p "$WORK/check-keyring"; cp "$KEYRING"/saphirre{.gpg,-trusted,-revoked} "$WORK/check-keyring"
