@@ -310,7 +310,10 @@ void PointerInputRedirection::processButton(uint32_t button, PointerButtonState 
     };
 
     input()->processSpies(&InputEventSpy::pointerButton, &event);
-    input()->processFilters(&InputEventFilter::pointerButton, &event);
+    // The release of a button that only woke dark screens is for nobody but the spies. A press forgets what was before.
+    if (!m_wakeButtons.removeOne(button) || state == PointerButtonState::Pressed) {
+        input()->processFilters(&InputEventFilter::pointerButton, &event);
+    }
     if (state == PointerButtonState::Pressed) {
         const uint32_t serial = waylandServer()->seat()->display()->serial();
         input()->setLastInteractionSerial(serial);

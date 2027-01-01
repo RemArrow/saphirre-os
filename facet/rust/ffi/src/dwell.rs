@@ -19,6 +19,9 @@ extern "C" fn facet_dwell_pressed(dwell: &mut Dwell, is_locked: bool) -> bool { 
 extern "C" fn facet_dark_key(is_media: bool, is_wake_up: bool, is_down: bool, is_up: bool) -> Answer { dark::key(is_media, is_wake_up, is_down, is_up) }
 
 #[unsafe(no_mangle)]
+extern "C" fn facet_dark_types(keysym: u32, letter: u32) -> bool { dark::types(keysym, letter) }
+
+#[unsafe(no_mangle)]
 extern "C" fn facet_dark_down(is_alone: bool, since: i64, is_second: bool, limit: i32) -> Taps { dark::down(is_alone, since, is_second, limit) }
 
 #[unsafe(no_mangle)]

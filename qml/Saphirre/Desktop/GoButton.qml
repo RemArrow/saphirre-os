@@ -19,6 +19,7 @@ PlasmaComponents.Button {
         borderWidth: go.activeFocus ? Math.max(2, Rice.border) : Rice.border
         size: Rice.sizeSmall
     }
-    Keys.onEnterPressed: clicked()
-    Keys.onReturnPressed: clicked()
+    // A key that is held down doesn't try again and again.
+    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
 }

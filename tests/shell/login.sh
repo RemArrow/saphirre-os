@@ -102,6 +102,9 @@ if [[ ${WHO:-ours} == ours ]]; then
   what="also with the card behind the dark" in_dark wait 0
   clock; what="Escape in the dark, the password" in_dark key esc -- wait 0.5
   clock; what="a space in the dark, the password" in_dark key space -- wait 0.5
+  # With the screens on, too, a key that is held down only wakes the window.
+  clock; input hold space -- wait 1.5; sleep 0.5; input type wrong -- key enter; expect "a held space only wakes it up" "login ben wrong"; sleep 2
+  clock; : > /tmp/wishes; input hold enter -- wait 1.5; sleep 1.5; ok "a held Enter tries no password: $(cat /tmp/wishes)" test ! -s /tmp/wishes
   stop
   touch /tmp/busy; start /usr/lib/saphirre/login-window; input click 705 605; sleep 1; shot ours-blocked; ok "nothing happens while it is blocked: $(cat /tmp/wishes)" test ! -s /tmp/wishes; rm /tmp/busy
   stop

@@ -107,6 +107,11 @@ public:
      * @internal
      */
     void processButton(uint32_t button, PointerButtonState state, std::chrono::microseconds time, InputDevice *device = nullptr);
+    /// This press woke dark screens, and its release is nobody's business either.
+    void onlyWoke(uint32_t button)
+    {
+        m_wakeButtons.append(button);
+    }
     /**
      * @internal
      */
@@ -183,6 +188,7 @@ private:
     CursorImage *m_cursor;
     QPointF m_pos;
     QHash<uint32_t, PointerButtonState> m_buttons;
+    QList<uint32_t> m_wakeButtons;
     Qt::MouseButtons m_qtButtons;
     QMetaObject::Connection m_focusGeometryConnection;
     QMetaObject::Connection m_constraintsActivatedConnection;

@@ -79,6 +79,7 @@ Q_SIGNALS:
 
 private:
     Window *pickFocus() const;
+    bool onlyWakes(uint32_t key, std::chrono::microseconds time, InputDevice *device);
 
     InputRedirection *m_input;
     bool m_inited = false;
@@ -89,6 +90,8 @@ private:
     std::unique_ptr<KeyboardLayout> m_keyboardLayout;
     QList<uint32_t> m_pressedKeys;
     QList<uint32_t> m_filteredKeys;
+    /// Keys that are down and only woke dark screens
+    QList<uint32_t> m_wakeKeys;
     std::unique_ptr<KeyboardRepeat> m_keyRepeatSpy;
 };
 

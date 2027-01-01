@@ -28,6 +28,15 @@ FocusScope {
     readonly property bool isActive: login.active === Window.window && !login.isDone
     /// Somebody has typed the first letter of their name.
     property bool hasBegun: false
+    /// The key that woke the card, as long as it is down. It does nothing else: no space in a field, no login, no other user.
+    property int wakingKey: 0
+
+    function isStillWaking(event): bool {
+        if (!event.isAutoRepeat) {
+            wakingKey = 0;
+        }
+        return event.isAutoRepeat && event.key === wakingKey;
+    }
 
     Kirigami.Theme.inherit: false
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
@@ -41,6 +50,7 @@ FocusScope {
             return;
         }
         login.wake(Window.window);
+        wakingKey = isLetter ? 0 : event.key;
         if (isLetter && login.isTyping && !login.typed) {
             login.typed = event.text;
             hasBegun = true;
@@ -182,6 +192,7 @@ FocusScope {
             text: page.login.typed
             inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
             onTextEdited: page.login.typed = text
+            Keys.onPressed: event => event.accepted = page.isStillWaking(event)
             onAccepted: {
                 page.hasBegun = false;
                 card.begin();
@@ -208,6 +219,10 @@ FocusScope {
                 onShowPasswordChanged: page.login.showsPassword = showPassword
                 onAccepted: page.login.enter()
                 Keys.onPressed: event => {
+                    if (page.isStillWaking(event)) {
+                        event.accepted = true;
+                        return;
+                    }
                     const step = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1 : 0;
                     if (step && !text && !page.login.isTyping) {
                         const next = page.login.user + (page.LayoutMirroring.enabled ? -step : step);

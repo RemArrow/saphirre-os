@@ -8,6 +8,7 @@
 #include "utils/keys.h"
 
 #include <linux/input-event-codes.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <memory>
 #include <optional>
@@ -74,6 +75,22 @@ struct KeyboardKeyEvent
 {
     Qt::Key key;
     KeyboardKeyState state;
+    uint32_t nativeVirtualKey;
+    QString text;
+};
+// What the patched original lets through to a password: letters, and the keys that help to type them
+static bool belongsToPassword(const KeyboardKeyEvent *event)
+{
+    const uint32_t key = event->nativeVirtualKey;
+    const bool isLetter = !event->text.isEmpty() && event->text != u" " && event->text[0].category() != QChar::Other_Control;
+    return isLetter || (key >= XKB_KEY_Shift_L && key <= XKB_KEY_Hyper_R) || (key >= XKB_KEY_dead_grave && key < 0xfe94)
+        || (key >= XKB_KEY_ISO_Lock && key <= XKB_KEY_ISO_Level5_Lock) || (key >= XKB_KEY_Multi_key && key < 0xff40)
+        || key == XKB_KEY_Mode_switch || key == XKB_KEY_Num_Lock;
+}
+struct PointerButtonEvent
+{
+    PointerButtonState state;
+    quint32 nativeButton;
 };
 struct Finger
 {
@@ -93,7 +110,6 @@ struct SwitchEvent
     Device *device;
 };
 struct Nothing { };
-using PointerButtonEvent = Nothing;
 using PointerAxisEvent = Nothing;
 using TouchDownEvent = Finger;
 using TouchMotionEvent = Finger;
@@ -151,6 +167,9 @@ struct Input
 {
     Input *touch() { return this; }
     void cancel() { told("cancel touch"); }
+    // Which release to keep to itself: the original keeps every one.
+    Input *pointer() { return this; }
+    void onlyWoke(quint32) { }
     void addInputDevice(DwellClickerInputDevice *) { }
     void removeInputDevice(DwellClickerInputDevice *) { }
     void installInputEventSpy(InputEventSpy *) { }
@@ -258,7 +277,12 @@ int main(int argc, char **argv)
     const int rounds = argc > 1 ? atoi(argv[1]) : 20000;
     listen();
     static const int choices[] = {0, 10, 10, 11, 12, 12, 13, 14, 1, -1, 15, INT_MAX, INT_MIN};
-    static const Qt::Key keys[] = {Qt::Key_A, Qt::Key_Escape, Qt::Key_WakeUp, Qt::Key_VolumeUp, Qt::Key_MediaPlay, Qt::Key_Shift, Qt::Key(0), Qt::Key(-1)};
+    static const KeyboardKeyEvent keys[] = {{Qt::Key_A, {}, 'a', "a"}, {Qt::Key_ssharp, {}, XKB_KEY_ssharp, QString(QChar(0xdf))},
+        {Qt::Key_Escape, {}, XKB_KEY_Escape, "\x1b"}, {Qt::Key_Return, {}, XKB_KEY_Return, "\r"}, {Qt::Key_Space, {}, XKB_KEY_space, " "},
+        {Qt::Key_Backspace, {}, XKB_KEY_BackSpace, "\b"}, {Qt::Key_PowerOff, {}, 0x1008ff2a, ""}, {Qt::Key_Left, {}, XKB_KEY_Left, ""},
+        {Qt::Key_Shift, {}, XKB_KEY_Shift_L, ""}, {Qt::Key_AltGr, {}, XKB_KEY_ISO_Level3_Shift, ""}, {Qt::Key_Dead_Acute, {}, XKB_KEY_dead_acute, ""},
+        {Qt::Key_Multi_key, {}, XKB_KEY_Multi_key, ""}, {Qt::Key_WakeUp, {}, 0x1008ff2b, ""}, {Qt::Key_VolumeUp, {}, 0x1008ff13, ""},
+        {Qt::Key_MediaPlay, {}, 0x1008ff14, ""}, {Qt::Key(0), {}, 0, ""}, {Qt::Key(-1), {}, 0xffffffff, ""}};
     long clicks = 0, lights = 0, events = 0, drags = 0;
     for (int round = 0; round < rounds; ++round) {
         Before before;
@@ -325,7 +349,9 @@ int main(int argc, char **argv)
                     Device device{bool(which & 0x200)};
                     TouchMotionEvent finger{number};
                     PointerMotionEvent motion{at, bool(which & 0x100)};
-                    KeyboardKeyEvent key{keys[(which >> 8) % std::size(keys)], KeyboardKeyState((which >> 16) % 3)};
+                    KeyboardKeyEvent key = keys[(which >> 12) % std::size(keys)];
+                    key.state = KeyboardKeyState((which >> 24) % 3);
+                    PointerButtonEvent button{PointerButtonState((which >> 8) & 1), 0x110};
                     TabletToolTipEvent tip{which & 0x100 ? TabletToolTipEvent::Press : TabletToolTipEvent::Release};
                     SwitchEvent lid{which & 0x100 ? SwitchState::On : SwitchState::Off, &device};
                     auto &filter = *side.filter;
@@ -335,7 +361,7 @@ int main(int argc, char **argv)
                         told("took", filter.pointerMotion(&motion));
                         break;
                     case 1:
-                        told("took", filter.pointerButton(&nothing));
+                        told("took", filter.pointerButton(&button));
                         break;
                     case 2:
                         told("took", filter.pointerAxis(&nothing));

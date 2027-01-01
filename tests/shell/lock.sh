@@ -86,6 +86,13 @@ if [[ -z ${WHO:-} ]]; then
   for _ in 1 2 3; do for who in kde ours; do echo "      $who: $(python3 /tmp/look.py time $(program $who) --immediateLock)"; done; done
 fi
 if [[ ${WHO:-ours} == ours ]]; then
+  # A key that is held down only wakes the hidden screen. PAM notes each password that it was given.
+  printf '#!/bin/sh\necho x >> /tmp/tried\n' > /tmp/tried.sh; chmod +x /tmp/tried.sh
+  printf '%s\nauth optional pam_exec.so /tmp/tried.sh\n' "$quick" > /etc/pam.d/kde
+  start ours; input hold space -- wait 1.5; sleep 0.5; input type right -- key enter; opens "a held space only wakes it up"
+  start ours; : > /tmp/tried; input hold enter -- wait 1.5; sleep 1.5; ok "a held Enter tries no password: $(wc -l < /tmp/tried) tries" test ! -s /tmp/tried
+  input type right -- key enter; opens "and then it takes the right one"
+  echo "$quick" > /etc/pam.d/kde
   # Themes with mistakes
   theme=~/.local/share/plasma/shells/broken; mkdir -p $theme/contents/lockscreen
   echo '{"KPackageStructure": "Plasma/Shell", "KPlugin": {"Id": "broken", "Name": "Broken"}, "X-Plasma-APIVersion": "2"}' > $theme/metadata.json

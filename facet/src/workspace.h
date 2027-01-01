@@ -456,6 +456,11 @@ public:
     };
     void requestDpmsState(DpmsState state);
     DpmsState dpmsState() const;
+    /// There while the screens are dark
+    DpmsInputEventFilter *dpmsFilter() const
+    {
+        return m_dpmsFilter.get();
+    }
 
 public Q_SLOTS:
     void performWindowOperation(KWin::Window *window, Options::WindowOperation op);

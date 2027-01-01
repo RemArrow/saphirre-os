@@ -4,8 +4,8 @@
     SPDX-License-Identifier: GPL-3.0-or-later
 */
 
-// Mistakes of the original that nobody should make again: rebound buttons that stayed down after the screens went dark,
-// pictures that the graphics card never gave, and files and programs that say something that can't be.
+// Mistakes of the original that nobody should make again: rebound buttons that stayed down after the screens went dark, keys
+// and clicks that did more than wake them, pictures that the graphics card never gave, and files and programs that say something that can't be.
 
 #include "kwin_wayland_test.h"
 
@@ -27,14 +27,19 @@
 #include "pluginmanager.h"
 #include "pointer_input.h"
 #include "utils/orientationsensor.h"
+#include "wayland/seat.h"
 #include "wayland_server.h"
 #include "window.h"
 #include "workspace.h"
+#include "xkb.h"
 #if KWIN_BUILD_X11
 #include "x11window.h"
 #endif
 
 #include <KConfigGroup>
+#include <KWayland/Client/keyboard.h>
+#include <KWayland/Client/pointer.h>
+#include <KWayland/Client/seat.h>
 #include <KWayland/Client/surface.h>
 
 #include <QDBusConnection>
@@ -119,6 +124,9 @@ private Q_SLOTS:
     void cleanup();
     void buttonInTheDark_data();
     void buttonInTheDark();
+    void keyInTheDark_data();
+    void keyInTheDark();
+    void clickInTheDark();
     void tapsAfterACancelledTouch();
     void buttonInTheLight_data();
     void buttonInTheLight();
@@ -246,6 +254,112 @@ void PluginRepairsTest::buttonInTheDark()
     press(source, true), press(source, false);
     QTest::qWait(20);
     QCOMPARE(diary.lines, lines(source, true) << s_down << lines(source, false) << s_up);
+}
+
+void PluginRepairsTest::keyInTheDark_data()
+{
+    QTest::addColumn<bool>("isLoginScreen"); // or the desktop, which isn't locked
+    QTest::addColumn<uint>("key");
+    QTest::addColumn<bool>("counts"); // as part of a password
+    QTest::newRow("a letter") << false << uint(KEY_A) << false;
+    QTest::newRow("shift") << false << uint(KEY_LEFTSHIFT) << false;
+    QTest::newRow("caps lock") << false << uint(KEY_CAPSLOCK) << false;
+    QTest::newRow("login, a letter") << true << uint(KEY_A) << true;
+    QTest::newRow("login, shift") << true << uint(KEY_LEFTSHIFT) << true;
+    QTest::newRow("login, space") << true << uint(KEY_SPACE) << false;
+    QTest::newRow("login, enter") << true << uint(KEY_ENTER) << false;
+    QTest::newRow("login, backspace") << true << uint(KEY_BACKSPACE) << false;
+    QTest::newRow("login, escape") << true << uint(KEY_ESC) << false;
+    QTest::newRow("login, the power button") << true << uint(KEY_POWER) << false;
+}
+
+void PluginRepairsTest::keyInTheDark()
+{
+    // A key that only wakes the screens changed the modifiers, repeated once they were on, and was let go of by whoever had
+    // never heard of it. In front of a lock or login screen, Space ended up in the password, and the power button shut down.
+    QFETCH(bool, isLoginScreen);
+    QFETCH(uint, key);
+    QFETCH(bool, counts);
+    qputenv("XDG_SESSION_CLASS", isLoginScreen ? "greeter" : "user");
+    const auto restore = qScopeGuard([] {
+        qunsetenv("XDG_SESSION_CLASS");
+    });
+    Test::destroyWaylandConnection();
+    QVERIFY(Test::setupWaylandConnection(Test::AdditionalWaylandInterface::Seat));
+    QVERIFY(Test::waitForWaylandKeyboard());
+    std::unique_ptr<KWayland::Client::Keyboard> keyboard(Test::waylandSeat()->createKeyboard());
+    QSignalSpy entered(keyboard.get(), &KWayland::Client::Keyboard::entered);
+    QSignalSpy heard(keyboard.get(), &KWayland::Client::Keyboard::keyChanged);
+    Test::XdgToplevelWindow window;
+    QVERIFY(window.show());
+    QVERIFY(entered.wait());
+
+    Diary diary;
+    input()->installInputEventSpy(&diary);
+    workspace()->requestDpmsState(Workspace::DpmsState::Off);
+    Test::keyboardKeyPressed(key, m_time++);
+    QCOMPARE(workspace()->dpmsState(), Workspace::DpmsState::On);
+    QTest::qWait(900); // longer than it takes for a key to repeat
+    Test::keyboardKeyReleased(key, m_time++);
+    QTest::qWait(20);
+    if (counts) {
+        QVERIFY(!diary.lines.isEmpty());
+        QCOMPARE(diary.lines.first(), QStringLiteral("key %1 down").arg(key));
+        QVERIFY(heard.size() >= 2);
+    } else {
+        QCOMPARE(diary.lines, QStringList());
+        QCOMPARE(heard.size(), 0);
+        QVERIFY(!(input()->keyboard()->xkb()->leds() & LED::CapsLock));
+    }
+    QCOMPARE(input()->keyboardModifiers(), Qt::NoModifier);
+
+    // Then everything is as before.
+    diary.lines.clear();
+    heard.clear();
+    Test::keyboardKeyPressed(KEY_B, m_time++);
+    Test::keyboardKeyReleased(KEY_B, m_time++);
+    QCOMPARE(diary.lines, QStringList({QStringLiteral("key %1 down").arg(KEY_B), QStringLiteral("key %1 up").arg(KEY_B)}));
+    QTRY_COMPARE(heard.size(), 2);
+}
+
+void PluginRepairsTest::clickInTheDark()
+{
+    // A button that was down when the screens went dark stayed down, and one that only woke them was let go of by a window
+    // that had never heard of it.
+    Test::destroyWaylandConnection();
+    QVERIFY(Test::setupWaylandConnection(Test::AdditionalWaylandInterface::Seat));
+    QVERIFY(Test::waitForWaylandPointer());
+    std::unique_ptr<KWayland::Client::Pointer> pointer(Test::waylandSeat()->createPointer());
+    QSignalSpy entered(pointer.get(), &KWayland::Client::Pointer::entered);
+    QSignalSpy heard(pointer.get(), &KWayland::Client::Pointer::buttonStateChanged);
+    Test::XdgToplevelWindow window;
+    QVERIFY(window.show());
+    input()->pointer()->warp(window.m_window->frameGeometry().center());
+    QVERIFY(entered.wait());
+    Diary diary;
+    input()->installInputEventSpy(&diary);
+    const QStringList both{QStringLiteral("button %1 down").arg(BTN_LEFT), QStringLiteral("button %1 up").arg(BTN_LEFT)};
+
+    Test::pointerButtonPressed(BTN_LEFT, m_time++);
+    QTRY_COMPARE(heard.size(), 1);
+    workspace()->requestDpmsState(Workspace::DpmsState::Off);
+    Test::pointerButtonReleased(BTN_LEFT, m_time++);
+    QCOMPARE(workspace()->dpmsState(), Workspace::DpmsState::On);
+    QVERIFY(!waylandServer()->seat()->isPointerButtonPressed(BTN_LEFT));
+    QTRY_COMPARE(heard.size(), 2);
+
+    workspace()->requestDpmsState(Workspace::DpmsState::Off);
+    diary.lines.clear();
+    Test::pointerButtonPressed(BTN_LEFT, m_time++);
+    QCOMPARE(workspace()->dpmsState(), Workspace::DpmsState::On);
+    Test::pointerButtonReleased(BTN_LEFT, m_time++);
+    QTest::qWait(20);
+    QCOMPARE(heard.size(), 2);
+    QCOMPARE(diary.lines, both); // spies see everything
+
+    Test::pointerButtonPressed(BTN_LEFT, m_time++);
+    Test::pointerButtonReleased(BTN_LEFT, m_time++);
+    QTRY_COMPARE(heard.size(), 4);
 }
 
 void PluginRepairsTest::tapsAfterACancelledTouch()

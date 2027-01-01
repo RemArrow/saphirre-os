@@ -12,6 +12,7 @@
 #include "config-kwin.h"
 
 #include "a11ymanager.h"
+#include "dpmsinputeventfilter.h"
 #include "input_event.h"
 #include "input_event_spy.h"
 #include "inputmethod.h"
@@ -261,10 +262,47 @@ static constexpr std::array s_modifierKeys = {
     Qt::Key_ScrollLock,
 };
 
+/// Asks the filter for dark screens about a press, as the keyboard would see it. That wakes the screens.
+bool KeyboardInputRedirection::onlyWakes(uint32_t key, std::chrono::microseconds time, InputDevice *device)
+{
+    DpmsInputEventFilter *dark = workspace()->dpmsFilter();
+    if (!dark) {
+        return false;
+    }
+    const xkb_keysym_t keySym = m_xkb->toKeysym(key);
+    KeyboardKeyEvent press{
+        .device = device,
+        .state = KeyboardKeyState::Pressed,
+        .key = m_xkb->toQtKey(keySym, key),
+        .nativeScanCode = key,
+        .nativeVirtualKey = keySym,
+        .text = m_xkb->toString(keySym),
+        .modifiers = m_xkb->modifiers(),
+        .timestamp = time,
+    };
+    return dark->keyboardKey(&press);
+}
+
 void KeyboardInputRedirection::processKey(uint32_t key, KeyboardKeyState state, std::chrono::microseconds time, InputDevice *device)
 {
     input()->setLastInputHandler(this);
     if (!m_inited) {
+        return;
+    }
+
+    // A key that only wakes dark screens does nothing else: it changes no modifier, doesn't repeat, and nobody hears of it
+    // until it is up again. That has to be settled before anything takes note of it.
+    if (state == KeyboardKeyState::Pressed) {
+        m_wakeKeys.removeOne(key);
+        if (onlyWakes(key, time, device)) {
+            m_wakeKeys.append(key);
+            m_input->simulateUserActivity();
+            return;
+        }
+    } else if (m_wakeKeys.contains(key)) {
+        if (state == KeyboardKeyState::Released) {
+            m_wakeKeys.removeOne(key);
+        }
         return;
     }
 

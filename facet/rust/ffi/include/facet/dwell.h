@@ -47,6 +47,8 @@ DwellPresses facet_dwell_presses(const Dwell &dwell);
 bool facet_dwell_pressed(Dwell &dwell, bool isLocked);
 
 FilterAnswer facet_dark_key(bool isMedia, bool isWakeUp, bool isDown, bool isUp);
+// Whether a key types a letter or helps to type one. The letter is what it types, or 0.
+bool facet_dark_types(uint32_t keysym, uint32_t letter);
 // The first tap began that many milliseconds ago, or less than 0 if there was none.
 Taps facet_dark_down(bool isAlone, int64_t since, bool isSecond, int limit);
 Taps facet_dark_up(bool isLast, int64_t since, bool isSecond, int limit, bool isCovered);

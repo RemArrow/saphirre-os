@@ -12,6 +12,7 @@
 #include "facet/dwell.h"
 #include "input_event.h"
 #include "main.h"
+#include "pointer_input.h"
 #include "touch_input.h"
 #include "utils/keys.h"
 #include "utils/proximitysensor.h"
@@ -67,8 +68,14 @@ bool DpmsInputEventFilter::pointerMotion(PointerMotionEvent *event)
 
 bool DpmsInputEventFilter::pointerButton(PointerButtonEvent *event)
 {
+    // A press only wakes, and then nobody may hear that the button went up. Whoever heard that one went down before the
+    // screens turned off has to hear it, or it stays down for them.
+    const bool isPress = event->state == PointerButtonState::Pressed;
+    if (isPress) {
+        input()->pointer()->onlyWoke(event->nativeButton);
+    }
     notify();
-    return true;
+    return isPress;
 }
 
 bool DpmsInputEventFilter::pointerAxis(PointerAxisEvent *event)
@@ -82,8 +89,7 @@ bool DpmsInputEventFilter::pointerAxis(PointerAxisEvent *event)
 /// in a window that nobody sees yet.
 static bool asksForPassword()
 {
-    static const bool isLoginScreen = qgetenv("XDG_SESSION_CLASS") == "greeter";
-    return isLoginScreen || waylandServer()->isScreenLocked();
+    return qgetenv("XDG_SESSION_CLASS") == "greeter" || waylandServer()->isScreenLocked();
 }
 
 bool DpmsInputEventFilter::keyboardKey(KeyboardKeyEvent *event)
@@ -96,9 +102,10 @@ bool DpmsInputEventFilter::keyboardKey(KeyboardKeyEvent *event)
                                               event->state == KeyboardKeyState::Pressed, event->state == KeyboardKeyState::Released);
     if (answer == Facet::FilterAnswer::Act) {
         // Whoever types in front of a dark lock or login screen types the password, and it's wrong without its first letter.
-        // Escape only wakes: the lock window would turn the screens off again. On the way to sleep they stay dark, and
-        // nothing gets through.
-        const bool counts = asksForPassword() && event->key != Qt::Key_Escape;
+        // Every other key only wakes: Space would end up in the password, Enter would try it, the power button would shut
+        // down, and Escape would turn the screens off again. On the way to sleep they stay dark, and nothing gets through.
+        const auto letters = event->text.toUcs4();
+        const bool counts = asksForPassword() && Facet::facet_dark_types(event->nativeVirtualKey, letters.size() == 1 ? letters.first() : 0);
         notify(); // this filter is gone if the screens are on now
         return !counts || workspace()->dpmsState() != Workspace::DpmsState::On;
     }

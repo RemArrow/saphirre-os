@@ -14,6 +14,20 @@ pub fn key(is_media: bool, is_wake_up: bool, is_down: bool, is_up: bool) -> Answ
     }
 }
 
+/// Whether a key types a letter or helps to type one. In front of a dark lock or login screen, only such a key belongs to the
+/// password; every other one just wakes the screens. `letter` is what it types, or 0. The numbers are X11's names for keys.
+pub fn types(keysym: u32, letter: u32) -> bool {
+    char::from_u32(letter).is_some_and(|c| c != ' ' && !c.is_control())
+        || matches!(
+            keysym,
+            0xfe01..=0xfe13 // other layouts, AltGr and the fifth level
+                | 0xfe50..=0xfe93 // dead keys
+                | 0xff20..=0xff3f // Compose, and what Japanese and Korean keyboards compose with
+                | 0xff7e | 0xff7f // the other layout, Num Lock
+                | 0xffe1..=0xffee // Shift, Control, Caps Lock, Meta, Alt, Super, Hyper
+        )
+}
+
 /// What becomes of the time that the first of two taps began at
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +75,18 @@ mod tests {
         assert_eq!(key(false, false, true, false), Answer::Act);
         assert_eq!([key(true, false, true, false), key(false, true, true, false), key(false, false, false, true)], [Answer::Pass; 3]);
         assert_eq!(key(false, false, false, false), Answer::Take); // held
+    }
+
+    #[test]
+    fn keys_of_a_password() {
+        // a, A, ß, a digit of the keypad
+        assert!([(0x61, 'a'), (0x41, 'A'), (0xdf, 'ß'), (0xffb1, '1')].iter().all(|&(sym, c)| types(sym, u32::from(c))));
+        // Shift, Caps Lock, AltGr, a dead accent, Compose, Num Lock
+        assert!([0xffe1, 0xffe5, 0xfe03, 0xfe51, 0xff20, 0xff7f].iter().all(|&sym| types(sym, 0)));
+        // Space, Enter, Escape, Backspace, Tab, Delete, an arrow, Shift with Tab, the power button, Scroll Lock, F1
+        let others = [(0x20, 0x20), (0xff0d, 13), (0xff1b, 27), (0xff08, 8), (0xff09, 9), (0xffff, 127), (0xff51, 0), (0xfe20, 0),
+            (0x1008_ff2a, 0), (0xff14, 0), (0xffbe, 0), (0x63, 3)]; // and c with Control
+        assert!(others.iter().all(|&(sym, letter)| !types(sym, letter)));
     }
 
     #[test]
