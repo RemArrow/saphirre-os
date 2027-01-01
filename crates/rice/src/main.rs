@@ -85,6 +85,7 @@ fn run() -> Result<()> {
             let r = Rice::load(&Path::new(word(1, "folder")?).canonicalize()?)?;
             let weak = r.weak_contrast();
             ensure!(weak.is_empty(), "hard to read: {}", weak.join("; "));
+            for twice in r.doubled()? { println!("Note: {twice}"); }
             println!("{} is fine", r.m.name);
         }
         "new" => {

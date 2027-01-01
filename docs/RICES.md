@@ -83,7 +83,7 @@ middle = ["tasks"]
 end = ["pip", "tray", "clock"]   # right or bottom; Pip only shows up if he is installed
 ```
 
-Everything except `format`, `kind`, `name`, `mode` and `[colors]` can be left out; the values above are the defaults, except that light rices default to the `breeze` icons and that `[[panel]]` is optional. Up to four panels. A wallpaper is either a file or an installed one, not both.
+Everything except `format`, `kind`, `name`, `mode` and `[colors]` can be left out; the values above are the defaults, except that light rices default to the `breeze` icons and that `[[panel]]` is optional. Up to four panels. This also goes for `start`, `middle` and `end`: a panel without one of them gets the usual widgets there, so write `start = []` for none. A wallpaper is either a file or an installed one, not both.
 
 Text on every background it is used on needs a contrast of at least 4.5. `saphirre-rice check` tests this for all colour pairs and says which one is too low.
 

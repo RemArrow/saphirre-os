@@ -166,6 +166,23 @@ fn hard_to_read_colors_are_reported() {
 }
 
 #[test]
+fn usual_widgets_that_are_there_twice_are_reported() {
+    let t = Temp::new();
+    let doubled = |id: &str, panels: &str| {
+        let text = GOOD.replacen("[[panel]]", panels, 1);
+        Rice::load(&t.rice(id, &text)).unwrap().doubled().unwrap()
+    };
+    assert!(doubled("usual", "[[panel]]").is_empty());
+    let bar = "[[panel]]\nedge = \"top\"\nstart = [\"launcher\"]\nmiddle = [\"clock\"]\nend = [\"tray\"]\n";
+    let dock = doubled("dock", &format!("{bar}[[panel]]\nmiddle = [\"tasks\"]"));
+    assert_eq!(dock.len(), 2, "{dock:?}");
+    assert!(dock[0].starts_with("panel 2 has no start") && dock[1].contains("There twice now: tray, clock."), "{dock:?}");
+    assert!(doubled("empty", &format!("{bar}[[panel]]\nstart = []\nmiddle = [\"tasks\"]\nend = []")).is_empty());
+    // On purpose is fine.
+    assert!(doubled("wanted", &format!("{bar}{bar}")).is_empty());
+}
+
+#[test]
 fn panels_place_the_right_widgets() {
     let script = theme::panel_script(&[Panel::default()], true);
     let line = script.lines().find(|l| l.starts_with("var wanted")).unwrap();

@@ -225,6 +225,23 @@ impl Rice {
         ["widgets", "shell"].into_iter().filter(|d| self.dir.join(d).is_dir()).map(String::from).collect()
     }
 
+    /// Widgets that are there twice because a panel leaves out `start`, `middle` or `end` and gets the usual ones.
+    pub fn doubled(&self) -> Result<Vec<String>> {
+        let text: toml::Table = toml::from_str(&fs::read_to_string(self.dir.join("rice.toml"))?)?;
+        let written = text.get("panel").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+        let all: Vec<&String> = self.m.panels.iter().flat_map(|p| p.start.iter().chain(&p.middle).chain(&p.end)).collect();
+        let mut out = Vec::new();
+        for (n, (p, written)) in self.m.panels.iter().zip(&written).enumerate() {
+            for (part, widgets) in [("start", &p.start), ("middle", &p.middle), ("end", &p.end)] {
+                let twice: Vec<&str> = widgets.iter().filter(|w| all.iter().filter(|o| **o == *w).count() > 1).map(String::as_str).collect();
+                if written.get(part).is_none() && !twice.is_empty() {
+                    out.push(format!("panel {} has no {part}, so it gets the usual one. There twice now: {}. For none, write {part} = []", n + 1, twice.join(", ")));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Text that would be hard to read, worst first.
     pub fn weak_contrast(&self) -> Vec<String> {
         let c = &self.m.colors;
