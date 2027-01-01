@@ -17,7 +17,8 @@ use anyhow::{Context, Result, bail};
 use async_io::Timer;
 use futures_lite::future;
 use saphirre_portal::restore::Area;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -245,12 +246,37 @@ pub struct Names {
     pub text: String,
 }
 
+/// Of all virtual screens that somebody of us has asked for. The others only see one when the compositor has made it, and two
+/// sessions of a program can ask at the same time.
+static NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Nobody else of us gets this name as long as it's here.
+struct Name(String);
+
+impl Name {
+    /// Two virtual screens can't have the same one.
+    fn find(id: &str, is_taken: impl Fn(&str) -> bool) -> Self {
+        let id = short(id);
+        let mut names = Self::all();
+        let name = std::iter::once(id.clone()).chain((1..).map(|n| format!("{id}-{n}"))).find(|name| !names.contains(name) && !is_taken(name)).unwrap_or(id);
+        names.insert(name.clone());
+        Self(name)
+    }
+
+    fn all() -> MutexGuard<'static, BTreeSet<String>> { NAMES.lock().unwrap_or_else(PoisonError::into_inner) }
+}
+
+impl Drop for Name {
+    fn drop(&mut self) { Self::all().remove(&self.0); }
+}
+
 /// The number of a recording, and what there is to know about it
 pub type Running = (u32, HashMap<&'static str, Value<'static>>);
 
 pub struct Recorder {
     line: Line<All>,
     all: All,
+    names: Vec<Name>,
 }
 
 /// Not for longer than a compositor that works would need
@@ -268,7 +294,7 @@ impl Recorder {
         let connection = Connection::connect_to_env()?;
         let queue = connection.new_event_queue::<All>();
         connection.display().get_registry(&queue.handle(), ());
-        let mut me = Self { line: Line::new(connection, queue)?, all: All::default() };
+        let mut me = Self { line: Line::new(connection, queue)?, all: All::default(), names: Vec::new() };
         // First come the names of services, then the windows, and then what they are.
         for _ in 0..3 {
             me.settle().await?;
@@ -343,7 +369,9 @@ impl Recorder {
             // With as many points as the sharpest of its screens
             Wish::Region(area) => region(*area, 0.0),
             Wish::Virtual(width, height) => {
-                let (id, text) = (self.free_name(&names.id), short(&names.text));
+                let name = Name::find(&names.id, |id| self.all.outputs.iter().any(|o| o.3.name.strip_prefix("Virtual-") == Some(id)));
+                let (id, text) = (name.0.clone(), short(&names.text));
+                self.names.push(name);
                 let about = HashMap::from([size(Area { width: *width, height: *height, ..Area::default() }), ("source_type", VIRTUAL.into()), ("mapping_id", format!("Virtual-{id}").into())]);
                 (camera.stream_virtual_output_with_description(id, text, *width, *height, 1.0, pointer, &queue, ()), about)
             }
@@ -351,13 +379,6 @@ impl Recorder {
         };
         self.all.streams.push(Stream { object, progress: Progress::Waiting, serial: None, about });
         Ok(())
-    }
-
-    /// Two virtual screens can't have the same name.
-    fn free_name(&self, id: &str) -> String {
-        let id = short(id);
-        let is_free = |id: &String| !self.all.outputs.iter().any(|o| o.3.name.strip_prefix("Virtual-") == Some(id));
-        std::iter::once(id.clone()).chain((1..).map(|n| format!("{id}-{n}"))).find(is_free).unwrap_or(id)
     }
 
     /// Waits until all recordings are over: the windows are closed, for example, or the compositor is gone.
@@ -384,3 +405,25 @@ fn about(stream: &Stream) -> HashMap<&'static str, Value<'static>> {
 }
 
 fn short(text: &str) -> String { text.chars().take(LONGEST).collect() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_virtual_screens_have_the_same_name() {
+        let nobody = |_: &str| false;
+        let first = Name::find("test", nobody);
+        // The compositor hasn't made the first one yet, and there is one that isn't ours.
+        let second = Name::find("test", |id| id == "test-1");
+        assert_eq!((&*first.0, &*second.0), ("test", "test-2"));
+        let third = Name::find("test", nobody);
+        assert_eq!(third.0, "test-1");
+        // What is over can be had again.
+        drop(first);
+        assert_eq!(Name::find("test", nobody).0, "test");
+        let long = "ä".repeat(LONGEST + 5);
+        let [one, two] = [Name::find(&long, nobody), Name::find(&long, nobody)];
+        assert_eq!((one.0.chars().count(), &*two.0), (LONGEST, &*format!("{}-1", one.0)));
+    }
+}

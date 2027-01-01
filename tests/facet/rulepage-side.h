@@ -229,15 +229,28 @@ QStringList use(const QString &folder, const Script &script, bool words)
     return page.log;
 }
 
+// A group inside of another one has both names.
 using Entries = QMap<QString, QMap<QString, QString>>;
+static void collect(Entries &entries, const QString &name, const KConfigGroup &group)
+{
+    entries[name] = group.entryMap();
+    for (const QString &inside : group.groupList()) {
+        collect(entries, name + "][" + inside, group.group(inside));
+    }
+}
 static Entries entries(const QString &path)
 {
     const KConfig config(path, KConfig::SimpleConfig);
     Entries entries;
     for (const QString &group : config.groupList()) {
-        entries[group] = config.group(group).entryMap();
+        collect(entries, group, config.group(group));
     }
     return entries;
+}
+static int rules(const Entries &entries)
+{
+    const QStringList groups = entries.keys();
+    return std::ranges::count_if(groups, [](const QString &group) { return !group.contains("][") && group != "General" && group != "$Version" && group != "Feature"; });
 }
 static QStringList later(const Entries &entries)
 {
@@ -270,6 +283,7 @@ QPair<int, QStringList> judge(const QString &folder)
         Page page(folder);
         page.page.load();
         count = page.book->rowCount();
+        check(count == rules(before), QStringLiteral("%1 rules shown of %2").arg(count).arg(rules(before)));
         QMap<QString, QStringList> touched;
         QList<int> all;
         for (int row = 0; row < count; ++row) {
@@ -326,7 +340,7 @@ QPair<int, QStringList> judge(const QString &folder)
     }
     const QStringList all = later(before);
     const Entries out = entries(exported.toLocalFile());
-    check(out.size() == count && later(out) == all, QStringLiteral("%1 rules exported of %2, groups %3").arg(out.size()).arg(count).arg(out.keys().join(" | ")));
+    check(rules(out) == count && later(out) == all, QStringLiteral("%1 rules exported of %2, groups %3").arg(rules(out)).arg(count).arg(out.keys().join(" | ")));
     // Another computer, where there are no rules yet.
     QFile::remove(path);
     Page page(folder);

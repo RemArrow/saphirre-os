@@ -16,6 +16,8 @@
 #include "scripting/scripting.h"
 #include "tiles/tilemanager.h"
 #include "virtualdesktops.h"
+#include "wayland/display.h"
+#include "wayland/plasmawindowmanagement.h"
 #include "wayland_server.h"
 #include "window.h"
 #include "workspace.h"
@@ -24,10 +26,15 @@
 #endif
 
 #include <KConfigGroup>
+#include <KWayland/Client/connection_thread.h>
+#include <KWayland/Client/event_queue.h>
+#include <KWayland/Client/plasmawindowmanagement.h>
+#include <KWayland/Client/registry.h>
 #include <KWayland/Client/surface.h>
 
 #include <QAction>
 #include <QDBusConnection>
+#include <QSignalSpy>
 #include <QTemporaryFile>
 #include <QUuid>
 
@@ -58,6 +65,8 @@ private Q_SLOTS:
     void spaceBetweenTiles();
     void lastTileOfColumn();
     void unknownCommand();
+    void olderTaskManager();
+    void answersAfterTheLastSerial();
 };
 
 void WindowRepairsTest::initTestCase()
@@ -254,6 +263,102 @@ void WindowRepairsTest::unknownCommand()
     options->setCommandWindow1(Options::MouseActivateRaiseOnReleaseAndPassClick);
     QCOMPARE(options->commandWindow1(), Options::MouseActivateRaiseOnReleaseAndPassClick);
     options->setCommandWindow1(before);
+}
+
+void WindowRepairsTest::olderTaskManager()
+{
+    // Whoever only knows an older version of the protocol must get nothing that came later, or it loses its connection.
+    Toplevel parent, child;
+    QVERIFY(parent.window && child.window);
+    child.shell->set_parent(parent.shell->object());
+    child.shell->set_app_id(QStringLiteral("org.example.child"));
+    PlasmaWindowInterface *const window = child.window->windowManagementInterface();
+    window->setApplicationMenuPaths(QStringLiteral("org.example.menu"), QStringLiteral("/menu"));
+    QVERIFY(Test::waylandSync());
+    QCOMPARE(child.window->transientFor(), parent.window);
+    QVERIFY(!window->plasmaVirtualDesktops().isEmpty());
+
+    KWayland::Client::EventQueue queue;
+    queue.setup(Test::waylandConnection());
+    KWayland::Client::Registry registry;
+    registry.setEventQueue(&queue);
+    QSignalSpy announced(&registry, &KWayland::Client::Registry::interfacesAnnounced);
+    registry.create(Test::waylandConnection());
+    registry.setup();
+    QVERIFY(announced.wait());
+    const quint32 name = registry.interface(KWayland::Client::Registry::Interface::PlasmaWindowManagement).name;
+    // The parent came with version 5, the process and desktops with 8, and the menu with 10.
+    for (const quint32 version : {4, 7, 9, 10}) {
+        const std::unique_ptr<KWayland::Client::PlasmaWindowManagement> manager(registry.createPlasmaWindowManagement(name, version));
+        const auto shown = [&]() -> KWayland::Client::PlasmaWindow * {
+            for (KWayland::Client::PlasmaWindow *one : manager->windows()) {
+                if (one->appId() == QLatin1StringView("org.example.child")) {
+                    return one;
+                }
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY(shown());
+        const auto says = [&] {
+            return QStringList{shown()->parentWindow() ? "parent" : "", shown()->pid() ? "process" : "", shown()->plasmaVirtualDesktops().isEmpty() ? "" : "desktop", shown()->applicationMenuServiceName()};
+        };
+        const QStringList known{version >= 5 ? "parent" : "", version >= 8 ? "process" : "", version >= 8 ? "desktop" : "", version >= 10 ? "org.example.menu" : ""};
+        QVERIFY(Test::waylandSync());
+        QTest::qWait(50);
+        QCOMPARE(says(), known);
+
+        // The same for what changes later
+        QSignalSpy desktops(shown(), &KWayland::Client::PlasmaWindow::plasmaVirtualDesktopEntered);
+        QSignalSpy noDesktops(shown(), &KWayland::Client::PlasmaWindow::plasmaVirtualDesktopLeft);
+        QSignalSpy parents(shown(), &KWayland::Client::PlasmaWindow::parentWindowChanged);
+        const quint32 process = shown()->pid();
+        window->setPid(process + 100 + version);
+        window->addPlasmaVirtualDesktop(QStringLiteral("other"));
+        window->removePlasmaVirtualDesktop(QStringLiteral("other"));
+        child.shell->set_parent(nullptr);
+        child.shell->set_parent(parent.shell->object());
+        QVERIFY(Test::waylandSync());
+        QTest::qWait(50);
+        QCOMPARE(says(), known);
+        QCOMPARE(shown()->pid(), version >= 8 ? process + 100 + version : 0u);
+        QCOMPARE(desktops.count(), version >= 8 ? 1 : 0);
+        QCOMPARE(noDesktops.count(), version >= 8 ? 1 : 0);
+        QCOMPARE(parents.count(), version >= 5 ? 2 : 0);
+    }
+}
+
+void WindowRepairsTest::answersAfterTheLastSerial()
+{
+    // After the largest serial number comes zero. A program answers the last size before that, then the first one after it.
+    Toplevel toplevel;
+    QVERIFY(toplevel.window);
+    QSignalSpy asked(toplevel.shell->xdgSurface(), &Test::XdgSurface::configureRequested);
+    QVERIFY(asked.wait());
+    const auto answer = [&](quint32 serial, const QSize &size) {
+        toplevel.shell->xdgSurface()->ack_configure(serial);
+        Test::render(toplevel.surface.get(), size, Qt::blue);
+        return Test::waylandSync();
+    };
+    QVERIFY(answer(asked.last().first().toUInt(), QSize(100, 50)));
+
+    // Some seconds of counting
+    Display *const display = waylandServer()->display();
+    while (display->nextSerial() < std::numeric_limits<quint32>::max() - 100) { }
+    toplevel.window->maximize(MaximizeFull);
+    QVERIFY(asked.wait());
+    const quint32 last = asked.last().first().toUInt();
+    QVERIFY(last > std::numeric_limits<quint32>::max() - 100);
+    while (display->nextSerial() > 100) { }
+    toplevel.window->maximize(MaximizeRestore);
+    QVERIFY(asked.wait());
+    const quint32 first = asked.last().first().toUInt();
+    QVERIFY(first < 1000);
+
+    QVERIFY(answer(last, QSize(1280, 1024)));
+    QCOMPARE(toplevel.window->maximizeMode(), MaximizeFull);
+    QVERIFY(answer(first, QSize(100, 50)));
+    QCOMPARE(toplevel.window->maximizeMode(), MaximizeRestore);
+    QCOMPARE(toplevel.window->clientSize(), QSizeF(100, 50));
 }
 
 }

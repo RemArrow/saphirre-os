@@ -38,8 +38,8 @@ unsafe extern "C" fn facet_edgespage_give(edges: &mut [i32; COUNT], to: i32, lis
 /// # Safety
 /// `before` must point to `len` numbers, and `to` needs room for that many and all edges.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn facet_edgespage_list(edges: &[i32; COUNT], of: i32, before: *const i32, len: usize, to: *mut i32) -> usize {
-    let list = edges::list(edges, of, unsafe { slice(before, len) });
+unsafe extern "C" fn facet_edgespage_list(edges: &[i32; COUNT], had: &[i32; COUNT], of: i32, before: *const i32, len: usize, to: *mut i32) -> usize {
+    let list = edges::list(edges, had, of, unsafe { slice(before, len) });
     unsafe { room(to, list.len()) }.write_copy_of_slice(&list);
     list.len()
 }

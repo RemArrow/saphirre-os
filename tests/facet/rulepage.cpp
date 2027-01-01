@@ -8,7 +8,9 @@
 // - shows a rule for kinds of windows that it doesn't offer, like notifications, as one for all windows, and forgets such
 //   kinds when somebody picks others.
 // - loses entries that it doesn't know when rules are copied, exported and imported, and all but one of several rules with
-//   the same description, or with none.
+//   the same description, or with none. With the entries, it loses groups inside of a rule's own.
+// - takes every group in the file for a rule, and removes those that it doesn't take for one. Ours leaves what has nothing in
+//   it that only rules have.
 // judge() looks for these, and strictly comparing leaves them out.
 //
 // The original below has these mistakes mended: it goes by the address of a rule's settings to see whether they are new, so
@@ -104,12 +106,16 @@ static QString someEntries(bool strange, const QString &name)
             entry(key, some({"true", "false", "1", "no"}));
         }
     }
+    // Without any of these it's no rule, see judge().
+    if (std::ranges::none_of(lines, [](const QString &line) { return line.startsWith("Description=") || line.section('=', 0, 0).endsWith("match") || line.section('=', 0, 0).endsWith("rule"); })) {
+        entry("titlematch", "0");
+    }
     return lines.join('\n') + "\n\n";
 }
 
 static QByteArray someFile(bool strange)
 {
-    QStringList order;
+    QStringList order, all;
     QString text;
     const int count = roll(5);
     for (int i = 0; i < count; ++i) {
@@ -118,6 +124,15 @@ static QByteArray someFile(bool strange)
         if (roll(5)) {
             order.insert(roll(order.size() + 1), group);
         }
+        all << group;
+        // Newer versions could have something for a rule that doesn't fit into one entry.
+        if (strange && roll(3) == 0) {
+            text += '[' + group + "][Extension]\nlater=" + QString::number(10000 + i) + "\n\n[" + group + "][Extension][More]\nlater=" + QString::number(20000 + i) + "\n\n";
+        }
+    }
+    // Or something that isn't about a rule
+    if (strange && roll(2)) {
+        text += "[Feature]\nFuture=hello\nEnabled=true\n\n";
     }
     if (roll(8) == 0) {
         order << "gone";
@@ -125,6 +140,9 @@ static QByteArray someFile(bool strange)
     QString head = "[$Version]\nupdate_info=something\n\n[General]\nmine=1\n" + (order.isEmpty() ? QString() : "Order=" + order.join(',') + '\n');
     if (!strange && roll(12) == 0) {
         head += "count=3\nrules=" + order.mid(0, 2).join(',') + '\n';
+    }
+    if (strange && !all.isEmpty() && roll(4) == 0) {
+        head += "count=" + QString::number(all.size()) + "\nrules=" + all.join(',') + '\n';
     }
     return (head + '\n' + text).toUtf8();
 }

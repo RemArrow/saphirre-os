@@ -2,11 +2,13 @@
 // compares what they tell, what they show and what they call. Both are the whole file, with a D-Bus that is made up (see
 // desktopspage-world.h). What it asks for one after the other is right if both get to the same end, which judge() looks at.
 //
-// Mended in the original, see desktopspage.sh: it uses the place of a desktop that it doesn't know (-1) in its lists, and the
-// first argument of an answer that has none. It also falls over if somebody has removed desktops on the page and not saved
-// that, and then another program creates one behind the end of what is left. So that never happens here; ours takes note of
-// it, see the test in desktops.rs. Which name is told first was up to a QHash; now they go by the ids of the desktops, on
-// both sides.
+// Mended in the original, see desktopspage.patch: it uses the place of a desktop that it doesn't know (-1) in its lists, and
+// the first argument of an answer that has none. When another program creates a desktop while something is changed on the
+// page, the original takes it for the one at the same place there, which it then forgets, removes or gives another name, and
+// it falls over if there is none. It also goes by the number of desktops, and gives names by their places, so it can remove
+// or rename others than the ones that somebody has clicked on. Now only what the page has made up ever becomes another
+// desktop, and what others create comes on the page as well; lost() counts what is gone although nobody has removed it.
+// Which name is told first was up to a QHash; now they go by the ids of the desktops, on both sides.
 #include <QtCore>
 
 #include "compare.h"
@@ -16,12 +18,14 @@ namespace Original
 {
 QStringList use(uint a, uint b, const Script &script);
 int judge(const Script &script);
+int lost(uint a, uint b, const Script &script);
 void quick(int count);
 }
 namespace KWin
 {
 QStringList use(uint a, uint b, const Script &script);
 int judge(const Script &script);
+int lost(uint a, uint b, const Script &script);
 void quick(int count);
 }
 
@@ -33,7 +37,7 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     const QStringList texts{"", "Mail", "Desktop 1", "Desktop 2", "Desktop 3", "Рабочий", "Work"};
     const int rounds = argc > 1 ? atoi(argv[1]) : 30000;
-    long lines = 0, calls = 0, wrong = 0, wrongBefore = 0;
+    long lines = 0, calls = 0, wrong = 0, wrongBefore = 0, lost = 0, lostBefore = 0;
     for (int round = 0; round < rounds; ++round) {
         Script script{{Deed::Back, 1, 1, {}}};
         for (int i = roll(40); i > 0; --i) {
@@ -64,9 +68,11 @@ int main(int argc, char **argv)
         wrongBefore += Original::judge(script);
         const int now = KWin::judge(script);
         wrong += now;
+        lostBefore += Original::lost(a, b, script);
+        lost += KWin::lost(a, b, script);
     }
-    printf("%d rounds: %ld lines, %ld calls that wait. At the end something isn't as it was wanted: original %ld times, ours %ld times. %d differences\n", rounds, lines, calls, wrongBefore, wrong, differences);
+    printf("%d rounds: %ld lines, %ld calls that wait. At the end something isn't as it was wanted: original %ld times, ours %ld times. Gone although nobody has removed them: original %ld desktops, ours %ld. %d differences\n", rounds, lines, calls, wrongBefore, wrong, lostBefore, lost, differences);
     printTimesHeader();
     printTimes("20 desktops come and go", nanoseconds([] { Original::quick(20); }), nanoseconds([] { KWin::quick(20); }));
-    return differences != 0 || wrong != wrongBefore;
+    return differences != 0 || wrong != 0 || lost != 0;
 }

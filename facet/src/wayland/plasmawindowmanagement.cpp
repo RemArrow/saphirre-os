@@ -278,7 +278,9 @@ void PlasmaWindowInterfacePrivate::org_kde_plasma_window_destroy(Resource *resou
 void PlasmaWindowInterfacePrivate::sendInitialState(Resource *resource)
 {
     for (const auto &desk : std::as_const(plasmaVirtualDesktops)) {
-        send_virtual_desktop_entered(resource->handle, desk);
+        if (resource->version() >= ORG_KDE_PLASMA_WINDOW_VIRTUAL_DESKTOP_ENTERED_SINCE_VERSION) {
+            send_virtual_desktop_entered(resource->handle, desk);
+        }
     }
     for (const auto &activity : std::as_const(plasmaActivities)) {
         if (resource->version() >= ORG_KDE_PLASMA_WINDOW_ACTIVITY_ENTERED_SINCE_VERSION) {
@@ -288,13 +290,13 @@ void PlasmaWindowInterfacePrivate::sendInitialState(Resource *resource)
     if (!m_appId.isEmpty()) {
         send_app_id_changed(resource->handle, truncate(m_appId));
     }
-    if (m_pid != 0) {
+    if (m_pid != 0 && resource->version() >= ORG_KDE_PLASMA_WINDOW_PID_CHANGED_SINCE_VERSION) {
         send_pid_changed(resource->handle, m_pid);
     }
     if (!m_title.isEmpty()) {
         send_title_changed(resource->handle, truncate(m_title));
     }
-    if (!m_appObjectPath.isEmpty() || !m_appServiceName.isEmpty()) {
+    if ((!m_appObjectPath.isEmpty() || !m_appServiceName.isEmpty()) && resource->version() >= ORG_KDE_PLASMA_WINDOW_APPLICATION_MENU_SINCE_VERSION) {
         send_application_menu(resource->handle, m_appServiceName, m_appObjectPath);
     }
     send_state_changed(resource->handle, m_state);
@@ -306,7 +308,9 @@ void PlasmaWindowInterfacePrivate::sendInitialState(Resource *resource)
         }
     }
 
-    send_parent_window(resource->handle, resourceForParent(parentWindow, resource));
+    if (resource->version() >= ORG_KDE_PLASMA_WINDOW_PARENT_WINDOW_SINCE_VERSION) {
+        send_parent_window(resource->handle, resourceForParent(parentWindow, resource));
+    }
 
     if (geometry.isValid() && resource->version() >= ORG_KDE_PLASMA_WINDOW_GEOMETRY_SINCE_VERSION) {
         send_geometry(resource->handle, geometry.x(), geometry.y(), geometry.width(), geometry.height());
@@ -529,7 +533,7 @@ void PlasmaWindowInterface::setAppId(const QString &appId)
 void PlasmaWindowInterface::setPid(quint32 pid)
 {
     if (isNews(d->m_pid, pid)) {
-        tellAll(*d, 1, [&](wl_resource *to) {
+        tellAll(*d, ORG_KDE_PLASMA_WINDOW_PID_CHANGED_SINCE_VERSION, [&](wl_resource *to) {
             d->send_pid_changed(to, pid);
         });
     }
@@ -655,7 +659,7 @@ void PlasmaWindowInterface::addPlasmaVirtualDesktop(const QString &id)
 
     d->plasmaVirtualDesktops << id;
 
-    tellAll(*d, 1, [&](wl_resource *to) {
+    tellAll(*d, ORG_KDE_PLASMA_WINDOW_VIRTUAL_DESKTOP_ENTERED_SINCE_VERSION, [&](wl_resource *to) {
         d->send_virtual_desktop_entered(to, id);
     });
 }
@@ -667,7 +671,7 @@ void PlasmaWindowInterface::removePlasmaVirtualDesktop(const QString &id)
     }
 
     d->plasmaVirtualDesktops.removeAll(id);
-    tellAll(*d, 1, [&](wl_resource *to) {
+    tellAll(*d, ORG_KDE_PLASMA_WINDOW_VIRTUAL_DESKTOP_LEFT_SINCE_VERSION, [&](wl_resource *to) {
         d->send_virtual_desktop_left(to, id);
     });
 
@@ -765,7 +769,9 @@ void PlasmaWindowInterface::setParentWindow(PlasmaWindowInterface *parentWindow)
     }
     const auto resources = d->resourceMap();
     for (const auto resource : resources) {
-        d->send_parent_window(resource->handle, d->resourceForParent(parentWindow, resource));
+        if (resource->version() >= ORG_KDE_PLASMA_WINDOW_PARENT_WINDOW_SINCE_VERSION) {
+            d->send_parent_window(resource->handle, d->resourceForParent(parentWindow, resource));
+        }
     }
 }
 

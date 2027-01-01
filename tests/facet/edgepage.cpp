@@ -3,9 +3,12 @@
 // touchpage.cpp does the same with the page for fingers.
 //
 // The original page
-// - writes outside its lists when the settings name an edge that there is not. Above, it is mended.
-// - forgets such numbers, and what an edge is for if it doesn't know it, when anything on the page is saved.
-// judge() looks for the second.
+// - writes outside its lists when the settings name an edge that there is not.
+// - writes every list anew when anything on the page is saved. So it forgets such numbers, and if several things have the
+//   same edge, all but one of them lose it.
+// - takes everything in a list that isn't a number for the edge at the top, and forgets what an edge is for if it doesn't
+//   know it.
+// The first two are mended in the original, see pages.sh. judge() looks for the last.
 #include "pages.h"
 #include "edgepage.h"
 
@@ -42,7 +45,7 @@ static QString someEdges(bool strange)
         edges << QString::number(roll(10));
     }
     if (strange && roll(2)) {
-        edges.insert(roll(edges.size() + 1), "42");
+        edges.insert(roll(edges.size() + 1), some({"42", "Future", "-3", "future edge"}));
     }
     return edges.join(',');
 }

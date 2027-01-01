@@ -33,8 +33,9 @@ bool facet_edgespage_task(size_t number, EdgeTask *to);
 const char *facet_edgespage_name(size_t edge);
 // Gives a list of edges from the settings to a task.
 void facet_edgespage_give(Edges &edges, int to, const int *list, size_t len);
-// The list for the settings, if they said "before" until now. Needs room for that many and all edges.
-size_t facet_edgespage_list(const Edges &edges, int of, const int *before, size_t len, int *to);
+// The list for the settings, if they said "before" until now, when the edges "had" been for something else. Needs room for
+// that many and all edges.
+size_t facet_edgespage_list(const Edges &edges, const Edges &had, int of, const int *before, size_t len, int *to);
 // What the setting of an edge says from now on, or null if it can stay.
 const char *facet_edgespage_written(int task, int had, Utf16 before);
 }

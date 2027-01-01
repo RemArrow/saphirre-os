@@ -896,6 +896,41 @@ fn nothing_without_a_yes() -> Result<()> {
     ours.desk.no_mistakes()
 }
 
+/// The only window is chosen at once. When another one takes its place, nobody has chosen that.
+#[test]
+#[ignore = "needs KDE's program"]
+fn nothing_else_takes_its_place() -> Result<()> {
+    let ours = Studio::new(OURS_THERE, 1)?;
+    ours.window("org.example.One", &format!("open {}", TITLES[1]))?;
+    // It has to be there before the question, and its program takes a moment to start.
+    thread::sleep(3 * SECOND);
+    let options = Options::from([("types", value(2u32)), ("multiple", value(true))]);
+    ensure!(ours.create(1, PROGRAMS[0]) == "uint32 0, {}" && ours.select(1, PROGRAMS[0], &options) == "uint32 0, {}");
+    let answer = ours.desk.send(PART, "Start", &(handle(3), path(1), PROGRAMS[0], "", Options::new()))?;
+    ours.desk.window(0)?;
+    // Right after it opens, nothing can be agreed to yet.
+    ours.desk.act(&json!([["wait", 1000], ["look"]]))?;
+    let seen = ours.desk.window(1)?;
+    ensure!(list(&seen, "off").is_empty(), "the only one isn't chosen: {seen}");
+    ours.window("org.example.Two", &format!("open {}", TITLES[0]))?;
+    thread::sleep(SECOND);
+    ours.window("org.example.One", "close 0")?;
+    thread::sleep(SECOND);
+    ours.desk.act(&json!([["look"], ["poke", "Share"], ["look"]]))?;
+    for n in 2..4 {
+        let now = ours.desk.window(n)?;
+        ensure!(list(&now, "items").iter().any(|i| i.contains(TITLES[0])) && list(&now, "off") == ["Share"], "something else is chosen: {now}");
+    }
+    ensure!(answer.recv_timeout(SECOND).is_err() && ours.wanted(1).is_empty(), "something else is shared");
+    // Whoever chooses it gets it.
+    ours.desk.act(&json!([["card", TITLES[0]], ["wait", 200], ["click", "Share"]]))?;
+    let got = Got::read(&answer.recv_timeout(20 * SECOND)?.context("no answer")?)?;
+    ensure!(got.number == Some(0), "{got:?}");
+    ensure!(ours.close(1).is_empty());
+    ours.is_quiet()?;
+    ours.desk.no_mistakes()
+}
+
 /// When there is no recording, people get to know why.
 #[test]
 #[ignore = "needs KDE's program"]

@@ -21,6 +21,25 @@ static bool isMetaDataGroup(const QString &group)
     return group == "General" || group.startsWith('$');
 }
 
+// Newer versions may keep something else next to the rules. A group is one if it has what only rules have: a name, or how
+// something has to match or is wanted.
+static bool isRule(const KConfigGroup &group)
+{
+    static const QSet<QString> theKeys = [] {
+        const RuleSettings settings(KSharedConfig::openConfig(QString(), KConfig::SimpleConfig), QString());
+        QSet<QString> keys;
+        for (const auto items = settings.items(); const KConfigSkeletonItem *item : items) {
+            if (item->key().compare(QLatin1StringView("Description"), Qt::CaseInsensitive) == 0 || item->key().endsWith(QLatin1StringView("match")) || item->key().endsWith(QLatin1StringView("rule"))) {
+                keys << item->key();
+            }
+        }
+        return keys;
+    }();
+    return std::ranges::any_of(group.keyList(), [](const QString &key) {
+        return theKeys.contains(key);
+    });
+}
+
 RuleBookSettings::RuleBookSettings(KSharedConfig::Ptr config, QObject *parent)
     : RuleBookSettingsBase(config, parent)
 {
@@ -55,19 +74,11 @@ bool RuleBookSettings::usrSave()
         result &= settings->save();
     }
 
-    for (const auto groups = sharedConfig()->groupList(); const auto &group : groups) {
-        if (isMetaDataGroup(group)) {
-            continue;
-        }
-
-        const bool exists = std::ranges::any_of(m_list, [group](const auto &candidate) {
-            return candidate->currentGroup() == group;
-        });
-
-        if (!exists) {
-            sharedConfig()->deleteGroup(group);
-        }
+    // Only these: whatever else is in the file isn't a rule.
+    for (const QString &group : std::as_const(m_removed)) {
+        sharedConfig()->deleteGroup(group);
     }
+    m_removed.clear();
 
     return result;
 }
@@ -86,7 +97,7 @@ void RuleBookSettings::usrRead()
             if (isMetaDataGroup(groupName)) {
                 continue;
             }
-            if (!mRuleGroupList.contains(groupName)) {
+            if (!mRuleGroupList.contains(groupName) && isRule(kwinrulesrc.group(groupName))) {
                 sharedConfig()->deleteGroup(groupName);
             }
         }
@@ -104,13 +115,14 @@ void RuleBookSettings::usrRead()
         if (isMetaDataGroup(group)) {
             continue;
         }
-        if (!mOrder.contains(group)) {
+        if (!mOrder.contains(group) && isRule(sharedConfig()->group(group))) {
             mOrder.prepend(group);
         }
     }
 
     qDeleteAll(m_list);
     m_list.clear();
+    m_removed.clear();
     m_list.reserve(mOrder.count());
 
     for (const QString &groupName : std::as_const(mOrder)) {
@@ -179,6 +191,7 @@ void RuleBookSettings::removeRuleSettingsAt(int row)
 {
     Q_ASSERT(row >= 0 && row < m_list.count());
 
+    m_removed << m_list.at(row)->currentGroup();
     delete m_list.at(row);
     m_list.removeAt(row);
     mOrder.removeAt(row);

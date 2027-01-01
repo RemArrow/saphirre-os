@@ -75,13 +75,16 @@ pub struct Desktops {
     server_modified: bool,
     /// Calls without an answer
     pending: usize,
+    /// The new one that the window manager was asked for last: the id that the page made up, and the name and place that were
+    /// sent
+    wanted: Option<(Text, Text, usize)>,
     news: VecDeque<News>,
 }
 
 impl Default for Desktops {
     fn default() -> Desktops {
         let nothing = State { rows: -1, ..State::default() };
-        Desktops { page: nothing.clone(), server: nothing, user_modified: false, server_modified: false, pending: 0, news: VecDeque::new() }
+        Desktops { page: nothing.clone(), server: nothing, user_modified: false, server_modified: false, pending: 0, wanted: None, news: VecDeque::new() }
     }
 }
 
@@ -183,7 +186,20 @@ impl Desktops {
             if !self.server.ids.is_empty() || self.user_modified {
                 self.set_server_modified(true);
             }
-            self.server = now;
+            let before = std::mem::replace(&mut self.server, now);
+            if self.user_modified && !self.is_empty() {
+                let mut is_changed = self.order();
+                for place in 0..self.server.ids.len() {
+                    if !before.ids.contains(&self.server.ids[place]) {
+                        is_changed |= self.join(place).is_some();
+                    }
+                }
+                if is_changed {
+                    self.tell(News::ResetBegins);
+                    self.tell(News::ResetEnds);
+                    self.tell(News::Count);
+                }
+            }
         }
         // Nobody has changed anything, so what is new is right, even if everything is gone.
         if !self.user_modified || self.is_empty() {
@@ -197,22 +213,55 @@ impl Desktops {
 
     /// The window manager has one more, where it says. `known` is what it calls the desktop in its data, the same as `id`.
     pub fn created(&mut self, id: &[u16], known: &[u16], name: &[u16], place: usize) {
-        let place = place.min(self.server.ids.len());
+        let len = self.server.ids.len();
+        let place = place.min(len);
         self.server.ids.insert(place, id.to_vec());
         self.server.names.insert(known.to_vec(), name.to_vec());
+        // The one that was asked for is here now, whether or not the page still has anything of its own. Without a name, the
+        // window manager has given it one.
+        let wanted = self.wanted.take_if(|(_, sent, at)| (sent.is_empty() || sent == name) && place == len.min(*at));
         if !self.user_modified {
             self.tell(News::Added(place));
             self.follow();
             return;
         }
-        // Somebody created it here, and only now it has its real id. If another program did, there may be nothing here.
-        if let Some(here) = self.page.ids.get_mut(place) {
-            let dummy = std::mem::replace(here, id.to_vec());
-            self.page.names.remove(&dummy);
-            self.page.names.insert(id.to_vec(), name.to_vec());
-            self.tell(News::ChangedAt(Part::Id, place));
+        // The one that this page asked for only has its real id now.
+        if let Some((made_up, ..)) = wanted {
+            // Somebody may have removed it from the page meanwhile, and then it goes again.
+            if let Some(here) = self.page.place(&made_up) {
+                self.page.ids[here] = id.to_vec();
+                self.page.names.remove(&made_up);
+                self.page.names.insert(id.to_vec(), name.to_vec());
+                self.tell(News::ChangedAt(Part::Id, here));
+                if self.order() {
+                    self.tell(News::Changed(Part::Name));
+                }
+            }
+        } else if let Some(here) = self.join(place) {
+            self.tell(News::Added(here));
+            self.tell(News::Count);
         }
         self.update(true);
+    }
+
+    /// Another program has created the one at this place of the window manager. It's shown here as well: whatever isn't on the
+    /// page goes when somebody saves, and nobody has removed this one. Says where it is now.
+    fn join(&mut self, place: usize) -> Option<usize> {
+        let id = self.server.ids[place].clone();
+        if self.page.ids.contains(&id) {
+            return None;
+        }
+        let here = self.server.ids[..place].iter().rev().find_map(|id| self.page.place(id)).map_or(0, |before| before + 1);
+        self.page.names.insert(id.clone(), self.server.name(&id).to_vec());
+        self.page.ids.insert(here, id);
+        Some(here)
+    }
+
+    /// Those that the window manager has are in its order here too. All others keep their places. Says whether any has moved.
+    fn order(&mut self) -> bool {
+        let known: Vec<Text> = self.server.ids.iter().filter(|id| self.page.ids.contains(id)).cloned().collect();
+        let places = self.page.ids.iter_mut().filter(|id| self.server.ids.contains(id));
+        places.zip(known).fold(false, |moved, (here, id)| std::mem::replace(here, id.clone()) != id || moved)
     }
 
     pub fn removed(&mut self, id: &[u16]) {
@@ -255,6 +304,7 @@ impl Desktops {
 
     pub fn answered(&mut self, failed: bool) {
         if failed {
+            self.wanted = None;
             self.failed();
         }
         self.pending = self.pending.saturating_sub(1);
@@ -274,14 +324,29 @@ impl Desktops {
         self.page.names = self.server.names.clone();
     }
 
-    /// Those with the same place are the same, whatever they are called: new ones here only have an id that the page made up.
+    /// A new one here takes over the one that somebody has removed from its place, with a name of its own. Every other
+    /// desktop stays what it is: people have windows there.
     fn adopt(&mut self) {
-        for (place, id) in self.page.ids.iter_mut().zip(&self.server.ids) {
-            let old = std::mem::replace(place, id.clone());
-            let name = self.page.names.remove(&old).unwrap_or_default();
-            self.page.names.insert(id.clone(), name);
+        if self.is_waiting() {
+            return;
         }
-        self.tell(News::Changed(Part::Name));
+        let mut is_changed = false;
+        for (here, id) in self.page.ids.iter_mut().zip(&self.server.ids) {
+            if here == id {
+                continue;
+            }
+            // From here on the places aren't the same any more.
+            if self.server.ids.contains(here) || self.page.names.contains_key(id) {
+                break;
+            }
+            let name = self.page.names.remove(here).unwrap_or_default();
+            self.page.names.insert(id.clone(), name);
+            here.clone_from(id);
+            is_changed = true;
+        }
+        if is_changed {
+            self.tell(News::Changed(Part::Name));
+        }
     }
 
     /// `server`: the window manager has changed something.
@@ -305,6 +370,9 @@ impl Desktops {
         }
     }
 
+    /// Something else can happen before a new one is there. That's no reason to ask for one more.
+    fn is_waiting(&self) -> bool { self.pending > 0 && self.wanted.is_some() }
+
     fn call(&mut self, call: Call, number: usize) {
         self.pending += 1;
         self.tell(News::Call(call, number));
@@ -313,13 +381,17 @@ impl Desktops {
     /// Asks the window manager for the next thing that is different there. What it does then comes back as a change, and
     /// that asks for the one after it, until everything is the same.
     pub fn sync(&mut self) {
-        if self.len() > self.server.ids.len() {
-            return self.call(Call::Create, self.server.ids.len());
-        }
-        if self.len() < self.server.ids.len() && let Some(gone) = self.server.ids.iter().rposition(|id| !self.page.ids.contains(id)) {
+        self.adopt();
+        if let Some(gone) = self.server.ids.iter().rposition(|id| !self.page.ids.contains(id)) {
             return self.call(Call::Remove, gone);
         }
-        self.adopt();
+        if let Some(new) = self.page.ids.iter().position(|id| !self.server.ids.contains(id)) {
+            if !self.is_waiting() {
+                self.wanted = Some((self.id(new).to_vec(), self.name(new).to_vec(), new));
+                self.call(Call::Create, new);
+            }
+            return;
+        }
         if self.page.names != self.server.names {
             if let Some(number) = self.page.names.iter().position(|(id, name)| name != self.server.name(id)) {
                 self.call(Call::Rename, number);
@@ -413,6 +485,112 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_of_another_program_stays_and_takes_no_place() {
+        let mut desktops = opened(&["a", "b"], 1);
+        desktops.rename(&utf16("b"), &utf16("Mail"));
+        desktops.created(&utf16("x"), &utf16("x"), &utf16("X"), 1);
+        assert!(news(&mut desktops).contains(&News::Added(1)));
+        assert_eq!((desktops.page.ids.clone(), names(&desktops.page)), (["a", "x", "b"].map(utf16).to_vec(), ["A", "X", "Mail"].map(str::to_owned).to_vec()));
+        desktops.sync();
+        assert_eq!(play(&mut desktops), [Call::Rename]);
+        assert_eq!((desktops.server.ids.clone(), names(&desktops.server)), (["a", "x", "b"].map(utf16).to_vec(), ["A", "X", "Mail"].map(str::to_owned).to_vec()));
+
+        // Also while the page waits for one of its own. It asks for that only once.
+        desktops.create(&utf16("made up"), &utf16("New"));
+        news(&mut desktops);
+        desktops.sync();
+        assert_eq!(news(&mut desktops), [News::Call(Call::Create, 3)]);
+        desktops.created(&utf16("y"), &utf16("y"), &utf16("Y"), 0);
+        desktops.renamed(&utf16("a"), &utf16("Again"));
+        assert!(!news(&mut desktops).iter().any(|news| matches!(news, News::Call(..))));
+        desktops.created(&utf16("new"), &utf16("new"), &utf16("New"), 3);
+        assert_eq!(names(&desktops.page), ["Y", "A", "X", "New", "Mail"]);
+        assert_eq!(play(&mut desktops), [Call::Rename]);
+        assert!(desktops.page == desktops.server && !desktops.user_modified());
+    }
+
+    /// What the page asked for can come after somebody has taken it back. The next one of that name is not that one.
+    #[test]
+    fn a_late_answer_takes_nothing_with_it() {
+        let mut desktops = opened(&["a", "b"], 1);
+        desktops.create(&utf16("made up"), &utf16("New"));
+        desktops.sync();
+        desktops.load();
+        desktops.created(&utf16("new"), &utf16("new"), &utf16("New"), 2);
+        desktops.answered(false);
+        desktops.rename(&utf16("a"), &utf16("Mail"));
+        desktops.created(&utf16("x"), &utf16("x"), &utf16("New"), 2);
+        assert_eq!(desktops.page.ids, ["a", "b", "x", "new"].map(utf16).to_vec());
+        news(&mut desktops);
+        desktops.sync();
+        assert_eq!(play(&mut desktops), [Call::Rename]);
+    }
+
+    #[test]
+    fn another_order_changes_no_names() {
+        let mut desktops = opened(&["a", "b"], 1);
+        desktops.rename(&utf16("a"), &utf16("Mail"));
+        desktops.answer(["b", "a"].iter().map(|id| (utf16(id), utf16(&id.to_uppercase()))), 1);
+        assert_eq!(names(&desktops.page), ["B", "Mail"]);
+        news(&mut desktops);
+        desktops.sync();
+        assert_eq!(play(&mut desktops), [Call::Rename]);
+        assert_eq!((desktops.server.ids.clone(), names(&desktops.server)), (["b", "a"].map(utf16).to_vec(), ["B", "Mail"].map(str::to_owned).to_vec()));
+        // Whoever removes the first one and wants a new one has the windows of the second one where they were.
+        desktops.remove(&utf16("b"));
+        desktops.create(&utf16("made up"), &utf16("New"));
+        news(&mut desktops);
+        desktops.sync();
+        assert_eq!(play(&mut desktops), [Call::Remove, Call::Create]);
+        assert_eq!((desktops.server.ids[0].clone(), names(&desktops.server)), (utf16("a"), ["Mail", "New"].map(str::to_owned).to_vec()));
+    }
+
+    /// Whatever people and other programs do at the same time: after saving, the window manager has what the page shows, and
+    /// everything that nobody has removed here is still there.
+    #[test]
+    fn nothing_is_lost() {
+        let mut random = 1u32;
+        let mut roll = move |sides: usize| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 12) as usize % sides
+        };
+        for round in 0..4_000 {
+            let mut desktops = opened(&["a", "b", "c"], 1);
+            let mut removed = Vec::new();
+            for number in 0..roll(12) {
+                let any = desktops.id(roll(desktops.len())).to_vec();
+                let (id, name) = (utf16(&format!("{round} {number}")), utf16(["Mail", "Work", "Play"][roll(3)]));
+                match roll(6) {
+                    0 => desktops.create(&id, &name),
+                    1 if desktops.len() > 1 => {
+                        desktops.remove(&any);
+                        removed.push(any);
+                    }
+                    2 => desktops.rename(&any, &name),
+                    3 => desktops.created(&id, &id, &name, roll(4)),
+                    4 if desktops.server.ids.len() > 1 => {
+                        let id = desktops.server_id(roll(desktops.server.ids.len())).to_vec();
+                        desktops.removed(&id);
+                    }
+                    5 => {
+                        let mut all: Vec<_> = desktops.server.ids.iter().map(|id| (id.clone(), desktops.server.name(id).to_vec())).collect();
+                        let other = roll(all.len());
+                        all.swap(0, other);
+                        desktops.answer(all.into_iter(), 1);
+                    }
+                    _ => {}
+                }
+            }
+            let (wanted, before) = (names(&desktops.page), desktops.server.ids.clone());
+            news(&mut desktops);
+            desktops.sync();
+            let calls = play(&mut desktops);
+            assert_eq!((names(&desktops.page), names(&desktops.server)), (wanted.clone(), wanted), "{round}: {calls:?}");
+            assert!(desktops.page == desktops.server && before.iter().all(|id| desktops.server.ids.contains(id) || removed.contains(id)), "{round}: {calls:?}");
+        }
+    }
+
+    #[test]
     fn what_makes_no_sense_changes_nothing() {
         let mut desktops = opened(&["a"], 1);
         desktops.removed(&utf16("nobody"));
@@ -424,7 +602,7 @@ mod tests {
         // Another program creates one where the page has nothing any more.
         desktops.remove(&utf16("far"));
         desktops.created(&utf16("more"), &utf16("more"), &utf16("More"), 2);
-        assert_eq!((names(&desktops.page), names(&desktops.server)), (vec!["A".to_owned()], vec!["A".to_owned(), "Far".to_owned(), "More".to_owned()]));
+        assert_eq!((names(&desktops.page), names(&desktops.server)), (vec!["A".to_owned(), "More".to_owned()], vec!["A".to_owned(), "Far".to_owned(), "More".to_owned()]));
 
         let mut nothing = Desktops::default();
         nothing.create(&utf16("x"), &utf16("X"));

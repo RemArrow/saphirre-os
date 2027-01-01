@@ -53,31 +53,32 @@
             <default>None</default>
         </entry>
     </group>
+    <!-- Lists of edges, by their numbers. As texts, because another version may have written something else into them, and that has to stay. -->
     <group name="Effect-windowview">
-        <entry key="BorderActivateAll" type="IntList">
-            <default>ElectricNone</default>
+        <entry key="BorderActivateAll" type="StringList">
+            <default>9</default>
         </entry>
-        <entry name="BorderActivatePresentWindows" key="BorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="BorderActivatePresentWindows" key="BorderActivate" type="StringList">
+            <default>9</default>
         </entry>
-        <entry key="BorderActivateClass" type="IntList">
-            <default>ElectricNone</default>
+        <entry key="BorderActivateClass" type="StringList">
+            <default>9</default>
         </entry>
     </group>
     <group name="Effect-overview">
-        <entry name="BorderActivateOverview" key="BorderActivate" type="IntList">
-            <default>ElectricTopLeft</default>
+        <entry name="BorderActivateOverview" key="BorderActivate" type="StringList">
+            <default>7</default>
         </entry>
-        <entry name="BorderActivateGrid" key="GridBorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="BorderActivateGrid" key="GridBorderActivate" type="StringList">
+            <default>9</default>
         </entry>
     </group>
     <group name="TabBox">
-        <entry name="BorderActivateTabBox" key="BorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="BorderActivateTabBox" key="BorderActivate" type="StringList">
+            <default>9</default>
         </entry>
-        <entry key="BorderAlternativeActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry key="BorderAlternativeActivate" type="StringList">
+            <default>9</default>
         </entry>
     </group>
     <group name="ScreenEdges">

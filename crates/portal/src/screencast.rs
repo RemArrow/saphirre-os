@@ -8,7 +8,7 @@
 //! the session of the program: whatever ends that also ends its connection to the compositor, see `recorder`. What somebody
 //! has agreed to can be had again without a question, but only exactly that.
 use crate::line::End;
-use crate::questions::{Answer, CANCELLED, DONE, ERROR, KDE, Questions, Shape, Who};
+use crate::questions::{Answer, CANCELLED, DONE, ERROR, KDE, Questions, Shape, Who, last_news};
 use crate::recorder::{MONITOR, Names, Now, Recorder, Screen, VIRTUAL, WINDOW, Wish};
 use crate::values::{Options, clean, flag, number};
 use crate::{SESSION, answer, properties, sign, unknown};
@@ -78,6 +78,8 @@ fn kept(data: &OwnedValue) -> Option<Kept> {
 }
 
 struct Session {
+    /// There can be another one of the same name later.
+    number: u64,
     program: String,
     wanted: Wanted,
     /// When this end is gone, nobody waits any more for what somebody says in a window.
@@ -101,6 +103,37 @@ pub struct Screencast {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
 }
 
+fn next() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A session that its program doesn't know about yet. If nobody waits for the answer any more, or if it's no, it's gone.
+struct Begun {
+    all: Screencast,
+    path: String,
+    number: u64,
+}
+
+impl Begun {
+    /// From now on it stays, unless somebody has closed it meanwhile.
+    fn stays(mut self) -> bool {
+        let is_there = self.all.sessions().get(&self.path).is_some_and(|s| s.number == self.number);
+        // No session is called that, so nothing goes with this.
+        self.path.clear();
+        is_there
+    }
+}
+
+impl Drop for Begun {
+    fn drop(&mut self) {
+        let mut sessions = self.all.sessions();
+        if sessions.get(&self.path).is_some_and(|s| s.number == self.number) {
+            sessions.remove(&self.path);
+        }
+    }
+}
+
 fn nothing() -> Answer { (ERROR, HashMap::new()) }
 
 impl Screencast {
@@ -114,7 +147,7 @@ impl Screencast {
     pub async fn call(&self, questions: &Questions, call: &Message, is_taken: impl Fn(&str) -> bool) -> Result<()> {
         let (header, body) = (call.header(), call.body());
         match header.member().map(|m| m.as_str()) {
-            Some("CreateSession") if questions.begin(call, Shape::Results, |_, (_, path, program, _): Begin| self.clone().create(is_taken(path.as_str()), &path, program)) => Ok(()),
+            Some("CreateSession") if questions.begin(call, Shape::Results, |_, (_, path, program, _): Begin| self.clone().create(is_taken(path.as_str()), &path, program, works())) => Ok(()),
             Some("SelectSources") => {
                 let Ok((_, path, _, options)) = body.deserialize::<(ObjectPath, ObjectPath, String, Options)>() else { return unknown(&self.bus, call).await };
                 let is_there = self.sessions().get_mut(path.as_str()).map(|s| s.wanted = Wanted::read(&options)).is_some();
@@ -155,21 +188,21 @@ impl Screencast {
     }
 
     /// The session is there at once, so that it can also be closed at once.
-    fn create(self, is_taken: bool, path: &ObjectPath, program: String) -> impl Future<Output = Result<Answer>> + Send + use<> {
-        let is_new = !is_taken && !self.has(path.as_str());
-        if is_new {
-            let (open, over) = async_channel::bounded(1);
-            self.sessions().insert(path.to_string(), Session { program: program.clone(), wanted: Wanted::read(&Options::new()), _open: open, over, running: None });
-        }
-        let path = path.to_string();
+    fn create<W>(self, is_taken: bool, path: &ObjectPath, program: String, works: W) -> impl Future<Output = Result<Answer>> + Send + use<W>
+    where
+        W: Future<Output = bool> + Send,
+    {
+        let begun = (!is_taken && !self.has(path.as_str())).then(|| {
+            let ((open, over), number) = (async_channel::bounded(1), next());
+            self.sessions().insert(path.to_string(), Session { number, program: program.clone(), wanted: Wanted::read(&Options::new()), _open: open, over, running: None });
+            Begun { all: self.clone(), path: path.to_string(), number }
+        });
         async move {
-            if !is_new {
-                return Ok(nothing());
+            let Some(begun) = begun else { return Ok(nothing()) };
+            if works.await {
+                return Ok((if begun.stays() { DONE } else { CANCELLED }, HashMap::new()));
             }
-            if Recorder::new().await.is_ok_and(|r| r.works()) {
-                return Ok((DONE, HashMap::new()));
-            }
-            self.sessions().remove(&path);
+            drop(begun);
             let who = Who::find(&program).await;
             let text = "The application <application>%1</application> tried to start a screen sharing session but screen sharing is not available on this system. Please ensure you are running a Wayland session with a compatible window manager such as KWin.";
             let text = plain(&who.words.get("@info", text).replace("application>", "b>"));
@@ -202,7 +235,6 @@ impl Screencast {
 
     /// Whoever drops this also ends what has begun to be recorded.
     async fn record(&self, questions: &Questions, path: &str, program: String, wanted: Wanted, parent: String, options: Options) -> Result<Answer> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut recorder = Recorder::new().await?;
         if recorder.now().screens.is_empty() {
             return Ok(nothing());
@@ -237,7 +269,7 @@ impl Screencast {
         // From here on there is no waiting: the answer and the recordings belong together.
         let mut sessions = self.sessions();
         let Some(session) = sessions.get_mut(path) else { return Ok((CANCELLED, HashMap::new())) };
-        let (me, path, number) = (self.clone(), path.to_owned(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let (me, path, number) = (self.clone(), path.to_owned(), next());
         let task = self.bus.executor().spawn(async move {
             let sign = async {
                 if let Err(e) = sign::show(sign).await {
@@ -254,6 +286,9 @@ impl Screencast {
         Ok((DONE, results))
     }
 }
+
+/// Whether the compositor can record anything
+async fn works() -> bool { Recorder::new().await.is_ok_and(|r| r.works()) }
 
 /// What people see in the panel meanwhile. It takes signs in a name for formatting, even for pictures from somewhere.
 fn words(who: &Who, is_window: bool) -> sign::Words {
@@ -398,9 +433,16 @@ fn only_cards(all: Vec<(Card, Wish)>) -> Vec<Card> { all.into_iter().map(|(card,
 
 /// Asks a person what this program may see. Nothing if nobody agrees.
 async fn choose(questions: &Questions, who: &Who, wanted: &Wanted, recorder: &mut Recorder, parent: String, options: &Options) -> Result<Option<(Vec<Wish>, bool)>> {
+    // With many questions, that can take long. The window has what is there when it opens, not what was there before.
+    let changes = async {
+        loop {
+            recorder.next().await?;
+        }
+    };
+    let _turn = async { anyhow::Ok(questions.turn(&who.id).await) }.or(changes).await?;
     let mut shown = only_cards(cards(wanted.types, &recorder.now(), &who.words));
-    let (news, changes) = async_channel::unbounded();
-    let window = questions.ask_with_news(ask(who, wanted, shown.clone(), parent, options), changes);
+    let (news, changes) = last_news();
+    let window = questions.show(ask(who, wanted, shown.clone(), parent, options), changes);
     let follow = async {
         loop {
             recorder.next().await?;
@@ -408,7 +450,7 @@ async fn choose(questions: &Questions, who: &Who, wanted: &Wanted, recorder: &mu
             if now != shown {
                 let mut line = serde_json::to_vec(&now)?;
                 line.push(b'\n');
-                let _ = news.try_send(line);
+                let _ = news.force_send(line);
                 shown = now;
             }
         }
@@ -467,6 +509,10 @@ fn ask(who: &Who, wanted: &Wanted, cards: Vec<Card>, parent: String, options: &O
 mod tests {
     use super::*;
     use crate::recorder::Window;
+    use saphirre_kde::service;
+    use saphirre_kde::testing::{World, limit};
+    use std::future::{pending, ready};
+    use std::time::Duration;
 
     fn screen(name: &str, model: &str, x: i32) -> Screen { Screen { name: name.into(), maker: "Maker".into(), model: model.into(), area: Area { x, y: 0, width: 1000, height: 800 } } }
 
@@ -485,6 +531,47 @@ mod tests {
         assert_eq!(Wanted::read(&options(&[("types", 8u32.into()), ("cursor_mode", 8u32.into())])), usual);
         let all = options(&[("types", 0xffu32.into()), ("multiple", true.into()), ("cursor_mode", 4u32.into()), ("persist_mode", 1u32.into())]);
         assert_eq!(Wanted::read(&all), Wanted { types: 7, multiple: true, pointer: 4, keeps: 1, kept: None });
+    }
+
+    /// The compositor can take its time, and nobody has to wait for it.
+    #[test]
+    fn a_session_without_an_answer_is_gone() {
+        limit(Duration::from_mins(1));
+        let world = World::new("UTC").unwrap();
+        service::run(async {
+            let bus = zbus::connection::Builder::address(&*world.session.address)?.internal_executor(false).build().await?;
+            let (all, questions) = (Screencast::new(&bus), Questions::new(&bus));
+            let (request, path) = (OwnedObjectPath::try_from("/request")?, OwnedObjectPath::try_from("/session")?);
+            let name = || "org.example.A".to_owned();
+            service::drive(&bus, async {
+                // The program takes its question back.
+                let call = Message::method_call("/", "CreateSession")?.build(&(&request, &path, name(), Options::new()))?;
+                assert!(questions.begin(&call, Shape::Results, |_, (_, path, program, _): Begin| all.clone().create(false, &path, program, pending())));
+                assert!(all.has("/session"));
+                assert!(questions.close("/request"));
+                while all.has("/session") {
+                    async_io::Timer::after(Duration::from_millis(5)).await;
+                }
+                // Somebody closes it meanwhile, and then there is another one of this name. What the first one finds isn't about that.
+                for finds in [true, false] {
+                    let (say, hears) = async_channel::bounded(1);
+                    let first = all.clone().create(false, &path, name(), async move { hears.recv().await == Ok(true) });
+                    all.end("/session", None).await?;
+                    let second = all.clone().create(false, &path, name(), ready(true));
+                    say.send(finds).await?;
+                    assert_eq!(first.await?.0, if finds { CANCELLED } else { ERROR });
+                    assert!(all.has("/session"));
+                    assert_eq!(second.await?.0, DONE);
+                    // It's still taken.
+                    assert_eq!(all.clone().create(false, &path, name(), ready(true)).await?.0, ERROR);
+                    assert!(all.has("/session"));
+                    all.end("/session", None).await?;
+                }
+                assert_eq!(all.clone().create(false, &path, name(), ready(false)).await?.0, ERROR);
+                assert!(!all.has("/session"));
+                Ok(())
+            }).await
+        }).unwrap();
     }
 
     #[test]

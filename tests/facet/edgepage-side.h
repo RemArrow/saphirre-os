@@ -103,30 +103,42 @@ QStringList use(const QString &file, const Script &script, bool words)
     return page.log;
 }
 
-// How much is gone from what the page doesn't know when somebody only looks at it and saves.
+// How much is gone from the lists and from what the page doesn't know when somebody only looks at it and saves, and from what
+// it doesn't know in the lists when somebody then gives an edge something else.
 int judge(const QString &file)
 {
-    const auto look = [&] {
+    const auto look = [&](bool all) {
         QStringList entries;
         const KConfig config(file, KConfig::SimpleConfig);
         for (const QString &group : config.groupList()) {
             const auto map = config.group(group).entryMap();
             for (auto entry = map.begin(); entry != map.end(); ++entry) {
+                const bool list = entry.key().contains("Activate");
                 // Among the times, 42 is no edge.
                 const bool strange = group != "Windows" && entry.value().contains("42");
-                if (entry.key() == "later" || entry.value() == "Dance" || strange) {
-                    entries << group + entry.key() + (strange ? QStringLiteral("42") : entry.value());
+                if (all && (list || entry.key() == "later" || entry.value() == "Dance" || strange)) {
+                    entries << group + entry.key() + (strange && !list ? QStringLiteral("42") : entry.value());
+                }
+                for (const QString &edge : list && !all ? entry.value().split(',') : QStringList()) {
+                    if (edge.size() > 1) {
+                        entries << group + entry.key() + edge;
+                    }
                 }
             }
         }
         return entries;
     };
-    const QStringList before = look();
+    const auto gone = [](const QStringList &before, const QStringList &after) { return std::ranges::count_if(before, [&](const QString &entry) { return !after.contains(entry); }); };
+    const QStringList before = look(true), unknown = look(false);
     Page page(file);
     page.page.load();
     page.page.save();
-    const QStringList after = look();
-    return std::ranges::count_if(before, [&](const QString &entry) { return !after.contains(entry); });
+    const QStringList after = look(true);
+    for (const int edge : {0, 2}) {
+        page.monitor->selectEdgeItem(edge, (page.monitor->selectedEdgeItem(edge) + 1 + before.size()) % page.monitor->m_popupActions[edge].size());
+    }
+    page.page.save();
+    return gone(before, after) + gone(unknown, look(false));
 }
 
 struct Clock

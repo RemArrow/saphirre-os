@@ -60,11 +60,17 @@ fn edge(number: i32) -> Option<usize> { usize::try_from(number).ok().filter(|edg
 /// Gives edges to a task. Whoever had them before loses them.
 pub fn give(edges: &mut [i32; COUNT], to: i32, list: &[i32]) { list.iter().filter_map(|number| edge(*number)).for_each(|edge| edges[edge] = to); }
 
-/// The list of edges that a task has, if the settings said `before` until now. Numbers that mean nothing to us stay in it.
-pub fn list(edges: &[i32; COUNT], of: i32, before: &[i32]) -> Vec<i32> {
-    let has = (0..COUNT as i32).zip(edges).filter(|(_, task)| **task == of).map(|(edge, _)| edge);
-    let unknown = before.iter().copied().filter(|number| edge(*number).is_none() && !(COUNT as i32..=NONE).contains(number));
-    let list: Vec<i32> = has.chain(unknown).collect();
+/// The list of edges that a task has, if the settings said `before` until now. Only edges that aren't for the same as they
+/// `had` been come and go. Everything else stays, also numbers that mean nothing to us, and an edge that two lists have.
+pub fn list(edges: &[i32; COUNT], had: &[i32; COUNT], of: i32, before: &[i32]) -> Vec<i32> {
+    let now = |number: i32| edge(number).filter(|edge| edges[*edge] != had[*edge]).map(|edge| edges[edge]);
+    let new: Vec<i32> = (0..COUNT as i32).filter(|number| now(*number) == Some(of) && !before.contains(number)).collect();
+    let is_gone = |number: i32| now(number).is_some_and(|task| task != of);
+    if new.is_empty() && !before.iter().any(|number| is_gone(*number)) {
+        return before.to_vec();
+    }
+    let stay = before.iter().copied().filter(|number| !is_gone(*number) && !(COUNT as i32..=NONE).contains(number));
+    let list: Vec<i32> = stay.chain(new).collect();
     if list.is_empty() { vec![NONE] } else { list }
 }
 
@@ -101,14 +107,28 @@ mod tests {
         give(&mut edges, 9, &[7, 0]);
         give(&mut edges, 10, &[0, 8, 9, -1, 42, i32::MIN]);
         assert_eq!(edges, [10, -1, -1, -1, -1, -1, -1, 9]);
-        assert_eq!(list(&edges, 9, &[7, 0]), [7]);
-        assert_eq!(list(&edges, 10, &[]), [0]);
-        assert_eq!(list(&edges, 11, &[3, 4]), [NONE]);
+    }
+
+    #[test]
+    fn lists_only_change_where_somebody_did() {
+        let had = [0, 0, 0, 11, 11, 0, 0, 9];
+        for before in [&[7, 0, 0][..], &[], &[9], &[8, 9, 42, -3], &[3, 7]] {
+            assert_eq!(list(&had, &had, 9, before), before);
+        }
+        // The top edge gets something, and the one at the right below another one.
+        let now = [9, 0, 0, 10, 11, 0, 0, 9];
+        assert_eq!(list(&now, &had, 9, &[7, 9, -1]), [7, -1, 0]);
+        assert_eq!(list(&now, &had, 9, &[9]), [0]);
+        assert_eq!(list(&now, &had, 10, &[]), [3]);
+        assert_eq!(list(&now, &had, 11, &[4, 3]), [4]);
+        assert_eq!(list(&now, &had, 11, &[3]), [NONE]);
+        // Another list has it as well, which nobody could see.
+        assert_eq!(list(&now, &had, 12, &[3, 7]), [7]);
     }
 
     #[test]
     fn what_nobody_knows_stays() {
-        assert_eq!(list(&[4; COUNT], 5, &[0, 42, 8, 9, -7]), [42, -7]);
+        assert_eq!(list(&[4; COUNT], &[5; COUNT], 5, &[0, 42, 8, 9, -7]), [42, -7]);
         assert_eq!(written(0, 0, &utf16("Dance")), None);
         assert_eq!(written(2, 0, &utf16("Dance")), Some(c"LockScreen"));
         // Something with a list has it as well, or somebody wants that now, or nothing any more.

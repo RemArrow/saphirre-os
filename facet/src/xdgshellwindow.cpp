@@ -112,12 +112,12 @@ void XdgSurfaceWindow::handleCommit()
     }
 
     if (m_lastAcknowledgedConfigureSerial.has_value()) {
-        const quint32 serial = m_lastAcknowledgedConfigureSerial.value();
-        while (!m_configureEvents.isEmpty()) {
-            if (serial < m_configureEvents.constFirst()->serial) {
-                break;
+        // Everything up to exactly this one. After the largest serial number comes zero, so none is larger than another.
+        const auto acknowledged = std::ranges::find(std::as_const(m_configureEvents), m_lastAcknowledgedConfigureSerial.value(), &XdgSurfaceConfigure::serial);
+        if (acknowledged != m_configureEvents.constEnd()) {
+            for (auto count = acknowledged - m_configureEvents.constBegin(); count >= 0; --count) {
+                m_lastAcknowledgedConfigure.reset(m_configureEvents.takeFirst());
             }
-            m_lastAcknowledgedConfigure.reset(m_configureEvents.takeFirst());
         }
     }
 

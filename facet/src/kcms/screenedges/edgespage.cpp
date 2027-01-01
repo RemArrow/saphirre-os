@@ -33,11 +33,24 @@ struct EdgesPage::PluginEdges : KConfigSkeleton
         : KConfigSkeleton(QStringLiteral("kwinrc"), parent)
     {
         setCurrentGroup(group);
-        list = addItemIntList(key, edges, {ElectricNone});
+        list = addItemStringList(key, edges, {QString::number(ElectricNone)});
     }
     KConfigSkeletonItem *list;
-    QList<int> edges;
+    QStringList edges;
 };
+
+// What the settings say, as numbers. Something else that a newer version has written there isn't the edge number 0: it gets a
+// number that no edge has, by its place, so that it can stay.
+static QList<int> numbers(const QStringList &list)
+{
+    QList<int> numbers;
+    for (const QString &entry : list) {
+        bool known;
+        const int number = entry.toInt(&known);
+        numbers << (known && number >= 0 ? number : -1 - int(numbers.size()));
+    }
+    return numbers;
+}
 
 EdgesPage::EdgesPage(QObject *parent, const KPluginMetaData &data, bool touch)
     : KCModule(parent, data)
@@ -128,7 +141,7 @@ void EdgesPage::showSettings()
         }
     }
     forEachList([&](int number, const KConfigSkeletonItem *list) {
-        const auto now = list->property().value<QList<int>>(), usual = list->getDefault().value<QList<int>>();
+        const auto now = numbers(list->property().toStringList()), usual = numbers(list->getDefault().toStringList());
         Facet::facet_edgespage_give(edges, number, now.constData(), now.size());
         Facet::facet_edgespage_give(defaults, number, usual.constData(), usual.size());
     });
@@ -148,10 +161,17 @@ void EdgesPage::saveSettings()
     }
     forEachList([&](int number, KConfigSkeletonItem *list) {
         if (!list->isImmutable()) {
-            const auto before = list->property().value<QList<int>>();
+            const QStringList said = list->property().toStringList();
+            const QList<int> before = numbers(said);
             QList<int> now(before.size() + ELECTRIC_COUNT);
-            now.resize(Facet::facet_edgespage_list(edges, number, before.constData(), before.size(), now.data()));
-            list->setProperty(QVariant::fromValue(now));
+            now.resize(Facet::facet_edgespage_list(edges, had, number, before.constData(), before.size(), now.data()));
+            if (now != before) {
+                QStringList says;
+                for (int edge : std::as_const(now)) {
+                    says << (edge < 0 ? said[-1 - edge] : QString::number(edge));
+                }
+                list->setProperty(says);
+            }
         }
     });
     m_settings->save();

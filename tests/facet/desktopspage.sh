@@ -6,10 +6,8 @@ for file in KLocalizedString QDBus{Argument,Connection,Message,MetaType,PendingC
 git -C "$ROOT" archive "$original:facet/src/kcms/desktop" desktopsmodel.{h,cpp} | tar -x -C "$out/old"
 command cp -f "$ours"/kcms/desktop/desktopsmodel.{h,cpp} "$out/new"
 for side in old new; do sed 's/#include <QDBusArgument>/&\n#include <QMetaType>/' "$ours/virtualdesktopsdbustypes.h" > "$out/$side/virtualdesktopsdbustypes.h"; done
-sed -i 's/QHash<QString, QString> m_/QMap<QString, QString> m_/' "$out/old/desktopsmodel.h"
-sed -i -e 's/QHashIterator<QString, QString>/QMapIterator<QString, QString>/; s/QHash<QString, QString> newServerSideNames/QMap<QString, QString> newServerSideNames/' \
-  -e 's/^    const int desktopIndex = m_serverSideDesktops.indexOf(id);$/&\n    if (desktopIndex < 0) {\n        return;\n    }/' -e 's/msg.arguments().at(0)/msg.arguments().value(0)/' "$out/old/desktopsmodel.cpp"
-[[ $(grep -c 'QMap' "$out/old/desktopsmodel.h") == 2 && $(grep -c 'QMapIterator\|QMap<QString, QString> new\|if (desktopIndex < 0)\|value(0)' "$out/old/desktopsmodel.cpp") == 5 ]] || die "the original is not what it was"
+# What the original does to desktops that nobody has touched, and what it doesn't survive, see desktopspage.cpp.
+patch --quiet --strip 0 --directory "$out/old" < "$ROOT/tests/facet/desktopspage.patch"
 for side in old new; do
   { [[ $side == new ]] || echo '#define KWin Original'
     printf '#include "desktopspage-world.h"\n#define private public\n#define protected public\n#include "desktopsmodel.cpp"\n#include "desktopspage-side.h"\n'; } > "$out/side-$side.cpp"

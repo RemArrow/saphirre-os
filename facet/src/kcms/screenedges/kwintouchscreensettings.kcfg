@@ -18,31 +18,32 @@
             <default>None</default>
         </entry>
     </group>
+    <!-- Lists of edges, by their numbers. As texts, because another version may have written something else into them, and that has to stay. -->
     <group name="Effect-windowview">
-        <entry key="TouchBorderActivateAll" type="IntList">
-            <default>ElectricNone</default>
+        <entry key="TouchBorderActivateAll" type="StringList">
+            <default>9</default>
         </entry>
-        <entry name="TouchBorderActivatePresentWindows" key="TouchBorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="TouchBorderActivatePresentWindows" key="TouchBorderActivate" type="StringList">
+            <default>9</default>
         </entry>
-        <entry key="TouchBorderActivateClass" type="IntList">
-            <default>ElectricNone</default>
+        <entry key="TouchBorderActivateClass" type="StringList">
+            <default>9</default>
         </entry>
     </group>
     <group name="Effect-overview">
-        <entry name="TouchBorderActivateOverview" key="TouchBorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="TouchBorderActivateOverview" key="TouchBorderActivate" type="StringList">
+            <default>9</default>
         </entry>
-        <entry name="TouchBorderActivateGrid" key="GridTouchBorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="TouchBorderActivateGrid" key="GridTouchBorderActivate" type="StringList">
+            <default>9</default>
         </entry>
     </group>
     <group name="TabBox">
-        <entry name="TouchBorderActivateTabBox" key="TouchBorderActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry name="TouchBorderActivateTabBox" key="TouchBorderActivate" type="StringList">
+            <default>9</default>
         </entry>
-        <entry key="TouchBorderAlternativeActivate" type="IntList">
-            <default>ElectricNone</default>
+        <entry key="TouchBorderAlternativeActivate" type="StringList">
+            <default>9</default>
         </entry>
     </group>
 </kcfg>

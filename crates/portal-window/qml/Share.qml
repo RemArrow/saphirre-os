@@ -15,8 +15,8 @@ ColumnLayout {
     signal said()
 
     property var cards: what.cards
-    // Whatever is the only one needs no choice, but still a yes.
-    property var chosen: cards.length === 1 ? [cards[0].id] : []
+    // Whatever is the only one at first needs no choice, but still a yes. What is the only one later was never seen as chosen.
+    property var chosen: what.cards.length === 1 ? [what.cards[0].id] : []
     property var area: [0, 0, 0, 0]
     // Windows of these screens only, if any
     property var only: []
@@ -52,8 +52,11 @@ ColumnLayout {
     Connections {
         target: Talk
         function onOffered(cards: string) {
+            // Another screen can have the same place to plug it in.
+            const before = page.cards
+            const label = (all, id) => all.find(card => card.id === id)?.label
             page.cards = JSON.parse(cards)
-            const rest = page.chosen.filter(id => page.cards.some(card => card.id === id))
+            const rest = page.chosen.filter(id => page.cards.some(card => card.id === id) && label(page.cards, id) === label(before, id))
             if (rest.length !== page.chosen.length) {
                 page.chosen = rest
             }

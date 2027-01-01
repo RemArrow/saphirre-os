@@ -2,9 +2,9 @@
 // show, tell and write: the one of the pages for effects and animations, and the one of the page for virtual desktops. Both
 // are the whole files with KDE's libraries, see pages.sh. Only the window manager is made up, see effectpage-bus.h.
 //
-// Kept as it was: if somebody goes back to the defaults, an effect that finds out by itself whether it should be on is turned
-// off if that is what it does already. And if the window manager answers for fewer effects than there are, the page stays as
-// it was.
+// Mended in the original, see pages.sh: if somebody goes back to the defaults, an effect that finds out by itself whether it
+// should be on is turned off if that is what it does already, and one that the system has turned on or off never has its
+// default. Kept as it was: if the window manager answers for fewer effects than there are, the page stays as it was.
 #include "pages.h"
 #include "effectpage.h"
 

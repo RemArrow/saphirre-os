@@ -44,6 +44,7 @@ private:
 
 private:
     QList<RuleSettings *> m_list;
+    QStringList m_removed; // the groups of rules that go when the rest is saved
 };
 
 }

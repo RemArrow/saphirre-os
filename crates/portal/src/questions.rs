@@ -8,7 +8,7 @@ use crate::{access, account, answer, chooser, launcher, mail, screenshot, unknow
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
 use async_io::Async;
-use async_lock::Semaphore;
+use async_lock::{Semaphore, SemaphoreGuardArc};
 use futures_lite::FutureExt;
 use futures_lite::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use saphirre_kde::menu;
@@ -134,6 +134,10 @@ pub struct Questions {
     news: Waiting<Vec<u8>>,
 }
 
+/// News that say everything there is, so only the last ones wait for a window. There can be many before there is one.
+/// They get in with `force_send`.
+pub fn last_news() -> (Sender<Vec<u8>>, Receiver<Vec<u8>>) { async_channel::bounded(1) }
+
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> { what.lock().unwrap_or_else(PoisonError::into_inner) }
 
 impl Questions {
@@ -143,22 +147,31 @@ impl Questions {
 
     /// Shows the window, and closes it when nobody waits for this any more.
     pub async fn ask(&self, ask: Ask) -> Result<Reply> {
-        let turns = locked(&self.turns).entry(ask.program.clone()).or_insert_with(|| Arc::new(Semaphore::new(AT_ONCE))).clone();
-        let _turn = turns.acquire().await;
+        let _turn = self.turn(&ask.program).await;
         Window::open(&ask).await?.reply().await
+    }
+
+    /// Waits until this program can have one more window, which is as long as somebody has what comes back.
+    pub async fn turn(&self, program: &str) -> SemaphoreGuardArc {
+        let turns = locked(&self.turns).entry(program.into()).or_insert_with(|| Arc::new(Semaphore::new(AT_ONCE))).clone();
+        turns.acquire_arc().await
     }
 
     /// What `tell` says about this question from now on
     pub fn news(&self, request: &str) -> Receiver<Vec<u8>> {
-        let (sender, news) = async_channel::unbounded();
+        let (sender, news) = last_news();
         locked(&self.news).push((request.into(), sender));
         news
     }
 
-    /// The same, for a window that hears about changes
+    /// The same as `ask`, for a window that hears about changes
     pub async fn ask_with_news(&self, ask: Ask, news: Receiver<Vec<u8>>) -> Result<Reply> {
-        let turns = locked(&self.turns).entry(ask.program.clone()).or_insert_with(|| Arc::new(Semaphore::new(AT_ONCE))).clone();
-        let _turn = turns.acquire().await;
+        let _turn = self.turn(&ask.program).await;
+        self.show(ask, news).await
+    }
+
+    /// The same, for somebody whose turn it is
+    pub async fn show(&self, ask: Ask, news: Receiver<Vec<u8>>) -> Result<Reply> {
         let mut window = Window::open(&ask).await?;
         let mut writer = Async::new(window.lines.get_ref().get_ref().try_clone()?)?;
         let tells = async {
@@ -177,7 +190,7 @@ impl Questions {
         line.push(b'\n');
         let mut news = locked(&self.news);
         news.retain(|(_, window)| !window.is_closed());
-        news.iter().filter(|(r, _)| r == request).for_each(|(_, window)| drop(window.try_send(line.clone())));
+        news.iter().filter(|(r, _)| r == request).for_each(|(_, window)| drop(window.force_send(line.clone())));
     }
 
     /// Nobody wants an answer any more. Says whether there is such a question.
@@ -282,6 +295,29 @@ mod tests {
         Message::method_call("/org/freedesktop/portal/desktop", method).unwrap().interface(format!("org.freedesktop.impl.portal.{part}")).unwrap().build(body).unwrap()
     }
 
+    #[test]
+    fn more_questions_wait() {
+        limit(Duration::from_mins(1));
+        let world = World::new("UTC").unwrap();
+        service::run(async {
+            let questions = Questions::new(&zbus::connection::Builder::address(&*world.session.address)?.internal_executor(false).build().await?);
+            let is_free = |program: &'static str| {
+                let questions = questions.clone();
+                async move { async { Some(questions.turn(program).await) }.or(async { Timer::after(Duration::from_millis(50)).await; None }).await }
+            };
+            let mut turns = Vec::new();
+            for _ in 0..AT_ONCE {
+                turns.extend(is_free("org.example.A").await);
+            }
+            assert_eq!(turns.len(), AT_ONCE);
+            assert!(is_free("org.example.A").await.is_none());
+            assert!(is_free("org.example.B").await.is_some());
+            turns.pop();
+            assert!(is_free("org.example.A").await.is_some());
+            Ok(())
+        }).unwrap();
+    }
+
     /// There is no window next to a test, so each question goes wrong.
     #[test]
     fn nothing_is_left() {
@@ -295,7 +331,14 @@ mod tests {
             assert!(questions.begin(&programs, Shape::Results, chooser::ask));
             // The front half says this right after its question.
             questions.tell(HANDLE, &["b".into()]);
-            assert_eq!(locked(&questions.news).iter().map(|(_, window)| window.len()).collect::<Vec<_>>(), [1]);
+            // It can say more long before there is a window. Only the last counts.
+            let last = questions.news(HANDLE);
+            for n in 0..1000 {
+                questions.tell(HANDLE, &[n.to_string()]);
+            }
+            assert_eq!((last.len(), last.recv().await?), (1, b"[\"999\"]\n".to_vec()));
+            drop(last);
+            assert_eq!(locked(&questions.news).iter().filter(|(_, window)| !window.is_closed()).map(|(_, window)| window.len()).collect::<Vec<_>>(), [1]);
             let access = call("Access", "AccessDialog", &(&handle, "org.example.A", "", "", "", "", Options::new()));
             service::drive(&bus, async {
                 for _ in 0..5 {

@@ -59,8 +59,6 @@ struct Page
         }
     }
     static bool hears(const char *signal) { return QDBusConnection::heard.contains(signal); }
-    // Where the page has nothing any more, the original falls over.
-    bool falls(uint at) const { return model.userModified() && std::min<qsizetype>(at, desktops.size()) >= model.rowCount(); }
     void create(uint at, const QString &name)
     {
         const DBusDesktopDataStruct data{uint(std::min<qsizetype>(at, desktops.size())), QStringLiteral("id%1").arg(++ids), name};
@@ -103,7 +101,7 @@ struct Page
             return;
         }
         const QDBusMessage call = QDBusConnection::calls.takeFirst();
-        const bool fails = step.a % 16 == 0 || (call.method.endsWith("createDesktop") && falls(call.list[0].toUInt())), late = step.a % 5 == 0;
+        const bool fails = step.a % 16 == 0, late = step.a % 5 == 0;
         const auto answer = [&] {
             for (const auto &watcher : QList(QDBusPendingCallWatcher::waiting)) {
                 if (watcher) {
@@ -132,10 +130,13 @@ struct Page
         }
     }
 
+    // The desktop that somebody clicks on
+    QString clicked(const Step &step) const { return step.a % 9 == 0 ? QStringLiteral("nobody") : model.data(model.index(step.a % std::max(1, model.rowCount()), 0), DesktopsModel::Id).toString(); }
+
     void step(const Step &step, int number)
     {
         log << QStringLiteral("# %1: %2 %3 %4 %5").arg(number).arg(int(step.deed)).arg(step.a).arg(step.b).arg(step.text);
-        const QString id = step.a % 9 == 0 ? QStringLiteral("nobody") : model.data(model.index(step.a % std::max(1, model.rowCount()), 0), DesktopsModel::Id).toString();
+        const QString id = clicked(step);
         switch (step.deed) {
         case Deed::SetRows:
             model.setRows(step.a % 6);
@@ -165,9 +166,7 @@ struct Page
             const QString its = desktops.isEmpty() ? QString() : desktops[step.b % desktops.size()].id;
             switch (step.a % 4) {
             case 0:
-                if (!falls(step.b % 8)) {
-                    create(step.b % 8, step.text);
-                }
+                create(step.b % 8, step.text);
                 break;
             case 1:
                 remove(its);
@@ -227,7 +226,8 @@ int judge(const Script &script)
     Page page(2, 3);
     page.step({Deed::Back, 1, 1, {}}, 0);
     for (const Step &step : script) {
-        if (step.deed <= Deed::Rename) {
+        // The last one can't go.
+        if (step.deed <= Deed::Rename && (step.deed != Deed::Remove || page.model.rowCount() > 1)) {
             page.step(step, 0);
         }
     }
@@ -248,6 +248,62 @@ int judge(const Script &script)
         has << desktop.name;
     }
     return names() != wanted || (has != wanted && page.model.rowCount() > 0) || page.model.userModified();
+}
+
+// How many desktops are gone although nobody has removed them, on the page or in another program.
+int lost(uint a, uint b, const Script &script)
+{
+    clear();
+    Page page(a, b);
+    page.step({Deed::Back, 1, 1, {}}, 0);
+    const auto there = [&] {
+        QSet<QString> ids;
+        for (const DBusDesktopDataStruct &desktop : std::as_const(page.desktops)) {
+            ids << desktop.id;
+        }
+        return ids;
+    };
+    const auto shown = [&] {
+        QSet<QString> ids;
+        for (int i = 0; i < page.model.rowCount(); ++i) {
+            ids << page.model.data(page.model.index(i, 0), DesktopsModel::Id).toString();
+        }
+        return ids;
+    };
+    QSet<QString> stay = there();
+    for (const Step &step : script) {
+        const QSet<QString> thereBefore = there(), shownBefore = shown();
+        if (step.deed == Deed::Remove) {
+            // A new one may take its place at once, and has its id then.
+            stay.remove(page.clicked(step));
+            page.step(step, 0);
+        } else if (step.deed == Deed::Defaults) {
+            page.step(step, 0);
+            stay -= shownBefore - shown();
+        } else if (step.deed == Deed::Load) {
+            page.step(step, 0);
+            stay = there();
+            // What the window manager was already asked for comes too late to take back.
+            for (const QDBusMessage &call : std::as_const(QDBusConnection::calls)) {
+                stay.remove(call.method.endsWith("removeDesktop") ? call.list[0].toString() : QString());
+            }
+        } else if (step.deed == Deed::Other) {
+            // Two new ones with the same name at the same moment can't be told apart. One of them stays.
+            const bool alike = std::ranges::any_of(QDBusConnection::calls, [&](const QDBusMessage &call) { return call.method.endsWith("createDesktop") && (call.list[1] == step.text || call.list[1].toString().isEmpty()); });
+            page.step(step, 0);
+            stay += alike ? QSet<QString>() : there() - thereBefore;
+            stay -= thereBefore - there();
+        } else if (step.deed < Deed::Other) {
+            page.step(step, 0);
+        }
+    }
+    for (int i = 0; i < 200 && (page.model.userModified() || !QDBusConnection::calls.isEmpty()); ++i) {
+        if (QDBusConnection::calls.isEmpty()) {
+            page.model.syncWithServer();
+        }
+        page.serve({Deed::Serve, 1, 1, {}});
+    }
+    return (stay - there()).size();
 }
 
 void quick(int count)

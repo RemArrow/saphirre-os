@@ -1,0 +1,327 @@
+--- desktopsmodel.h
++++ desktopsmodel.h
+@@ -110,4 +110,9 @@
+ 
+ private:
++    void adoptDesktops();
++    int joinDesktop(int position);
++    bool orderDesktops();
++    bool isWaiting() const;
++
+     QDBusServiceWatcher *m_serviceWatcher;
+     QString m_error;
+@@ -115,10 +120,13 @@
+     bool m_serverModified;
+     QStringList m_serverSideDesktops;
+-    QHash<QString, QString> m_serverSideNames;
++    QMap<QString, QString> m_serverSideNames;
+     int m_serverSideRows;
+     QStringList m_desktops;
+-    QHash<QString, QString> m_names;
++    QMap<QString, QString> m_names;
+     int m_rows;
+     int m_pendingCalls = 0;
++    QString m_wanted;
++    QString m_wantedName;
++    int m_wantedPlace = 0;
+ };
+ 
+--- desktopsmodel.cpp
++++ desktopsmodel.cpp
+@@ -252,4 +252,5 @@
+ 
+         if (reply.isError()) {
++            m_wanted.clear();
+             handleCallError();
+         }
+@@ -260,5 +261,38 @@
+     };
+ 
+-    if (m_desktops.count() > m_serverSideDesktops.count()) {
++    adoptDesktops();
++
++    for (int i = m_serverSideDesktops.count() - 1; i >= 0; --i) {
++        const QString &previous = m_serverSideDesktops.at(i);
++
++        if (!m_desktops.contains(previous)) {
++            auto call = QDBusMessage::createMethodCall(
++                s_serviceName,
++                s_virtDesktopsPath,
++                s_virtualDesktopsInterface,
++                QStringLiteral("removeDesktop"));
++
++            call.setArguments({previous});
++
++            ++m_pendingCalls;
++            QDBusPendingCall pending = QDBusConnection::sessionBus().asyncCall(call);
++
++            const QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(pending, this);
++            QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, callFinished);
++
++            return; // The change-handling slot will call syncWithServer() again,
++                    // until everything is in sync.
++        }
++    }
++
++    for (int newIndex = 0; newIndex < m_desktops.count(); ++newIndex) {
++        if (m_serverSideDesktops.contains(m_desktops.at(newIndex))) {
++            continue;
++        }
++
++        if (isWaiting()) {
++            return;
++        }
++
+         auto call = QDBusMessage::createMethodCall(
+             s_serviceName,
+@@ -267,7 +301,8 @@
+             QStringLiteral("createDesktop"));
+ 
+-        const int newIndex = m_serverSideDesktops.count();
+-
+-        call.setArguments({(uint)newIndex, m_names.value(m_desktops.at(newIndex))});
++        m_wanted = m_desktops.at(newIndex);
++        m_wantedName = m_names.value(m_wanted);
++        m_wantedPlace = newIndex;
++        call.setArguments({(uint)newIndex, m_wantedName});
+ 
+         ++m_pendingCalls;
+@@ -281,46 +316,7 @@
+     }
+ 
+-    if (m_desktops.count() < m_serverSideDesktops.count()) {
+-        QStringListIterator i(m_serverSideDesktops);
+-
+-        i.toBack();
+-
+-        while (i.hasPrevious()) {
+-            const QString &previous = i.previous();
+-
+-            if (!m_desktops.contains(previous)) {
+-                auto call = QDBusMessage::createMethodCall(
+-                    s_serviceName,
+-                    s_virtDesktopsPath,
+-                    s_virtualDesktopsInterface,
+-                    QStringLiteral("removeDesktop"));
+-
+-                call.setArguments({previous});
+-
+-                ++m_pendingCalls;
+-                QDBusPendingCall pending = QDBusConnection::sessionBus().asyncCall(call);
+-
+-                const QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(pending, this);
+-                QObject::connect(watcher, &QDBusPendingCallWatcher::finished, this, callFinished);
+-
+-                return; // The change-handling slot will call syncWithServer() again,
+-                        // until everything is in sync.
+-            }
+-        }
+-    }
+-
+-    // Sync ids. Replace dummy ids in the process.
+-    for (int i = 0; i < m_serverSideDesktops.count(); ++i) {
+-        const QString oldId = m_desktops.at(i);
+-        const QString &newId = m_serverSideDesktops.at(i);
+-        m_desktops[i] = newId;
+-        m_names[newId] = m_names.take(oldId);
+-    }
+-
+-    Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), QList<int>{Qt::DisplayRole});
+-
+     // Sync names.
+     if (m_names != m_serverSideNames) {
+-        QHashIterator<QString, QString> i(m_names);
++        QMapIterator<QString, QString> i(m_names);
+ 
+         while (i.hasNext()) {
+@@ -369,4 +365,74 @@
+ }
+ 
++bool DesktopsModel::isWaiting() const
++{
++    return m_pendingCalls > 0 && !m_wanted.isEmpty();
++}
++
++// New ones take over those that somebody has removed from their places. No other desktop becomes another one.
++void DesktopsModel::adoptDesktops()
++{
++    if (isWaiting()) {
++        return;
++    }
++
++    bool changed = false;
++
++    for (int i = 0; i < std::min(m_desktops.count(), m_serverSideDesktops.count()); ++i) {
++        const QString oldId = m_desktops.at(i);
++        const QString newId = m_serverSideDesktops.at(i);
++
++        if (oldId == newId) {
++            continue;
++        }
++
++        if (m_serverSideDesktops.contains(oldId) || m_names.contains(newId)) {
++            break;
++        }
++
++        m_desktops[i] = newId;
++        m_names[newId] = m_names.take(oldId);
++        changed = true;
++    }
++
++    if (changed) {
++        Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), QList<int>{Qt::DisplayRole});
++    }
++}
++
++// Where one that another program has created comes on the page, or -1 if it is there.
++int DesktopsModel::joinDesktop(int position)
++{
++    if (m_desktops.contains(m_serverSideDesktops.at(position))) {
++        return -1;
++    }
++
++    for (int i = position - 1; i >= 0; --i) {
++        if (const int before = m_desktops.indexOf(m_serverSideDesktops.at(i)); before >= 0) {
++            return before + 1;
++        }
++    }
++
++    return 0;
++}
++
++bool DesktopsModel::orderDesktops()
++{
++    const QStringList before = m_desktops;
++    int next = 0;
++
++    for (QString &id : m_desktops) {
++        if (m_serverSideDesktops.contains(id)) {
++            while (!before.contains(m_serverSideDesktops.at(next))) {
++                ++next;
++            }
++
++            id = m_serverSideDesktops.at(next++);
++        }
++    }
++
++    return m_desktops != before;
++}
++
+ void DesktopsModel::reset()
+ {
+@@ -427,5 +493,5 @@
+ void DesktopsModel::getAllAndConnect(const QDBusMessage &msg)
+ {
+-    const QVariantMap &data = qdbus_cast<QVariantMap>(msg.arguments().at(0).value<QDBusArgument>());
++    const QVariantMap &data = qdbus_cast<QVariantMap>(msg.arguments().value(0).value<QDBusArgument>());
+ 
+     const KWin::DBusDesktopDataVector &desktops = qdbus_cast<KWin::DBusDesktopDataVector>(
+@@ -434,5 +500,5 @@
+     const int newServerSideRows = data.value(QStringLiteral("rows")).toUInt();
+     QStringList newServerSideDesktops;
+-    QHash<QString, QString> newServerSideNames;
++    QMap<QString, QString> newServerSideNames;
+ 
+     for (const KWin::DBusDesktopDataStruct &d : desktops) {
+@@ -452,7 +518,28 @@
+         }
+ 
++        const QStringList before = m_serverSideDesktops;
+         m_serverSideDesktops = newServerSideDesktops;
+         m_serverSideNames = newServerSideNames;
+         m_serverSideRows = newServerSideRows;
++
++        if (m_userModified && !m_desktops.isEmpty()) {
++            bool changed = orderDesktops();
++
++            for (int i = 0; i < m_serverSideDesktops.count(); ++i) {
++                const QString id = m_serverSideDesktops.at(i);
++
++                if (const int place = before.contains(id) ? -1 : joinDesktop(i); place >= 0) {
++                    m_desktops.insert(place, id);
++                    m_names[id] = m_serverSideNames.value(id);
++                    changed = true;
++                }
++            }
++
++            if (changed) {
++                beginResetModel();
++                endResetModel();
++                Q_EMIT desktopCountChanged();
++            }
++        }
+     }
+ 
+@@ -540,4 +627,8 @@
+     m_serverSideNames[data.id] = data.name;
+ 
++    // The one that was asked for is here now, whether or not the page still has anything of its own.
++    const bool isWanted = !m_wanted.isEmpty() && (m_wantedName.isEmpty() || m_wantedName == data.name) && int(data.position) == std::min<int>(m_wantedPlace, m_serverSideDesktops.count() - 1);
++    const QString wanted = isWanted ? std::exchange(m_wanted, QString()) : QString();
++
+     // If the user didn't make any changes, we can just stay in sync.
+     if (!m_userModified) {
+@@ -549,11 +640,26 @@
+         endInsertRows();
+     } else {
+-        // Remove dummy data.
+-        const QString dummyId = m_desktops.at(data.position);
+-        m_desktops[data.position] = id;
+-        m_names.remove(dummyId);
+-        m_names[id] = data.name;
+-        const QModelIndex &idx = index(data.position, 0);
+-        Q_EMIT dataChanged(idx, idx, QList<int>{Id});
++        if (isWanted) {
++            // Remove dummy data.
++            const int place = m_desktops.indexOf(wanted);
++
++            if (place >= 0) {
++                m_names.remove(m_desktops.at(place));
++                m_desktops[place] = id;
++                m_names[id] = data.name;
++                const QModelIndex &idx = index(place, 0);
++                Q_EMIT dataChanged(idx, idx, QList<int>{Id});
++
++                if (orderDesktops()) {
++                    Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), QList<int>{Qt::DisplayRole});
++                }
++            }
++        } else if (const int place = joinDesktop(data.position); place >= 0) {
++            beginInsertRows(QModelIndex(), place, place);
++            m_desktops.insert(place, id);
++            m_names[id] = data.name;
++            endInsertRows();
++            Q_EMIT desktopCountChanged();
++        }
+ 
+         updateModifiedState(/* server */ true);
+@@ -564,4 +670,7 @@
+ {
+     const int desktopIndex = m_serverSideDesktops.indexOf(id);
++    if (desktopIndex < 0) {
++        return;
++    }
+ 
+     m_serverSideDesktops.removeAt(desktopIndex);
+@@ -584,4 +693,7 @@
+ {
+     const int desktopIndex = m_serverSideDesktops.indexOf(id);
++    if (desktopIndex < 0) {
++        return;
++    }
+ 
+     m_serverSideDesktops[desktopIndex] = id;
+@@ -630,12 +742,5 @@
+     if (m_desktops.count() == m_serverSideDesktops.count()
+         && m_desktops != m_serverSideDesktops) {
+-        for (int i = 0; i < m_serverSideDesktops.count(); ++i) {
+-            const QString oldId = m_desktops.at(i);
+-            const QString &newId = m_serverSideDesktops.at(i);
+-            m_desktops[i] = newId;
+-            m_names[newId] = m_names.take(oldId);
+-        }
+-
+-        Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), QList<int>{Qt::DisplayRole});
++        adoptDesktops();
+     }
+ 

@@ -10,7 +10,10 @@
 #include "rulebooksettings.h"
 #include "rulesettings.h"
 
+#include <KConfigGroup>
 #include <QAbstractListModel>
+
+#include <memory>
 
 namespace KWin
 {
@@ -50,13 +53,13 @@ public:
 
     // Helper function to copy RuleSettings properties
     static void copySettingsTo(RuleSettings *dest, const RuleSettings &source);
-    // What a rule has in the file that isn't known here, for example from a newer version
-    QMap<QString, QString> unknownEntriesOf(const RuleSettings &settings) const;
+    // What a rule has in the file that isn't known here, for example from a newer version: entries, and groups inside of its own
+    void copyUnknownTo(KConfigGroup to, const RuleSettings &settings) const;
 
 private:
     RuleBookSettings *m_ruleBook;
     // For the groups of rules that are copies of others. They get them when the rest is saved, too.
-    QHash<QString, QMap<QString, QString>> m_unknownEntries;
+    QHash<QString, std::shared_ptr<KConfig>> m_unknown;
 };
 
 } // namespace

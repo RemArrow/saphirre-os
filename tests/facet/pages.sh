@@ -61,14 +61,51 @@ case $name in
     sed -i 's/index > m_ruleBookModel->rowCount()/index >= m_ruleBookModel->rowCount()/' "$out/old/kcms/rules/kcmrules.cpp"
     mended kcms/rules/rulesmodel.cpp 'm_settings == settings' 0
     mended kcms/rules/kcmrules.cpp 'index >= m_ruleBookModel->rowCount()) {' 5 ;;
-  effectpage) command rm -f "$out"/{old,new}/$folder/genericscriptedconfig.* ;; # another page
+  effectpage)
+    command rm -f "$out"/{old,new}/$folder/genericscriptedconfig.* # another page
+    sed -i -e 's/^        updateEffectStatus(index, enabled ? Status::Enabled : Status::Disabled);$/        if (static_cast<bool>(effect.status) != enabled) {\n    &\n        }/' \
+      -e 's/^    } else if (static_cast<bool>(effect.status) != effect.enabledByDefault) {$/    } else if (!effect.enabledByDefaultFunction \&\& static_cast<bool>(effect.status) != effect.enabledByDefault) {/' \
+      -e '/^    if (effect.enabledByDefaultFunction && effect.status != Status::EnabledUndeterminded) {$/{s/effect.status != Status::EnabledUndeterminded/!kwinConfig.hasDefault(enabledKey)/;n;s/false/effect.status == Status::EnabledUndeterminded/}' \
+      -e 's/^    if (effect.status == Status::Enabled && !enabledByDefault) {$/    if (effect.status != Status::Disabled \&\& !enabledByDefault) {/' "$out/old/$folder/effectsmodel.cpp"
+    mended $folder/effectsmodel.cpp 'bool>(effect.status) != enabled) {\|(!effect.enabledByDefaultFunction &&\|enabledByDefaultFunction && !kwinConfig\|return effect.status == Status::EnabledUnd\|!= Status::Disabled && !enabled' 5 ;;
   framepage)
     # KDecoration's own header says the same, and here everything is in one file.
     sed -i '/^Q_DECLARE_METATYPE(KDecoration3::BorderSize)$/d' "$out/old/$folder/kcm.cpp"
     mended $folder/kcm.cpp Q_DECLARE_METATYPE 0 ;;
   edgepage|touchpage)
     sed -i 's/^    if (ELECTRIC_COUNT == border || ElectricNone == border) {/    if (border < 0 || border >= ELECTRIC_COUNT) {/' "$out/old/$folder/kwinscreenedge.cpp"
-    mended $folder/kwinscreenedge.cpp 'if (border < 0 || border >= ELECTRIC_COUNT)' 2 ;;
+    mended $folder/kwinscreenedge.cpp 'if (border < 0 || border >= ELECTRIC_COUNT)' 2
+    # Only edges that somebody has changed come into a list and go from it.
+    sed -i 's/monitorCheckEffectHasEdge(int index) const;/monitorCheckEffectHasEdge(int index, const QList<int> \&before) const;/' "$out/old/$folder/kwinscreenedge.h"
+    sed -i -e '/^QList<int> KWinScreenEdge::monitorCheckEffectHasEdge(int index) const$/,/^}$/d' "$out/old/$folder/kwinscreenedge.cpp"
+    cat >> "$out/old/$folder/kwinscreenedge.cpp" <<'C'
+QList<int> KWin::KWinScreenEdge::monitorCheckEffectHasEdge(int index, const QList<int> &before) const
+{
+    QList<int> list = before;
+    for (int border = 0; border < ELECTRIC_COUNT; ++border) {
+        const int now = selectedEdgeItem(ElectricBorder(border));
+        if (now == m_reference.value(ElectricBorder(border))) {
+            continue;
+        }
+        if (now != index) {
+            list.removeAll(border);
+        } else if (!list.contains(border)) {
+            list.append(border);
+        }
+    }
+    if (list != before) {
+        list.removeIf([](int border) { return border == ELECTRIC_COUNT || border == ElectricNone; });
+        if (list.isEmpty()) {
+            list.append(ElectricNone);
+        }
+    }
+    return list;
+}
+C
+    file=$folder/main.cpp; [[ $name == edgepage ]] || file=$folder/touch.cpp
+    sed -i 's/^\( *\)\(.*->\)set\(\w*\)(m_form->monitorCheckEffectHasEdge(\(\w*\)));$/\1\2set\3(m_form->monitorCheckEffectHasEdge(\4, \2\l\3()));/' "$out/old/$file"
+    mended $folder/kwinscreenedge.h 'HasEdge(int index, const' 1
+    mended $file 'HasEdge(\w*, .*Activate\w*()));$' 9 ;;
 esac
 echo "domain=$domain defines='$defines' settings='$settings' data=$data classes='$classes' folder=$folder forms='$forms'" > "$out/prepare.sh"
 cat >> "$out/prepare.sh" <<'P'

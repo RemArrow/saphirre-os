@@ -46,12 +46,10 @@ pub struct Effects(Vec<Effect>);
 impl Effects {
     /// `entry` is what the settings say, if they do.
     pub fn add(&mut self, name: &[u16], group: &[u16], by_default: bool, by_itself: bool, entry: Option<bool>) {
-        let now = match entry {
-            Some(on) => status(on),
-            None if by_itself => ITSELF,
-            None => status(by_default),
-        };
-        self.0.push(Effect { name: name.to_vec(), group: group.to_vec(), by_default, by_itself, status: now, saved: now });
+        let mut effect = Effect { name: name.to_vec(), group: group.to_vec(), by_default, by_itself, status: OFF, saved: OFF };
+        effect.status = effect.usual(entry);
+        effect.saved = effect.status;
+        self.0.push(effect);
     }
 
     /// Takes over what somebody has changed on the page before it was read again.
@@ -96,29 +94,26 @@ impl Effects {
     /// What an effect has to become to be as it would be without an entry, if anything
     pub fn fallback(&self, row: usize, system: Option<bool>) -> Option<i32> {
         let effect = self.0.get(row)?;
-        match system {
-            Some(on) => Some(status(on)),
-            None if effect.by_itself && effect.status != ITSELF => Some(ITSELF),
-            // One that finds out by itself comes here as well, and is turned off if it isn't on by default. KWin does so.
-            None => ((effect.status != OFF) != effect.by_default).then_some(status(effect.by_default)),
-        }
+        let usual = effect.usual(system);
+        // What isn't off is on, unless the effect finds out by itself.
+        let is_same = effect.status == usual || (usual == ON && effect.status != OFF);
+        (!is_same).then_some(usual)
     }
 
-    pub fn is_default(&self, row: usize, system: Option<bool>) -> bool {
-        let Some(effect) = self.0.get(row) else { return true };
-        if effect.by_itself && effect.status != ITSELF {
-            return false;
-        }
-        match effect.status {
-            OFF => !system.unwrap_or(effect.by_default),
-            ON => system.unwrap_or(effect.by_default),
-            _ => true,
-        }
-    }
+    pub fn is_default(&self, row: usize, system: Option<bool>) -> bool { self.fallback(row, system).is_none() }
 }
 
 impl Effect {
     fn changed(&self) -> bool { self.status != self.saved }
+
+    /// What it is if this is all that the settings say
+    fn usual(&self, entry: Option<bool>) -> i32 {
+        match entry {
+            Some(on) => status(on),
+            None if self.by_itself => ITSELF,
+            None => status(self.by_default),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -173,8 +168,22 @@ mod tests {
         assert_eq!([0, 1, 2].map(|row| effects.fallback(row, None)), [Some(ON), Some(ITSELF), None]);
         assert_eq!((effects.fallback(2, Some(false)), effects.is_default(2, Some(false))), (Some(OFF), false));
         effects.set(1, ITSELF);
-        assert!(effects.is_default(1, None));
-        assert_eq!(effects.fallback(1, None), Some(OFF)); // as in KWin
+        assert_eq!((effects.is_default(1, None), effects.fallback(1, None)), (true, None));
+    }
+
+    /// Whoever goes back to the defaults has them, and nothing more to do after that.
+    #[test]
+    fn the_defaults_are_the_defaults() {
+        for (by_default, by_itself, system) in [false, true].into_iter().flat_map(|a| [false, true].into_iter().flat_map(move |b| [None, Some(false), Some(true)].map(|c| (a, b, c)))) {
+            for now in [OFF, ITSELF, ON, 48] {
+                let mut effects = effects(&[("a", "", by_default, by_itself, system.or(Some(now == OFF)))]);
+                effects.set(0, now);
+                let back = effects.fallback(0, system);
+                assert_eq!(effects.is_default(0, system), back.is_none());
+                back.into_iter().for_each(|status| effects.set(0, status));
+                assert!(effects.is_default(0, system) && effects.save(0, system) != Entry::Is(true) && effects.save(0, system) != Entry::Is(false), "{by_default} {by_itself} {system:?} {now}");
+            }
+        }
     }
 
     #[test]

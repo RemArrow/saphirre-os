@@ -109,7 +109,7 @@ bool RuleBookModel::removeRows(int row, int count, const QModelIndex &parent)
 
     beginRemoveRows(parent, row, row + count - 1);
     for (int i = 0; i < count; i++) {
-        m_unknownEntries.remove(m_ruleBook->ruleSettingsAt(row)->currentGroup());
+        m_unknown.remove(m_ruleBook->ruleSettingsAt(row)->currentGroup());
         m_ruleBook->removeRuleSettingsAt(row);
     }
     endRemoveRows();
@@ -169,8 +169,11 @@ void RuleBookModel::setRuleSettingsAt(int row, const RuleSettings &settings)
     Q_ASSERT(row >= 0 && row < rowCount());
 
     copySettingsTo(ruleSettingsAt(row), settings);
-    if (const auto entries = unknownEntriesOf(settings); !entries.isEmpty()) {
-        m_unknownEntries[ruleSettingsAt(row)->currentGroup()] = entries;
+    const QString groupName = ruleSettingsAt(row)->currentGroup();
+    const auto unknown = std::make_shared<KConfig>(QString(), KConfig::SimpleConfig);
+    copyUnknownTo(unknown->group(groupName), settings);
+    if (unknown->hasGroup(groupName)) {
+        m_unknown[groupName] = unknown;
     }
 
     Q_EMIT dataChanged(index(row), index(row), {});
@@ -180,7 +183,7 @@ void RuleBookModel::load()
 {
     beginResetModel();
 
-    m_unknownEntries.clear();
+    m_unknown.clear();
     m_ruleBook->load();
 
     endResetModel();
@@ -188,20 +191,17 @@ void RuleBookModel::load()
 
 void RuleBookModel::save()
 {
-    for (int row = 0; row < rowCount(); ++row) {
-        const QString groupName = m_ruleBook->ruleSettingsAt(row)->currentGroup();
+    for (const auto &[groupName, unknown] : m_unknown.asKeyValueRange()) {
         KConfigGroup group = m_ruleBook->sharedConfig()->group(groupName);
-        for (const auto &[key, value] : m_unknownEntries.take(groupName).asKeyValueRange()) {
-            group.writeEntry(key, value);
-        }
+        unknown->group(groupName).copyTo(&group);
     }
-    m_unknownEntries.clear();
+    m_unknown.clear();
     m_ruleBook->save();
 }
 
 bool RuleBookModel::isSaveNeeded()
 {
-    return m_ruleBook->usrIsSaveNeeded() || !m_unknownEntries.isEmpty();
+    return m_ruleBook->usrIsSaveNeeded() || !m_unknown.isEmpty();
 }
 
 void RuleBookModel::copySettingsTo(RuleSettings *dest, const RuleSettings &source)
@@ -213,16 +213,21 @@ void RuleBookModel::copySettingsTo(RuleSettings *dest, const RuleSettings &sourc
     }
 }
 
-QMap<QString, QString> RuleBookModel::unknownEntriesOf(const RuleSettings &settings) const
+void RuleBookModel::copyUnknownTo(KConfigGroup to, const RuleSettings &settings) const
 {
-    if (const auto waiting = m_unknownEntries.constFind(settings.currentGroup()); waiting != m_unknownEntries.constEnd() && settings.sharedConfig() == m_ruleBook->sharedConfig()) {
-        return *waiting;
-    }
-    QMap<QString, QString> entries = settings.sharedConfig()->group(settings.currentGroup()).entryMap();
+    const auto waiting = settings.sharedConfig() == m_ruleBook->sharedConfig() ? m_unknown.value(settings.currentGroup()) : nullptr;
+    const KConfigGroup from = waiting ? waiting->group(settings.currentGroup()) : settings.sharedConfig()->group(settings.currentGroup());
+    QMap<QString, QString> entries = from.entryMap();
     for (const KConfigSkeletonItem *item : settings.items()) {
         entries.remove(item->key());
     }
-    return entries;
+    for (const auto &[key, value] : entries.asKeyValueRange()) {
+        to.writeEntry(key, value);
+    }
+    for (const QStringList groups = from.groupList(); const QString &inside : groups) {
+        KConfigGroup group = to.group(inside);
+        from.group(inside).copyTo(&group);
+    }
 }
 
 } // namespace

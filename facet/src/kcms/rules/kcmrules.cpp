@@ -266,9 +266,7 @@ void KCMKWinRules::exportToFile(const QUrl &path, const QList<int> &indexes)
         RuleBookModel::copySettingsTo(&exported, *origin);
         // An import takes only rules that have one.
         exported.setDescription(name);
-        for (const auto &[key, value] : m_ruleBookModel->unknownEntriesOf(*origin).asKeyValueRange()) {
-            config->group(groupName).writeEntry(key, value);
-        }
+        m_ruleBookModel->copyUnknownTo(config->group(groupName), *origin);
         exported.save();
     }
 }
