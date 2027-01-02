@@ -555,6 +555,9 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     # Mistakes that end in a crash or send memory that nobody wrote to, see bridge.cpp.
     sed -i 's/m_chunks.first().first.size(),/m_chunks.first().second,/' "$out/original/xwayland/transfer.cpp"
     sed -i 's/if (m_visit->isEntered() \&\& m_visit/if (m_visit \&\& m_visit->isEntered() \&\& m_visit/' "$out/original/xwayland/drag_x.cpp"
+    # A full pipe is no error, and a Wayland program may read slowly.
+    sed -i '/^void TransferXtoWl::dataSourceWrite/,/^}/s/^    if (len == -1) {$/    if (len == -1 \&\& errno == EAGAIN) {\n        len = 0;\n    }\n&/
+      /^void Transfer::timeout/,/^}/s/^    if (m_timeout) {$/    if (m_notifier \&\& m_notifier->type == QSocketNotifier::Write) {\n        return;\n    }\n&/' "$out/original/xwayland/transfer.cpp"
     # Too many types, drags that stay for ever, and an order that is never the same.
     sed -i 's/const uint32_t length = 0x1fffffff;/const uint32_t length = 4096;/
       /^XToWlDrag::XToWlDrag(/,/^}/s/Q_EMIT finish(this);/m_isOver = true, &/; /^void XToWlDrag::tryFinish/,/^}/s/Q_EMIT finish(this);/m_isOver = true, &/' "$out/original/xwayland/drag_x.cpp"
@@ -563,7 +566,7 @@ static Options theOptions, *options = &theOptions;'; } > "$out/steps-commands.in
     sed -i 's/: std::as_const(m_pressedKeys))/: sorted(m_pressedKeys))/' "$out/original/xwayland/xwayland.cpp"
     # A new owner that waits for the event loop.
     sed -i '/^void Selection::ownSelection(/,/^}/s/^ *\(XCB_TIME_CURRENT_TIME\|m_timestamp\));$/&\nxcb_flush(xcbConn);/' "$out/original/xwayland/selection.cpp"
-    [[ $(cat "$out"/original/xwayland/{transfer,drag_x,dnd,xwayland,selection}.cpp "$out/original/xwayland/drag.h" | grep -c 'first().second,\|(m_visit && m_visit->isE\|length = 4096;\|m_isOver\|: sorted(\|^xcb_flush(xcbConn);') == 11 ]] || die "the original is not what it was"
+    [[ $(cat "$out"/original/xwayland/{transfer,drag_x,dnd,xwayland,selection}.cpp "$out/original/xwayland/drag.h" | grep -c 'first().second,\|(m_visit && m_visit->isE\|length = 4096;\|m_isOver\|: sorted(\|^xcb_flush(xcbConn);\|errno == EAGAIN\|>type == QSocketNotifier::Write') == 13 ]] || die "the original is not what it was"
     echo '#define KWIN_BUILD_X11 1' > "$out/config-kwin.h"
     mkdir -p "$out"/{wayland,utils,ours,original/utils}
     for file in atoms main window workspace x11window wayland_server wayland/display wayland/seat wayland/surface utils/xcbutils xwayland_logging; do

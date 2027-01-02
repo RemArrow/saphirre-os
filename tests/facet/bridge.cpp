@@ -5,7 +5,7 @@
 // keys that X programs may hear, what happens after a crash, and the names of types are cut out of larger ones. See
 // tests/facet/compare.sh.
 //
-// These things differ on purpose. compare.sh repairs the first six in the original too, and the side with our code shows
+// These things differ on purpose. compare.sh repairs the first eight in the original too, and the side with our code shows
 // the last five (mistakes() in bridge-side.h, and the full disk here):
 // - A part that was not full yet when the X window took the last one went out with whatever was in the rest of its memory.
 // - Two seconds after a drop, the original used the visit to the Wayland window without looking whether it is still there.
@@ -15,6 +15,9 @@
 // - Which keys go up first when an X window gets the keyboard was different in every process. Ours go up in order.
 // - What a Wayland program copied belonged to nobody in X, or still to the program before, until KWin's event loop sent it. An
 //   X program that asked at once could get nothing. Now it is sent at once.
+// - When an X program sends something long in parts and the pipe was still full of the last one, the original took that for
+//   an error, and the Wayland program got only the beginning. Now the rest waits until there is space.
+// - It got only the beginning too if it did not read for five to ten seconds. Now only the X program has to hurry.
 // - A window with an empty XdndAware property made the original read behind the answer. Here there are zeros.
 // - When the next drag begins while the last one from X still waits, the original used the last one's deleted source. So that
 //   never happens here.

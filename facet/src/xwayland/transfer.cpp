@@ -16,6 +16,7 @@
 #include <xcb/xcb_event.h>
 #include <xcb/xfixes.h>
 
+#include <cerrno>
 #include <unistd.h>
 
 #include <xwayland_logging.h>
@@ -174,6 +175,14 @@ TransferXtoWl::~TransferXtoWl()
     xcb_destroy_window(xcbConn, m_window);
 }
 
+void TransferXtoWl::timeout()
+{
+    // The Wayland program may read as slowly as it wants. If it is gone, writing fails.
+    if (!m_notifier) {
+        Transfer::timeout();
+    }
+}
+
 bool TransferXtoWl::handlePropertyNotify(xcb_property_notify_event_t *event)
 {
     if (event->window != m_window) {
@@ -262,8 +271,11 @@ void TransferXtoWl::fetch(bool first)
 void TransferXtoWl::write()
 {
     const char *data = static_cast<const char *>(xcb_get_property_value(m_property.get()));
-    const ssize_t length = ::write(m_fd.get(), data + m_state.written, m_state.length - m_state.written);
-    if (length == -1) {
+    ssize_t length = ::write(m_fd.get(), data + m_state.written, m_state.length - m_state.written);
+    if (length == -1 && (errno == EAGAIN || errno == EINTR)) {
+        // The pipe is still full of the last part
+        length = 0;
+    } else if (length == -1) {
         qCWarning(KWIN_XWL) << "X11 to Wayland write error on fd:" << m_fd.get();
     }
     run(Facet::facet_incoming_wrote(m_state, length));

@@ -42,7 +42,7 @@ public:
     /**
      * Has to be called again and again. When nothing happens between two calls, the transfer ends.
      */
-    void timeout();
+    virtual void timeout();
 
 Q_SIGNALS:
     void finished();
@@ -93,6 +93,7 @@ public:
     TransferXtoWl(xcb_atom_t selection, xcb_atom_t target, FileDescriptor fd, xcb_timestamp_t timestamp, xcb_window_t parentWindow, QObject *parent = nullptr);
     ~TransferXtoWl() override;
 
+    void timeout() override;
     bool handleSelectionNotify(xcb_selection_notify_event_t *event);
     bool handlePropertyNotify(xcb_property_notify_event_t *event) override;
 

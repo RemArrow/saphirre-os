@@ -726,6 +726,64 @@ struct Driver : ::Side
             }
             end();
         }
+        // An X program sends something long in parts, and the Wayland program does not read for a while
+        const auto longFromX = [this] {
+            start();
+            go(Action::Activate, {1}), go(Action::Owned, {0, 1, 1, 100});
+            go(Action::Answer, {0, 1, 1, 2, 1, 1}, QByteArray("\1\0\0\0", 4).repeated(8)), go(Action::Fetch, {0, 1, 0});
+            go(Action::Answer, {0, 1, 1, 2, 0, 1}, QByteArray(4, 0));
+        };
+        const auto send = [this](const QByteArray &part) { go(Action::Changed, {1, 0, 1, 1, !part.isEmpty()}, part); };
+        const auto read = [this](QByteArray &to) {
+            QByteArray data(65536, Qt::Uninitialized);
+            const ssize_t length = ::read(readers.back(), data.data(), data.size());
+            to += data.first(std::max<ssize_t>(length, 0));
+            return length;
+        };
+        for (int size : {65536, 100000, 200000}) {
+            longFromX();
+            QByteArray sent, got;
+            bool waited = false;
+            for (char letter = 'a'; letter < 'g'; ++letter) {
+                const QByteArray part(size, letter);
+                sent += part;
+                send(part);
+                while (!FakeNotifier::all.empty()) {
+                    waited = true;
+                    go(Action::Time), go(Action::Time), go(Action::Time);
+                    read(got), go(Action::Ready);
+                }
+            }
+            send({});
+            ssize_t last;
+            while ((last = read(got)) > 0) { }
+            if (!waited || last != 0 || got != sent) {
+                return QStringLiteral("a slow reader, %1 of %2 bytes in parts of %3").arg(got.size()).arg(sent.size()).arg(size);
+            }
+            end();
+        }
+        {
+            // It is gone, so nobody waits for it
+            longFromX();
+            send(QByteArray(200000, 'a'));
+            ::close(readers.back()), readers.pop_back();
+            go(Action::Ready);
+            if (!FakeNotifier::all.empty()) {
+                return "a reader that is gone";
+            }
+            end();
+        }
+        {
+            // The X program does not send the next part
+            longFromX();
+            send(QByteArray(100, 'a'));
+            go(Action::Time), go(Action::Time);
+            QByteArray got;
+            if (read(got) != 100 || read(got) != 0) {
+                return "an X program that stops";
+            }
+            end();
+        }
         return QString();
     }
 #endif

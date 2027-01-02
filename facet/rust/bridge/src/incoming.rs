@@ -78,7 +78,7 @@ impl Incoming {
         Next::Write
     }
 
-    /// `length` bytes went into the pipe, less than none if that failed.
+    /// `length` bytes went into the pipe: none if it is full, less than none if that failed.
     pub fn wrote(&mut self, length: isize) -> Next {
         let Ok(length) = usize::try_from(length) else { return Next::End };
         self.written = (self.written + length).min(self.length);
@@ -116,6 +116,18 @@ mod tests {
             assert_eq!(it.wrote(50), Next::Ask);
         }
         assert_eq!(it.arrived(0, false, false), Next::End);
+    }
+
+    #[test]
+    fn the_pipe_is_still_full() {
+        let mut it = Incoming::default();
+        it.answer(true, false);
+        it.arrived(4, true, true);
+        assert_eq!(it.arrived(50, false, false), Next::Write);
+        assert_eq!(it.wrote(50), Next::Ask);
+        assert_eq!(it.arrived(50, false, false), Next::Write);
+        assert_eq!(it.wrote(0), Next::WriteLater);
+        assert_eq!((it.written, it.wrote(50)), (0, Next::Ask));
     }
 
     #[test]
